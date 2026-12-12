@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto, NodePath } from '@effect/platform-node';
 import {
@@ -18,7 +19,7 @@ import { PartyIntake } from '../../src/services/party-intake.ts';
 import { IntakeClientPartyPayloadSchema } from '../../shared/actions/client-party-intake.ts';
 import { EntityIdSchema } from '../../shared/domain/common.ts';
 import { crmRegistration } from '../../vertical.registration.ts';
-import { companyId, otherCompanyId, scope, state } from './search-fixtures.ts';
+import { companyId, otherCompanyId, scope, state } from './crm-fixtures.ts';
 import { CrmStateSchema } from '../../shared/domain/state.ts';
 import { clientIntakeOwnerFixture } from './client-party-intake-owner.fixture.ts';
 
@@ -118,100 +119,15 @@ it.layer(intakeTestLayer)('CRM native intake purpose', (suite) => {
   suite.effect(
     'actual native workload Action commits one verified link with original history/correlation and its own receipt identity',
     () =>
-      Effect.gen(function* nativeIntake() {
-        let current = state;
-        let calls = 0;
-        const gate = gateFor('service', true);
-        const ownerFixture = yield* clientIntakeOwnerFixture(
-          yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(principal),
-        );
-        const preparationProbe = makeActionPreparationProbe(intakeClientPartyAction);
-        const harness = yield* makeActionTestHarness({
-          access: 'allowed',
-          accessDecision: {
-            decide: gate.decide,
-            list: gate.list,
-            selectableLegalEntities: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]),
-          },
-          applicationComposition: ownerFixture.owner.applicationComposition,
-          expectedDeployment: ownerFixture.owner.expectedDeployment,
-          ownerRegistration: crmRegistration,
-          preparationReads: [
-            {
-              execute: ({ params, scope: installed }) => {
-                expect(params).toEqual([principal.tenantId, companyId, 1]);
-                expect(installed).toEqual({ legalEntityId: companyId, tenantId: principal.tenantId });
-                return Effect.succeed([{ revision: 0, state: Schema.encodeSync(CrmStateSchema)(state) }]);
-              },
-              sql: 'select "revision", "state" from "demo_crm"."crm_states" where (("demo_crm"."crm_states"."tenant_id" = $1) and ("demo_crm"."crm_states"."legal_entity_id" = $2)) limit $3',
-            },
-          ],
-          services: [
-            bindActionTestServices(intakeClientPartyAction, {
-              link: (payload, invocationId) =>
-                linkVerifiedIntakeParty(current, payload.clientId, party, {
-                  invocationId,
-                  principalId: serviceId,
-                }).pipe(
-                  Effect.map((next) => {
-                    calls += 1;
-                    current = next;
-                    return { entityIds: [payload.clientId], revision: 1, status: 'linked' as const };
-                  }),
-                ),
-            }),
-          ],
-        });
-        const payload = yield* Schema.decodeUnknownEffect(IntakeClientPartyPayloadSchema)({
-          clientId: 'client-1',
-          expectedRevision: 0,
-        });
-        const input = preparationProbe.input({
-          payload,
-          principal: ownerFixture.principal,
-          transport: { correlationId: 'native-intake', idempotencyKey: 'native-intake:1' },
-        });
-        const result = yield* harness.runtime.runAction(input).pipe(Effect.provide(ownerFixture.transport));
-        expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
-        expect(harness.snapshot().preparationQueries).toHaveLength(1);
-        expect(ownerFixture.calls).toEqual([
-          '/auth/delegated/gateway-context',
-          '/party-registry-api/reads/customer-list',
-        ]);
-        expect(result.status).toBe('linked');
-        expect(current.clients.items[0]?.partyRef?.partyId).toBe(party.partyId);
-        expect(current.clients.items[0]?.partyRef?.linkedBy).toBe(serviceId);
-        expect(current.clients.events?.at(-1)?.kind).toBe('party_linked');
-        expect(current.imports).toEqual(state.imports);
-        expect(calls).toBe(1);
-        expect(harness.snapshot().committed[0]?.actionKey).toBe('demo.crm.intake-client-party');
-        expect(harness.snapshot().committed[0]?.transport.correlationId).toBe('native-intake');
-        expect(current.clients.events?.at(-1)?.id).toBe(
-          `${harness.snapshot().committed[0]?.actionInvocationId}-party-intake`,
-        );
-        expect(harness.snapshot().committed[0]?.evidence.outboxMessages).toHaveLength(1);
-        const replay = yield* harness.runtime.runAction(input).pipe(Effect.flip);
-        expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
-        expect(ownerFixture.calls).toHaveLength(2);
-        expect(harness.snapshot().preparationQueries).toHaveLength(1);
-        expect(calls).toBe(1);
-      }),
-  );
-
-  suite.effect(
-    'original preparation rejects stale revisions and foreign client selectors before HTTP or a writer',
-    () =>
-      Effect.gen(function* deniedPreparation() {
-        const ownerFixture = yield* clientIntakeOwnerFixture(
-          yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(principal),
-        );
-        const gate = gateFor('service', true);
-        for (const [payload, expectedCode] of [
-          [{ clientId: 'client-1', expectedRevision: 1 }, 'crm_revision_conflict'],
-          [{ clientId: 'client-in-another-company', expectedRevision: 0 }, 'crm_not_found'],
-        ] as const) {
-          let writes = 0;
-          const probe = makeActionPreparationProbe(intakeClientPartyAction);
+      Effect.provide(UnrecordedStaffWritersLive)(
+        Effect.gen(function* nativeIntake() {
+          let current = state;
+          let calls = 0;
+          const gate = gateFor('service', true);
+          const ownerFixture = yield* clientIntakeOwnerFixture(
+            yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(principal),
+          );
+          const preparationProbe = makeActionPreparationProbe(intakeClientPartyAction);
           const harness = yield* makeActionTestHarness({
             access: 'allowed',
             accessDecision: {
@@ -234,30 +150,119 @@ it.layer(intakeTestLayer)('CRM native intake purpose', (suite) => {
             ],
             services: [
               bindActionTestServices(intakeClientPartyAction, {
-                link: () =>
-                  Effect.sync(() => {
-                    writes += 1;
-                  }).pipe(Effect.andThen(Effect.die('Rejected preparation must not reach the bound writer'))),
+                link: (payload, invocationId) =>
+                  linkVerifiedIntakeParty(current, payload.clientId, party, {
+                    invocationId,
+                    principalId: serviceId,
+                  }).pipe(
+                    Effect.map((next) => {
+                      calls += 1;
+                      current = next;
+                      return { entityIds: [payload.clientId], revision: 1, status: 'linked' as const };
+                    }),
+                  ),
               }),
             ],
           });
-          const failure = yield* harness.runtime
-            .runAction(
-              probe.input({
-                payload,
-                principal: ownerFixture.principal,
-                transport: { correlationId: 'native-intake', idempotencyKey: expectedCode },
-              }),
-            )
-            .pipe(Effect.provide(ownerFixture.transport), Effect.flip);
-          expect(failure).toMatchObject({ code: expectedCode });
-          expect(probe.snapshot()).toEqual(Option.none());
+          const payload = yield* Schema.decodeUnknownEffect(IntakeClientPartyPayloadSchema)({
+            clientId: 'client-1',
+            expectedRevision: 0,
+          });
+          const input = preparationProbe.input({
+            payload,
+            principal: ownerFixture.principal,
+            transport: { correlationId: 'native-intake', idempotencyKey: 'native-intake:1' },
+          });
+          const result = yield* harness.runtime.runAction(input).pipe(Effect.provide(ownerFixture.transport));
+          expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
           expect(harness.snapshot().preparationQueries).toHaveLength(1);
-          expect(harness.snapshot().committed).toEqual([]);
-          expect(ownerFixture.calls).toEqual([]);
-          expect(writes).toBe(0);
-        }
-      }),
+          expect(ownerFixture.calls).toEqual([
+            '/auth/delegated/gateway-context',
+            '/party-registry-api/reads/customer-list',
+          ]);
+          expect(result.status).toBe('linked');
+          expect(current.clients.items[0]?.partyRef?.partyId).toBe(party.partyId);
+          expect(current.clients.items[0]?.partyRef?.linkedBy).toBe(serviceId);
+          expect(current.clients.events?.at(-1)?.kind).toBe('party_linked');
+          expect(current.imports).toEqual(state.imports);
+          expect(calls).toBe(1);
+          expect(harness.snapshot().committed[0]?.actionKey).toBe('demo.crm.intake-client-party');
+          expect(harness.snapshot().committed[0]?.transport.correlationId).toBe('native-intake');
+          expect(current.clients.events?.at(-1)?.id).toBe(
+            `${harness.snapshot().committed[0]?.actionInvocationId}-party-intake`,
+          );
+          expect(harness.snapshot().committed[0]?.evidence.outboxMessages).toHaveLength(0);
+          const replay = yield* harness.runtime.runAction(input).pipe(Effect.flip);
+          expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
+          expect(ownerFixture.calls).toHaveLength(2);
+          expect(harness.snapshot().preparationQueries).toHaveLength(1);
+          expect(calls).toBe(1);
+        }),
+      ),
+  );
+
+  suite.effect(
+    'original preparation rejects stale revisions and foreign client selectors before HTTP or a writer',
+    () =>
+      Effect.provide(UnrecordedStaffWritersLive)(
+        Effect.gen(function* deniedPreparation() {
+          const ownerFixture = yield* clientIntakeOwnerFixture(
+            yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(principal),
+          );
+          const gate = gateFor('service', true);
+          for (const [payload, expectedCode] of [
+            [{ clientId: 'client-1', expectedRevision: 1 }, 'crm_revision_conflict'],
+            [{ clientId: 'client-in-another-company', expectedRevision: 0 }, 'crm_not_found'],
+          ] as const) {
+            let writes = 0;
+            const probe = makeActionPreparationProbe(intakeClientPartyAction);
+            const harness = yield* makeActionTestHarness({
+              access: 'allowed',
+              accessDecision: {
+                decide: gate.decide,
+                list: gate.list,
+                selectableLegalEntities: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]),
+              },
+              applicationComposition: ownerFixture.owner.applicationComposition,
+              expectedDeployment: ownerFixture.owner.expectedDeployment,
+              ownerRegistration: crmRegistration,
+              preparationReads: [
+                {
+                  execute: ({ params, scope: installed }) => {
+                    expect(params).toEqual([principal.tenantId, companyId, 1]);
+                    expect(installed).toEqual({ legalEntityId: companyId, tenantId: principal.tenantId });
+                    return Effect.succeed([{ revision: 0, state: Schema.encodeSync(CrmStateSchema)(state) }]);
+                  },
+                  sql: 'select "revision", "state" from "demo_crm"."crm_states" where (("demo_crm"."crm_states"."tenant_id" = $1) and ("demo_crm"."crm_states"."legal_entity_id" = $2)) limit $3',
+                },
+              ],
+              services: [
+                bindActionTestServices(intakeClientPartyAction, {
+                  link: () =>
+                    Effect.sync(() => {
+                      writes += 1;
+                    }).pipe(Effect.andThen(Effect.die('Rejected preparation must not reach the bound writer'))),
+                }),
+              ],
+            });
+            const failure = yield* harness.runtime
+              .runAction(
+                probe.input({
+                  payload,
+                  principal: ownerFixture.principal,
+                  transport: { correlationId: 'native-intake', idempotencyKey: expectedCode },
+                }),
+              )
+              .pipe(Effect.provide(ownerFixture.transport), Effect.flip);
+            expect(failure).toMatchObject({ code: expectedCode });
+            expect(probe.snapshot()).toEqual(Option.none());
+            expect(harness.snapshot().preparationQueries).toHaveLength(1);
+            expect(harness.snapshot().committed).toEqual([]);
+            expect(ownerFixture.calls).toEqual([]);
+            expect(writes).toBe(0);
+          }
+        }),
+      ),
   );
 
   suite.effect('unrelated client and replacement of an existing link fail before changing owner state', () =>

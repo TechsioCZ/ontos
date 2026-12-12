@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
   ShellPublicComponentContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
@@ -21,12 +20,10 @@ import { PendingClientIntakeApi } from './shared/apis/pending-client-intake.ts';
 import { pendingClientIntakeRead } from './src/api/pending-client-intake.read.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { projectSearchWorker } from './src/workers/project-search.worker.ts';
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
 // </generated-module-registration-imports>
+import { clientListRead, contactListRead } from './src/search/crm-list.reads.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -39,9 +36,6 @@ const pageContribution = (value: PageContributionInput) =>
 const publicComponentContribution = (value: typeof ShellPublicComponentContributionSchema.Encoded) =>
   Result.getOrThrow(Schema.decodeResult(ShellPublicComponentContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const placementGroup = 'crm';
 const salesNavigationGroup = 'shell.navigation.sales';
 const clientsPageKey = 'demo.crm.page.clients';
@@ -53,32 +47,6 @@ const reportsPageKey = 'demo.crm.page.reports';
 const aiPageKey = 'demo.crm.page.ai';
 
 const moduleKey = 'demo.crm';
-
-const companiesFamily = {
-  icon: 'icon-[mdi--handshake-outline]',
-  key: 'companies',
-  label: { cs: 'Zákazníci a dodavatelé', en: 'Customers and suppliers' },
-  order: 20,
-} as const;
-const peopleFamily = {
-  icon: 'icon-[mdi--account-group-outline]',
-  key: 'people',
-  label: { cs: 'Lidé', en: 'People' },
-  order: 10,
-} as const;
-
-const crmClientGroup = {
-  icon: 'icon-[mdi--account-tie-outline]',
-  key: 'crmClient',
-  label: { cs: 'Klienti', en: 'Clients' },
-  order: 40,
-} as const;
-const crmContactGroup = {
-  icon: 'icon-[mdi--card-account-phone-outline]',
-  key: 'crmContact',
-  label: { cs: 'Kontaktní osoby', en: 'Contact people' },
-  order: 50,
-} as const;
 
 export const crmRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -93,7 +61,6 @@ export const crmRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = 
       // <generated-module-manifest-actions>
       applyCommandAction,
       intakeClientPartyAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -490,74 +457,6 @@ export const crmRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = 
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.crm.search-clients.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: placementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'demo.crm.search.clients',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.crm.search.clients',
-            moduleKey: 'demo.crm',
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: companiesFamily,
-            group: crmClientGroup,
-            record: {
-              pageKey: clientsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'klient',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'demo.crm.clients',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.crm.search-contacts.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: placementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'demo.crm.search.contacts',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.crm.search.contacts',
-            moduleKey: 'demo.crm',
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: peopleFamily,
-            group: crmContactGroup,
-            record: {
-              pageKey: clientsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'osoba',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'demo.crm.contacts',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -570,8 +469,6 @@ export const crmRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   manifest: crmRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    projectSearchWorker,
-    rebuildSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
@@ -580,6 +477,9 @@ export const crmRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     pendingClientIntakeRead,
     recordsRead,
     // </generated-module-registration-reads>
+    // The staff LIST reads the client and contact staff search units are shown under.
+    clientListRead,
+    contactListRead,
   ],
 };
 

@@ -1600,6 +1600,397 @@
       ]
     },
     {
+      "moduleId": "crm.activities",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "kind"
+            ],
+            "title": "summary"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "crm.activities.activity.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm-activities",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "summary",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              }
+            ],
+            "readKey": "crm.activities.api.activity-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "crm.activities",
+            "resourceType": "crm.activities.activity",
+            "writerModuleKey": "crm.activities"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.crm",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "client",
+              "note"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "role",
+              "email",
+              "phone"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.crm.contact.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "role",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              },
+              {
+                "field": "client",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.crm.api.contact-list"
+          },
+          "unit": {
+            "moduleId": "demo.crm",
+            "resourceType": "demo.crm.contact",
+            "writerModuleKey": "demo.crm"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "note"
+            ],
+            "identifiers": [
+              "reg-no",
+              "vat-no"
+            ],
+            "secondary": [
+              "email",
+              "phone",
+              "address"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.crm.client.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "reg-no",
+                "gates": []
+              },
+              {
+                "field": "vat-no",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              },
+              {
+                "field": "address",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.crm.api.client-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.crm",
+            "resourceType": "demo.crm.client",
+            "writerModuleKey": "demo.crm"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.sales-insights",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "state"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.sales-insights.metric.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sales-insights",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.sales-insights.api.metric-list"
+          },
+          "unit": {
+            "moduleId": "demo.sales-insights",
+            "resourceType": "demo.sales-insights.metric",
+            "writerModuleKey": "demo.sales-insights"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.sales-pipeline",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "amount",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "note"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "stage",
+              "amount"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.sales-pipeline.opportunity.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sales-pipeline",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "stage",
+                "gates": []
+              },
+              {
+                "field": "amount",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.sales-pipeline.api.opportunity-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.sales-pipeline",
+            "resourceType": "demo.sales-pipeline.opportunity",
+            "writerModuleKey": "demo.sales-pipeline"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "demo.tagging",
       "staffSearch": [
         {

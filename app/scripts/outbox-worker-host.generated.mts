@@ -9,7 +9,6 @@ import { outboxWorkerEntry as inventoryOutboxWorkerEntry } from '@app/inventory/
 import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outbox-worker-host';
 import { outboxWorkerEntry as merchandiseOutboxWorkerEntry } from '@app/merchandise/outbox-worker-host';
 import { outboxWorkerEntry as financeBillingOutboxWorkerEntry } from '@app/finance-billing/outbox-worker-host';
-import { outboxWorkerEntry as crmOutboxWorkerEntry } from '@app/crm/outbox-worker-host';
 import { outboxWorkerEntry as projectsOutboxWorkerEntry } from '@app/projects/outbox-worker-host';
 import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commerce-order/outbox-worker-host';
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
@@ -27,7 +26,6 @@ startOutboxWorkerHost({
     privacyOutboxWorkerEntry,
     merchandiseOutboxWorkerEntry,
     financeBillingOutboxWorkerEntry,
-    crmOutboxWorkerEntry,
     projectsOutboxWorkerEntry,
     commerceOrderOutboxWorkerEntry,
     paymentOutboxWorkerEntry,

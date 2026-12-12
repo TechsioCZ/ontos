@@ -19660,6 +19660,35 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "crm.activities.activity.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "crm-activities",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "crm.activities.api.activity-list",
+            "moduleKey": "crm.activities",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "crm.activities.api-records.read",
             "kind": "read",
             "modes": [
@@ -19904,6 +19933,36 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.crm.client.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "crm",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned",
+              "entrusted"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.crm.api.client-list",
+            "moduleKey": "demo.crm",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.crm.component-home-summary.read",
             "kind": "read",
             "modes": [
@@ -19925,6 +19984,36 @@
             "entrypointKey": "demo.crm.component.home-summary",
             "moduleKey": "demo.crm",
             "role": "public_component",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "demo.crm.contact.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "crm",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned",
+              "entrusted"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.crm.api.contact-list",
+            "moduleKey": "demo.crm",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -20315,86 +20404,6 @@
             "entrypointKey": "demo.crm.page.visits",
             "moduleKey": "demo.crm",
             "role": "page",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.crm.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "crm",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.crm.request-search-rebuild",
-            "moduleKey": "demo.crm",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.crm.search-clients.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "crm",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.crm.search.clients",
-            "moduleKey": "demo.crm",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.crm.search-contacts.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "crm",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.crm.search.contacts",
-            "moduleKey": "demo.crm",
-            "role": "search",
             "scope": "tenant"
           }
         }
@@ -21286,6 +21295,35 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.sales-insights.metric.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "sales-insights",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.sales-insights.api.metric-list",
+            "moduleKey": "demo.sales-insights",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.sales-insights.metric.update",
             "kind": "action",
             "modes": [
@@ -21529,6 +21567,35 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.sales-pipeline.opportunity.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "sales-pipeline",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "entrusted"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.sales-pipeline.api.opportunity-list",
+            "moduleKey": "demo.sales-pipeline",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.sales-pipeline.page-ai.read",
             "kind": "read",
             "modes": [
@@ -21602,60 +21669,6 @@
             "entrypointKey": "demo.sales-pipeline.page.sales-pipeline-home",
             "moduleKey": "demo.sales-pipeline",
             "role": "page",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.sales-pipeline.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "sales-pipeline",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.sales-pipeline.request-search-rebuild",
-            "moduleKey": "demo.sales-pipeline",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.sales-pipeline.search-opportunities.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "sales-pipeline",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.sales-pipeline.search.opportunities",
-            "moduleKey": "demo.sales-pipeline",
-            "role": "search",
             "scope": "tenant"
           }
         }

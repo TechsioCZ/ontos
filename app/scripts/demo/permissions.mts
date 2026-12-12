@@ -399,11 +399,23 @@ export const crmNavigationKeys = [
   ]),
   'demo.crm.component-home-summary.read',
   'demo.crm.page-crm-home.read',
-  'demo.crm.search-clients.read',
-  'demo.crm.search-contacts.read',
 ];
-const crmManagerKeys = [...crmNavigationKeys, crmReadCapability, crmWriteCapability, crmAssignCapability];
-const crmRepKeys = [...crmNavigationKeys, crmReadCapability, crmWriteCapability];
+/** The staff LIST reads the client and contact staff search units are shown under: they find what the reader reads. */
+export const crmListCapabilities = ['demo.crm.client.list', 'demo.crm.contact.list'] as const;
+/** One CRM reach for the records read and both staff LIST reads, so staff search finds exactly what the role reads. */
+export const crmReach = (selector: 'all' | 'assigned' | 'entrusted') => ({
+  [crmListCapabilities[0]]: selector,
+  [crmListCapabilities[1]]: selector,
+  [crmReadCapability]: selector,
+});
+const crmManagerKeys = [
+  ...crmNavigationKeys,
+  crmReadCapability,
+  ...crmListCapabilities,
+  crmWriteCapability,
+  crmAssignCapability,
+];
+const crmRepKeys = [...crmNavigationKeys, crmReadCapability, ...crmListCapabilities, crmWriteCapability];
 
 /** Rental capabilities are granted independently from the trading company's modules. */
 export const rentalDemoRoles = {
@@ -518,7 +530,7 @@ export const siamparkRentalPersonas = [
       return {
         ...base,
         capabilityKeys: { ...base.capabilityKeys, [crmModule]: crmManagerKeys },
-        capabilitySelectors: { [crmReadCapability]: 'all' },
+        capabilitySelectors: crmReach('all'),
         modules: { ...base.modules, 'crm.activities': 'write', [crmModule]: 'write' },
         restrictedModules: [...(base.restrictedModules ?? []), crmModule],
       } satisfies DemoRole;
@@ -543,12 +555,12 @@ export const siamparkRentalPersonas = [
     // External partners read entrusted CRM records and update only their own facility inbox/preferences.
     role: {
       capabilityKeys: {
-        [crmModule]: [...crmNavigationKeys, crmReadCapability],
+        [crmModule]: [...crmNavigationKeys, crmReadCapability, ...crmListCapabilities],
         [operationsModule]: [...facilityOperationalKeys, facilityPersonalAgendaCapability],
         [pipelineModule]: [...pipelineRecordNavigationKeys, pipelineReadCapability],
       },
       capabilityModes: { [facilityPersonalAgendaCapability]: ['run'] },
-      capabilitySelectors: { [crmReadCapability]: 'entrusted', [pipelineReadCapability]: 'entrusted' },
+      capabilitySelectors: { ...crmReach('entrusted'), [pipelineReadCapability]: 'entrusted' },
       label: 'Externí partner',
       modules: { [crmModule]: 'read', [operationsModule]: 'read', [pipelineModule]: 'read' },
       restrictedModules: [crmModule, operationsModule, pipelineModule],
@@ -576,7 +588,7 @@ export const siamparkRentalPersonas = [
 export const crmDemoRoles = {
   crmAdmin: {
     capabilityKeys: { [crmModule]: crmManagerKeys, [partyModule]: partyHumanWriterKeys },
-    capabilitySelectors: { [crmReadCapability]: 'all' },
+    capabilitySelectors: crmReach('all'),
     companyAdmin: true,
     label: 'Správce',
     modules: {
@@ -592,7 +604,7 @@ export const crmDemoRoles = {
   },
   crmManager: {
     capabilityKeys: { [crmModule]: crmManagerKeys, [partyModule]: partyHumanReaderKeys },
-    capabilitySelectors: { [crmReadCapability]: 'all' },
+    capabilitySelectors: crmReach('all'),
     label: 'Vedoucí obchodu',
     modules: {
       [commerceModule]: 'read',
@@ -607,7 +619,7 @@ export const crmDemoRoles = {
   },
   crmRep: {
     capabilityKeys: { [crmModule]: crmRepKeys },
-    capabilitySelectors: { [crmReadCapability]: 'assigned' },
+    capabilitySelectors: crmReach('assigned'),
     label: 'Obchodník',
     proposalReview: true,
     // No party.registry: its customer list is company-wide and would bypass the assigned-client filter.
@@ -891,7 +903,7 @@ export const tenantAdministratorCrmMemberships = tenantAdministratorCrmLegalEnti
 }));
 export const tenantAdministratorCrmRole: DemoRole = {
   capabilityKeys: { [crmModule]: crmManagerKeys },
-  capabilitySelectors: { [crmReadCapability]: 'all' },
+  capabilitySelectors: crmReach('all'),
   label: 'Správce tenantu',
   modules: { [crmModule]: 'read' },
   restrictedModules: [crmModule],

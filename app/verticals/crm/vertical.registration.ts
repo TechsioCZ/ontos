@@ -37,8 +37,6 @@ export const crmRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      clients: () => import('./src/api/clients-search-client.ts'),
-      contacts: () => import('./src/api/contacts-search-client.ts'),
       // </generated-module-registration-search>
     },
   },
