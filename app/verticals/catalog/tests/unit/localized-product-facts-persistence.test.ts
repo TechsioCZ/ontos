@@ -101,7 +101,7 @@ describe('localized Product facts persistence', () => {
         expect(yield* service.changeProduct(input).pipe(withUnrecordedStaffWrites)).toEqual({ kind: 'INVALID' });
         expect(yield* service.changeVariant({ ...input, variantRef })).toEqual({ kind: 'INVALID' });
       }
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects cross-tenant writes before touching the transaction', () =>

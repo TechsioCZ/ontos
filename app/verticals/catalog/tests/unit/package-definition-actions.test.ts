@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
@@ -195,7 +196,7 @@ describe('Package Definition governed Action contracts', () => {
         context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, { revise: unexpected }),
       ).pipe(Effect.flip);
       expect(falseError.code).toBe('package_definition_invalid');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('never claims success without authoritative persistence and Current verification', () =>
@@ -228,7 +229,7 @@ describe('Package Definition governed Action contracts', () => {
         'package_definition_unavailable',
         'package_definition_unavailable',
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('rejects references from another Tenant before reporting infrastructure unavailability', () =>

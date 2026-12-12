@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { Effect, Schema } from 'effect';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import {
@@ -89,7 +90,7 @@ describe('governed GTIN Action contracts', () => {
         { actionKey: 'commerce.catalog.mark-gtin-unresolved', encodedResult: { revision: 2 }, schemaVersion: 1 },
         { actionKey: 'commerce.catalog.retire-gtin', encodedResult: { revision: 2 }, schemaVersion: 1 },
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('fails decoded GTIN success when snapshot persistence fails', () =>
@@ -125,7 +126,7 @@ describe('governed GTIN Action contracts', () => {
         );
         expect(Schema.is(ActionTransactionError)(error)).toBe(true);
       }
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
   it('requires code format, exact target, evidence and revision intent', () => {
     expect(Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({ ...base, expectedRevision: 0 }).target).toEqual(target);
