@@ -22156,8 +22156,11 @@
               "group": "workforce",
               "level": "basic"
             },
-            "risk": "routine",
-            "selectors": []
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -22824,7 +22827,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "routine",
+            "risk": "sensitive",
             "selectors": [
               "all"
             ]
@@ -22852,7 +22855,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "routine",
+            "risk": "sensitive",
             "selectors": [
               "all"
             ]
@@ -22880,7 +22883,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "routine",
+            "risk": "sensitive",
             "selectors": [
               "all"
             ]
@@ -22908,7 +22911,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "routine",
+            "risk": "sensitive",
             "selectors": [
               "all"
             ]

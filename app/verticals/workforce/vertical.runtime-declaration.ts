@@ -159,8 +159,8 @@ export const workforceRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
             kind: 'read',
             modes: ['run'],
             placement: { group: 'workforce', level: 'basic' },
-            risk: 'routine',
-            selectors: [],
+            risk: 'sensitive',
+            selectors: ['all', 'assigned'],
           },
           contributionKey: 'demo.workforce.search.employees',
           entrypoint: {
