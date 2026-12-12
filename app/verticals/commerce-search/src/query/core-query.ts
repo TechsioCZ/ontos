@@ -349,7 +349,11 @@ const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* text
   // Whole-input exact code eligibility is decided apart from lexical representability.
   const [probe, ...otherProbes] = group === 'PRODUCTS' && query !== undefined ? detectCodes(query) : [];
   const { compatibility } = memberPolicy(policy.options);
-  const codes = probe === undefined ? undefined : { compatibility, probes: [probe, ...otherProbes] as const };
+  // A code is also found by its prefix as it is typed, under the same setting as a word prefix.
+  const codes =
+    probe === undefined
+      ? undefined
+      : { compatibility, prefix: policy.options.wordPrefixEnabled, probes: [probe, ...otherProbes] as const };
   const consistent = Match.value(lexicalPlan).pipe(
     Match.discriminatorsExhaustive('kind')({
       lexical: (planned) => planned.query === query?.trim(),

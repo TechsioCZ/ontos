@@ -518,7 +518,10 @@ describe('structured reads of the active generation', () => {
         ['p-phone', '900'],
       ]);
 
-      const coded = yield* read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] }, order: relevance });
+      const coded = yield* read(search, {
+        codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] },
+        order: relevance,
+      });
       expect(ids(coded)).toEqual(['p-holder']);
       expect(coded.hits[0]?.protected).toBe(true);
       expect(coded.hits[0]?.codeMatches).toEqual([{ kind: 'sku', state: 'current', target: 'p-holder' }]);
@@ -531,7 +534,10 @@ describe('structured reads of the active generation', () => {
       const unpinned = yield* text(search, 'na');
       expect(ids(unpinned)).toEqual(['p-holder', 'p-shelf']);
       expect(ids(yield* read(search, pinned))).toEqual(['p-shelf', 'p-holder']);
-      const contested = yield* read(search, { ...pinned, codes: { compatibility: 'strict', probes: ['TR-001'] } });
+      const contested = yield* read(search, {
+        ...pinned,
+        codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] },
+      });
       expect(contested.hits.map(({ document, protected: kept }) => [document.ref.resourceId, kept])).toEqual([
         ['p-holder', true],
         ['p-shelf', false],
@@ -620,7 +626,9 @@ describe('fences', () => {
       );
       yield* checkpoint(search, { active: '3', invalidation: '2' });
       expect(ids(yield* text(search, 'drzak'))).toEqual(['p-new']);
-      expect(ids(yield* read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] } }))).toEqual([]);
+      expect(
+        ids(yield* read(search, { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } })),
+      ).toEqual([]);
     }),
   );
 
@@ -675,9 +683,9 @@ describe('fences', () => {
       // An empty generation needs no lexicon to build; reading it still does.
       expect((yield* activate(search, generationOne, started)).status).toBe('active');
       expect(yield* failureTag(read(search))).toBe(UNAVAILABLE);
-      expect(yield* failureTag(read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] } }))).toBe(
-        UNAVAILABLE,
-      );
+      expect(
+        yield* failureTag(read(search, { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } })),
+      ).toBe(UNAVAILABLE);
     }),
   );
 
@@ -814,7 +822,7 @@ describe('fences', () => {
       const search = yield* stores();
       yield* rebuild(search, generationOne, catalog);
       const foreign = storefront('store-two');
-      const codes = { codes: { compatibility: 'strict', probes: ['TR-001'] } } as const;
+      const codes = { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } } as const;
 
       expect(yield* failureTag(read(search, {}, foreign))).toBe(UNAVAILABLE);
       expect(yield* failureTag(read(search, codes, foreign))).toBe(UNAVAILABLE);

@@ -425,7 +425,7 @@ export const behaviorRequests = ({ lexicalOf, relevance, requestOf }: Structured
   }),
   crossMember: requestOf({ filters: [filterTerm(color, blue), filterTerm(size, large)] }),
   pin: requestOf({
-    codes: { compatibility: 'strict', probes: [probe] },
+    codes: { compatibility: 'strict', prefix: false, probes: [probe] },
     lexical: lexicalOf(sofa, { synonym: true }),
     order: { ...relevance, adjustments: [{ kind: 'pin', order: 0, resourceId: pinId }] },
   }),
@@ -446,7 +446,9 @@ export const seededRequests = (
     const members = index % 2 === 0 ? 'all' : 'matching';
     const direction = draw(2) === 0 ? 'asc' : 'desc';
     const codes =
-      index % 3 === 0 ? ({ compatibility: 'strict', probes: [`NEW-${index}`, `OLD-${index}`] } as const) : undefined;
+      index % 3 === 0
+        ? ({ compatibility: 'strict', prefix: false, probes: [`NEW-${index}`, `OLD-${index}`] } as const)
+        : undefined;
     const filters: Request['filters'] = [
       ...(index % 3 === 1 ? [filterTerm(color, draw(2) === 0 ? red : blue)] : []),
       ...(index % 4 === 1

@@ -233,8 +233,13 @@ const knownPrice = (value: string | undefined) => (value === undefined ? null : 
 const priceMeaning = (amount: CoreSearchStructuredHit['metric']) =>
   amount === undefined ? undefined : knownPrice(amount.value);
 
+/** A relevance case probing one code exactly and by its prefix. */
+const prefixed = (probe: string, compatibility: 'broad' | 'strict' = 'strict') =>
+  ({ codes: { compatibility, prefix: true, probe }, order: 'relevance' }) as const;
+
 const hitMeaning = ({
   codeMatches,
+  codePrefix,
   document,
   matchedMembers,
   metric: amount,
@@ -243,6 +248,7 @@ const hitMeaning = ({
   tier,
 }: CoreSearchStructuredHit) => ({
   codeMatches,
+  codePrefix,
   id: document.ref.resourceId,
   matchedMembers,
   price: priceMeaning(amount),
@@ -304,7 +310,13 @@ const assertCase = (
     const codes =
       test.codes === undefined
         ? undefined
-        : { codes: { compatibility: test.codes.compatibility, probes: [test.codes.probe] as const } };
+        : {
+            codes: {
+              compatibility: test.codes.compatibility,
+              prefix: test.codes.prefix ?? false,
+              probes: [test.codes.probe] as const,
+            },
+          };
     const request = Object.assign(baseRequest, codes, lexical === undefined ? undefined : { lexical });
     const expected = evaluateBusinessCase(facts, { ...test, matchedMembers: request.include.matchedMembers });
     const collect = (
@@ -512,6 +524,24 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           assertCase(fixture, matrixFacts, probe, { codes: { compatibility: 'strict', probe }, order: 'relevance' }),
         { discard: true },
       );
+    }),
+  );
+  suite.effect('H5-R12: a code is found by its prefix as it is typed, an exact code before it', () =>
+    Effect.gen(function* codePrefixes() {
+      const fixture = yield* acquire();
+      yield* stage(fixture, matrixFacts);
+      // SKU prefixes in any case and with the dash, a GTIN by its leading digits, a whole SKU exactly,
+      // a retired SKU's prefix, and probes that start no code or are one character long.
+      yield* Effect.forEach(
+        ['sku-00', 'SKU-', 'SKU-002', '0400638', 'SKU-000', 'sku-01', 'S'],
+        (probe) => assertCase(fixture, matrixFacts, `prefix ${probe}`, prefixed(probe)),
+        { discard: true },
+      );
+      yield* assertCase(fixture, matrixFacts, 'prefix broad', prefixed('sku-0', 'broad'));
+      // Member compatibility: the blue selection's own SKU, never the red one's.
+      yield* assertCase(fixture, matrixFacts, 'prefix blue', { ...prefixed('SKU-00'), selection: { colors: [blue] } });
+      const found = yield* assertCase(fixture, matrixFacts, 'prefix gtin', prefixed('0400638'));
+      expect(found.hits.map(({ codePrefix, id }) => [id, codePrefix])).toEqual([['two-selections', true]]);
     }),
   );
   suite.effect('H5-R05: SQL reads do not infer facts from another admitted tenant scope', () =>

@@ -775,7 +775,7 @@ const receivedValues = (received: readonly CoreSearchStaffEntryWriteInput[]) =>
       : [],
   );
 
-const byCode = (code: string) => ({ codes: { compatibility: 'strict', probes: [code] } }) as const;
+const byCode = (code: string) => ({ codes: { compatibility: 'strict', prefix: false, probes: [code] } }) as const;
 
 /* Scenarios over the loaded generated module ------------------------------------------------ */
 

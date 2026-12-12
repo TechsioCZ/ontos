@@ -158,7 +158,7 @@ describe('Commerce structured query', () => {
             counts: [...terms.counts, { buckets: ['200'], kind: 'metric-range', metric: price }],
           },
         });
-        expect(page.codes).toEqual({ compatibility, probes: [sku] });
+        expect(page.codes).toEqual({ compatibility, prefix: true, probes: [sku] });
         expect(page.order).toMatchObject({ kind: 'metric', members, metric: price });
         expect(page.counts).toContainEqual({ buckets: ['200'], kind: 'metric-range', members, metric: price });
       }),

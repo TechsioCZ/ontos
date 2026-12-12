@@ -2,6 +2,7 @@ import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/
 import {
   RetrievalMergedHitSchema,
   RetrievalRequestSchema,
+  CODE_PREFIX,
   CURRENT_EXACT_CODE,
   EXACT_PUBLIC_TITLE,
   HISTORICAL_CODE,
@@ -98,6 +99,10 @@ export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly stri
     }
     if (entry.reason === HISTORICAL_CODE) {
       return decodeReason({ codeKind: 'sku', kind: 'historical_code', originalTarget: releasedTarget });
+    }
+    // A code the query only starts is a match, not a disclosed reason.
+    if (entry.reason === CODE_PREFIX) {
+      return Option.none();
     }
     return decodeReason({
       ...locus,

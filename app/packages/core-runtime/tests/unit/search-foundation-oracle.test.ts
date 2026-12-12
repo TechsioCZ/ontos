@@ -646,6 +646,11 @@ const staffReads = (
     { concurrency: 1 },
   );
 
+/** The structured content of a record with one current identifier code. */
+const identifier = (resourceId: string, kind: string, value: string) => ({
+  codes: [{ kind, state: 'current' as const, target: resourceId, value }],
+});
+
 describe('staff visibility', () => {
   /** Arbitrarily strong matches the caller may not see, each hidden by another rule. */
   const hiddenEntries = [
@@ -687,6 +692,73 @@ describe('staff visibility', () => {
       ]);
       // The whole pages, basis and cursor included, are identical.
       expect(yield* staffReads(store, authorization)).toStrictEqual(alone);
+    }),
+  );
+
+  it.effect('finds an identifier by its prefix while it is typed, never one the caller may not see', () =>
+    Effect.gen(function* identifierPrefix() {
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      yield* writeAll(store, [
+        upsert('party-vat', {
+          assigned: me,
+          structured: identifier('party-vat', 'vat-id', 'CZ12345678'),
+          title: NOVAK,
+          unit: party,
+        }),
+        // An order number is found by itself, not through its title.
+        upsert('party-order', {
+          assigned: me,
+          structured: identifier('party-order', 'order-id', 'kvx2025-0001'),
+          title: EVA,
+          unit: party,
+        }),
+        // Hidden by the row predicate and by the selected company: their identifiers start the same way.
+        upsert('party-colleague-vat', {
+          assigned: colleague,
+          structured: identifier('party-colleague-vat', 'vat-id', 'CZ12399999'),
+          title: 'Kolega',
+          unit: party,
+        }),
+        upsert('party-other-entity-vat', {
+          assigned: me,
+          legalEntityId: secondEntity,
+          structured: identifier('party-other-entity-vat', 'vat-id', 'CZ12300000'),
+          title: 'Jinde',
+          unit: party,
+        }),
+      ]);
+      const byCode = (probe: string, prefix = true) =>
+        store.queryPage(
+          request({ codes: { compatibility: 'strict', prefix, probes: [probe] }, order: relevance }),
+          authorization,
+          scope,
+        );
+      const vat = yield* byCode('cz123');
+      expect([
+        titles(vat),
+        vat.total,
+        vat.hits[0]?.codePrefix,
+        vat.hits[0]?.protected,
+        vat.hits[0]?.tier,
+      ]).toStrictEqual([[NOVAK], 1, true, false, undefined]);
+      expect(vat.hits[0]?.codeMatches).toStrictEqual([{ kind: 'vat-id', state: 'current', target: 'party-vat' }]);
+      // Mixed case and up to the dash of a code.
+      expect(titles(yield* byCode('KVX20'))).toStrictEqual([EVA]);
+      expect(titles(yield* byCode('KVX2025-'))).toStrictEqual([EVA]);
+      // The whole code is an exact match: protected, with no prefix flag.
+      const exact = yield* byCode('kvx2025-0001');
+      expect([titles(exact), exact.hits[0]?.protected, exact.hits[0]?.codePrefix]).toStrictEqual([
+        [EVA],
+        true,
+        undefined,
+      ]);
+      // Hidden records never match, however their identifiers start; nor does a probe of one character.
+      expect(titles(yield* byCode('CZ1239'))).toStrictEqual([]);
+      expect(titles(yield* byCode('CZ1230'))).toStrictEqual([]);
+      expect(titles(yield* byCode('c'))).toStrictEqual([]);
+      // Without prefix lookup only the whole identifier matches.
+      expect(titles(yield* byCode('cz123', false))).toStrictEqual([]);
     }),
   );
 
@@ -1550,7 +1622,7 @@ describe('caller field grants', () => {
       expect((yield* store.queryPage(byTitle, authorization, scope)).hits[0]?.tier).toBe('exact_title');
       expect((yield* store.queryPage(byTitle, hidesTitle, scope)).hits[0]?.tier).toBe('direct');
       const byCode = yield* store.queryPage(
-        request({ codes: { compatibility: 'strict', probes: ['P-7'] } }),
+        request({ codes: { compatibility: 'strict', prefix: false, probes: ['P-7'] } }),
         hidesTitle,
         scope,
       );
@@ -1956,7 +2028,7 @@ describe('occurrence evidence', () => {
       });
       const care = yield* read({ lexical: lexicalOf('peci') });
       const jacketText = yield* read({ lexical: lexicalOf('bunda') });
-      const code = yield* read({ codes: { compatibility: 'strict', probes: [JACKET_CODE] } });
+      const code = yield* read({ codes: { compatibility: 'strict', prefix: false, probes: [JACKET_CODE] } });
       // Member A and member B each say "modrá" from another fact: two reasons.
       expect(decision(blue)).toStrictEqual({ kind: 'ambiguous', reasons: 2 });
       // Filtered to size S, only member A is a matched path.
@@ -2023,7 +2095,7 @@ describe('occurrence evidence', () => {
       expect(refused.map(isInvalid)).toStrictEqual([true, true]);
       const text = yield* store.queryPage(request({ lexical: lexicalOf(MODRA_QUERY) }), authorization, scope);
       const probe = yield* store.queryPage(
-        request({ codes: { compatibility: 'strict', probes: [JACKET_CODE] } }),
+        request({ codes: { compatibility: 'strict', prefix: false, probes: [JACKET_CODE] } }),
         authorization,
         scope,
       );
@@ -2059,7 +2131,7 @@ describe('occurrence evidence', () => {
         occurrence: { fact: 'scarf-fact', grants: { display: false, match: true } },
       });
       const glove = yield* store.queryPage(
-        request({ codes: { compatibility: 'strict', probes: ['GL-1'] } }),
+        request({ codes: { compatibility: 'strict', prefix: false, probes: ['GL-1'] } }),
         authorization,
         scope,
       );
