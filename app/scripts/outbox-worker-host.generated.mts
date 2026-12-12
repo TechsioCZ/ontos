@@ -7,7 +7,6 @@ import { outboxWorkerEntry as commerceCustomerContextOutboxWorkerEntry } from '@
 import { outboxWorkerEntry as commerceMarketCatalogOutboxWorkerEntry } from '@app/commerce-market-catalog/outbox-worker-host';
 import { outboxWorkerEntry as inventoryOutboxWorkerEntry } from '@app/inventory/outbox-worker-host';
 import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outbox-worker-host';
-import { outboxWorkerEntry as salesPipelineOutboxWorkerEntry } from '@app/sales-pipeline/outbox-worker-host';
 import { outboxWorkerEntry as merchandiseOutboxWorkerEntry } from '@app/merchandise/outbox-worker-host';
 import { outboxWorkerEntry as financeBillingOutboxWorkerEntry } from '@app/finance-billing/outbox-worker-host';
 import { outboxWorkerEntry as crmOutboxWorkerEntry } from '@app/crm/outbox-worker-host';
@@ -26,7 +25,6 @@ startOutboxWorkerHost({
     commerceMarketCatalogOutboxWorkerEntry,
     inventoryOutboxWorkerEntry,
     privacyOutboxWorkerEntry,
-    salesPipelineOutboxWorkerEntry,
     merchandiseOutboxWorkerEntry,
     financeBillingOutboxWorkerEntry,
     crmOutboxWorkerEntry,

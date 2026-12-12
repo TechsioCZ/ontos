@@ -69,7 +69,8 @@ export interface DemoRole extends PolicyRole {
 export const pipelineReadCapability = 'demo.sales-pipeline.api-records.read';
 export const pipelineWriteCapability = 'demo.sales-pipeline.apply-command.write';
 export const pipelineEntrustCapability = 'demo.sales-pipeline.opportunity-entrust.assign';
-export const pipelineSearchCapability = 'demo.sales-pipeline.search-opportunities.read';
+/** The staff LIST read the Opportunity staff search unit is shown under: writers find Opportunities in staff search. */
+export const pipelineSearchCapability = 'demo.sales-pipeline.opportunity.list';
 /** Navigation alone never grants records or entrustment administration. */
 export const pipelineRecordNavigationKeys = [
   'demo.sales-pipeline.page-sales-pipeline-home.read',

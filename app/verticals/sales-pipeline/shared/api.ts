@@ -10,9 +10,7 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { OpportunitiesSearchApi } from './apis/opportunities-search.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 // </generated-governed-http-api-imports>
 
 export type SalesPipelineReadiness = MicroVerticalReadiness;
@@ -39,9 +37,7 @@ export const salesPipelineApi = HttpApi.make('SalesPipelineApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(OpportunitiesSearchApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

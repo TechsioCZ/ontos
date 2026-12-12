@@ -7,19 +7,16 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { RecordsApi } from './shared/apis/records.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { opportunityListRead } from './src/search/opportunity-list.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -30,28 +27,11 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const placementGroup = 'sales-pipeline';
 const moduleKey = 'demo.sales-pipeline';
 const recordsPageKey = 'demo.sales-pipeline.page.records';
 /** AI level C approvals (opportunities + orders); only principals with write_all see the page. */
 const aiPageKey = 'demo.sales-pipeline.page.ai';
-
-const salesFamily = {
-  icon: 'icon-[mdi--handshake-outline]',
-  key: 'sales',
-  label: { cs: 'Obchod a CRM', en: 'Sales and CRM' },
-  order: 30,
-} as const;
-
-const opportunityGroup = {
-  icon: 'icon-[mdi--briefcase-outline]',
-  key: 'opportunity',
-  label: { cs: 'Obchodní příležitosti', en: 'Opportunities' },
-  order: 60,
-} as const;
 
 export const salesPipelineRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -65,7 +45,6 @@ export const salesPipelineRuntimeManifest: VerticalRuntimeRegistrationInput['man
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -197,40 +176,6 @@ export const salesPipelineRuntimeManifest: VerticalRuntimeRegistrationInput['man
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.sales-pipeline.search-opportunities.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: placementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'demo.sales-pipeline.search.opportunities',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.sales-pipeline.search.opportunities',
-            moduleKey: 'demo.sales-pipeline',
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: salesFamily,
-            group: opportunityGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'opportunityId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'demo.sales-pipeline.opportunities',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -243,14 +188,14 @@ export const salesPipelineRuntimeDeclaration: VerticalRuntimeRegistrationInput =
   manifest: salesPipelineRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
     recordsRead,
     // </generated-module-registration-reads>
+    // The staff LIST read the Opportunity staff search unit is shown under.
+    opportunityListRead,
   ],
 };
 

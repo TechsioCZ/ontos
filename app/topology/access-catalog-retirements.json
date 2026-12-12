@@ -20,10 +20,16 @@
       "retiredIn": "feat/search-everything-1599 db601cee3d"
     },
     {
-      "key": "work.tasks.request-search-rebuild.write",
-      "moduleKey": "work.tasks",
-      "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
-      "retiredIn": "demo/sales-crm sd/work-demo-index"
+      "key": "demo.sales-pipeline.request-search-rebuild.write",
+      "moduleKey": "demo.sales-pipeline",
+      "reason": "Opportunities are found through the OntOS Search staff corpus, written with each pipeline command; no legacy search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.sales-pipeline.search-opportunities.read",
+      "moduleKey": "demo.sales-pipeline",
+      "reason": "Staff search finds Opportunities through the OntOS Search staff unit under demo.sales-pipeline.opportunity.list; the legacy Opportunity search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
     },
     {
       "key": "demo.workforce.request-search-rebuild.write",
@@ -96,6 +102,12 @@
       "moduleKey": "property.portfolio",
       "reason": "Staff find Units through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
       "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "work.tasks.request-search-rebuild.write",
+      "moduleKey": "work.tasks",
+      "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
     }
   ]
 }

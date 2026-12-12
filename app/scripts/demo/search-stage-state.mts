@@ -18,8 +18,6 @@ import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
 export const searchStageOwners = [
   'party.registry',
-  'demo.crm',
-  'demo.sales-pipeline',
   'demo.merchandise',
   'work.tasks',
   'finance.billing',
@@ -51,9 +49,7 @@ const searchStageTopicWorkers = {
     ['people-search-rebuild-requested', 'rebuild-people-search'],
     ['principal-lifecycle-changed', 'project-people-lifecycle-search'],
   ],
-  'demo.crm': changedTopicWorkers,
   'demo.merchandise': refreshTopicWorkers,
-  'demo.sales-pipeline': refreshTopicWorkers,
   'demo.workforce': refreshTopicWorkers,
   'facility.operations': refreshTopicWorkers,
   'finance.billing': changedTopicWorkers,
