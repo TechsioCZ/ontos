@@ -933,7 +933,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       projectionToken: text('projection_token').notNull(),
       tenantId: uuid('tenant_id')
         .primaryKey()
-        .references(() => tenants.tenantId, { onDelete: 'restrict' }),
+        .references(() => tenants.tenantId, { onDelete: 'cascade' }),
     },
     (t) => [
       check('access_projection_tokens_token_ck', sql`length(${t.projectionToken}) between 1 and 1000`),
