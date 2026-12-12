@@ -44,6 +44,7 @@ import { ReviewOrderChangesActionApi } from '../../shared/apis/review-order-chan
 import { reviewOrderChangesAction } from '../../src/actions/review-order-changes.action.ts';
 import { reviewOrderChangesActionApiLive } from '../../api/review-order-changes-action-server.ts';
 import { TaxRateSource } from '../../src/services/tax-rates.ts';
+import { noStaffWrites, unusedStaffWriters } from '../support/staff-search.ts';
 import { TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 
 export const registrations = [
@@ -95,6 +96,7 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
         }),
       productImage: () => Effect.die('Image read is not part of a write'),
       records: () => Effect.die('HTTP writes must not read the records endpoint'),
+      ...noStaffWrites,
     };
     const gateway = yield* registeredActionGateway(
       {
@@ -119,7 +121,11 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
       },
     );
     const requestContext = yield* Layer.build(
-      Layer.mergeAll(gateway.requestLayer, Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) })),
+      Layer.mergeAll(
+        gateway.requestLayer,
+        Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
+        unusedStaffWriters,
+      ),
     );
     const router = yield* Effect.acquireRelease(
       Effect.sync(() =>

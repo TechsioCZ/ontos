@@ -15,6 +15,8 @@ import { CustomerProfileExportPageApi } from '../../verticals/commerce-customer-
 import { commerceCustomerContextMcpContribution } from '../../verticals/commerce-customer-context/shared/mcp/contribution.ts';
 import { partyRegistryMcpContribution } from '../../verticals/party-registry/shared/mcp/contribution.ts';
 import { LeaseInvoicesApi } from '../../verticals/finance-billing/shared/apis/lease-invoices.ts';
+import { DocumentDetailApi } from '../../verticals/finance-billing/shared/apis/document-detail.ts';
+import { InvoiceDetailApi } from '../../verticals/finance-billing/shared/apis/invoice-detail.ts';
 import { RecordsApi as FinanceRecordsApi } from '../../verticals/finance-billing/shared/apis/records.ts';
 import { VatChoicesApi } from '../../verticals/finance-billing/shared/apis/vat-choices.ts';
 import { financeBillingMcpContribution } from '../../verticals/finance-billing/shared/mcp/contribution.ts';
@@ -86,7 +88,13 @@ it.effect('keeps the lease detail preload and VAT choices reads governed without
   Effect.gen(function* financePreloadContribution() {
     const derived = deriveOntosMcpContribution({
       actions: [],
-      api: { 'lease-invoices': LeaseInvoicesApi, records: FinanceRecordsApi, 'vat-choices': VatChoicesApi },
+      api: {
+        'document-detail': DocumentDetailApi,
+        'invoice-detail': InvoiceDetailApi,
+        'lease-invoices': LeaseInvoicesApi,
+        records: FinanceRecordsApi,
+        'vat-choices': VatChoicesApi,
+      },
       appId: 'finance-billing',
       authored: { ...financeBillingMcpContribution, actions: {}, commands: {} },
       moduleId: 'finance.billing',
@@ -104,13 +112,23 @@ it('rejects an undeclared lease preload read instead of silently excluding it', 
   expect(() =>
     deriveOntosMcpContribution({
       actions: [],
-      api: { 'lease-invoices': LeaseInvoicesApi, records: FinanceRecordsApi, 'vat-choices': VatChoicesApi },
+      api: {
+        'document-detail': DocumentDetailApi,
+        'invoice-detail': InvoiceDetailApi,
+        'lease-invoices': LeaseInvoicesApi,
+        records: FinanceRecordsApi,
+        'vat-choices': VatChoicesApi,
+      },
       appId: 'finance-billing',
       authored: {
         ...financeBillingMcpContribution,
         actions: {},
         commands: {},
-        reads: { records: financeBillingMcpContribution.reads.records },
+        reads: {
+          'document-detail': financeBillingMcpContribution.reads['document-detail'],
+          'invoice-detail': financeBillingMcpContribution.reads['invoice-detail'],
+          records: financeBillingMcpContribution.reads.records,
+        },
       },
       moduleId: 'finance.billing',
     }),

@@ -10,6 +10,7 @@ import { HttpClient, HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { ManageCatalogPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { manageCatalogAction } from '../../src/actions/manage-catalog.action.ts';
+import { unusedStaffWriters } from '../support/staff-search.ts';
 import { merchandiseRegistration } from '../../vertical.registration.ts';
 
 const principal = {
@@ -41,6 +42,7 @@ const payload = Schema.decodeUnknownSync(ManageCatalogPayloadSchema)({
   expectedRevision: 1,
 });
 const referenceBoundary = Layer.mergeAll(
+  unusedStaffWriters,
   Layer.succeed(
     ActiveApplicationCompositionService,
     makeActiveApplicationCompositionService(Effect.die('Unexpected active composition read')),

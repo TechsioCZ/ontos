@@ -27,9 +27,11 @@ import { proposeOrderChangesAction } from '../../src/actions/propose-order-chang
 import { reviewOrderChangesAction } from '../../src/actions/review-order-changes.action.ts';
 import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { TaxRateSource } from '../../src/services/tax-rates.ts';
+import { noStaffWrites, unusedStaffWriters } from '../support/staff-search.ts';
 import { TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 
 const unusedRuntimeDependencies = Layer.mergeAll(
+  unusedStaffWriters,
   Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
   Layer.succeed(
     ActiveApplicationCompositionService,
@@ -104,6 +106,7 @@ const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner e
               }),
             productImage: () => Effect.die('A command must not read media'),
             records: () => Effect.die('A command must not read the catalog'),
+            ...noStaffWrites,
           }),
         ],
       });
