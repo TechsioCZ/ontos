@@ -4,7 +4,9 @@ import path from 'node:path';
 import { expect, it } from 'effect-rstest';
 
 import {
+  CONNECTION_MAX_AGE_MS,
   SERVER_HEADERS_TIMEOUT_MS,
+  connectionAges,
   SERVER_KEEP_ALIVE_TIMEOUT_MS,
   keepConnectionsAlive,
 } from '../zerops/http-keep-alive.mts';
@@ -21,6 +23,20 @@ it('keeps idle connections longer than the proxies in front of the container', (
   expect(SERVER_HEADERS_TIMEOUT_MS).toBeGreaterThan(SERVER_KEEP_ALIVE_TIMEOUT_MS);
   // Node's whole-request deadline (300 s) stays above the headers deadline.
   expect(SERVER_HEADERS_TIMEOUT_MS).toBeLessThan(300_000);
+});
+
+it('ends a connection older than its age bound with its next answer, before the balancer resets it', () => {
+  expect(CONNECTION_MAX_AGE_MS).toBeLessThan(120_000);
+  let clock = 0;
+  const ages = connectionAges<{ readonly id: number }>(() => clock);
+  const connection = { id: 1 };
+  ages.opened(connection);
+  clock = CONNECTION_MAX_AGE_MS;
+  expect(ages.tooOld(connection)).toBe(false);
+  clock = CONNECTION_MAX_AGE_MS + 1;
+  expect(ages.tooOld(connection)).toBe(true);
+  // A connection the server never saw open is not ended.
+  expect(ages.tooOld({ id: 2 })).toBe(false);
 });
 
 it('the host builds its public and control servers through the helper', () => {
