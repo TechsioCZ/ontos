@@ -980,6 +980,50 @@ const callOptions = (context: { readonly baseUrl: string; readonly compositionRe
 /** The first letters of a code or id as staff type them. */
 const codePrefix = (code: string) => code.slice(0, 8);
 
+const ReferenceCredentialsSchema = Schema.Array(
+  Schema.Struct({ audience: Schema.String, authorization: Schema.RedactedFromValue(Schema.String) }),
+);
+const PROPERTY_PORTFOLIO = 'property-portfolio';
+
+/**
+ * The owners' reference credentials a command's own reference checks spend, one per call, as the Shell attaches them
+ * for the browser (`x-ontos-reference-credentials`): a lease checks its Counterparty and its Unit and the Unit's
+ * Property, a Contract its Counterparty.
+ */
+const referenceCredentials = (session: StaffSession, audiences: readonly string[]) =>
+  Effect.forEach(
+    audiences,
+    (audience) =>
+      ownerCallContext(session, SEED, `reference ${audience}`, audience).pipe(
+        Effect.map(({ credential }) => ({ audience, authorization: credential })),
+      ),
+    { concurrency: 1 },
+  ).pipe(
+    Effect.flatMap((credentials) =>
+      Schema.encodeEffect(Schema.fromJsonString(ReferenceCredentialsSchema))(credentials).pipe(Effect.orDie),
+    ),
+    Effect.map((encoded) => Redacted.make(encoded)),
+  );
+
+/** A seed step that names the owner's reason in the report before the run stops on its refusal. */
+const reported = <A, R>(step: string, effect: Effect.Effect<A, HarnessStepError, R>) =>
+  effect.pipe(
+    Effect.tapError((refused) =>
+      record(
+        check(SEED, step, 'FAIL', {
+          expected: 'the owner accepts the command',
+          fields: {
+            outcome: refused.outcome._tag,
+            reason: Match.value(refused.outcome).pipe(
+              Match.tag('OwnerRefused', (refusal) => refusal.reason),
+              Match.orElse(() => null),
+            ),
+          },
+        }),
+      ),
+    ),
+  );
+
 const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
   Effect.gen(function* property() {
     const portfolioVisible = accountKeys(
@@ -997,7 +1041,7 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
       command: (typeof PortfolioCommandSchema.Encoded)['command'],
     ) =>
       governedAction({
-        audience: 'property-portfolio',
+        audience: PROPERTY_PORTFOLIO,
         candidate: { command, expectedRevision: revision },
         execute: executePortfolioCommand,
         idempotencyKey: `search-everything-${word('nemo')}-${step}`,
@@ -1011,12 +1055,7 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
     const propertyWord = word('nemo');
     const unitWord = word('jedn');
     const assetWord = word('majt');
-    const portfolioContext = yield* ownerCallContext(
-      session,
-      SEED,
-      'property-portfolio revision',
-      'property-portfolio',
-    );
+    const portfolioContext = yield* ownerCallContext(session, SEED, 'property-portfolio revision', PROPERTY_PORTFOLIO);
     const { revision: start } = yield* executePortfolioRecords(
       {},
       Redacted.value(portfolioContext.credential),
@@ -1027,6 +1066,8 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
       _tag: 'CreateProperty',
       address: `Proof ${propertyWord} 1, Praha`,
       code: propertyWord.toUpperCase(),
+      // A lease is admitted only for a Unit of a Property in operation.
+      lifecycleState: 'ACTIVE',
       name: `Proof ${propertyWord}`,
     });
     const propertyRef = {
@@ -1099,35 +1140,47 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
       yield* newId,
       callOptions(leasingContext),
     ).pipe(Effect.orDie);
-    yield* governedAction({
-      audience: 'property-leasing',
-      candidate: {
-        command: {
-          _tag: 'CreateDraft',
-          record: {
-            contractRef: null,
-            customerCounterpartyRef: counterpartyRef,
-            endDate: null,
-            externalBookingCorrelation: null,
-            guestPartyRef: null,
-            kind: 'LONG_TERM_LEASE',
-            note: null,
-            occupancyRef: ref('property.leasing', 'property.leasing.occupancy', occupancyId),
-            peopleCount: null,
-            startDate: today,
-            state: 'DRAFT',
-            unitRef,
+    const leaseReferences = yield* referenceCredentials(session, [
+      PARTY_AUDIENCE,
+      PROPERTY_PORTFOLIO,
+      PROPERTY_PORTFOLIO,
+    ]);
+    yield* reported(
+      'create lease',
+      governedAction({
+        audience: 'property-leasing',
+        candidate: {
+          command: {
+            _tag: 'CreateDraft',
+            record: {
+              contractRef: null,
+              customerCounterpartyRef: counterpartyRef,
+              endDate: null,
+              externalBookingCorrelation: null,
+              guestPartyRef: null,
+              kind: 'LONG_TERM_LEASE',
+              note: null,
+              occupancyRef: ref('property.leasing', 'property.leasing.occupancy', occupancyId),
+              peopleCount: null,
+              startDate: today,
+              state: 'DRAFT',
+              unitRef,
+            },
           },
+          expectedRevision: leasingRevision,
         },
-        expectedRevision: leasingRevision,
-      },
-      execute: executeLeasingCommand,
-      idempotencyKey: `search-everything-${unitWord}-lease`,
-      phase: SEED,
-      schema: LeasingCommandSchema,
-      session,
-      step: 'create lease',
-    });
+        execute: (payload, credential, correlation, options) =>
+          executeLeasingCommand(payload, credential, correlation, {
+            ...options,
+            referenceCredentials: leaseReferences,
+          }),
+        idempotencyKey: `search-everything-${unitWord}-lease`,
+        phase: SEED,
+        schema: LeasingCommandSchema,
+        session,
+        step: 'create lease',
+      }),
+    );
     yield* record(check(SEED, `create lease of "${unitWord}"`, 'PASS', { fields: { occupancyId } }));
     yield* visibility(
       signed,
@@ -1168,56 +1221,74 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
       step: string,
       revision: number,
       command: (typeof AgreementsCommandSchema.Encoded)['command'],
+      references: Redacted.Redacted,
     ) =>
-      governedAction({
-        audience: 'legal-agreements',
-        candidate: { command, expectedRevision: revision },
-        execute: executeAgreementsCommand,
-        idempotencyKey: `search-everything-${contractWord}-${step}`,
-        phase: SEED,
-        schema: AgreementsCommandSchema,
-        session,
+      reported(
         step,
-      });
-    const contract = yield* agreementsCommand('create contract', agreementsRevision, {
-      _tag: 'CreateContract',
-      record: {
-        contractRef,
-        counterpartyRef,
-        endDate: null,
-        kind: 'OTHER',
-        lifecycleState: 'DRAFT',
-        note: null,
-        occupancyRef: null,
-        propertyRef: null,
-        renewalNoticeDate: null,
-        signatureState: 'NOT_SENT',
-        startDate: today,
-        subject: `Proof ${contractWord}`,
-        supersedesContractRef: null,
-        unitRef: null,
-      },
-    });
-    const now = DateTime.formatIso(yield* DateTime.now);
-    yield* agreementsCommand('create document', contract.revision, {
-      _tag: 'CreateDocument',
-      record: {
-        contractRef,
-        createdAt: now,
-        documentRef: {
-          moduleId: 'legal.agreements',
-          resourceId: documentId,
-          resourceType: 'legal.agreements.document',
-          tenantId: session.tenantId,
+        governedAction({
+          audience: 'legal-agreements',
+          candidate: { command, expectedRevision: revision },
+          execute: (payload, credential, correlation, options) =>
+            executeAgreementsCommand(payload, credential, correlation, {
+              ...options,
+              referenceCredentials: references,
+            }),
+          idempotencyKey: `search-everything-${contractWord}-${step}`,
+          phase: SEED,
+          schema: AgreementsCommandSchema,
+          session,
+          step,
+        }),
+      );
+    const contract = yield* agreementsCommand(
+      'create contract',
+      agreementsRevision,
+      {
+        _tag: 'CreateContract',
+        record: {
+          contractRef,
+          counterpartyRef,
+          endDate: null,
+          kind: 'OTHER',
+          lifecycleState: 'DRAFT',
+          note: null,
+          occupancyRef: null,
+          propertyRef: null,
+          renewalNoticeDate: null,
+          signatureState: 'NOT_SENT',
+          startDate: today,
+          subject: `Proof ${contractWord}`,
+          supersedesContractRef: null,
+          unitRef: null,
         },
-        fileName: null,
-        kind: 'Příloha',
-        lifecycleState: 'DRAFT',
-        signedDocumentReference: null,
-        title: `Proof ${documentWord}`,
-        updatedAt: now,
       },
-    });
+      yield* referenceCredentials(session, [PARTY_AUDIENCE]),
+    );
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* agreementsCommand(
+      'create document',
+      contract.revision,
+      {
+        _tag: 'CreateDocument',
+        record: {
+          contractRef,
+          createdAt: now,
+          documentRef: {
+            moduleId: 'legal.agreements',
+            resourceId: documentId,
+            resourceType: 'legal.agreements.document',
+            tenantId: session.tenantId,
+          },
+          fileName: null,
+          kind: 'Příloha',
+          lifecycleState: 'DRAFT',
+          signedDocumentReference: null,
+          title: `Proof ${documentWord}`,
+          updatedAt: now,
+        },
+      },
+      yield* referenceCredentials(session, []),
+    );
     yield* record(
       check(SEED, `create contract "${contractWord}" and document`, 'PASS', { fields: { contractId, documentId } }),
     );
