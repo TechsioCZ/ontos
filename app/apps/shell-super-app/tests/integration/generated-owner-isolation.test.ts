@@ -1137,6 +1137,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalA1),
         principal: principalA1,
         query: 'searchable',
       })
@@ -1152,6 +1153,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalB1),
         principal: principalB1,
         query: 'searchable',
       })

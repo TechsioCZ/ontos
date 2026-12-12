@@ -1,4 +1,4 @@
-import { Effect, Option, Ref } from 'effect';
+import { Effect, Option, Ref, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { DecisionAuthorityPort } from '../../src/access/decision/authority.ts';
@@ -71,7 +71,7 @@ it.effect('answers unavailable when the token cannot be read, never a staler sna
     const answer = yield* Effect.result(
       checkAsOfProjection(authorityWith(Effect.fail(accessDecisionUnavailable('down'))), check).checkBulk([ITEM]),
     );
-    expect(answer._tag).toBe('Failure');
+    expect(Result.isFailure(answer)).toBe(true);
     expect(yield* Ref.get(asked)).toEqual([]);
   }),
 );
