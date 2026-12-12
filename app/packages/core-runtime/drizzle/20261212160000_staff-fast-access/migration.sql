@@ -19,7 +19,7 @@ CREATE TABLE "core"."access_projection_tokens" (
 --> statement-breakpoint
 ALTER TABLE "core"."access_projection_tokens" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 ALTER TABLE "core"."access_intent_generations" ADD CONSTRAINT "access_intent_generations_tenant_id_tenants_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "core"."tenants"("tenant_id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "core"."access_projection_tokens" ADD CONSTRAINT "access_projection_tokens_tenant_id_tenants_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "core"."tenants"("tenant_id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "core"."access_projection_tokens" ADD CONSTRAINT "access_projection_tokens_tenant_id_tenants_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "core"."tenants"("tenant_id") ON DELETE CASCADE;--> statement-breakpoint
 CREATE POLICY "core_access_intent_generations_shared_runtime_all" ON "core"."access_intent_generations" AS PERMISSIVE FOR ALL TO "ontos_runtime" USING (true) WITH CHECK (true);--> statement-breakpoint
 CREATE POLICY "access_projection_tokens_select" ON "core"."access_projection_tokens" AS PERMISSIVE FOR SELECT TO "ontos_runtime" USING ("core"."access_projection_tokens"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid);--> statement-breakpoint
 CREATE POLICY "access_projection_tokens_insert" ON "core"."access_projection_tokens" AS PERMISSIVE FOR INSERT TO "ontos_runtime" WITH CHECK ("core"."access_projection_tokens"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid);--> statement-breakpoint
