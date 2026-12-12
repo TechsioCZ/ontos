@@ -25,6 +25,7 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
@@ -421,7 +422,12 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       Layer.provide(privacyModuleCallRouteLive),
     );
   }
-  const runtime = makePrivacyApiRuntime(readRuntime, Layer.succeedContext(native.context), redemption);
+  // The Privacy Actions write their staff search entries; this suite's tenant has no provisioned staff corpus.
+  const runtime = makePrivacyApiRuntime(
+    readRuntime,
+    Layer.merge(Layer.succeedContext(native.context), UnrecordedStaffWritersLive),
+    redemption,
+  );
   const handler = yield* Effect.acquireRelease(
     Effect.sync(() =>
       createHttpApiHandler({ api: runtime.api, layer: runtime.layer.pipe(Layer.provide(configuration)) }),
