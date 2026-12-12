@@ -309,7 +309,8 @@ const runCodes = (millis: number): RunCodes => {
 
 /**
  * Catalog: the run Variant gets a SKU and a confirmed GTIN, and both become guest lookup keys. A storefront finds a
- * Product by a code only when Catalog grants that code LOOKUP for B2C guest discovery.
+ * Product by a code only when Catalog grants that code LOOKUP for B2C guest discovery, on a Variant whose identity
+ * it grants too: without that grant the Variant is no public member and carries no code.
  */
 const assignCodes = (runId: string, session: StaffSession, product: SeededProduct, codes: RunCodes) =>
   Effect.gen(function* assign() {
@@ -347,7 +348,14 @@ const assignCodes = (runId: string, session: StaffSession, product: SeededProduc
     return yield* governedAction({
       audience: CATALOG,
       candidate: {
-        changes: (['SKU', 'GTIN'] as const).map((field) => ({
+        // A Variant is a public member only by its identity grant; only a public member carries its codes.
+        changes: (
+          [
+            ['SKU', 'LOOKUP'],
+            ['GTIN', 'LOOKUP'],
+            ['VARIANT_IDENTITY', 'DISPLAY'],
+          ] as const
+        ).map(([field, use]) => ({
           decision: {
             effectiveFrom: effectiveAt,
             revision: 1,
@@ -360,7 +368,7 @@ const assignCodes = (runId: string, session: StaffSession, product: SeededProduc
               scope: 'B2C_GUEST_DISCOVERY' as const,
               tenantId: session.tenantId,
             },
-            use: 'LOOKUP' as const,
+            use,
           },
           evidenceRefs: [evidenceRef],
           expectedRevision: 0,
