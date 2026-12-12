@@ -21,6 +21,7 @@ export const workforceMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Zaměstnanci', en: 'Employees' },
   page: '/prodej/zamestnanci',
   reads: {
+    'employee-detail': { title: { cs: 'Detail zaměstnance', en: 'Employee detail' } },
     records: { title: { cs: 'Přehled zaměstnanců a oddělení', en: 'Employees and departments overview' } },
   },
   revision: { read: 'records' },

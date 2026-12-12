@@ -40,6 +40,7 @@ export const workTasksMcpContribution = defineOntosMcpContribution({
   reads: {
     'agent-review': OntosMcpHidden,
     records: { title: { cs: 'Přehled úkolů a projektů', en: 'Tasks and projects overview' } },
+    'task-detail': { title: { cs: 'Detail úkolu', en: 'Task detail' } },
   },
   revision: { read: 'records' },
 });
