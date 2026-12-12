@@ -2986,7 +2986,8 @@ describe('current qualified Group Definition before first Membership write', () 
       peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
       peer.membershipReceipt.succeed(
         Schema.decodeUnknownSync(CustomerGroupMembershipSourceReceiptResponseSchema)({
-          items: [],
+          // The receipt of an assignment records exactly the group it names.
+          items: [{ groupRef: selectedMembershipGroup, outcome: 'ALREADY_MANAGED' }],
           processingKind: 'ORG_BUSINESS_REFERENCE',
           reasonCode: 'SOURCE_MEMBERSHIP_ASSERTED',
           source: membershipPayload.source,
