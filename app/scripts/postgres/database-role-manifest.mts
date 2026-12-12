@@ -4,9 +4,13 @@ import { Result, Schema } from 'effect';
 import { APP_DATABASE_IDENTITY_ENROLLMENT, TRUST_ROUTINES } from '../../database/identity-enrollment.ts';
 import type { DatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 
-import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
+import {
+  ASSORTMENT_REQUEST_DATABASE_GRANTS,
+  ASSORTMENT_WORKER_DATABASE_GRANTS,
+} from '../../verticals/assortment/src/db/database-grants.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   databaseRoleSettings,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -221,6 +225,13 @@ export const DATABASE_ROLE_GRANT_MANIFEST = defineDatabaseRoleGrantManifest(APP_
     identity: PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.worker,
     kind: 'explicit',
     roleSettings: databaseRoleSettings(PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.worker),
+  },
+  {
+    databaseTemporary: false,
+    grants: ASSORTMENT_WORKER_DATABASE_GRANTS,
+    identity: ASSORTMENT_WORKER_IDENTITY,
+    kind: 'explicit',
+    roleSettings: databaseRoleSettings(ASSORTMENT_WORKER_IDENTITY),
   },
 ]);
 

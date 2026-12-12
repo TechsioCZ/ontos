@@ -240,6 +240,8 @@ On every start the app host runs the migrator (`scripts/run-zerops-migrator.mjs`
 | Outbox Worker host | `DATABASE_URL`, `PARTY_REGISTRY_WORKER_DATABASE_URL` |
 | app host (startup) | all of them, plus `DATABASE_ADMIN_URL`               |
 
+`ASSORTMENT_WORKER_DATABASE_URL` is the app host's alone: the migrator's release step builds Assortment's staff search units as the `assortment_worker` login. Its password is the sensitive `app` service secret `ASSORTMENT_WORKER_DATABASE_PASSWORD`; on DEV the delivery's login step (`ops/zerops-dev/login-roles.mjs`) creates the secret and the login when a release first names them.
+
 Rotation (human operator, during stage maintenance):
 
 1. Change the relevant sensitive `app` service secret.

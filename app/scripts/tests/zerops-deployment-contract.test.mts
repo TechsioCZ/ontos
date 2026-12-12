@@ -53,9 +53,10 @@ const ServiceEnvironmentSchema = Schema.Struct({
     }),
   ),
 });
-/** The four database identity URLs; only the application container holds all of them. */
+/** The database identity URLs; only the application container holds all of them. */
 const DATABASE_URL_KEYS = [
   'ASSORTMENT_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
   'DATABASE_URL',
   'PARTY_REGISTRY_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
@@ -475,6 +476,9 @@ it('connects the application container to each database identity only through it
   expect(app['COMMERCE_PORTAL_AUTH_DATABASE_URL']).toBe(identityUrl('ontos_runtime', 'db18_password'));
   expect(app['PARTY_REGISTRY_DATABASE_URL']).toBe(
     identityUrl('party_registry_runtime', 'PARTY_REGISTRY_DATABASE_PASSWORD'),
+  );
+  expect(app['ASSORTMENT_WORKER_DATABASE_URL']).toBe(
+    identityUrl('assortment_worker', 'ASSORTMENT_WORKER_DATABASE_PASSWORD'),
   );
   expect(app['PARTY_REGISTRY_WORKER_DATABASE_URL']).toBe(
     identityUrl('party_registry_worker', 'PARTY_REGISTRY_WORKER_DATABASE_PASSWORD'),

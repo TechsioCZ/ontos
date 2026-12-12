@@ -43,12 +43,6 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
     'import-symmy-rule': OntosMcpHidden,
     'issue-assortment-commitment-confirmation': 'hidden',
-    'rebuild-staff-search': {
-      title: {
-        cs: 'Znovu sestavit vyhledávání sortimentu pro zaměstnance',
-        en: 'Rebuild the assortment staff search',
-      },
-    },
     'replace-applicability-binding': {
       title: {
         cs: 'Nahradit přiřazení pravidla sortimentu',

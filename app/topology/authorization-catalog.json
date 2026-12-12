@@ -821,34 +821,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.assortment.staff-search.rebuild",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "configuration",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.assortment.rebuild-staff-search",
-            "moduleKey": "commerce.assortment",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.assortment.storefront-product-listing.read",
             "kind": "read",
             "modes": [

@@ -65,6 +65,7 @@ Every Shell-to-MicroVertical provider attempt acquires a fresh assertion for tha
 | `shell_gateway_issuer`   | `shell_gateway_issuer`   | `SHELL_GATEWAY_ISSUER_DATABASE_URL`  | none (registers grants) |
 | `party_registry_request` | `party_registry_runtime` | `PARTY_REGISTRY_DATABASE_URL`        | `gateway_grant`         |
 | `party_registry_worker`  | `party_registry_worker`  | `PARTY_REGISTRY_WORKER_DATABASE_URL` | `session_setting`       |
+| `assortment_worker`      | `assortment_worker`      | `ASSORTMENT_WORKER_DATABASE_URL`     | `session_setting`       |
 
 Every runtime role is a non-superuser login without `BYPASSRLS`, memberships, owned objects or `CREATE`. No runtime URL may equal the admin URL. The bootstrap grants each role exactly its grant manifest (`scripts/postgres/database-role-manifest.mts`) and verifies its capabilities.
 

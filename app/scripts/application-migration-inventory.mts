@@ -78,8 +78,9 @@ const orderedSources: readonly OwnerStreamSource[] = [
       ['scripts/verify-core-db-schema.mts'],
       [],
     ),
-    // Core's own verifier checks the registrar's exclusive executor before Shell migrations run.
-    runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer', 'assortment_request'],
+    // Core's own verifier checks the registrar's exclusive executor before Shell migrations run, and the Assortment
+    // worker among the staff writers.
+    runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer', 'assortment_request', 'assortment_worker'],
   },
   {
     ...primary(
@@ -132,7 +133,7 @@ const orderedSources: readonly OwnerStreamSource[] = [
     ownerId === 'assortment'
       ? {
           ...primary(ownerId, `verticals/${ownerId}`, [schema], [`verticals/${ownerId}/scripts/verify-db-schema.mts`]),
-          runtimeIdentityIds: ['shared_runtime', 'assortment_request'],
+          runtimeIdentityIds: ['shared_runtime', 'assortment_request', 'assortment_worker'],
         }
       : primary(ownerId, `verticals/${ownerId}`, [schema], [`verticals/${ownerId}/scripts/verify-db-schema.mts`]),
   ),

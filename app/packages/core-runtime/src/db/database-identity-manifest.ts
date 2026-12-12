@@ -2,6 +2,7 @@ import { Option, Result, Schema } from 'effect';
 
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   freezeIdentity,
   SHARED_RUNTIME_IDENTITY,
@@ -10,6 +11,7 @@ import {
 
 export {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -487,6 +489,7 @@ export const defineDatabaseIdentityEnrollment = (
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
     ASSORTMENT_REQUEST_IDENTITY,
+    ASSORTMENT_WORKER_IDENTITY,
     ...owners.flatMap(({ request, worker }) => [request, worker]),
   ]);
   assertUnique(

@@ -283,6 +283,8 @@ zerops:
         ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:${ASSORTMENT_DATABASE_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:${PARTY_REGISTRY_DATABASE_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:${PARTY_REGISTRY_WORKER_DATABASE_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        # The migrator's release step builds Assortment's staff search units as the Assortment worker.
+        ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:${ASSORTMENT_WORKER_DATABASE_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         PORT: '3000'
         SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:${SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         SMTP_FROM: OntOS <noreply@ontos-stage.web-revolution.cz>

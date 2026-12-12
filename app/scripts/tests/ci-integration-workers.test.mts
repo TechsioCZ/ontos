@@ -19,6 +19,7 @@ const decode = Schema.decodeUnknownResult(IntegrationWorkerSettingsSchema);
 
 const environment = {
   ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos_ci',
+  ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci',
   DATABASE_ADMIN_URL: 'postgresql://admin:admin@localhost:5433/ontos_ci',
   DATABASE_URL: 'postgresql://runtime:runtime@localhost:5433/ontos_ci',
   ONTOS_CI_ISOLATED_WORKERS: '4',
@@ -43,6 +44,7 @@ it('retargets every identity and child fixture to four distinct clusters and dat
     );
     for (const key of [
       'ASSORTMENT_DATABASE_URL',
+      'ASSORTMENT_WORKER_DATABASE_URL',
       'DATABASE_ADMIN_URL',
       'DATABASE_URL',
       'PARTY_REGISTRY_DATABASE_URL',
