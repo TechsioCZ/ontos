@@ -5,11 +5,11 @@ import { Effect, Option } from 'effect';
 import {
   CounterpartyCurrentRequestSchema,
   CounterpartyCurrentResponseSchema,
-} from '@app/party-registry-contracts/counterparty-current';
+} from '@app/party-registry-currentness-contracts/counterparty-current';
 import type {
   CounterpartyCurrentRequest,
   CounterpartyCurrentResponse,
-} from '@app/party-registry-contracts/counterparty-current';
+} from '@app/party-registry-currentness-contracts/counterparty-current';
 import { legalEntityRef } from '../../shared/domain/counterparty-contract.ts';
 import type { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
 import { findCounterpartyCurrentness } from '../services/counterparty-persistence.service.ts';

@@ -2,11 +2,9 @@
   "name": "@app/party-registry-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Party Registry-owned Counterparty ResourceRef value kernel and published Counterparty currentness contract with its generated Effect client.",
+  "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel.",
   "type": "module",
   "exports": {
-    "./counterparty-current": "./src/apis/counterparty-current.ts",
-    "./counterparty-current/client": "./src/api/counterparty-current-client.ts",
     "./resources/counterparty": "./src/resources/counterparty.ts",
     "./resources/resource-ref-identifiers": "./src/resources/resource-ref-identifiers.ts"
   },
@@ -14,8 +12,6 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
-    "@app/core-runtime": "workspace:*",
-    "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },
   "devDependencies": {
@@ -23,9 +19,7 @@
   },
   "ontosContractOwner": {
     "appId": "party-registry",
-    "moduleApis": [
-      "counterparty-current"
-    ],
+    "moduleApis": [],
     "moduleId": "party.registry",
     "packageName": "@app/party-registry"
   }

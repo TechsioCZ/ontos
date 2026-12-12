@@ -1568,9 +1568,22 @@ importers:
 
   packages/party-registry-contracts:
     dependencies:
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+
+  packages/party-registry-currentness-contracts:
+    dependencies:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/party-registry-contracts':
+        specifier: workspace:*
+        version: link:../party-registry-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -1805,9 +1818,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
-      '@app/party-registry-contracts':
+      '@app/party-registry-currentness-contracts':
         specifier: workspace:*
-        version: link:../../packages/party-registry-contracts
+        version: link:../../packages/party-registry-currentness-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -4145,6 +4158,9 @@ importers:
       '@app/party-registry-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-contracts
+      '@app/party-registry-currentness-contracts':
+        specifier: workspace:*
+        version: link:../../packages/party-registry-currentness-contracts
       '@app/party-registry-identity-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-identity-contracts

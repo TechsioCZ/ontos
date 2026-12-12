@@ -1546,7 +1546,7 @@ it.live(
         // A read Party Registry publishes in its contracts package keeps its contract and client there, as Catalog's do.
         const publishedApis: unknown = JSON.parse(
           yield* Effect.promise(() =>
-            readFile(path.join(appRoot, 'packages/party-registry-contracts/package.json'), 'utf-8'),
+            readFile(path.join(appRoot, 'packages/party-registry-currentness-contracts/package.json'), 'utf-8'),
           ),
         );
         const published = new Set(
