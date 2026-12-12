@@ -104,6 +104,35 @@ select min(edges.edge) from (
   union all select min(effective_at) from catalog.product_type_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
   union all select min(retired_effective_at) from catalog.products where tenant_id = :'t'::uuid and retired_effective_at > clock_timestamp()
 ) edges;
+\echo -- catalog.guest_search_fence at the current source epoch and 1 epoch back x50
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch - 1 from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+\echo -- the Guest search fence's impact suffix as its function reads it (5 epochs back)
+select (select epoch - 5 from catalog.search_source_basis()) as e \gset
+explain (analyze, buffers, summary, costs off)
+WITH RECURSIVE i AS (
+  SELECT impact."epoch", impact."product_id", impact."shared_kind", impact."shared_id", impact."recorded_at"
+  FROM "catalog"."search_source_impacts" AS impact
+  WHERE impact."tenant_id" = :'t'::uuid AND impact."epoch" > :e
+  ORDER BY impact."epoch", impact."impact_seq" LIMIT 1001
+), subtree("category_id") AS (
+  SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'CATEGORY'
+  UNION
+  SELECT category."category_id" FROM "catalog"."product_categories" AS category
+  JOIN subtree ON category."tenant_id" = :'t'::uuid AND category."parent_category_id" = subtree."category_id"
+), presented("product_id") AS (
+  SELECT DISTINCT unnest((select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p))
+)
+SELECT count(*), count(DISTINCT i."epoch"), bool_and(i."product_id" IS NOT NULL OR i."shared_kind" IS NOT NULL),
+  (SELECT coalesce(jsonb_agg(p."product_id"), '[]'::jsonb) FROM presented AS p
+   WHERE EXISTS (SELECT 1 FROM i WHERE i."product_id" = p."product_id")
+     OR EXISTS (SELECT 1 FROM "catalog"."product_category_assignments" AS a WHERE a."tenant_id" = :'t'::uuid AND a."product_id" = p."product_id" AND a."category_id" IN (SELECT subtree."category_id" FROM subtree))
+     OR EXISTS (SELECT 1 FROM "catalog"."product_brand_assignments" AS b WHERE b."tenant_id" = :'t'::uuid AND b."product_id" = p."product_id" AND b."brand_id" IN (SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'BRAND'))
+     OR EXISTS (SELECT 1 FROM "catalog"."attribute_value_sets" AS v WHERE v."tenant_id" = :'t'::uuid AND v."product_id" = p."product_id" AND v."attribute_definition_id" IN (SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'ATTRIBUTE')))
+FROM i;
+\echo -- the fence statement's spread on DEV so far (pg_stat_statements: calls, mean, max ms)
+select 'fence ' || calls || ' calls, mean ' || round(mean_exec_time::numeric, 2) || ' ms, max ' || round(max_exec_time::numeric, 1) || ' ms, stddev ' || round(stddev_exec_time::numeric, 1)
+  from pg_stat_statements where query like '%guest_search_fence%' and query like '%fence_instant%' order by calls desc limit 3;
 \echo -- rows per Tenant of the next-boundary tables
 select 'rows ' || string_agg(t || '=' || n, ' ') from (
   select 'attribute_definition_revisions' t, count(*) n from catalog.attribute_definition_revisions where tenant_id = :'t'::uuid
