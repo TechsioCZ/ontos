@@ -251,50 +251,6 @@
         {
           "declaration": {
             "dimensions": [
-              "record-key"
-            ],
-            "exactLookup": true,
-            "fieldGrantsInexpressible": false,
-            "legalEntityScope": "forbidden",
-            "searchable": false
-          },
-          "fields": {
-            "body": [],
-            "identifiers": [],
-            "secondary": [],
-            "title": "amount"
-          },
-          "unit": {
-            "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.package-definition",
-            "writerModuleKey": "commerce.catalog"
-          }
-        },
-        {
-          "declaration": {
-            "dimensions": [
-              "record-key"
-            ],
-            "exactLookup": true,
-            "fieldGrantsInexpressible": false,
-            "legalEntityScope": "forbidden",
-            "searchable": false
-          },
-          "fields": {
-            "body": [],
-            "identifiers": [],
-            "secondary": [],
-            "title": "name"
-          },
-          "unit": {
-            "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.variant",
-            "writerModuleKey": "commerce.catalog"
-          }
-        },
-        {
-          "declaration": {
-            "dimensions": [
               "record-key",
               "unrecorded-legal-entity"
             ],
@@ -356,22 +312,25 @@
             "searchable": true
           },
           "fields": {
-            "body": [],
+            "body": [
+              "content"
+            ],
             "identifiers": [
-              "unit-code"
+              "sku",
+              "gtin"
             ],
             "secondary": [],
-            "title": "label"
+            "title": "code"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product-unit.read",
+              "key": "commerce.catalog.package-definition.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product-units",
+                "group": "package-definition",
                 "level": "basic"
               },
               "risk": "routine",
@@ -380,19 +339,78 @@
             "accessFieldGroups": [],
             "fieldGates": [
               {
-                "field": "label",
+                "field": "code",
                 "gates": []
               },
               {
-                "field": "unit-code",
+                "field": "content",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "gtin",
                 "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.product-unit-detail"
+            "readKey": "commerce.catalog.api.package-definition-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product-unit",
+            "resourceType": "commerce.catalog.package-definition",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.list-products"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -510,19 +528,24 @@
           },
           "fields": {
             "body": [],
-            "identifiers": [],
-            "secondary": [],
+            "identifiers": [
+              "sku",
+              "gtin"
+            ],
+            "secondary": [
+              "code"
+            ],
             "title": "name"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product-type.read",
+              "key": "commerce.catalog.variant.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product-types",
+                "group": "variant",
                 "level": "basic"
               },
               "risk": "routine",
@@ -533,13 +556,25 @@
               {
                 "field": "name",
                 "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "gtin",
+                "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.product-type-detail"
+            "readKey": "commerce.catalog.api.variant-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product-type",
+            "resourceType": "commerce.catalog.variant",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -554,22 +589,22 @@
             "searchable": true
           },
           "fields": {
-            "body": [
-              "description"
+            "body": [],
+            "identifiers": [
+              "unit-code"
             ],
-            "identifiers": [],
             "secondary": [],
-            "title": "name"
+            "title": "label"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product.list",
+              "key": "commerce.catalog.product-unit.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product",
+                "group": "product-units",
                 "level": "basic"
               },
               "risk": "routine",
@@ -578,19 +613,19 @@
             "accessFieldGroups": [],
             "fieldGates": [
               {
-                "field": "name",
+                "field": "label",
                 "gates": []
               },
               {
-                "field": "description",
+                "field": "unit-code",
                 "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.list-products"
+            "readKey": "commerce.catalog.api.product-unit-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product",
+            "resourceType": "commerce.catalog.product-unit",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -636,6 +671,51 @@
           "unit": {
             "moduleId": "commerce.catalog",
             "resourceType": "commerce.catalog.product-category",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product-type.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product-types",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.product-type-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product-type",
             "writerModuleKey": "commerce.catalog"
           }
         }
@@ -2327,30 +2407,6 @@
         {
           "declaration": {
             "dimensions": [
-              "effective-period",
-              "legal-entity",
-              "record-key"
-            ],
-            "exactLookup": true,
-            "fieldGrantsInexpressible": false,
-            "legalEntityScope": "required",
-            "searchable": true
-          },
-          "fields": {
-            "body": [],
-            "identifiers": [],
-            "secondary": [],
-            "title": "content-identity"
-          },
-          "unit": {
-            "moduleId": "privacy.core",
-            "resourceType": "privacy.core.privacy-notice-version",
-            "writerModuleKey": "privacy.core"
-          }
-        },
-        {
-          "declaration": {
-            "dimensions": [
               "legal-entity",
               "record-key"
             ],
@@ -2420,7 +2476,134 @@
         {
           "declaration": {
             "dimensions": [
-              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "rights"
+            ],
+            "identifiers": [
+              "case-code"
+            ],
+            "secondary": [
+              "status"
+            ],
+            "title": "case-ref"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.dsr-case.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "dsr",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "case-ref",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "rights",
+                "gates": []
+              },
+              {
+                "field": "case-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.dsr-cases"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.dsr-case",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "wording"
+            ],
+            "identifiers": [
+              "notice-code"
+            ],
+            "secondary": [
+              "language"
+            ],
+            "title": "content-identity"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.notice-version.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "notices",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "content-identity",
+                "gates": []
+              },
+              {
+                "field": "language",
+                "gates": []
+              },
+              {
+                "field": "wording",
+                "gates": []
+              },
+              {
+                "field": "notice-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.notice-versions"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-notice-version",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
               "legal-entity",
               "record-key"
             ],
@@ -2432,10 +2615,43 @@
           "fields": {
             "body": [],
             "identifiers": [
-              "business-code"
+              "purpose-code"
             ],
-            "secondary": [],
-            "title": "meaning"
+            "secondary": [
+              "lifecycle"
+            ],
+            "title": "business-code"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.processing-purpose.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "processing-governance",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "business-code",
+                "gates": []
+              },
+              {
+                "field": "lifecycle",
+                "gates": []
+              },
+              {
+                "field": "purpose-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.processing-purposes"
           },
           "unit": {
             "moduleId": "privacy.core",
