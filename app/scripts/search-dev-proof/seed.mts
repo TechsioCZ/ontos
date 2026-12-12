@@ -62,6 +62,7 @@ export const LIST_ACCESS = new Map<string, ListAccess>([
     { capabilityKey: 'party.registry.party.search', recordModuleKey: 'party.registry', scope: 'tenant' },
   ],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
+  ['integration.symmy.import-job', { capabilityKey: 'integration.symmy.import-job.read', scope: 'company' }],
 ]);
 
 export interface ProofRecord {

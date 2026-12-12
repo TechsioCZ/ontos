@@ -62,14 +62,14 @@ const SEED = 'seed';
 const PRODUCT_NOT_ACTIVE = 'deny.owner.product_not_active';
 const BOUNDARY_UNPROVABLE = 'deny.owner.boundary_subject_currentness_unpublished';
 
-type Signed = Readonly<Partial<Record<ProofAccountKey, StaffBrowser>>>;
-type HitMatch = (title: string, resourceId: string) => boolean;
+export type Signed = Readonly<Partial<Record<ProofAccountKey, StaffBrowser>>>;
+export type HitMatch = (title: string, resourceId: string) => boolean;
 
 class ProofInputMissing extends Schema.TaggedError<ProofInputMissing>()('ProofInputMissing', {
   message: Schema.String,
 }) {}
 
-const required = <A,>(value: Option.Option<A>, what: string) =>
+export const required = <A,>(value: Option.Option<A>, what: string) =>
   Option.match(value, {
     onNone: () => Effect.fail(new ProofInputMissing({ message: what })),
     onSome: (present) => Effect.succeed(present),
@@ -78,17 +78,20 @@ const required = <A,>(value: Option.Option<A>, what: string) =>
 const revisionOf = (staff: StaffBrowser, fallback: string) =>
   Option.getOrElse(staff.compositionRevision, () => fallback);
 
-const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
+export const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
-/** The full search of `query` and the suggestions of its prefix, as one account's browser asks them. */
-const ask = (staff: StaffBrowser, revision: string, query: string, match: HitMatch) =>
+/**
+ * The full search of `query` and the suggestions of what is typed: its prefix, or `typed` for a value that is only
+ * ever looked up whole (an id).
+ */
+const ask = (staff: StaffBrowser, revision: string, query: string, match: HitMatch, typed?: string) =>
   Effect.gen(function* askOne() {
-    const typed = query.slice(0, Math.max(3, query.length - 2));
+    const suggestionQuery = typed ?? query.slice(0, Math.max(3, query.length - 2));
     const full = yield* shellPost(staff.browser, '/shell/search', { compositionRevision: revision, query });
     const suggested = yield* shellPost(staff.browser, '/shell/search-suggestions', {
       compositionRevision: revision,
       purpose: 'suggestions',
-      query: typed,
+      query: suggestionQuery,
     });
     const page = decodeAnswer(OntosSearchResponseSchema, full);
     const suggestions = decodeAnswer(OntosSearchSuggestionsResponseSchema, suggested);
@@ -108,7 +111,7 @@ const ask = (staff: StaffBrowser, revision: string, query: string, match: HitMat
       ),
       suggestStatus: suggested.status ?? 0,
       total: Option.match(page, { onNone: () => null, onSome: ({ total }) => total ?? null }),
-      typed,
+      typed: suggestionQuery,
     };
   });
 
@@ -116,13 +119,14 @@ const ask = (staff: StaffBrowser, revision: string, query: string, match: HitMat
  * Every account searches the record: one holding its read finds it in both answers, every other one neither finds it
  * nor gets a count (the words are the run's own, so any count could only be this record).
  */
-const visibility = (
+export const visibility = (
   signed: Signed,
   fallback: string,
   label: string,
   query: string,
   match: HitMatch,
   visibleTo: ReadonlySet<ProofAccountKey>,
+  typed?: string,
 ) =>
   Effect.forEach(
     PROOF_ACCOUNT_KEYS,
@@ -132,7 +136,7 @@ const visibility = (
         if (staff === undefined) {
           return yield* record(check(PHASE, `${key} ${label}`, 'BLOCKED', { expected: 'signed in' }));
         }
-        const answer = yield* ask(staff, revisionOf(staff, fallback), query, match);
+        const answer = yield* ask(staff, revisionOf(staff, fallback), query, match, typed);
         const visible = visibleTo.has(key);
         const hidden = !answer.fullHit && !answer.suggestHit && (answer.total ?? 0) === 0 && answer.results <= 0;
         const passes = visible ? answer.fullHit && answer.suggestHit : hidden;
@@ -160,7 +164,7 @@ const tenantRef = (session: StaffSession, moduleId: string, resourceType: string
   tenantId: session.tenantId,
 });
 
-const accountKeys = (keys: string): ReadonlySet<ProofAccountKey> =>
+export const accountKeys = (keys: string): ReadonlySet<ProofAccountKey> =>
   new Set(PROOF_ACCOUNT_KEYS.filter((key) => keys.split(',').includes(key)));
 
 /** Whether the owner refused the step and named `reason` among its reason codes. */
@@ -184,7 +188,7 @@ const refusalCheck = (step: string, refused: HarnessStepError, reason: string) =
     }),
   );
 
-interface ProofRun {
+export interface ProofRun {
   readonly config: DevProofConfig;
   readonly fallback: string;
   readonly session: StaffSession;
@@ -397,7 +401,7 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     yield* visibility(signed, fallback, 'scheduled Assortment Binding', ruleWord, isBinding, visibleTo);
   });
 
-const proofRun = Effect.gen(function* prepare() {
+export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
     yield* loadConfig({
@@ -464,24 +468,27 @@ const summary = Effect.gen(function* summarize() {
   return failed;
 });
 
-if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
-  const services = Layer.mergeAll(
-    NodeServices.layer,
-    ProofRecorderLive,
-    SecureRandom.layerWebCrypto,
-    FetchHttpClient.layer,
-    // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
-    Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'manual' }),
-  );
-  NodeRuntime.runMain(
-    Effect.scoped(Command.run(cli, { version: '1.0.0' })).pipe(
-      Effect.andThen(summary),
-      Effect.flatMap((failed) =>
-        failed === 0
-          ? Effect.void
-          : Effect.fail(new ProofInputMissing({ message: `${String(failed)} check(s) did not pass` })),
-      ),
-      Effect.provide(services),
+/** What every proof program runs with; each script provides it once, at its own entry. */
+export const proofServices = Layer.mergeAll(
+  NodeServices.layer,
+  ProofRecorderLive,
+  SecureRandom.layerWebCrypto,
+  FetchHttpClient.layer,
+  // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
+  Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'manual' }),
+);
+
+/** Runs one proof program, prints the summary and fails unless every check passed. */
+export const settleProof = <A, E, R>(program: Effect.Effect<A, E, R>) =>
+  Effect.scoped(program).pipe(
+    Effect.andThen(summary),
+    Effect.flatMap((failed) =>
+      failed === 0
+        ? Effect.void
+        : Effect.fail(new ProofInputMissing({ message: `${String(failed)} check(s) did not pass` })),
     ),
   );
+
+if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
+  NodeRuntime.runMain(settleProof(Command.run(cli, { version: '1.0.0' })).pipe(Effect.provide(proofServices)));
 }
