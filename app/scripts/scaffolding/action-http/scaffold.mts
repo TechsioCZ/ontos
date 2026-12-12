@@ -1263,6 +1263,7 @@ const actionRuntimeSupportBindings = (module: string): ReadonlyMap<string, strin
   }
   if (module === './auth/gateway-assertion-redemption.ts') {
     return new Map([
+      ['GatewayAssertionRedemptionDatabaseLive', 'GatewayAssertionRedemptionDatabaseLive'],
       ['GatewayAssertionRedemptionLive', 'GovernedGatewayAssertionRedemptionLive'],
       ['gatewayAssertionRedemptionPgClient', 'gatewayAssertionRedemptionPgClient'],
     ]);
