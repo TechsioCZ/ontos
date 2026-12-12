@@ -7,6 +7,7 @@ import { CrmDashboard } from './src/components/crm-dashboard.tsx';
 import { metricCollectionResourceDescriptor } from './shared/resources/metric-collection.ts';
 import { metricResourceDescriptor } from './shared/resources/metric.ts';
 import { RecordsPage } from './src/routes/[lang]/prehledy/statistiky/page.tsx';
+import { salesInsightsStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 import { salesInsightsMcpContribution } from './shared/mcp/contribution.ts';
 
@@ -48,5 +49,6 @@ export const salesInsightsManifest = defineOntosModuleManifest({
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...salesInsightsStaffSearchRegistrations],
   },
 });

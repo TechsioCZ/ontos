@@ -6,6 +6,10 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { crmActivitiesBackendRegistration } from '../vertical.runtime-declaration.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { activityStaffIndexUnit } from '../src/search/activity.staff-index.ts';
+import { ActivityStaffFirstBuildLive } from '../src/services/activity-staff-index.service.ts';
+import { crmActivitiesStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
   defineDatabaseIdentityEnrollment,
@@ -61,6 +65,20 @@ const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
 // </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+
+/**
+ * The Activities' OntOS Search staff writers: every command writes the changed Activity entries in its own
+ * transaction, and the first build fills the unit Core provisioned, each as this module's own writer only.
+ */
+const activityStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: crmActivitiesStaffSearchDeployment,
+  writerModuleKey: activityStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Activity staff unit for every Tenant Core provisioned it in. */
+const activityStaffFirstBuildLive = ActivityStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, activityStaffWritersLive)),
+);
 
 const governedCompositionHttpClientLive = GovernedFetchHttpClient.layer.pipe(
   GovernedReadLayer.provide(
@@ -159,6 +177,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(activityStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(activityStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

@@ -17,6 +17,7 @@ import { assignMetricAction } from './src/actions/assign-metric.action.ts';
 import { changeMetricStateAction } from './src/actions/change-metric-state.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { metricListRead } from './src/search/metric-list.read.ts';
 import { updateMetricAction } from './src/actions/update-metric.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
@@ -182,6 +183,8 @@ export const salesInsightsRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     // <generated-module-registration-reads>
     recordsRead,
     // </generated-module-registration-reads>
+    // The staff LIST read the Metric staff search unit is shown under.
+    metricListRead,
   ],
 };
 

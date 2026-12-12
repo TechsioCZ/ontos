@@ -2,6 +2,7 @@
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { recordsCarrier, applyCommandCarrier } from '../../shared/access-declarations.ts';
+import { writeActivityStaffEntries } from './activity-staff-index.service.ts';
 import { recordReachSql, recordVisible, validRecordPredicate } from './record-reach.ts';
 import { OperationContextUnavailable, principalEligibilityForTransaction } from '@app/core-runtime';
 import { makeReferenceGatewayCredentialSource } from '@app/gateway-principal-verifier/server';
@@ -473,6 +474,15 @@ export const persistenceService = Effect.fn('Relationships.persistenceService')(
           reason: 'Activities changed; refresh before another operation',
         });
       }
+      // The changed Activities' staff search entries commit with the document revision that changes them.
+      yield* writeActivityStaffEntries(
+        transaction,
+        scope,
+        legalEntityId,
+        snapshot.state,
+        change.state,
+        expectedRevision + 1,
+      );
       return { activity: change.activity, revision: expectedRevision + 1 };
     });
     /** The records read's whole transaction step: the raw state row; decoding runs after commit. */

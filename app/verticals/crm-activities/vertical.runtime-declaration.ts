@@ -14,6 +14,7 @@ import { Result, Schema } from 'effect';
 import { RecordsApi } from './shared/apis/records.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { activityListRead } from './src/search/activity-list.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
@@ -143,6 +144,8 @@ export const crmActivitiesRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     // <generated-module-registration-reads>
     recordsRead,
     // </generated-module-registration-reads>
+    // The staff LIST read the Activity staff search unit is shown under.
+    activityListRead,
   ],
 };
 
