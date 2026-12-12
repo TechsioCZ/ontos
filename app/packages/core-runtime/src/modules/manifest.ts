@@ -362,8 +362,14 @@ const staffSearchRelationsIssue = (
     : undefined;
 };
 
-/** The database schema of a module's own tables and functions: its id with `.` and `-` as `_`. */
-const moduleSchemaOf = (moduleId: string): string => moduleId.replaceAll(/[.-]/gu, '_');
+/**
+ * The database schemas a module's own tables and functions may live in: its whole id with `.` and `-` as `_`
+ * (`commerce_customer_context`), or its last segment alone (`assortment` of `commerce.assortment`).
+ */
+const moduleSchemasOf = (moduleId: string): readonly string[] => [
+  moduleId.replaceAll(/[.-]/gu, '_'),
+  (moduleId.split('.').at(-1) ?? moduleId).replaceAll('-', '_'),
+];
 
 /** The staff visibility dimension that names the company of an entry. */
 const STAFF_LEGAL_ENTITY_DIMENSION = 'legal-entity';
@@ -544,7 +550,10 @@ const staffSearchRegistrationsIssue = (
     if (readScopeIssue !== undefined) {
       return readScopeIssue;
     }
-    if (ownerVisibility !== undefined && !ownerVisibility.sqlFunction.startsWith(`${moduleSchemaOf(moduleId)}.`)) {
+    if (
+      ownerVisibility !== undefined &&
+      !moduleSchemasOf(moduleId).some((schema) => ownerVisibility.sqlFunction.startsWith(`${schema}.`))
+    ) {
       return `staff search unit ${unit.resourceType} binds visibility function ${ownerVisibility.sqlFunction}, which is not a function of module ${moduleId}`;
     }
     const relationIssue = relations === undefined ? undefined : staffSearchRelationsIssue(relations, unit);

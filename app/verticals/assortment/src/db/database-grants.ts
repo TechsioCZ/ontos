@@ -58,6 +58,9 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     'assortment.read_guest_visibility_candidates(uuid,uuid,jsonb)',
     'assortment.record_guest_browse_context(uuid,uuid,jsonb)',
     'assortment.record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
+    // The Tenant-wide staff search rebuild reads every company's Bindings and Boundaries through these alone.
+    'assortment.staff_search_applicability_bindings(uuid)',
+    'assortment.staff_search_closed_boundaries(uuid)',
   ],
   schemas: ['assortment', 'core', 'trust', 'public'],
   sequences: [

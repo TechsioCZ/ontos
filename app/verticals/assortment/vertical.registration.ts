@@ -4,6 +4,8 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { assortmentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { applicabilityBindingDetailRead } from './src/api/applicability-binding-detail.read.ts';
+import { closedAssortmentBoundaryDetailRead } from './src/api/closed-assortment-boundary-detail.read.ts';
 import { configurationRead } from './src/api/configuration.read.ts';
 import { createApplicabilityBindingAction } from './src/actions/create-applicability-binding.action.ts';
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
@@ -17,10 +19,13 @@ import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-asso
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
 import { purchaseRead } from './src/api/purchase.read.ts';
+import { rebuildStaffSearchAction } from './src/actions/rebuild-staff-search.action.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
+import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
+import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
@@ -38,6 +43,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     endClosedAssortmentBoundaryAction,
     importSymmyRuleAction,
     issueAssortmentCommitmentConfirmationAction,
+    rebuildStaffSearchAction,
     replaceApplicabilityBindingAction,
     replaceClosedAssortmentBoundaryAction,
     retireRuleAction,
@@ -46,13 +52,17 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'applicability-binding-detail': () => import('./src/api/applicability-binding-detail-client.ts'),
+      'closed-assortment-boundary-detail': () => import('./src/api/closed-assortment-boundary-detail-client.ts'),
       configuration: () => import('./src/api/configuration-client.ts'),
       'decide-guest-discovery-now': () => import('@app/assortment-contracts/decide-guest-discovery-now/client'),
       'decision-explanation': () => import('./src/api/decision-explanation-client.ts'),
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       purchase: () => import('./src/api/purchase-client.ts'),
+      'rule-revision-detail': () => import('./src/api/rule-revision-detail-client.ts'),
       'seal-guest-discovery-coverage': () => import('@app/assortment-contracts/seal-guest-discovery-coverage/client'),
+      'stable-rule-detail': () => import('./src/api/stable-rule-detail-client.ts'),
       'storefront-product-listing': () =>
         import('@app/assortment-storefront-contracts/storefront-product-listing/client'),
       'storefront-product-visibility': () =>
@@ -86,12 +96,16 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    applicabilityBindingDetailRead,
+    closedAssortmentBoundaryDetailRead,
     configurationRead,
     decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     purchaseRead,
+    ruleRevisionDetailRead,
     sealGuestDiscoveryCoverageRead,
+    stableRuleDetailRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
     verifyGuestDiscoveryCoverageRead,

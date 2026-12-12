@@ -30,6 +30,8 @@ import {
   AssortmentSymmyFixtureAccessDenied,
 } from '../../shared/domain/policy-errors.ts';
 import type { AssortmentPolicyConflictKind } from '../../shared/domain/policy-errors.ts';
+import { assortmentStaffEntryWriter } from './assortment-staff-index.service.ts';
+import type { AssortmentStaffEntryWriter } from './assortment-staff-index.service.ts';
 
 type PersistenceUnavailable = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
 
@@ -1277,8 +1279,48 @@ export const assortmentPolicyPersistenceForScope = (
   });
 };
 
+/**
+ * The policy persistence whose writes also rewrite the staff search entries of the records they created, retired or
+ * ended, in the same transaction (`assortmentStaffEntryWriter`).
+ */
+export const assortmentStaffSearchedPolicyPersistence = (
+  persistence: AssortmentPolicyPersistence,
+  write: AssortmentStaffEntryWriter,
+): AssortmentPolicyPersistence => ({
+  createBinding: (input) =>
+    Effect.tap(persistence.createBinding(input), (result) =>
+      'bindingId' in result ? write({ bindings: [result.bindingId] }) : Effect.void,
+    ),
+  createRule: (input) =>
+    Effect.tap(persistence.createRule(input), (result) =>
+      'stableRuleId' in result
+        ? write({ revisions: [result.initialRuleRevisionId], rules: [result.stableRuleId] })
+        : Effect.void,
+    ),
+  createRuleRevision: (input) =>
+    Effect.tap(persistence.createRuleRevision(input), (result) =>
+      'ruleRevisionId' in result ? write({ revisions: [result.ruleRevisionId] }) : Effect.void,
+    ),
+  endBinding: (input) =>
+    Effect.tap(persistence.endBinding(input), (result) =>
+      'ended' in result ? write({ bindings: [input.applicabilityBindingRef.resourceId] }) : Effect.void,
+    ),
+  replaceBinding: (input) =>
+    Effect.tap(persistence.replaceBinding(input), (result) =>
+      'createdBindingId' in result
+        ? write({ bindings: [result.endedBindingId, result.createdBindingId] })
+        : Effect.void,
+    ),
+  retireRule: (input) =>
+    Effect.tap(persistence.retireRule(input), (result) =>
+      'retired' in result ? write({ rules: [input.stableRuleRef.resourceId] }) : Effect.void,
+    ),
+});
+
 export const assortmentPolicyServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  Effect.succeed(assortmentPolicyPersistenceForScope(transaction, scope));
+  Effect.map(assortmentStaffEntryWriter(transaction, scope), (write) =>
+    assortmentStaffSearchedPolicyPersistence(assortmentPolicyPersistenceForScope(transaction, scope), write),
+  );
 
 export const assortmentSymmyRuleFixtureWorkload = 'commerce.assortment.symmy-fixture-rule-import';
 const fixtureResourceId = Schema.String.check(Schema.isUUID());
@@ -1306,7 +1348,7 @@ const importSymmyRuleFixture = defineScopedRoutine({
 });
 
 export const assortmentSymmyRuleFixtureServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  Effect.succeed({
+  Effect.map(assortmentStaffEntryWriter(transaction, scope), (write) => ({
     persistFixture: Effect.fn('AssortmentPolicyPersistence.persistSymmyRuleFixture')(function* persist(
       payload: ImportSymmyRulePayload,
       actionInvocationId: string,
@@ -1334,6 +1376,9 @@ export const assortmentSymmyRuleFixtureServiceFactory = (transaction: ScopedTran
         ])
         .pipe(Effect.mapError(unavailable));
       const [row] = rows;
+      if (row !== undefined) {
+        yield* write({ bindings: [row.binding_id], revisions: [row.revision_id], rules: [row.rule_id] });
+      }
       return row === undefined
         ? null
         : {
@@ -1345,7 +1390,7 @@ export const assortmentSymmyRuleFixtureServiceFactory = (transaction: ScopedTran
             stableRuleId: row.rule_id,
           };
     }),
-  });
+  }));
 
 export type AssortmentSymmyRuleFixtureService = Effect.Success<
   ReturnType<typeof assortmentSymmyRuleFixtureServiceFactory>
