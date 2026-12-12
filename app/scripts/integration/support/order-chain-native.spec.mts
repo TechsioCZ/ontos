@@ -201,7 +201,7 @@ export const prepareOrderTerms: NativeOrderChainOptions['prepareTerms'] = (conte
       result: CreatePaymentTermResultSchema,
       stage: 'payment-term',
     });
-    yield* context.grantCounterparty('counterparty.settings.payment_terms.manage', { kind: 'counterparty' });
+    yield* context.grantPaymentTermsAuthority();
     const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
     const { paymentTermRef, semanticRevisionId } = term.value;
     yield* ownerCall(access, {
