@@ -5,8 +5,16 @@ const swc = {
 } as const;
 
 export default defineConfig({
-  include: ['tests/unit/**/*.test.ts'],
-  name: 'unit',
+  projects: [
+    { include: ['tests/unit/**/*.test.ts'], name: 'unit', tools: { swc } },
+    {
+      include: ['tests/integration/**/*.test.ts'],
+      name: 'integration',
+      setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
+      testTimeout: 30_000,
+      tools: { swc },
+    },
+  ],
   root: new URL('.', import.meta.url).pathname,
   testEnvironment: 'node',
   tools: { swc },
