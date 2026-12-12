@@ -1,9 +1,10 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "c759e500-d798-4d3d-93b0-b16a5f77211a",
+  "id": "ef35241e-b7be-4b1c-9483-60d8ba0c0811",
   "prevIds": [
-    "43eebe54-7903-4636-9b61-d80d71fba65c"
+    "43eebe54-7903-4636-9b61-d80d71fba65c",
+    "8e5e40ba-cdc6-4097-a30e-4c733bda4071"
   ],
   "ddl": [
     {
@@ -505,6 +506,12 @@
     {
       "isRlsEnabled": true,
       "name": "search_source_impacts",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "sellable_staff_entry_revisions",
       "entityType": "tables",
       "schema": "catalog"
     },
@@ -12175,6 +12182,58 @@
       "name": "tenant_id",
       "entityType": "columns",
       "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "resource_kind",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "resource_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "catalog",
       "table": "set_composition_components"
     },
     {
@@ -18602,6 +18661,18 @@
     {
       "columns": [
         "tenant_id",
+        "resource_kind",
+        "resource_id"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_sellable_staff_entry_revisions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
         "composition_id",
         "revision",
         "component_id"
@@ -22290,6 +22361,20 @@
       "entityType": "checks",
       "schema": "catalog",
       "table": "search_source_impacts"
+    },
+    {
+      "value": "\"resource_kind\" in ('VARIANT', 'PACKAGE_DEFINITION')",
+      "name": "catalog_sellable_staff_entry_revisions_kind_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "value": "\"revision\" > 1",
+      "name": "catalog_sellable_staff_entry_revisions_revision_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
     },
     {
       "value": "\"quantity_amount\" > 0",
@@ -26757,6 +26842,58 @@
       "entityType": "policies",
       "schema": "catalog",
       "table": "search_source_impacts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_sellable_staff_entry_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_sellable_staff_entry_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_sellable_staff_entry_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_sellable_staff_entry_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
     },
     {
       "as": "PERMISSIVE",
