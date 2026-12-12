@@ -11,7 +11,7 @@
  * could not be reconciled or built, which fails the deploy. Running it again changes nothing: unchanged units keep
  * their epochs and entries, and a built unit is never built again.
  *
- *   node scripts/release-staff-search.mts
+ *   pnpm db:release-staff-search
  */
 import { makeDatabaseConfigLive } from '@app/core-runtime';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -48,7 +48,7 @@ const ReleaseIntentSchema = Schema.Struct({
 });
 
 /** The modules of the release being deployed, each with the staff search registrations its contract publishes. */
-export const releaseStaffSearchComposition = Effect.fn('ReleaseStaffSearch.composition')(function* composition(
+const releaseStaffSearchComposition = Effect.fn('ReleaseStaffSearch.composition')(function* composition(
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
