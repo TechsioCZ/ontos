@@ -1,0 +1,2521 @@
+{
+  "modules": [
+    {
+      "moduleId": "commerce.assortment",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "bound-rule-code"
+            ],
+            "secondary": [
+              "audience",
+              "binding-scope"
+            ],
+            "title": "rule"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.assortment.applicability-binding.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "configuration",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "rule",
+                "gates": []
+              },
+              {
+                "field": "audience",
+                "gates": []
+              },
+              {
+                "field": "binding-scope",
+                "gates": []
+              },
+              {
+                "field": "bound-rule-code",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.assortment.api.applicability-binding-detail"
+          },
+          "ownerVisibility": {
+            "sqlFunction": "assortment.staff_search_visible_applicability_bindings"
+          },
+          "unit": {
+            "moduleId": "commerce.assortment",
+            "resourceType": "commerce.assortment.applicability-binding",
+            "writerModuleKey": "commerce.assortment"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "purpose",
+              "boundary-scope"
+            ],
+            "title": "subject"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.assortment.closed-assortment-boundary.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "configuration",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "subject",
+                "gates": []
+              },
+              {
+                "field": "purpose",
+                "gates": []
+              },
+              {
+                "field": "boundary-scope",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.assortment.api.closed-assortment-boundary-detail"
+          },
+          "ownerVisibility": {
+            "sqlFunction": "assortment.staff_search_visible_closed_boundaries"
+          },
+          "unit": {
+            "moduleId": "commerce.assortment",
+            "resourceType": "commerce.assortment.closed-assortment-boundary",
+            "writerModuleKey": "commerce.assortment"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key",
+              "unrecorded-legal-entity"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "rule-code"
+            ],
+            "secondary": [
+              "meaning"
+            ],
+            "title": "revision"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.assortment.rule-revision.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "configuration",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "revision",
+                "gates": []
+              },
+              {
+                "field": "meaning",
+                "gates": []
+              },
+              {
+                "field": "rule-code",
+                "gates": []
+              }
+            ],
+            "legalEntityScope": "required",
+            "readKey": "commerce.assortment.api.rule-revision-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.assortment",
+            "resourceType": "commerce.assortment.rule-revision",
+            "writerModuleKey": "commerce.assortment"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key",
+              "unrecorded-legal-entity"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "status"
+            ],
+            "title": "stable-code"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.assortment.stable-rule.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "configuration",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "stable-code",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              }
+            ],
+            "legalEntityScope": "required",
+            "readKey": "commerce.assortment.api.stable-rule-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.assortment",
+            "resourceType": "commerce.assortment.stable-rule",
+            "writerModuleKey": "commerce.assortment"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.catalog",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "amount"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.package-definition",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.variant",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key",
+              "unrecorded-legal-entity"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "lifecycle-state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.brand-current.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "brand",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "lifecycle-state",
+                "gates": []
+              }
+            ],
+            "legalEntityScope": "required",
+            "readKey": "commerce.catalog.api.brand-current"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.brand",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "unit-code"
+            ],
+            "secondary": [],
+            "title": "label"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product-unit.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product-units",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "label",
+                "gates": []
+              },
+              {
+                "field": "unit-code",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.product-unit-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product-unit",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "meaning"
+            ],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.attribute-definition.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "attributes",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "meaning",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.attribute-definition-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.attribute-definition",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "meaning"
+            ],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.controlled-attribute-value.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "attributes",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "meaning",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.controlled-attribute-value-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.controlled-attribute-value",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product-type.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product-types",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.product-type-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product-type",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.list-products"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product-category.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product-category",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.list-product-categories"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product-category",
+            "writerModuleKey": "commerce.catalog"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.customer-context",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "owner-access-facts",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "postal-address"
+            ],
+            "title": "label"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.customer-context.saved-address.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "address-book",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [
+              {
+                "fieldClass": "personal_data",
+                "fields": [
+                  "address.label",
+                  "address.origin.postalAddress"
+                ],
+                "key": "commerce.customer-context.saved-address-detail.personal.read",
+                "kind": "field_read",
+                "modes": [
+                  "run"
+                ],
+                "placement": {
+                  "group": "sensitive-fields",
+                  "level": "extended"
+                },
+                "risk": "sensitive",
+                "selectors": []
+              }
+            ],
+            "fieldGates": [
+              {
+                "field": "label",
+                "gates": [
+                  "commerce.customer-context.saved-address-detail.personal.read"
+                ]
+              },
+              {
+                "field": "postal-address",
+                "gates": [
+                  "commerce.customer-context.saved-address-detail.personal.read"
+                ]
+              }
+            ],
+            "readKey": "commerce.customer-context.api.saved-address-detail"
+          },
+          "ownerVisibility": {
+            "sqlFunction": "commerce_customer_context.staff_search_visible_saved_addresses"
+          },
+          "unit": {
+            "moduleId": "commerce.customer-context",
+            "resourceType": "commerce.customer-context.saved-address",
+            "writerModuleKey": "commerce.customer-context"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "owner-access-facts",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "party"
+          },
+          "unit": {
+            "moduleId": "commerce.customer-context",
+            "resourceType": "commerce.customer-context.counterparty-purchasing-profile",
+            "writerModuleKey": "commerce.customer-context"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "owner-access-facts",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "party"
+          },
+          "unit": {
+            "moduleId": "commerce.customer-context",
+            "resourceType": "commerce.customer-context.retail-customer-profile",
+            "writerModuleKey": "commerce.customer-context"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "membership-criteria",
+              "purpose"
+            ],
+            "identifiers": [
+              "business-code"
+            ],
+            "secondary": [
+              "description"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.customer-context.customer-group.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "customer-groups",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "membership-criteria",
+                "gates": []
+              },
+              {
+                "field": "purpose",
+                "gates": []
+              },
+              {
+                "field": "business-code",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.customer-context.api.customer-group-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.customer-context",
+            "resourceType": "commerce.customer-context.customer-group",
+            "writerModuleKey": "commerce.customer-context"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.inventory",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.catalog-to-stock-binding",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.commitment-protection",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.external-stock-correlation",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.imported-committed-obligation",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.inventory-backend-configuration",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.reservation-confirmation",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.source-provisioning-policy",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.stock-item",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.stock-position",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.stock-sharing-eligibility",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key",
+              "unrecorded-legal-entity"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "source-obligation-id",
+              "source-order-id"
+            ],
+            "secondary": [],
+            "title": "accepted-order-id"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.inventory.inventory-reservation.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "reservations",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "accepted-order-id",
+                "gates": []
+              },
+              {
+                "field": "source-obligation-id",
+                "gates": []
+              },
+              {
+                "field": "source-order-id",
+                "gates": []
+              }
+            ],
+            "legalEntityScope": "required",
+            "readKey": "commerce.inventory.api.inventory-reservation-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.inventory-reservation",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "physical-site-key"
+            ],
+            "secondary": [],
+            "title": "display-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.inventory.stock-location.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "stock-locations",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "display-name",
+                "gates": []
+              },
+              {
+                "field": "physical-site-key",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.inventory.api.stock-location-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.stock-location",
+            "writerModuleKey": "commerce.inventory"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "backend-id",
+              "customer-configuration-id",
+              "external-value"
+            ],
+            "secondary": [
+              "status"
+            ],
+            "title": "conflict-type"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.inventory.source-conflict.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "source-conflicts",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "conflict-type",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "backend-id",
+                "gates": []
+              },
+              {
+                "field": "customer-configuration-id",
+                "gates": []
+              },
+              {
+                "field": "external-value",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.inventory.api.inventory-source-conflict-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.inventory",
+            "resourceType": "commerce.inventory.inventory-source-conflict",
+            "writerModuleKey": "commerce.inventory"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.market-catalog",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "market-catalog-root-id"
+          },
+          "unit": {
+            "moduleId": "commerce.market-catalog",
+            "resourceType": "commerce.market-catalog.market-catalog-root",
+            "writerModuleKey": "commerce.market-catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "market-definition-revision-id"
+          },
+          "unit": {
+            "moduleId": "commerce.market-catalog",
+            "resourceType": "commerce.market-catalog.market-definition-revision",
+            "writerModuleKey": "commerce.market-catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "storefront-association-id"
+          },
+          "unit": {
+            "moduleId": "commerce.market-catalog",
+            "resourceType": "commerce.market-catalog.storefront-association",
+            "writerModuleKey": "commerce.market-catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "market-code"
+            ],
+            "secondary": [
+              "jurisdictions",
+              "channels",
+              "supported-locales"
+            ],
+            "title": "purpose"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.market-catalog.market.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "markets",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "purpose",
+                "gates": []
+              },
+              {
+                "field": "jurisdictions",
+                "gates": []
+              },
+              {
+                "field": "channels",
+                "gates": []
+              },
+              {
+                "field": "supported-locales",
+                "gates": []
+              },
+              {
+                "field": "market-code",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.market-catalog.api.list-markets"
+          },
+          "unit": {
+            "moduleId": "commerce.market-catalog",
+            "resourceType": "commerce.market-catalog.market",
+            "writerModuleKey": "commerce.market-catalog"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.pricing",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "fee-ref"
+          },
+          "unit": {
+            "moduleId": "commerce.pricing",
+            "resourceType": "commerce.pricing.commercial-fee",
+            "writerModuleKey": "commerce.pricing"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "price-ref"
+          },
+          "unit": {
+            "moduleId": "commerce.pricing",
+            "resourceType": "commerce.pricing.price",
+            "writerModuleKey": "commerce.pricing"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.search",
+      "staffSearch": []
+    },
+    {
+      "moduleId": "commerce.storefront-api",
+      "staffSearch": []
+    },
+    {
+      "moduleId": "commerce.storefront-registry",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "allowed-channels",
+              "lifecycle"
+            ],
+            "title": "storefront-app-id"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.storefront-registry.storefront-application.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "storefront-applications",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "storefront-app-id",
+                "gates": []
+              },
+              {
+                "field": "allowed-channels",
+                "gates": []
+              },
+              {
+                "field": "lifecycle",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.storefront-registry.api.list-storefront-applications"
+          },
+          "unit": {
+            "moduleId": "commerce.storefront-registry",
+            "resourceType": "commerce.storefront-registry.storefront-application",
+            "writerModuleKey": "commerce.storefront-registry"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.tax",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "originating-buyer",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "submission-ref"
+          },
+          "unit": {
+            "moduleId": "commerce.tax",
+            "resourceType": "commerce.tax.order-tax-finalization",
+            "writerModuleKey": "commerce.tax"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "tax-classification-code"
+            ],
+            "secondary": [
+              "jurisdiction",
+              "rate-percent"
+            ],
+            "title": "stable-code"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.tax.tax-rule.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "tax-rules",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "stable-code",
+                "gates": []
+              },
+              {
+                "field": "jurisdiction",
+                "gates": []
+              },
+              {
+                "field": "rate-percent",
+                "gates": []
+              },
+              {
+                "field": "tax-classification-code",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.tax.api.list-tax-rules"
+          },
+          "unit": {
+            "moduleId": "commerce.tax",
+            "resourceType": "commerce.tax.tax-rule",
+            "writerModuleKey": "commerce.tax"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "integration.symmy",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "admission-id",
+              "partner"
+            ],
+            "secondary": [
+              "status"
+            ],
+            "title": "reference"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "integration.symmy.sync-admission.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "integrations",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "reference",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "admission-id",
+                "gates": []
+              },
+              {
+                "field": "partner",
+                "gates": []
+              }
+            ],
+            "readKey": "integration.symmy.api.symmy-sync-admission-detail"
+          },
+          "unit": {
+            "moduleId": "integration.symmy",
+            "resourceType": "integration.symmy.sync-admission",
+            "writerModuleKey": "integration.symmy"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "job-id",
+              "partner"
+            ],
+            "secondary": [
+              "status",
+              "route"
+            ],
+            "title": "reference"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "integration.symmy.import-job.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "integrations",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "reference",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "route",
+                "gates": []
+              },
+              {
+                "field": "job-id",
+                "gates": []
+              },
+              {
+                "field": "partner",
+                "gates": []
+              }
+            ],
+            "readKey": "integration.symmy.api.symmy-job-detail"
+          },
+          "unit": {
+            "moduleId": "integration.symmy",
+            "resourceType": "integration.symmy.import-job",
+            "writerModuleKey": "integration.symmy"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "party.registry",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.counterparty",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.counterparty-role-period",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.duplicate-candidate-case",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.organization-engagement-profile",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-alias",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-contact-point",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-correction",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-match-decision",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-merge",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-official-identifier",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party-relationship",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "record-id"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.person-engagement-profile",
+            "writerModuleKey": "party.registry"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "party.registry.party.search",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "party-identity",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [
+              {
+                "fieldClass": "personal_data",
+                "fields": [
+                  "title"
+                ],
+                "key": "party.registry.party-search-identity.read",
+                "kind": "field_read",
+                "modes": [
+                  "run"
+                ],
+                "placement": {
+                  "group": "sensitive-fields",
+                  "level": "extended"
+                },
+                "risk": "sensitive",
+                "selectors": []
+              }
+            ],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": [
+                  "party.registry.party-search-identity.read"
+                ]
+              }
+            ],
+            "readKey": "party.registry.search.parties"
+          },
+          "unit": {
+            "moduleId": "party.registry",
+            "resourceType": "party.registry.party",
+            "writerModuleKey": "party.registry"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "payment.term-catalog",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "payment-term-catalog-root-id"
+          },
+          "unit": {
+            "moduleId": "payment.term-catalog",
+            "resourceType": "payment.term-catalog.payment-term-catalog-root",
+            "writerModuleKey": "payment.term-catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "payment.term-catalog.payment-term.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "payment-terms",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              }
+            ],
+            "readKey": "payment.term-catalog.api.list-payment-terms"
+          },
+          "unit": {
+            "moduleId": "payment.term-catalog",
+            "resourceType": "payment.term-catalog.payment-term",
+            "writerModuleKey": "payment.term-catalog"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "pricing.price-group-catalog",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "catalog-revision"
+          },
+          "unit": {
+            "moduleId": "pricing.price-group-catalog",
+            "resourceType": "pricing.price-group-catalog.price-group-catalog-root",
+            "writerModuleKey": "pricing.price-group-catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "business-code"
+            ],
+            "secondary": [
+              "classification-purpose"
+            ],
+            "title": "display-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "pricing.price-group-catalog.price-group.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "price-groups",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "display-name",
+                "gates": []
+              },
+              {
+                "field": "classification-purpose",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "business-code",
+                "gates": []
+              }
+            ],
+            "readKey": "pricing.price-group-catalog.api.list-price-groups"
+          },
+          "unit": {
+            "moduleId": "pricing.price-group-catalog",
+            "resourceType": "pricing.price-group-catalog.price-group",
+            "writerModuleKey": "pricing.price-group-catalog"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "privacy.core",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "reconciliation-id"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.identity-reconciliation",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "assignment-id"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.legal-basis-assignment",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "acknowledgement-id"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-notice-acknowledgement",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "content-identity"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-notice-version",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "assignment-id"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-responsibility-assignment",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "subject-ref"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-subject",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "activity-id"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.processing-activity",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "business-code"
+            ],
+            "secondary": [],
+            "title": "meaning"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.processing-purpose",
+            "writerModuleKey": "privacy.core"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "projects.core",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "optional",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "prefix"
+            ],
+            "secondary": [
+              "short-text"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "projects.core.project.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "projects",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "short-text",
+                "gates": []
+              },
+              {
+                "field": "prefix",
+                "gates": []
+              }
+            ],
+            "readKey": "projects.core.api.list-projects"
+          },
+          "unit": {
+            "moduleId": "projects.core",
+            "resourceType": "projects.project",
+            "writerModuleKey": "projects.core"
+          }
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 1
+}

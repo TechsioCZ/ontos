@@ -84,8 +84,11 @@ const validateExplicitGrants = (
   Result.gen(function* validateGrantSchemas() {
     const { grants, identity } = entry;
     const owner = enrollment.owners.find(({ moduleKey }) => moduleKey === identity.ownerModuleKey);
-    // Core enrolls Assortment's request login with every application; its schema is Assortment's own.
-    const coreEnrolledOwnerSchemas = identity.id === ASSORTMENT_REQUEST_IDENTITY.id ? ['assortment'] : undefined;
+    // Core enrolls Assortment's request and worker logins with every application; their schema is Assortment's own.
+    const coreEnrolledOwnerSchemas =
+      identity.id === ASSORTMENT_REQUEST_IDENTITY.id || identity.id === ASSORTMENT_WORKER_IDENTITY.id
+        ? ['assortment']
+        : undefined;
     if (identity.ownerModuleKey !== null && owner === undefined && coreEnrolledOwnerSchemas === undefined) {
       return yield* invalidGrantManifest(`Grant identity ${identity.id} has no enrolled schema owner`);
     }
