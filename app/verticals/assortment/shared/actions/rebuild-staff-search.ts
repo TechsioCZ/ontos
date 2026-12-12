@@ -8,7 +8,6 @@ export type RebuildStaffSearchPayload = typeof RebuildStaffSearchPayloadSchema.T
 export const RebuildStaffSearchResultSchema = Schema.Struct({
   indexed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
-export type RebuildStaffSearchResult = typeof RebuildStaffSearchResultSchema.Type;
 
 /** The rebuild could not complete; nothing of it was committed. */
 export class RebuildStaffSearchRejected extends Schema.TaggedError<RebuildStaffSearchRejected>()(
