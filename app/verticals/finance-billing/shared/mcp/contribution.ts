@@ -1,11 +1,6 @@
 import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
 
 export const financeBillingMcpContribution = defineOntosMcpContribution({
-  actions: {
-    'request-search-rebuild': {
-      title: { cs: 'Vyžádat obnovu vyhledávacího indexu financí', en: 'Request a finance search index rebuild' },
-    },
-  },
   approvals: true,
   commandFieldLabels: {
     amountMinor: 'Částka',
@@ -76,6 +71,8 @@ export const financeBillingMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Finance a fakturace', en: 'Finance and billing' },
   page: '/finance',
   reads: {
+    'document-detail': OntosMcpHidden,
+    'invoice-detail': OntosMcpHidden,
     // Exact paginated lease-detail preload, not an independently advertised agent operation.
     'lease-invoices': OntosMcpHidden,
     records: { title: { cs: 'Přehled financí a fakturace', en: 'Finance and billing overview' } },

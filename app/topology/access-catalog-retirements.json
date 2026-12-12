@@ -126,6 +126,42 @@
       "moduleKey": "work.tasks",
       "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
       "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "demo.merchandise.request-search-rebuild.write",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-orders.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-products.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.request-search-rebuild.write",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-documents.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-invoices.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
     }
   ]
 }

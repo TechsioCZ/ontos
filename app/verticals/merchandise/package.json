@@ -27,12 +27,9 @@
     "./domain/merchandise-model": "./shared/domain/merchandise-model.ts",
     "./domain/category-forest": "./shared/domain/category-forest.ts",
     "./domain/order-quantity": "./shared/domain/order-quantity.ts",
-    "./outbox/demo-merchandise-search-rebuild-requested-v1": "./shared/outbox/demo-merchandise-search-rebuild-requested-v1.ts",
-    "./outbox/demo-merchandise-search-refresh-requested-v1": "./shared/outbox/demo-merchandise-search-refresh-requested-v1.ts",
     "./resources/order": "./shared/resources/order.ts",
     "./resources/product": "./shared/resources/product.ts",
     "./Route": "./src/federation-entry.tsx",
-    "./outbox-worker-host": "./src/worker-host/entry.ts",
     "./apis/import-source-catalog-action": "./shared/apis/import-source-catalog-action.ts",
     "./apis/import-source-catalog-action/client": "./src/api/import-source-catalog-action-client.ts",
     "./contracts/import-source-catalog": "./shared/actions/import-source-catalog.ts"
@@ -47,8 +44,7 @@
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

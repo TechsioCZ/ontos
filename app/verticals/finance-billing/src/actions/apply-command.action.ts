@@ -3,6 +3,7 @@
 // @ontos-action-slug apply-command
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import {
   OperationContextUnavailable,
   TrustedPrincipalContextSchema,
@@ -24,14 +25,14 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import type { ApplyCommandPayload, FinanceError } from '../../shared/actions/apply-command.ts';
 import { persistenceService } from '../services/finance-state-repository.ts';
+import { writeFinanceStaffEntries } from '../services/finance-staff-index.service.ts';
+import type { StaffLedgerBefore } from '../services/finance-staff-index.service.ts';
+import type { FinanceState } from '../../shared/apis/records.ts';
 import { requireFinanceRevision, transitionFinance } from '../services/persistence.service.ts';
 import { FinanceReferenceValidators } from '../services/reference-validation.ts';
 import type { FinanceValidatorRequirements } from '../services/reference-validation.ts';
 
-import { OutboxPayloadSchema as SearchChangedPayloadSchema } from '../../shared/outbox/finance-billing-search-changed-v1.ts';
-import { createApplyCommandFinanceBillingSearchChangedV1OutboxMessage } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
-
-const domainEvents = { 'finance.billing.search-changed.v1': SearchChangedPayloadSchema };
+const domainEvents = {};
 const financeModuleKey = 'finance.billing';
 
 export { ApplyCommandPayloadSchema, ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
@@ -40,13 +41,18 @@ type Services = Effect.Success<ReturnType<typeof persistenceService>> & {
     readonly payload: ApplyCommandPayload;
     readonly transition: Effect.Success<ReturnType<typeof transitionFinance>>;
   };
+  /** Writes the saved ledger's staff search entries in the Action's transaction. */
+  readonly writeStaffEntries: (
+    before: StaffLedgerBefore,
+    after: { readonly revision: number; readonly state: FinanceState },
+  ) => ReturnType<typeof writeFinanceStaffEntries>;
 };
 const samePayload = Schema.toEquivalence(ApplyCommandPayloadSchema);
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
 const handleApplyCommand = Effect.fn('Finance.applyCommand')(function* handleApplyCommand(
   payload: ApplyCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
-): Effect.fn.Return<typeof ApplyCommandResultSchema.Type, ActionCollectorError | FinanceError> {
+): Effect.fn.Return<typeof ApplyCommandResultSchema.Type, ActionCollectorError | FinanceError, CoreSearchStaffWriters> {
   const current = yield* context.services.load();
   yield* requireFinanceRevision(current.revision, payload.expectedRevision);
   if (context.scope.legalEntityId === undefined) {
@@ -78,16 +84,8 @@ const handleApplyCommand = Effect.fn('Finance.applyCommand')(function* handleApp
     );
   }
   if (result.changed) {
-    const searchChange = { data: { revision } };
-    const event = yield* context.addDomainEvent({
-      eventType: 'finance.billing.search-changed.v1',
-      payloadJson: searchChange,
-      producerModuleKey: financeModuleKey,
-      subjectModuleKey: 'core.identity',
-      subjectResourceId: context.scope.tenantId,
-      subjectResourceType: 'tenant',
-    });
-    yield* context.addOutboxMessage(event, createApplyCommandFinanceBillingSearchChangedV1OutboxMessage(searchChange));
+    // The saved ledger's invoices and documents reach OntOS Search in this transaction.
+    yield* context.services.writeStaffEntries(current, { revision, state: result.state });
   }
   return result.invoice === undefined
     ? { changed: result.changed, revision }
@@ -155,7 +153,14 @@ export const prepareApplyCommandServices = Effect.fn('Finance.prepareApplyComman
       });
     }
     const persistence = yield* persistenceService(transaction, scope);
-    return { ...persistence, prepared: { payload, transition } };
+    return {
+      ...persistence,
+      prepared: { payload, transition },
+      writeStaffEntries: (
+        before: StaffLedgerBefore,
+        after: { readonly revision: number; readonly state: FinanceState },
+      ) => writeFinanceStaffEntries(transaction, scope, before, after),
+    };
   });
   return factory;
 }) satisfies ActionServicePreflight<
@@ -204,9 +209,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandFinanceBillingSearchChangedV1OutboxPayloadSchema } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
-export { ApplyCommandFinanceBillingSearchChangedV1OutboxProducerModuleKey } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
-export { ApplyCommandFinanceBillingSearchChangedV1OutboxTopic } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
-export { createApplyCommandFinanceBillingSearchChangedV1OutboxMessage } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
-export type { ApplyCommandFinanceBillingSearchChangedV1OutboxPayload } from './apply-command-finance-billing-search-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

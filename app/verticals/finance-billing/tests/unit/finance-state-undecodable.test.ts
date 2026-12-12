@@ -14,6 +14,7 @@ const scope = {
 /** A ledger whose recorded VAT wait is stored as null (the class of fault that took stage's catalogues down). */
 const row: StateRow = {
   revision: 3,
+  staffIndexedRevision: 3,
   state: JSON.parse('{"financialPlanEntries":[],"invoices":[],"opportunitiesAwaitingVat":null}'),
 };
 const LineSchema = Schema.Struct({ annotations: Schema.Json, level: Schema.String, message: Schema.Json });

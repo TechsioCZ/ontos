@@ -6,6 +6,7 @@ import { financeStateRepository } from '../../src/services/finance-state-reposit
 type EncodedState = typeof FinanceStateSchema.Encoded;
 interface Row {
   readonly revision: number;
+  readonly staffIndexedRevision: number;
   readonly state: EncodedState;
 }
 const empty: FinanceState = {
@@ -22,7 +23,7 @@ const fixture = (initial?: Row, conflictOnInsert = false) => {
         if (conflictOnInsert || row !== undefined) {
           return [];
         }
-        row = { revision: 1, state };
+        row = { revision: 1, staffIndexedRevision: 1, state };
         return [{ revision: 1 }];
       }),
     load: Effect.sync(() => {
@@ -35,7 +36,7 @@ const fixture = (initial?: Row, conflictOnInsert = false) => {
         if (row === undefined || row.revision !== revision) {
           return [];
         }
-        row = { revision: revision + 1, state };
+        row = { revision: revision + 1, staffIndexedRevision: revision + 1, state };
         return [{ revision: row.revision }];
       }),
   };
@@ -44,18 +45,19 @@ const fixture = (initial?: Row, conflictOnInsert = false) => {
 it.effect('reads a fresh company as empty revision zero without writes, then persists its first Action save', () =>
   Effect.gen(function* firstCompanyWrite() {
     const { calls, repository } = fixture();
-    expect(yield* repository.load()).toEqual({ revision: 0, state: empty });
-    expect(yield* repository.load()).toEqual({ revision: 0, state: empty });
+    expect(yield* repository.load()).toEqual({ revision: 0, staffIndexedRevision: 0, state: empty });
+    expect(yield* repository.load()).toEqual({ revision: 0, staffIndexedRevision: 0, state: empty });
     expect(calls).toEqual(['load', 'load']);
     expect(yield* repository.save(empty, 0)).toBe(1);
     expect(calls).toEqual(['load', 'load', 'update', 'insert']);
-    expect(yield* repository.load()).toEqual({ revision: 1, state: empty });
+    expect(yield* repository.load()).toEqual({ revision: 1, staffIndexedRevision: 1, state: empty });
   }),
 );
 it.effect('uses optimistic update for an existing revision zero row without inserting', () =>
   Effect.gen(function* existingCompanyWrite() {
     const { calls, repository } = fixture({
       revision: 0,
+      staffIndexedRevision: 0,
       state: { financialPlanEntries: [], invoices: [] },
     });
     expect(yield* repository.save(empty, 0)).toBe(1);

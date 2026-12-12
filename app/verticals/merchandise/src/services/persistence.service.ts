@@ -93,6 +93,8 @@ import {
   isStorefrontAdmission,
 } from '../../shared/actions/command-guard.ts';
 import { resetToAkrosBaseline } from './akros-demo-reset.ts';
+import { merchandiseStaffIdsOf, writeMerchandiseStaffEntries } from './merchandise-staff-index.service.ts';
+import type { MerchandiseStaffTarget } from './merchandise-staff-index.service.ts';
 import { applyMerchandiseAiCommand, isMerchandiseAiCommand } from './ai-changes.ts';
 import {
   applyStockDelta,
@@ -4943,7 +4945,12 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       readonly rendition: MediaRendition;
       readonly storefront: boolean;
     }) => readProductImage(transaction, store, input);
-    return { apply, productImage, records };
+    /** The staff search entries of the orders and products `target`, written in this transaction. */
+    const writeStaffEntries = (target: MerchandiseStaffTarget) =>
+      writeMerchandiseStaffEntries(transaction, scope, target);
+    /** Every order and product of the company, read in this transaction. */
+    const staffIds = merchandiseStaffIdsOf(transaction, scope);
+    return { apply, productImage, records, staffIds, writeStaffEntries };
   },
   Effect.mapError((cause) =>
     Object.defineProperty(

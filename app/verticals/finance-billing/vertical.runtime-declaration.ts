@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -17,14 +16,15 @@ import { LeaseInvoicesApi } from './shared/apis/lease-invoices.ts';
 import { leaseInvoicesRead } from './src/api/lease-invoices.read.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { VatChoicesApi } from './shared/apis/vat-choices.ts';
+import { DocumentDetailApi } from './shared/apis/document-detail.ts';
+import { documentDetailRead } from './src/api/document-detail.read.ts';
+import { InvoiceDetailApi } from './shared/apis/invoice-detail.ts';
+import { invoiceDetailRead } from './src/api/invoice-detail.read.ts';
 import { vatChoicesRead } from './src/api/vat-choices.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 import { draftInvoiceFromWonOpportunityWorker } from './src/workers/draft-invoice-from-won-opportunity.worker.ts';
-import { projectSearchWorker } from './src/workers/project-search.worker.ts';
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
 // </generated-module-registration-imports>
 
 const moduleId = 'finance.billing';
@@ -40,29 +40,6 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
-const financeFamily = {
-  icon: 'icon-[mdi--cash-multiple]',
-  key: 'finance',
-  label: { cs: 'Finance', en: 'Finance' },
-  order: 40,
-} as const;
-
-const invoiceGroup = {
-  icon: 'icon-[mdi--receipt-text-outline]',
-  key: 'invoice',
-  label: { cs: 'Faktury', en: 'Invoices' },
-  order: 110,
-} as const;
-const financeDocumentGroup = {
-  icon: 'icon-[mdi--file-document-multiple-outline]',
-  key: 'financeDocument',
-  label: { cs: 'Finanční doklady', en: 'Finance documents' },
-  order: 120,
-} as const;
-
 export const financeBillingRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
     description: 'Finance Billing business capability.',
@@ -75,11 +52,12 @@ export const financeBillingRuntimeManifest: VerticalRuntimeRegistrationInput['ma
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'document-detail': DocumentDetailApi,
+      'invoice-detail': InvoiceDetailApi,
       'lease-invoices': LeaseInvoicesApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
@@ -88,6 +66,16 @@ export const financeBillingRuntimeManifest: VerticalRuntimeRegistrationInput['ma
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'document-detail',
+        operationKey: 'documentDetail.execute',
+        registration: documentDetailRead,
+      },
+      {
+        apiKey: 'invoice-detail',
+        operationKey: 'invoiceDetail.execute',
+        registration: invoiceDetailRead,
+      },
       {
         apiKey: 'lease-invoices',
         operationKey: 'leaseInvoices.execute',
@@ -215,74 +203,6 @@ export const financeBillingRuntimeManifest: VerticalRuntimeRegistrationInput['ma
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'finance.billing.search-documents.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: placementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'finance.billing.search.documents',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'finance.billing.search.documents',
-            moduleKey: moduleId,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: financeFamily,
-            group: financeDocumentGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'uuid',
-                kind: 'query',
-                parameterName: 'documentId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'finance.billing.documents',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'finance.billing.search-invoices.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: placementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'finance.billing.search.invoices',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'finance.billing.search.invoices',
-            moduleKey: moduleId,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: financeFamily,
-            group: invoiceGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'finance.billing.invoices',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -296,12 +216,12 @@ export const financeBillingRuntimeDeclaration: VerticalRuntimeRegistrationInput 
   outboxWorkers: [
     // <generated-module-registration-workers>
     draftInvoiceFromWonOpportunityWorker,
-    projectSearchWorker,
-    rebuildSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
+    documentDetailRead,
+    invoiceDetailRead,
     leaseInvoicesRead,
     recordsRead,
     vatChoicesRead,
