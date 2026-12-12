@@ -8,7 +8,6 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -42,39 +41,10 @@ const pageContribution = (value: PageContributionInput) =>
 const publicComponentContribution = (value: typeof ShellPublicComponentContributionSchema.Encoded) =>
   Result.getOrThrow(Schema.decodeResult(ShellPublicComponentContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const moduleKey = 'facility.operations';
 const facilityNavigationGroupKey = 'shell.navigation.facility';
 const facilityAccessGroup = 'facility-operations';
 const pageKey = (agenda: string) => `${moduleKey}.page.${agenda}`;
-
-const propertyFamily = {
-  icon: 'icon-[mdi--home-city-outline]',
-  key: 'property',
-  label: { cs: 'Nemovitosti a nájmy', en: 'Real estate and leases' },
-  order: 50,
-} as const;
-
-const assetGroup = {
-  icon: 'icon-[mdi--toolbox-outline]',
-  key: 'asset',
-  label: { cs: 'Majetek', en: 'Assets' },
-  order: 180,
-} as const;
-const deviceGroup = {
-  icon: 'icon-[mdi--gauge]',
-  key: 'device',
-  label: { cs: 'Zařízení a měřidla', en: 'Devices and meters' },
-  order: 190,
-} as const;
-const facilityDocumentGroup = {
-  icon: 'icon-[mdi--folder-file-outline]',
-  key: 'facilityDocument',
-  label: { cs: 'Provozní dokumenty', en: 'Operations documents' },
-  order: 200,
-} as const;
 
 export const facilityOperationsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -496,142 +466,6 @@ export const facilityOperationsRuntimeManifest: VerticalRuntimeRegistrationInput
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'facility.operations.search-assets.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: facilityAccessGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'facility.operations.search.assets',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'facility.operations.search.assets',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: assetGroup,
-            record: {
-              pageKey: pageKey('assets'),
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'asset',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'facility.operations.assets',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'facility.operations.search-devices.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: facilityAccessGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'facility.operations.search.devices',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'facility.operations.search.devices',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: deviceGroup,
-            record: {
-              pageKey: pageKey('security'),
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'device',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'facility.operations.devices',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'facility.operations.search-documents.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: facilityAccessGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'facility.operations.search.documents',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'facility.operations.search.documents',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: facilityDocumentGroup,
-            record: {
-              pageKey: pageKey('documents'),
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'doc',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'facility.operations.documents',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'facility.operations.search-meters.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: facilityAccessGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'facility.operations.search.meters',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'facility.operations.search.meters',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: deviceGroup,
-            record: {
-              pageKey: pageKey('meters'),
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'meter',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'facility.operations.meters',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],

@@ -162,6 +162,42 @@
       "moduleKey": "finance.billing",
       "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
       "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.workforce.search-employees.read",
+      "moduleKey": "demo.workforce",
+      "reason": "Staff find employees through OntOS staff search; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
+    },
+    {
+      "key": "facility.operations.search-assets.read",
+      "moduleKey": "facility.operations",
+      "reason": "Staff find assets through OntOS staff search under `facility.operations.asset.read`; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
+    },
+    {
+      "key": "facility.operations.search-devices.read",
+      "moduleKey": "facility.operations",
+      "reason": "Staff find devices through OntOS staff search under `facility.operations.device.read`; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
+    },
+    {
+      "key": "facility.operations.search-documents.read",
+      "moduleKey": "facility.operations",
+      "reason": "Staff find documents through OntOS staff search under `facility.operations.document.read`; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
+    },
+    {
+      "key": "facility.operations.search-meters.read",
+      "moduleKey": "facility.operations",
+      "reason": "Staff find meters through OntOS staff search under `facility.operations.meter.read`; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
+    },
+    {
+      "key": "work.tasks.search-tasks.read",
+      "moduleKey": "work.tasks",
+      "reason": "Staff find Tasks through OntOS staff search under `work.tasks.task.read`; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm candidate/gates-e"
     }
   ]
 }

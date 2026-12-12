@@ -3,7 +3,7 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
-import { activityListRead } from './search/activity-list.read.ts';
+import { activityListRead } from './staff-search/activity-list.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'crm.activities';

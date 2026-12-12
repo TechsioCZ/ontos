@@ -3,7 +3,7 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
-import { metricListRead } from './search/metric-list.read.ts';
+import { metricListRead } from './staff-search/metric-list.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'demo.sales-insights';
