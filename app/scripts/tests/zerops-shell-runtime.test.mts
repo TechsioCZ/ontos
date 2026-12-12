@@ -58,6 +58,12 @@ it.live('spawns only the isolated Shell with Bun, preserving arguments, environm
       [[SHELL_ID], 'node', process.execPath, ['--max-old-space-size=1024']],
       [['crm', 'party-registry'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
       [['crm', 'party-registry'], 'node', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
+      [
+        ['commerce-storefront-api', 'commerce-search'],
+        'bun',
+        process.execPath,
+        [...OWNERS_YOUNG_GENERATION_ARGUMENTS, '--max-old-space-size=256'],
+      ],
       [['crm'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
       [[SHELL_ID, 'crm'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
     ] as const) {

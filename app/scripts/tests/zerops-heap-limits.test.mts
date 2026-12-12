@@ -68,3 +68,9 @@ it('gives the owners a 64 MiB semi-space and no old-space cap', () => {
   expect(OWNERS_YOUNG_GENERATION_ARGUMENTS).toEqual(['--max-semi-space-size=64']);
   expect(OWNERS_YOUNG_GENERATION_ARGUMENTS.some((flag) => flag.startsWith('--max-old-space-size'))).toBe(false);
 });
+
+it('caps each storefront search process at 384 MiB of old space on the 8 GiB container, 256 at the least', () => {
+  expect(heapLimitMiB('search', 8 * GIB)).toBe(384);
+  expect(heapLimitMiB('search', 4 * GIB)).toBe(256);
+  expect(heapLimitArguments('search', 8 * GIB)).toEqual(['--max-old-space-size=384']);
+});
