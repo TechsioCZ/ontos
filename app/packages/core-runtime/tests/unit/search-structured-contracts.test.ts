@@ -335,6 +335,10 @@ it('the profile fingerprint is canonical and changes with every index-time choic
       ]),
     ),
   ).toBe('{"a":null,"b":[1,{"c":"x"}]}');
+  // Plain text is quoted as it is; quotes, backslashes, controls and lone surrogates are escaped as JSON writes them.
+  expect(coreSearchStableJson(['č [x] 👕', String.raw`a"b\c`, 'tab\there', '\uD800x'])).toBe(
+    String.raw`["č [x] 👕","a\"b\\c","tab\there","\ud800x"]`,
+  );
 });
 
 it('the profile rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
