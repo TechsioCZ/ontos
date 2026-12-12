@@ -43,6 +43,7 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramo
 import {
   proveProposedProductCurrent,
   proveProposedBindingScope,
+  proveProposedCounterpartyCurrent,
 } from '../src/adapters/assortment-proposed-owner-currentness.ts';
 import { checkAssortmentFixtureOwnerCurrentness } from '../src/adapters/assortment-fixture-owner-currentness.ts';
 import {
@@ -191,6 +192,10 @@ const assortmentProposedOwnerCurrentnessLive = Layer.effect(
     return {
       bindingScope: (scope, at, binding) =>
         proveProposedBindingScope({ at, binding, crypto, scope }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        ),
+      counterparty: (scope, counterpartyRef) =>
+        proveProposedCounterpartyCurrent({ counterpartyRef, crypto, scope }).pipe(
           Effect.provideService(HttpClient.HttpClient, client),
         ),
       product: (scope, at, product) =>

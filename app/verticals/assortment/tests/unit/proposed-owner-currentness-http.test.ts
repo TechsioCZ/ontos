@@ -5,6 +5,7 @@ import type {
 } from '@app/catalog-selection-contracts/assortment-product-current';
 import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import type { CounterpartyCurrentResponseSchema } from '@app/party-registry/apis/counterparty-current';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import type { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { ConfigProvider, DateTime, Effect, Redacted, Schema } from 'effect';
@@ -13,9 +14,10 @@ import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { CreateApplicabilityBindingPayloadSchema } from '../../shared/actions/policy-administration.ts';
-import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
+import { AssortmentPurchasingSubjectSchema, CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import {
   proveProposedBindingScope,
+  proveProposedCounterpartyCurrent,
   proveProposedProductCurrent,
 } from '../../src/adapters/assortment-proposed-owner-currentness.ts';
 
@@ -424,4 +426,79 @@ it.effect('declines non-Current or mismatched Registry application evidence', ()
       expect(result).toBe(false);
     }
   }),
+);
+
+const counterpartyRefInput = {
+  moduleId: 'party.registry',
+  resourceId: '50000000-0000-4000-8000-000000000001',
+  resourceType: 'party.registry.counterparty',
+  tenantId,
+} as const;
+const parseCounterpartyRef = (
+  ref: typeof counterpartyRefInput | Readonly<Record<keyof typeof counterpartyRefInput, string>>,
+) =>
+  Schema.decodeUnknownSync(AssortmentPurchasingSubjectSchema.members[1])({ counterpartyRef: ref, kind: 'COUNTERPARTY' })
+    .counterpartyRef;
+const counterpartyRef = parseCounterpartyRef(counterpartyRefInput);
+const counterpartyRead = (response: typeof CounterpartyCurrentResponseSchema.Encoded): OwnerRead => ({
+  audience: 'party-registry',
+  legalEntityScope: 'subject',
+  moduleId: 'party.registry',
+  read: 'counterparty-current',
+  request: { counterpartyRef: counterpartyRefInput },
+  response,
+});
+const proveCounterparty = (crypto: SecureRandom.SecureRandom['Service']) =>
+  proveProposedCounterpartyCurrent({ counterpartyRef, crypto, scope });
+const currentCounterparty = {
+  counterpartyRef: counterpartyRefInput,
+  legalEntityRef: {
+    moduleId: 'core.identity',
+    resourceId: legalEntityId,
+    resourceType: 'core.identity.legal-entity',
+    tenantId,
+  },
+  partyRef: {
+    moduleId: 'party.registry',
+    resourceId: '60000000-0000-4000-8000-000000000001',
+    resourceType: 'party.registry.party',
+    tenantId,
+  },
+  status: 'CURRENT',
+} as const;
+
+it.effect('asks Party Registry, for the selected company, whether the Boundary Counterparty is Current', () =>
+  exercise([counterpartyRead(currentCounterparty)], proveCounterparty).pipe(
+    Effect.map((result) => expect(result).toEqual({ status: 'current' })),
+  ),
+);
+
+it.effect("keeps Party Registry's reason when the Counterparty is decidedly not Current", () =>
+  exercise([counterpartyRead({ reason: 'PARTY_ARCHIVED', status: 'NOT_CURRENT' })], proveCounterparty).pipe(
+    Effect.map((result) => expect(result).toEqual({ reason: 'PARTY_ARCHIVED', status: 'not_current' })),
+  ),
+);
+
+it.effect('proves nothing from a Current answer about another company or Counterparty, or a failed call', () =>
+  Effect.gen(function* counterpartyMismatch() {
+    for (const response of [
+      {
+        ...currentCounterparty,
+        legalEntityRef: { ...currentCounterparty.legalEntityRef, resourceId: otherId },
+      },
+      { ...currentCounterparty, counterpartyRef: { ...counterpartyRefInput, resourceId: otherId } },
+    ]) {
+      expect(yield* exercise([counterpartyRead(response)], proveCounterparty)).toEqual({ status: 'unavailable' });
+    }
+  }),
+);
+
+it.effect('declines a Counterparty of another Tenant without delegation', () =>
+  exercise([], (crypto) =>
+    proveProposedCounterpartyCurrent({
+      counterpartyRef: parseCounterpartyRef({ ...counterpartyRefInput, tenantId: otherId }),
+      crypto,
+      scope,
+    }),
+  ).pipe(Effect.map((result) => expect(result).toEqual({ status: 'unavailable' }))),
 );
