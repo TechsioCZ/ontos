@@ -152,6 +152,9 @@ const answered = <Value>(value: Value) => readAnswer(value, { resultCount: 1 });
 
 /** Statements the scripted database answers; everything else answers no rows. */
 const answer = (statement: string): readonly object[] => {
+  if (statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
+    return [{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId }];
+  }
   if (statement.includes('statement_timestamp()')) {
     return [{ operation_at: operationAt }];
   }

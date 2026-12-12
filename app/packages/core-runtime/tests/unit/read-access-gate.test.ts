@@ -273,7 +273,7 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
         evidence.parameterRows.push([...values]);
         return Effect.succeed([]);
       }
-      return text.includes('current_setting')
+      return text.includes('current_setting') || text === 'select transaction_timestamp() as operation_at'
         ? Effect.succeed([{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenant }])
         : Effect.succeed([]);
     }),

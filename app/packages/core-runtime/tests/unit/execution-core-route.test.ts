@@ -69,7 +69,7 @@ const makeRuntime = Effect.fn('CoreRouteSuite.makeRuntime')(function* makeRuntim
       if (text.includes('"legal_entities"')) {
         return Effect.succeed([{ legalName: 'Example Manufacturing', status: 'active', welcome: null }]);
       }
-      return text.includes('current_setting')
+      return text.includes('current_setting') || text === 'select transaction_timestamp() as operation_at'
         ? Effect.succeed([
             { legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId },
           ])
