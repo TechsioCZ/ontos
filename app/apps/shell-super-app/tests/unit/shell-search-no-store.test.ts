@@ -28,7 +28,7 @@ import type { ShellGovernedReadsService } from '../../api/modules/shell-governed
 import { ShellAuthenticationApi } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
-import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { makeAuthenticationServiceDouble, makeShellSessionRead } from '../support/impersonation-service-doubles.ts';
 import { tenantModuleTargetTestCarrier } from '../support/tenant-module-target-carrier.ts';
 
 const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -76,7 +76,10 @@ const searchHttpResponse = Effect.fn('test.searchNoStoreResponse')(function* sea
   const services = Layer.mergeAll(
     Layer.succeed(
       AuthenticationService,
-      makeAuthenticationServiceDouble({ resolveShellContext: () => Effect.succeed(authenticated) }),
+      makeAuthenticationServiceDouble({
+        readShellSession: () => Effect.succeed(makeShellSessionRead(authenticated)),
+        resolveShellContext: () => Effect.succeed(authenticated),
+      }),
     ),
     Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
     Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),

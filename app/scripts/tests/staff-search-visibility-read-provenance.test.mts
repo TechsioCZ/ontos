@@ -25,6 +25,21 @@ const collect = (directory: string): void => {
 collect(`${owner}/src`);
 collect(`${owner}/shared`);
 collect('packages/commerce-customer-context-contracts/src');
+// The owner replaced this HTTP Read with SQL visibility functions. These source-only
+// fixtures retain the scoped-factory grammar from c6cc1eabab28 without restoring a route.
+for (const [file, fixture] of [
+  [readFile, 'read'],
+  [serviceFile, 'service'],
+  [`${owner}/shared/apis/staff-search-visibility.ts`, 'api'],
+] as const) {
+  sources.set(
+    file,
+    readFileSync(
+      path.join(import.meta.dirname, `fixtures/staff-search-visibility/${fixture}.ts.txt`),
+      'utf-8',
+    ).replaceAll('\r\n', '\n'),
+  );
+}
 for (const directory of ['packages', 'verticals']) {
   for (const entry of readdirSync(path.join(root, directory), { withFileTypes: true })) {
     const file = `${directory}/${entry.name}/package.json`;
@@ -44,7 +59,7 @@ const accepts = (input: ReadonlyMap<string, string>, diagnostics?: string[]): bo
     diagnostics,
   );
 
-it('proves the actual staff visibility load through the Effect success of its scoped service factory', () => {
+it('proves a staff visibility load through the Effect success of its scoped service factory', () => {
   const diagnostics: string[] = [];
   expect(accepts(sources, diagnostics), diagnostics.join('\n')).toBe(true);
 });

@@ -28,6 +28,7 @@ import {
   stopSignal,
 } from '../../zerops/app-host.mts';
 import { withKeepAlive } from '../../zerops/http-keep-alive.mts';
+import { balanceProcesses, PROCESS_PORT_STRIDE } from '../../zerops/http-processes.mts';
 import { HostRefusals, HostRefusalsLive } from '../../zerops/host-refusal-log.mts';
 import { SupersedeDrains, SupersedeDrainsLive } from '../../zerops/supersede-drain.mts';
 
@@ -78,11 +79,12 @@ const program = Effect.gen(function* stopSignalHost() {
   const published = yield* Ref.make(true);
   const drain = yield* SupersedeDrains;
   const app = hostApplication(
-    new Map([['crm', unitPort]]),
+    new Map([['crm', unitPort - PROCESS_PORT_STRIDE]]),
     published,
     Effect.succeed(Option.none<string>()),
     yield* HostRefusals,
     drain,
+    { owners: balanceProcesses(1), shell: balanceProcesses(1) },
   );
   // The public server exactly as the host makes it: kept-alive connections and its stop bounds included.
   const publicServer = withKeepAlive(createServer)();
