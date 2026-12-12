@@ -398,10 +398,18 @@ const keysOf = (entries: readonly CatalogSnapshotEntry[]) => entries.map(({ key 
 /** The release step of a deploy of `deployed`: its catalog is published, then the tenant's full access follows it. */
 const deployRelease = (tenant: Tenant, deployed: readonly AccessCatalogModule[]) =>
   Effect.gen(function* deployReleaseEffect() {
-    const release = yield* publishDeployedRelease(deployed);
+    const release = yield* publishDeployedRelease(deployed, []);
     const report = yield* followReleaseFullAccess(release, [tenant.tenantId]);
     return { release, report };
   }).pipe(Effect.provideContext(tenant.context), Effect.orDie);
+
+/** A deployment's modules without one capability's declaration. */
+const keepsDeclaration =
+  (key: string) =>
+  ({ accessDeclaration }: AccessCatalogModule['descriptors'][number]): boolean =>
+    accessDeclaration?.key !== key;
+const withoutCapability = (deployed: readonly AccessCatalogModule[], key: string): readonly AccessCatalogModule[] =>
+  deployed.map((module) => ({ ...module, descriptors: module.descriptors.filter(keepsDeclaration(key)) }));
 
 /** The next release is published after the bootstrap's, whatever the clock reads. */
 const nextReleaseAt = DateTime.toDateUtc(DateTime.makeUnsafe('2029-01-01T00:00:00Z'));
@@ -534,7 +542,7 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         expect((yield* decide(tenant, noteArchiveCarrier, owner)).outcome).toBe('DENIED');
         const deploy = deployRelease(tenant, nextModules);
         const { release, report } = yield* deploy;
-        expect(report).toEqual([{ followed: 1, tenantId: tenant.tenantId }]);
+        expect(report).toEqual([{ followed: 1, retired: 0, tenantId: tenant.tenantId }]);
         // The owner holds full access, so the new capability reaches them in every company it is held in.
         expect((yield* decide(tenant, noteArchiveCarrier, owner)).outcome).toBe('ALLOWED');
 
@@ -569,11 +577,11 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         expect(actor).toEqual({ display_name: RELEASE_ACTOR_DISPLAY_NAME, kind: 'system' });
 
         // The same release again changes nothing.
-        expect((yield* deploy).report).toEqual([{ followed: 0, tenantId: tenant.tenantId }]);
+        expect((yield* deploy).report).toEqual([{ followed: 0, retired: 0, tenantId: tenant.tenantId }]);
         // A rollback to the bootstrap's release keeps the newest one: nothing is published or narrowed.
         const rollback = yield* deployRelease(tenant, modules);
         expect(rollback.release.id).toBe(release.id);
-        expect(rollback.report).toEqual([{ followed: 0, tenantId: tenant.tenantId }]);
+        expect(rollback.report).toEqual([{ followed: 0, retired: 0, tenantId: tenant.tenantId }]);
         // A new catalog that drops a capability without declaring its lineage is refused and publishes nothing.
         const dropping: readonly AccessCatalogModule[] = [
           {
@@ -587,11 +595,63 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             moduleId: MODULE,
           },
         ];
-        const refused = yield* publishDeployedRelease(dropping).pipe(
+        const refused = yield* publishDeployedRelease(dropping, []).pipe(
           Effect.provideContext(tenant.context),
           Effect.flip,
         );
         expect(refused.reason).toContain(NOTE_DELETE);
+      }),
+    ),
+  );
+
+  suite.effect('retires a declared capability: "Plný přístup" and every other role lose its cells, once', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* retiresDeclaredCapability() {
+        const custom = yield* tenant.createRole(NOTE_READ);
+        const retiringModules = withoutCapability(nextModules, NOTE_READ);
+        const retired = [
+          {
+            key: CapabilityKeySchema.make(NOTE_READ),
+            moduleKey: ModuleKeySchema.make(MODULE),
+            reason: 'Notes are read through their archive now',
+            retiredIn: 'test',
+          },
+        ];
+        const deploy = Effect.gen(function* retiringDeploy() {
+          const release = yield* publishDeployedRelease(retiringModules, retired);
+          const report = yield* followReleaseFullAccess(release, [tenant.tenantId]);
+          return { release, report };
+        }).pipe(Effect.provideContext(tenant.context), Effect.orDie);
+        const { release, report } = yield* deploy;
+        expect(release.retired).toEqual(retired);
+        expect(report).toEqual([{ followed: 1, retired: 1, tenantId: tenant.tenantId }]);
+        const revisions = yield* tenant.admin
+          .unsafe<{
+            readonly catalog_snapshot_id: string;
+            readonly cells: string;
+            readonly created_by: string;
+            readonly provenance: string;
+            readonly revision: number;
+            readonly role_id: string;
+          }>(
+            `select role_id::text, revision, provenance, created_by::text, catalog_snapshot_id::text, cells_json::text as cells
+               from core.access_role_revisions where tenant_id = '${tenant.tenantId}' order by role_id, revision`,
+          )
+          .pipe(Effect.orDie);
+        // No role holds the retired capability any more.
+        const latest = new Map(revisions.map((row) => [row.role_id, row] as const));
+        expect([...latest.values()].some(({ cells }) => cells.includes(NOTE_READ))).toBe(false);
+        // The custom role keeps its release and provenance; its successor is the release actor's.
+        expect(latest.get(custom.roleId)).toEqual(
+          expect.objectContaining({
+            catalog_snapshot_id: tenant.release.id,
+            created_by: releaseActorId(tenant.tenantId),
+            provenance: revisions.find(({ role_id }) => role_id === custom.roleId)?.provenance,
+            revision: 2,
+          }),
+        );
+        // The same release again removes nothing twice.
+        expect((yield* deploy).report).toEqual([{ followed: 0, retired: 0, tenantId: tenant.tenantId }]);
       }),
     ),
   );

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "retired": [
+    {
+      "key": "commerce.customer-context.staff-search-visibility.read",
+      "moduleKey": "commerce.customer-context",
+      "reason": "The Saved Address owner rule is decided by Core's staff page statement as an owner SQL conjunct; no governed read decides staff search visibility any more.",
+      "retiredIn": "feat/search-everything-1599 db601cee3d"
+    }
+  ]
+}

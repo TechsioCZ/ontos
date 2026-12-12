@@ -11,7 +11,7 @@ import { projectPublishedCatalog } from '../changes/publication.ts';
 import type { PublishedDescriptorInput } from '../changes/publication.ts';
 import type { CatalogDigest, CatalogSnapshotId, ModuleKey } from '../ids.ts';
 import { CatalogDigestSchema, CatalogSnapshotIdSchema, ModuleKeySchema } from '../ids.ts';
-import type { CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
+import type { CatalogRetirement, CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
 import { ACCESS_MODEL_PARSE_OPTIONS, CatalogSnapshotSchema } from '../model.ts';
 import { stableUuid } from './stable-id.ts';
 
@@ -38,6 +38,8 @@ export interface BuildAccessCatalogReleaseInput {
   readonly modules: readonly AccessCatalogModule[];
   /** The instant the release is published at; Core mints it, the builder never reads a clock. */
   readonly publishedAt: Date;
+  /** The capabilities the release retires; none for a tenant's initial release. */
+  readonly retired?: readonly CatalogRetirement[];
 }
 
 const compareText = (left: string, right: string): number => {
@@ -77,9 +79,24 @@ const entryLine = (entry: CatalogSnapshotEntry): string =>
 export const catalogReleaseLines = (entries: readonly CatalogSnapshotEntry[]): readonly string[] =>
   [...entries].toSorted((left, right) => compareText(left.key, right.key)).map(entryLine);
 
-/** The release identity: SHA-256 over the canonical text of its entries. */
-export const catalogReleaseDigest = (entries: readonly CatalogSnapshotEntry[]): CatalogDigest =>
-  CatalogDigestSchema.make(Hex.encode(sha256(utf8ToBytes(catalogReleaseLines(entries).join(LINE_SEPARATOR)))));
+/** A retirement is part of the release too, after every entry; a release that retires nothing keeps its old text. */
+const retirementLines = (retired: readonly CatalogRetirement[]): readonly string[] =>
+  [...retired]
+    .toSorted((left, right) => compareText(left.key, right.key))
+    .map(({ key, moduleKey, reason, retiredIn }) =>
+      ['retired', key, moduleKey, reason, retiredIn].join(FIELD_SEPARATOR),
+    );
+
+/** The release identity: SHA-256 over the canonical text of its entries and its retirements. */
+export const catalogReleaseDigest = (
+  entries: readonly CatalogSnapshotEntry[],
+  retired: readonly CatalogRetirement[] = [],
+): CatalogDigest =>
+  CatalogDigestSchema.make(
+    Hex.encode(
+      sha256(utf8ToBytes([...catalogReleaseLines(entries), ...retirementLines(retired)].join(LINE_SEPARATOR))),
+    ),
+  );
 
 /**
  * The release identifier is its digest, so the same content is the same release. A retried
@@ -178,16 +195,14 @@ export const buildAccessCatalogRelease = (
     );
   }
   const { entries } = published.success;
-  const digest = catalogReleaseDigest(entries);
+  const retired = input.retired ?? [];
+  const digest = catalogReleaseDigest(entries, retired);
+  const release = { digest, entries, id: catalogReleaseId(digest), publishedAt: input.publishedAt };
+  // A release that retires nothing carries no retirement field, as every release before retirements existed.
   const snapshot = Schema.decodeResult(
     CatalogSnapshotSchema,
     ACCESS_MODEL_PARSE_OPTIONS,
-  )({
-    digest,
-    entries,
-    id: catalogReleaseId(digest),
-    publishedAt: input.publishedAt,
-  });
+  )(retired.length === 0 ? release : { ...release, retired });
   return Result.isSuccess(snapshot)
     ? Result.succeed(snapshot.success)
     : Result.fail(

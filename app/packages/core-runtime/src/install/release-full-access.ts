@@ -11,7 +11,8 @@ import type { RoleWithRevision } from '../access/changes/role-edits.ts';
 import { ModuleKeySchema } from '../access/ids.ts';
 import { AccessProjectionWriter } from '../access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../access/intent/tenant-intent-loader.ts';
-import type { CatalogSnapshot } from '../access/model.ts';
+import { retiredKeysOf } from '../access/model.ts';
+import type { CatalogRetirement, CatalogSnapshot } from '../access/model.ts';
 import type { AccessCatalogModule } from '../authorization/access-declaration.ts';
 import { CoreDatabase } from '../db/client.ts';
 import { accessCatalogSnapshots, principals } from '../db/schema.ts';
@@ -27,12 +28,15 @@ import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
  *
  *   1. The catalog of the deployed modules becomes the newest published release when it is new. A catalog that is
  *      already a published release (a rollback) publishes nothing: the newest release stays. A new catalog that drops
- *      a capability of the newest release without declaring its lineage is refused and publishes nothing, so no role
- *      is ever pinned to a release that cannot express what it holds.
+ *      a capability of the newest release without declaring its lineage or its retirement
+ *      (`topology/access-catalog-retirements.json`, stored with the release) is refused and publishes nothing, so no
+ *      role is ever pinned to a release that cannot express what it holds.
  *   2. In every active Tenant, every role whose current revision is the full-access template unchanged (provenance
  *      `template`, template `full_access`) gets an additions-only successor revision over the newest release: the
  *      template's cells for every installed module. It stays `template`, so the next release finds it unchanged. A
  *      role a person has changed, a copy and every other role adopt nothing: they keep guarantee 2.
+ *      Every role, custom ones included, that holds a capability the release retires gets a successor without those
+ *      cells, pinned where it was and keeping its provenance and template: a retired capability grants nothing.
  *   3. The Tenant's SpiceDB projection is reconciled from intent, so the engine serves what intent now says; it is
  *      idempotent, so a deploy also repairs a projection an earlier one failed to write.
  *
@@ -68,15 +72,20 @@ export interface ReleaseFullAccessTenant {
   readonly failure?: string;
   /** The full-access roles that gained the release's new capabilities. */
   readonly followed: number;
+  /** The other roles whose cells of retired capabilities were removed. */
+  readonly retired: number;
   readonly tenantId: string;
 }
 
 /**
- * The capabilities of `newest` that `candidate` neither declares nor names as its lineage: a candidate that drops one
- * is not a successor of the newest release.
+ * The capabilities of `newest` that `candidate` neither declares, names as its lineage nor declares retired: a
+ * candidate that drops one is not a successor of the newest release.
  */
 export const droppedCapabilities = (newest: CatalogSnapshot, candidate: CatalogSnapshot): readonly string[] => {
-  const kept = new Set(candidate.entries.flatMap((entry) => [entry.key, ...lineageParents(entry)]));
+  const kept = new Set([
+    ...candidate.entries.flatMap((entry) => [entry.key, ...lineageParents(entry)]),
+    ...retiredKeysOf(candidate),
+  ]);
   return newest.entries.flatMap(({ key }) => (kept.has(key) ? [] : [key]));
 };
 
@@ -98,6 +107,7 @@ const releasePublished = Effect.fn('ReleaseFullAccess.published')(function* rele
  */
 export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(function* publishDeployedRelease(
   modules: readonly AccessCatalogModule[],
+  retired: readonly CatalogRetirement[],
 ) {
   const store = yield* AccessChangesStore;
   const publishedAt = DateTime.toDateUtc(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
@@ -105,6 +115,7 @@ export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(fun
     installedModuleKeys: modules.map(({ moduleId }) => ModuleKeySchema.make(moduleId)),
     modules,
     publishedAt,
+    retired,
   });
   if (Result.isFailure(built)) {
     return yield* refusal(`the deployed access catalog is refused: ${built.failure.reason}`, built.failure);
@@ -122,7 +133,9 @@ export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(fun
     }
     const dropped = droppedCapabilities(newest.value, candidate);
     if (dropped.length > 0) {
-      return yield* refusal(`the deployed access catalog drops ${dropped.join(', ')} without declaring lineage`);
+      return yield* refusal(
+        `the deployed access catalog drops ${dropped.join(', ')} without declaring lineage or retirement`,
+      );
     }
   }
   yield* store
@@ -227,18 +240,33 @@ const followTenant = Effect.fn('ReleaseFullAccess.tenant')(function* followTenan
     return yield* refusal(compiled.failure.map(({ reason }) => reason).join('; '));
   }
   const decidedAt = DateTime.toDateUtc(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
-  const edits = changes.roles.flatMap((role) => {
+  const retiredKeys = retiredKeysOf(release);
+  const retiredCells = (role: RoleWithRevision) =>
+    role.revision.cells.filter(({ capabilityKey }) => retiredKeys.has(capabilityKey));
+  // A full-access role follows the release: its new cells, without the cells of capabilities the release retires.
+  const follows = changes.roles.flatMap((role) => {
     if (!followsFullAccess(role)) {
       return [];
     }
     const targetRevisionId = stableUuid(
       ['ontos.access.release.full-access', tenantId, role.role.id, release.id].join(':'),
     );
-    const draft = planRoleCellEdit(role, compiled.success.cells, [], targetRevisionId);
+    const draft = planRoleCellEdit(role, compiled.success.cells, retiredCells(role), targetRevisionId);
     return draft === undefined ? [] : [draft];
   });
+  // Every other role that still holds a retired capability loses exactly those cells and stays where it is.
+  const retirements = changes.roles.flatMap((role) => {
+    if (followsFullAccess(role)) {
+      return [];
+    }
+    const targetRevisionId = stableUuid(
+      ['ontos.access.release.retirement', tenantId, role.role.id, release.id].join(':'),
+    );
+    const draft = planRoleCellEdit(role, [], retiredCells(role), targetRevisionId);
+    return draft === undefined ? [] : [{ catalogSnapshotId: role.revision.catalogSnapshotId, draft }];
+  });
   yield* Effect.forEach(
-    edits,
+    follows,
     (draft) =>
       Schema.decodeUnknownEffect(RoleCellEditSchema)(draft).pipe(
         Effect.flatMap((edit) =>
@@ -247,8 +275,18 @@ const followTenant = Effect.fn('ReleaseFullAccess.tenant')(function* followTenan
       ),
     { concurrency: 1, discard: true },
   );
+  yield* Effect.forEach(
+    retirements,
+    ({ catalogSnapshotId, draft }) =>
+      Schema.decodeUnknownEffect(RoleCellEditSchema)(draft).pipe(
+        Effect.flatMap((edit) =>
+          store.recordRoleRevision({ catalogSnapshotId, decidedAt, edit, retiresCapabilities: true, scope }),
+        ),
+      ),
+    { concurrency: 1, discard: true },
+  );
   yield* projection.reconcileTenant({ scope });
-  return edits.length;
+  return { followed: follows.length, retired: retirements.length };
 });
 
 /** What a failed follow reports: the failure's tag, and its reason when it is one of this step's own. */
@@ -264,9 +302,9 @@ export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(fun
     tenantIds,
     (tenantId) =>
       followTenant(release, tenantId).pipe(
-        Effect.map((followed): ReleaseFullAccessTenant => ({ followed, tenantId })),
+        Effect.map(({ followed, retired }): ReleaseFullAccessTenant => ({ followed, retired, tenantId })),
         Effect.catch((error: { readonly _tag: string }) =>
-          Effect.succeed<ReleaseFullAccessTenant>({ failure: failureOf(error), followed: 0, tenantId }),
+          Effect.succeed<ReleaseFullAccessTenant>({ failure: failureOf(error), followed: 0, retired: 0, tenantId }),
         ),
       ),
     { concurrency: 1 },
@@ -278,8 +316,8 @@ export const releaseFullAccessLines = (
   release: CatalogSnapshot,
   report: readonly ReleaseFullAccessTenant[],
 ): readonly string[] =>
-  report.map(({ failure, followed, tenantId }) =>
+  report.map(({ failure, followed, retired, tenantId }) =>
     failure === undefined
-      ? `[release-full-access] tenant ${tenantId}: release ${release.id}, ${String(followed)} full-access role(s) gained capabilities, access projection reconciled`
+      ? `[release-full-access] tenant ${tenantId}: release ${release.id}, ${String(followed)} full-access role(s) gained capabilities, ${String(retired)} other role(s) lost retired capabilities, access projection reconciled`
       : `[release-full-access] tenant ${tenantId}: FULL ACCESS FOLLOW FAILED (${failure})`,
   );

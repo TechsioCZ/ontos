@@ -77,6 +77,11 @@ export interface RecordRoleRevisionInput {
   readonly followsTemplate?: true;
   /** The grantor assignments covering the delegated edit's cells, locked and re-checked as it commits. */
   readonly grantorCover?: GrantorCover;
+  /**
+   * The successor only drops the cells of capabilities the newest release retires (the release step's retirement):
+   * it keeps the role's provenance and template, because retiring a capability is no person's change.
+   */
+  readonly retiresCapabilities?: true;
   /** The trusted request scope: its tenant is written and its person is the author (O66). */
   readonly scope: OperationalScope;
 }
