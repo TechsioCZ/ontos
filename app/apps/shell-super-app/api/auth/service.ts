@@ -17,7 +17,7 @@ import { APIError, betterAuth } from 'better-auth';
 import { isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { admin } from 'better-auth/plugins/admin';
-import { Context, DateTime, Effect, Function as Fn, Layer, Predicate, Redacted, Schema, flow } from 'effect';
+import { Context, DateTime, Effect, Function as Fn, Layer, Option, Predicate, Redacted, Schema, flow } from 'effect';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { AuthConfig } from './config.ts';
@@ -178,6 +178,25 @@ type ResolveAuthenticatedContext = (
   AccessDecisionGate | LegalEntityContext
 >;
 
+/** A session read without its company selection decided (`readShellSession`). */
+export type ShellSessionRead =
+  | {
+      readonly setCookieHeaders: readonly string[];
+      readonly state: 'anonymous';
+    }
+  | {
+      /** The decided context; its cookie headers repeat `setCookieHeaders` and add any selection update. */
+      readonly complete: Effect.Effect<
+        Exclude<ShellContextResult, { readonly state: 'anonymous' }>,
+        AuthenticationRuntimeError,
+        AccessDecisionGate | LegalEntityContext
+      >;
+      /** The principal in the company the session saved; none without a saved company. */
+      readonly savedPrincipal: Option.Option<TrustedPrincipalContext>;
+      readonly setCookieHeaders: readonly string[];
+      readonly state: 'authenticated';
+    };
+
 export type ShellContextResult =
   | {
       readonly setCookieHeaders: readonly string[];
@@ -219,6 +238,14 @@ export interface AuthenticationServiceContract {
   readonly currentSession: (
     requestHeaders: Headers,
   ) => Effect.Effect<CurrentSessionResult, AuthenticationRuntimeError, AccessDecisionGate>;
+  /**
+   * The BetterAuth session alone, without deciding the company selection: the principal with the company the session
+   * saved, if any, and the deferred completion that decides the selection (`resolveShellContext`'s second half). The
+   * staff search fast path answers a caller's kept admission from the saved company and completes only when it cannot.
+   */
+  readonly readShellSession: (
+    requestHeaders: Headers,
+  ) => Effect.Effect<ShellSessionRead, AuthenticationRuntimeError, AccessDecisionGate>;
   readonly resolveShellContext: (
     requestHeaders: Headers,
   ) => Effect.Effect<ShellContextResult, AuthenticationRuntimeError, AccessDecisionGate | LegalEntityContext>;
@@ -913,6 +940,22 @@ const assembleAuthenticationService = (
     },
   );
 
+  const readShellSession: AuthenticationServiceContract['readShellSession'] = (requestHeaders) =>
+    readResolvedSession(requestHeaders).pipe(
+      Effect.map((resolved): ShellSessionRead =>
+        resolved.state === 'anonymous'
+          ? { setCookieHeaders: resolved.setCookieHeaders, state: 'anonymous' }
+          : {
+              complete: resolveContext(resolved, requestHeaders),
+              savedPrincipal: Option.map(Option.fromUndefinedOr(resolved.savedLegalEntityId), (legalEntityId) =>
+                Object.freeze({ ...resolved.principal, legalEntityId }),
+              ),
+              setCookieHeaders: resolved.setCookieHeaders,
+              state: 'authenticated',
+            },
+      ),
+    );
+
   return {
     availableTenants: (requestHeaders) =>
       authenticatedSession(requestHeaders).pipe(
@@ -939,6 +982,7 @@ const assembleAuthenticationService = (
               },
         ),
       ),
+    readShellSession,
     resolveShellContext,
     resolveTenantContext: (requestHeaders) =>
       readResolvedSession(requestHeaders).pipe(
