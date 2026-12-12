@@ -93,6 +93,7 @@ const makeReceiptServer = (
                 availableTenants: unexpectedAuthentication,
                 createFixtureUser: unexpectedAuthentication,
                 currentSession: unexpectedAuthentication,
+                readShellSession: unexpectedAuthentication,
                 resolveDocumentContext: unexpectedAuthentication,
                 resolveShellContext: resolve,
                 resolveTenantContext: unexpectedAuthentication,

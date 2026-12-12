@@ -391,6 +391,7 @@ it.effect('audits MCP use only when last-used is updated and preserves observer 
                 }),
               issuer,
             },
+            readShellSession: unexpectedAuthentication,
             resolveDocumentContext: unexpectedAuthentication,
             resolveShellContext: unexpectedAuthentication,
             resolveTenantContext: unexpectedAuthentication,

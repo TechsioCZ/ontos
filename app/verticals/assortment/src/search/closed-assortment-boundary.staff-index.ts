@@ -150,11 +150,7 @@ export const upsertClosedAssortmentBoundaryStaffIndexEntry = Effect.fn('ClosedAs
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneClosedAssortmentBoundaryStaffIndexEntry = Effect.fn(
   'ClosedAssortmentBoundaryStaffIndex.tombstone',
 )(function* tombstoneClosedAssortmentBoundaryStaffIndexEntry(
@@ -170,11 +166,7 @@ export const tombstoneClosedAssortmentBoundaryStaffIndexEntry = Effect.fn(
   );
 });
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginClosedAssortmentBoundaryStaffIndexRebuild = Effect.fn(
   'ClosedAssortmentBoundaryStaffIndex.beginRebuild',
 )(function* beginClosedAssortmentBoundaryStaffIndexRebuild(scope: OperationalScope) {
@@ -195,11 +187,7 @@ export const backfillClosedAssortmentBoundaryStaffIndexEntry = Effect.fn('Closed
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipClosedAssortmentBoundaryStaffIndexRebuild = Effect.fn(
   'ClosedAssortmentBoundaryStaffIndex.flipRebuild',
 )(function* flipClosedAssortmentBoundaryStaffIndexRebuild(

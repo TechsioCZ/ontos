@@ -220,11 +220,7 @@ export const upsertImportJobStaffIndexEntry = Effect.fn('ImportJobStaffIndex.ups
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneImportJobStaffIndexEntry = Effect.fn('ImportJobStaffIndex.tombstone')(
   function* tombstoneImportJobStaffIndexEntry(
     resourceId: string,
@@ -238,11 +234,7 @@ export const tombstoneImportJobStaffIndexEntry = Effect.fn('ImportJobStaffIndex.
   },
 );
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginImportJobStaffIndexRebuild = Effect.fn('ImportJobStaffIndex.beginRebuild')(
   function* beginImportJobStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -263,11 +255,7 @@ export const backfillImportJobStaffIndexEntry = Effect.fn('ImportJobStaffIndex.b
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipImportJobStaffIndexRebuild = Effect.fn('ImportJobStaffIndex.flipRebuild')(
   function* flipImportJobStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;

@@ -1707,6 +1707,7 @@ const personaAuthentication = (
     availableTenants: () => unsupportedSession('availableTenants'),
     createFixtureUser: () => unsupportedSession('createFixtureUser'),
     currentSession: () => unsupportedSession('currentSession'),
+    readShellSession: () => unsupportedSession('readShellSession'),
     resolveDocumentContext: () => unsupportedSession('resolveDocumentContext'),
     // The same persona as `resolveTenantContext`, as the Shell surfaces that resolve a full shell session read it: with
     // a company selected the session is `authenticated` in that company, otherwise it stays in the tenant context.
