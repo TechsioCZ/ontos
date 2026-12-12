@@ -116,7 +116,7 @@ export const makePaymentStaffCorpus = Effect.fn('PaymentStaffCorpus.make')(funct
       .queryPage(
         {
           binding: 'payment-staff-search',
-          codes: { compatibility: 'strict', probes: [query] as const },
+          codes: { compatibility: 'strict', prefix: false, probes: [query] as const },
           counts: [],
           filters: [],
           include: { matchedMembers: 0, total: true },

@@ -142,7 +142,7 @@ const ungranted: CoreSearchStaffAuthorization = { units: [] };
 /** One OntOS Search request as the Shell sends it: the query as text (with typed prefixes) and as an exact code. */
 const request = (query: string) => ({
   binding: 'sellable-staff-index-postgres',
-  codes: { compatibility: 'strict' as const, probes: [query] as const },
+  codes: { compatibility: 'strict' as const, prefix: false, probes: [query] as const },
   counts: [],
   filters: [],
   include: { matchedMembers: 0, total: true },
