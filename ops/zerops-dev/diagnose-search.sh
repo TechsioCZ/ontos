@@ -83,7 +83,7 @@ phases="$OUT/phases.tsv"
 # phase NAME JAR PATH BODY COUNT PARALLEL
 # CPU ticks of every app process (utime + stime, /proc/<pid>/stat), with its command line.
 proc_cpu() {
-  printf '%s\n' 'for d in /proc/[0-9]*; do t=$(sed "s/^.*) //" "$d/stat" 2>/dev/null | cut -d" " -f12,13) || continue; [ -n "$t" ] && printf "%s %s %s\n" "${d#/proc/}" "$t" "$(tr "\0" " " <"$d/cmdline" | cut -c1-120)"; done' |
+  printf '%s\n' 'head -n 1 /proc/stat; for d in /proc/[0-9]*; do t=$(sed "s/^.*) //" "$d/stat" 2>/dev/null | cut -d" " -f12,13) || continue; [ -n "$t" ] && printf "%s %s %s\n" "${d#/proc/}" "$t" "$(tr "\0" " " <"$d/cmdline" | cut -c1-120)"; done' |
     remote 2>/dev/null >"$OUT/cpu-$1.txt" || true
 }
 phase() {
@@ -97,7 +97,11 @@ phase() {
   printf '%s\t%s\t%s\t%s\n' "$name" "$start" "$(date +%s.%N)" "$count" >>"$phases"
   proc_cpu "$name-after"
   # App CPU per request of this phase, by process (ticks of 10 ms; the busiest first).
-  awk -v n="$count" 'FNR == NR {b[$1] = $2 + $3; next} {d = $2 + $3 - b[$1]; if (d > 0) {total += d;
+  # The container's view of the host's CPU (user nice system idle iowait irq softirq steal): busy and stolen shares.
+  awk 'FNR == NR && $1 == "cpu" {for (i = 2; i <= 9; i++) b[i] = $i; next} $1 == "cpu" {for (i = 2; i <= 9; i++) {d[i] = $i - b[i]; t += d[i]}
+      if (t > 0) printf "    host cpu: busy %.0f%%, steal %.0f%%, iowait %.0f%%\n", 100 * (t - d[5] - d[6]) / t, 100 * d[9] / t, 100 * d[6] / t}' \
+    "$OUT/cpu-$name-before.txt" "$OUT/cpu-$name-after.txt"
+  awk -v n="$count" '$1 == "cpu" {next} FNR == NR {b[$1] = $2 + $3; next} {d = $2 + $3 - b[$1]; if (d > 0) {total += d;
       $2 = ""; $3 = ""; printf "    %7.1f ms/request  %s\n", d * 10 / n, $0}} END {printf "    %7.1f ms/request  app total\n", total * 10 / n}' \
     "$OUT/cpu-$name-before.txt" "$OUT/cpu-$name-after.txt" | sort -rn | head -n 12
   snapshot "$name"
