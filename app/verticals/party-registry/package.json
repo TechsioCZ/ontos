@@ -44,8 +44,6 @@
     "./actions/fence-legacy-ico-authority": "./shared/actions/fence-legacy-ico-authority.ts",
     "./apis/legacy-ico-inventory/client": "./src/api/legacy-ico-inventory-client.ts",
     "./actions/fence-legacy-ico-authority/client": "./src/api/fence-legacy-ico-authority-action-client.ts",
-    "./apis/counterparty-current": "./shared/apis/counterparty-current.ts",
-    "./apis/counterparty-current/client": "./src/api/counterparty-current-client.ts",
     "./apis/counterparty-migration-correlation": "./shared/apis/counterparty-migration-correlation.ts",
     "./apis/counterparty-migration-correlation/client": "./src/api/counterparty-migration-correlation-client.ts",
     "./apis/party-source-effect-receipt": "./shared/apis/party-source-effect-receipt.ts",
