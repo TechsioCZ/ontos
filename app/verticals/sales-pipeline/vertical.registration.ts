@@ -29,7 +29,6 @@ export const salesPipelineRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      opportunities: () => import('./src/api/opportunities-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

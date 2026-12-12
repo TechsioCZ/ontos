@@ -2,7 +2,6 @@
 import { defineOntosMcpContribution } from '@app/core-runtime';
 
 export const salesPipelineMcpContribution = defineOntosMcpContribution({
-  actions: { 'request-search-rebuild': 'hidden' },
   approvals: true,
   approvalsPage: { label: { cs: 'Otevřít v Prodeji', en: 'Open in Sales' }, path: '/prodej/schvalovani-ai' },
   commandFieldLabels: {

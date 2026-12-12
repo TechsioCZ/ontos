@@ -9,6 +9,7 @@ import {
   LegalEntityCandidates,
 } from '@app/core-runtime/access/enforcement';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   OutboxPayloadSchema,
   opportunityStageChangedIdempotencyKey,
@@ -149,7 +150,9 @@ const runCommand = Effect.fn('runCommand')(function* runCommand(state: SalesPipe
     registration: applyCommandAction,
     transport: { correlationId: 'sales-pipeline-outbox', idempotencyKey: `outbox-${command._tag}` },
   };
-  const result = yield* harness.runtime.runAction(input).pipe(Effect.provideContext(gate.context));
+  const result = yield* harness.runtime
+    .runAction(input)
+    .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive));
   // The original preparation asks for LIST/read and write separately. These commands require
   // only this Action's write capability; the fixture grants neither all reads nor unrelated writes.
   expect(gate.accessDecision.askedLists).toHaveLength(1);
@@ -164,30 +167,14 @@ const runCommand = Effect.fn('runCommand')(function* runCommand(state: SalesPipe
         question.carrier.accessDeclaration?.key === salesPipelineEntrustGroup.key,
     ),
   ).toBe(true);
-  const replay = yield* harness.runtime.runAction(input).pipe(Effect.provideContext(gate.context), Effect.flip);
+  const replay = yield* harness.runtime
+    .runAction(input)
+    .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive), Effect.flip);
   expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
   expect(harness.snapshot().committed).toHaveLength(1);
   expect(harness.snapshot().transactionCount).toBe(1);
   const [committed] = harness.snapshot().committed;
-  const allEvidence = committed?.evidence;
-  expect(
-    allEvidence?.outboxMessages.filter(
-      (entry) => entry.message.topic === 'demo.sales-pipeline.search-refresh-requested.v1',
-    ),
-  ).toHaveLength(1);
-  expect(
-    allEvidence?.domainEvents.filter((entry) => entry.eventType === 'demo.sales-pipeline.search-refresh-requested.v1'),
-  ).toHaveLength(1);
-  // These existing assertions concern the independently consumed stage-change topic only.
-  const evidence =
-    allEvidence === undefined
-      ? undefined
-      : {
-          ...allEvidence,
-          domainEvents: allEvidence.domainEvents.filter((entry) => entry.eventType === outboxTopic),
-          outboxMessages: allEvidence.outboxMessages.filter((entry) => entry.message.topic === outboxTopic),
-        };
-  return { evidence, result };
+  return { evidence: committed?.evidence, result };
 });
 
 it('asks the gate exactly what the registered descriptors declare', () => {
@@ -342,7 +329,7 @@ it.effect('missing or unavailable write authority and denied entrusted fields ca
           registration: applyCommandAction,
           transport: { correlationId: 'outbox-denied', idempotencyKey: `outbox-denied-${outcome}` },
         })
-        .pipe(Effect.provideContext(gate.context), Effect.flip);
+        .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive), Effect.flip);
       expect(
         Predicate.isTagged(
           failure,

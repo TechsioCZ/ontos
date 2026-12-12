@@ -6,10 +6,12 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { salesPipelineBackendRegistration } from '../vertical.runtime-declaration.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { opportunityStaffIndexUnit } from '../src/search/opportunity.staff-index.ts';
+import { OpportunityStaffFirstBuildLive } from '../src/services/opportunity-staff-index.service.ts';
+import { salesPipelineStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -54,9 +56,7 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { opportunitiesReadApiLive } from './opportunities-search-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -65,6 +65,20 @@ const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
 // </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+
+/**
+ * The Opportunities' OntOS Search staff writers: every command writes the changed Opportunity entries in its own
+ * transaction, and the first build fills the unit Core provisioned, each as this module's own writer only.
+ */
+const opportunityStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: salesPipelineStaffSearchDeployment,
+  writerModuleKey: opportunityStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Opportunity staff unit for every Tenant Core provisioned it in. */
+const opportunityStaffFirstBuildLive = OpportunityStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, opportunityStaffWritersLive)),
+);
 
 const governedCompositionHttpClientLive = GovernedFetchHttpClient.layer.pipe(
   GovernedReadLayer.provide(
@@ -152,14 +166,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  opportunitiesReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -170,6 +177,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(opportunityStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(opportunityStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 
