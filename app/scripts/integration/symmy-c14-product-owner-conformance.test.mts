@@ -16,6 +16,10 @@ import { ProductActionInvocationIdSchema, ProductSchema } from '@app/catalog/dom
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import type { OntosModuleDeploymentContract } from '@app/core-runtime';
+import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
@@ -349,6 +353,7 @@ it.live(
         const catalogRecoveryRequirementKey = yield* catalogRecoveryRequirementFor(symmy, catalogRecoveryProvider);
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
           compositionSnapshot: snapshot,
+          databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
           mode: 'schema-only',
           purpose: fixturePurpose,
         });
@@ -380,6 +385,12 @@ it.live(
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+          principalId: issuerHuman.principalId,
+          snapshot,
+          tenantId,
+        }).pipe(Effect.provide(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)));
         const spiceEnvironment = yield* Config.all({
           SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
           SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),
@@ -1072,7 +1083,14 @@ it.live(
           pricingUrl: `http://127.0.0.1:${pricingPort}/pricing-api`,
           shell,
           tenantId,
-        });
+        }).pipe(
+          Effect.provide(
+            CoreSearchStaffWritersLive({
+              registrations: catalog.manifest.publicSurface.staffSearch ?? [],
+              writerModuleKey: catalog.manifest.module.id,
+            }),
+          ),
+        );
         expect(readiness.selection).toEqual({
           productRef: readyCreated.productRef,
           variantRef: readyCreated.initialVariantRef,

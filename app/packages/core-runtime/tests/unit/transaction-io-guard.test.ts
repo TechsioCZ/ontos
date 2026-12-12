@@ -65,10 +65,10 @@ it('reaches module releases only through the guarded module transport', () => {
   ).toEqual([]);
 });
 
-it('creates the Core connection pool only behind the pool guard', () => {
+it('keeps raw Core PostgreSQL constructors inside the guarded client factories', () => {
   expect(
     sourcesMatching(['packages/core-runtime/src'], 'packages/core-runtime/src/db/client.ts', (source) =>
-      /\b(?:PgClient\.make|openDatabaseClient)\(/u.test(source),
+      /\bPgClient\.make\(/u.test(source),
     ).filter((file) => file !== 'packages/core-runtime/src/db/database-client.ts'),
   ).toEqual([]);
 });

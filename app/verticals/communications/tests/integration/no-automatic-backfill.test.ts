@@ -1,7 +1,13 @@
+import {
+  DATABASE_POOLS,
+  loadDatabaseConnectionPair,
+  OutboxRepositoryLive,
+  OutboxRuntime,
+  OutboxRuntimeLive,
+} from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
-import { loadDatabaseConnectionPair, OutboxRepositoryLive, OutboxRuntime, OutboxRuntimeLive } from '@app/core-runtime';
-import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';

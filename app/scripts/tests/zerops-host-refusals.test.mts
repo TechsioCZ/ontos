@@ -7,6 +7,7 @@ import { TestClock, TestConsole } from 'effect/testing';
 
 import { hostApplication, hostControlApplication } from '../zerops/app-host.mts';
 import { loggableRoute, makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceProcesses, PROCESS_PORT_STRIDE } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 
 /** A loopback port nothing listens on: bound once by the OS, then released. */
@@ -33,11 +34,12 @@ it.effect('a relay to a unit that does not listen answers 502 and logs one WARN 
     const port = yield* closedPort;
     const published = yield* Ref.make(true);
     const app = hostApplication(
-      new Map([['crm', port]]),
+      new Map([['crm', port - PROCESS_PORT_STRIDE]]),
       published,
       Effect.succeed(Option.none()),
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
     );
     const response = yield* app.pipe(
       at(`https://stage.test/_m/crm/crm-api/records${SECRET_QUERY}`),
@@ -72,11 +74,12 @@ it.effect('a burst of 50 refusals writes one line at once and one summary after 
     const published = yield* Ref.make(true);
     const refusals = makeHostRefusalLog();
     const app = hostApplication(
-      new Map([['crm', port]]),
+      new Map([['crm', port - PROCESS_PORT_STRIDE]]),
       published,
       Effect.succeed(Option.none()),
       refusals,
       makeSupersedeDrain(),
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
     );
     for (let request = 0; request < 50; request += 1) {
       const response = yield* app.pipe(
@@ -139,6 +142,7 @@ it.effect(
         Effect.succeed(Option.none<string>()),
         refusals,
         makeSupersedeDrain(),
+        { owners: balanceProcesses(1), shell: balanceProcesses(1) },
       );
       for (let request = 0; request < 1000; request += 1) {
         const response = yield* host.pipe(at(`https://stage.test/_m/probe-${String(request)}/remoteEntry.js`));
@@ -208,6 +212,7 @@ it.effect('a refused password-reset link never puts its token into the log', () 
       Effect.succeed(Option.none()),
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
     );
     const token = 'Q7mXk2vN9pLr4TzA8bWcE1sY';
     const response = yield* app.pipe(

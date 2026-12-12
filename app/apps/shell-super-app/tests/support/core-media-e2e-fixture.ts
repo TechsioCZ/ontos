@@ -5,6 +5,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import {
   DatabaseConfig,
+  buildApplicationCompositionCatalog,
   DatabaseIdentityEnrollmentContext,
   makeDatabaseIdentityEnrollmentLive,
   makeSystemPrincipalContextResolver,
@@ -35,7 +36,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/princip
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import { AccessEnforcementPortsLive } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { reconcileStageContextBootstraps } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { StageTenantBootstrap } from '@app/core-runtime/install/stage-context-bootstrap';
 import { ObjectStorage, loadS3ObjectStorageConfig, makeS3ObjectStorage } from '@app/core-runtime/media/edge';
@@ -239,6 +240,7 @@ const actorAuthentication = (principals: ReadonlyMap<string, TrustedPrincipalCon
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveDocumentContext: () => unsupported('resolveDocumentContext'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
@@ -588,7 +590,10 @@ const openAccessGraph = (runtimeUrl: string) =>
   Effect.gen(function* openGraph() {
     const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
     const runtimeConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }).pipe(Effect.orDie);
-    const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfiguration)));
+    const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfiguration)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+    );
     const engine = Layer.effect(
       AccessProjectionCompiler,
       Effect.acquireRelease(
@@ -634,7 +639,7 @@ type AccessGraph = Effect.Success<ReturnType<typeof openAccessGraph>>;
 
 const ownerAllowedOverlay = { authorize: () => Effect.succeed('allowed' as const) };
 
-const openRuntimes = (platform: E2ePlatform, graph: AccessGraph) =>
+const openRuntimes = (platform: E2ePlatform, graph: AccessGraph, compositionRevision: string) =>
   Effect.gen(function* openRuntimeServices() {
     const crypto = yield* SecureRandom.SecureRandom;
     const boundGate = yield* bindLiveAccessGate.pipe(Effect.provideContext(graph.context));
@@ -646,11 +651,10 @@ const openRuntimes = (platform: E2ePlatform, graph: AccessGraph) =>
       {
         accessDecision: boundGate,
         databaseIdentities: SHELL_DATABASE_IDENTITY_ENROLLMENT,
-        lockCompositionAuthority: () => Effect.succeed([]),
         moduleEntrypointGateway: openModuleEntrypointGateway,
         moduleStateGate: openModuleStateGate,
         ownerAuthorizationOverlay: ownerAllowedOverlay,
-        resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
+        resolveCompositionRevision: () => Effect.succeed(compositionRevision),
       },
     );
     const reads = platform.makeReadRuntime(
@@ -895,7 +899,10 @@ export const withMediaE2eWorld = <Value, Failure>(
       const graph = yield* openAccessGraph(runtimeUrl);
       const adminConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: caseAdminUrl }).pipe(Effect.orDie);
       const adminContext = yield* Layer.build(
-        CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration))),
+        CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration)),
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        ),
       );
       const composition = yield* publishComposition(
         platform,
@@ -915,7 +922,11 @@ export const withMediaE2eWorld = <Value, Failure>(
           retiredTenants: [],
           tenants: [roster.bootstrap, foreignRoster.bootstrap],
         },
-        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, modules: catalog },
+        {
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          composition: yield* buildApplicationCompositionCatalog(composition.composition).pipe(Effect.orDie),
+          modules: catalog,
+        },
       ).pipe(
         Effect.provide(graph.context),
         Effect.mapError((cause) => failure(`stage install refused: ${cause.message}`)),
@@ -929,7 +940,7 @@ export const withMediaE2eWorld = <Value, Failure>(
         commands.tenantScope,
         [...roster.actors.values()].filter((actor) => actor.name !== 'owner'),
       );
-      const runtimes = yield* openRuntimes(platform, graph);
+      const runtimes = yield* openRuntimes(platform, graph, composition.composition.revision);
 
       const principals = new Map<string, TrustedPrincipalContext>();
       for (const actor of [...roster.actors.values(), ...foreignRoster.actors.values()]) {

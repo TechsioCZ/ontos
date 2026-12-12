@@ -1,3 +1,4 @@
+import { DATABASE_POOLS } from '@app/core-runtime';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -15,7 +16,6 @@ import { Reactivity } from 'effect/reactivity';
 
 import { preparePartyStructuredNames } from '../../scripts/prepare-party-structured-names.mts';
 import { makePartyDatabase } from '../../src/db/client.ts';
-import { DATABASE_POOLS } from '@app/core-runtime/db/client';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),

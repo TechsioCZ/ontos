@@ -126,17 +126,17 @@ it.effect('publishes 201 documents with zero ingests/applies and one atomic repl
     expect(hits).toHaveLength(201);
   }),
 );
-it.effect('returns verified Core relevance v1 scores and never invents one', () =>
+it.effect('returns identifier and token matches without inventing legacy candidate relevance', () =>
   Effect.gen(function* test() {
     const store = makeInMemoryCoreSearchProjectionStore();
     yield* publishSearchSnapshot(context, snapshot).pipe(Effect.provideService(CoreSearchProjectionStore, store));
     const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
     const exact = yield* loadSearch(scope, ref.resourceId).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime));
-    expect(exact[0]?.relevance).toEqual({ score: 1000, version: '1' });
+    expect(exact.map((hit) => hit.ref)).toEqual([ref]);
+    expect(exact[0]?.relevance).toBeUndefined();
     const token = yield* loadSearch(scope, 'cerstva').pipe(Effect.provideService(CoreSearchQueryRuntime, runtime));
-    expect(token[0]?.relevance?.version).toBe('1');
-    expect(token[0]?.relevance?.score).toBeGreaterThan(0);
-    expect(token[0]?.relevance?.score).toBeLessThan(1000);
+    expect(token.map((hit) => hit.ref)).toEqual([ref]);
+    expect(token[0]?.relevance).toBeUndefined();
   }),
 );
 it.effect('indexes only approved owner fields, not notes, amounts or invented relationship labels', () =>
@@ -170,9 +170,7 @@ it.effect('indexes only approved owner fields, not notes, amounts or invented re
     for (const query of [ref.resourceId, '2027-02-28', 'proposal', 'kavy']) {
       const hits = yield* loadSearch(scope, query).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime));
       expect(hits).toMatchObject([{ ref, selectedLegalEntityId: company, title: record.title }]);
-      expect(hits[0]?.relevance?.version).toBe('1');
-      expect(hits[0]?.relevance?.score).toBeGreaterThan(0);
-      expect(hits[0]?.relevance?.score).toBeLessThanOrEqual(1000);
+      expect(hits[0]?.relevance).toBeUndefined();
     }
     for (const query of [record.note, record.customerLabel, record.ownerLabel, String(record.amountMinor)]) {
       expect(yield* loadSearch(scope, query).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime))).toEqual([]);

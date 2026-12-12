@@ -17,6 +17,9 @@ import { loadFacilitySearch } from '../../src/services/facility-search-read.ts';
 import { buildFacilitySearchDocuments } from '../../src/services/facility-search-projection.ts';
 import { company, otherCompany, scope, snapshot, tenantId } from './facility-search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 it.effect('queries only trusted scope and rejects forged tenant/company/owner/type/archive results', () =>
   Effect.gen(function* isolation() {
     const [document] = yield* buildFacilitySearchDocuments(snapshot);
@@ -32,6 +35,7 @@ it.effect('queries only trusted scope and rejects forged tenant/company/owner/ty
             calls.push([input, trusted]);
             return [base];
           }),
+        searchPage: unexpectedProjectionPage,
       }),
     );
     expect(result[0]?.selectedLegalEntityId).toBe(company);
@@ -63,7 +67,10 @@ it.effect('queries only trusted scope and rejects forged tenant/company/owner/ty
         Exit.isFailure(
           yield* Effect.exit(
             loadFacilitySearch(scope, 'asset', '', AssetRefSchema).pipe(
-              Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) }),
+              Effect.provideService(CoreSearchQueryRuntime, {
+                search: () => Effect.succeed([hit]),
+                searchPage: unexpectedProjectionPage,
+              }),
             ),
           ),
         ),
@@ -81,6 +88,7 @@ it.effect('queries only trusted scope and rejects forged tenant/company/owner/ty
                   queried = true;
                   return [];
                 }),
+              searchPage: unexpectedProjectionPage,
             }),
           ),
         ),
@@ -91,24 +99,24 @@ it.effect('queries only trusted scope and rejects forged tenant/company/owner/ty
   }),
 );
 
-it.effect('passes through verified Core relevance v1 and never invents one', () =>
+it.effect('does not publish an injected candidate score as owner-authored relevance', () =>
   Effect.gen(function* relevance() {
     const [document] = yield* buildFacilitySearchDocuments(snapshot);
     if (document === undefined) {
       return yield* Effect.die('Missing fixture');
     }
     const withoutRelevance = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)(document);
-    const withRelevance = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
-      ...document,
-      relevance: { score: 1000, version: '1' },
+    const withRelevance = Object.defineProperty({ ...withoutRelevance }, 'relevance', {
+      value: { score: 1000, version: '1' },
     });
     const result = yield* loadFacilitySearch(scope, 'asset', 'cerpadlo', AssetRefSchema).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed([withRelevance, withoutRelevance]),
+        searchPage: unexpectedProjectionPage,
       }),
     );
     expect(result.map((hit) => hit.title)).toEqual([document.title, document.title]);
-    expect(result[0]?.relevance).toEqual({ score: 1000, version: '1' });
+    expect(result[0]).not.toHaveProperty('relevance');
     expect(result[1]).not.toHaveProperty('relevance');
     return yield* Effect.void;
   }),

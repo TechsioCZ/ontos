@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -46,13 +48,13 @@ it.live('invalidates an empty Product classification proof when a category assig
       const admin = yield* makeTestDatabaseFromClient(adminClient, catalogRelations);
       const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
       const runScoped = <Value, Failure>(
-        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
+        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
       ) =>
         runtime.transaction((transaction) =>
           Effect.gen(function* scopedCatalogOperation() {
             const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
             return yield* operation(scoped);
-          }),
+          }).pipe(withUnrecordedStaffWrites),
         );
 
       yield* admin.insert(products).values({

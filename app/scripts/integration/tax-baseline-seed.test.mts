@@ -61,7 +61,8 @@ import { DecisionCheck } from '../../packages/core-runtime/src/access/decision/e
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { ActionRepository } from '../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../packages/core-runtime/src/actions/runtime.ts';
-import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { buildApplicationCompositionCatalog } from '../../packages/core-runtime/src/modules/application-composition-catalog.ts';
 import { bindAccessGate } from '../../packages/core-runtime/src/operations/access-gate.ts';
 import { inertAccessEnforcementPorts } from '../../packages/core-runtime/src/testing/access-gate.ts';
@@ -73,6 +74,7 @@ import { applicableTaxRuleSetRead } from '../../verticals/tax/src/api/applicable
 import { sellerVatRegimeAtInstantRead } from '../../verticals/tax/src/api/seller-vat-regime-at-instant.read.ts';
 import { publishedTaxComposition } from '../../verticals/tax/tests/support/published-tax-composition.ts';
 import { taxRegistration } from '../../verticals/tax/vertical.registration.ts';
+import { taxStaffSearchDeployment } from '../../verticals/tax/src/staff-search.registrations.ts';
 import {
   refused,
   runTaxBaseline,
@@ -140,13 +142,22 @@ const makeCapabilityGate = (companyIds: readonly string[], grants: Set<string>) 
       : seamRefusal('deny.insufficient_grant');
   const listed = (input: ListGateInput) => {
     const decision = answer(input);
-    return decision.outcome === 'ALLOWED' ? { decision, predicate: { groups: [] } } : { decision };
+    return decision.outcome === 'ALLOWED'
+      ? { decision, predicate: { groups: [] }, unsupportedDimensions: [] }
+      : { decision, unsupportedDimensions: [] };
   };
   const gate: AccessDecisionService = {
     decide: (input) => Effect.succeed(answer(input)),
     decideMany: (input) => Effect.succeed(input.map(answer)),
     list: (input) => Effect.succeed(listed(input)),
-    listMany: (inputs) => Effect.succeed(inputs.map(listed)),
+    listMany: (inputs) =>
+      Effect.succeed(
+        inputs.map((input) => {
+          const resolution = listed(input);
+          return { ...resolution, predicate: Option.fromUndefinedOr(resolution.predicate) };
+        }),
+      ),
+    listResolutions: (inputs) => Effect.succeed(inputs.map(listed)),
     selectableLegalEntities: () => Effect.succeed(companyIds.map((id) => LegalEntityIdSchema.make(id))),
   };
   const ports = inertAccessEnforcementPorts();
@@ -293,7 +304,7 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
   grants.delete(grantKey(third.legalEntityId, taxBaselineRights.createRule));
   const gate = makeCapabilityGate(companyIds, grants);
 
-  const persistence = CorePersistenceLive;
+  const persistence = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)));
   const contextAccess = Layer.succeed(ContextAccess, allowTenantPermissions);
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
@@ -316,6 +327,10 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
     ActionRepositoryLive,
     Layer.succeed(ActionPermission, allowedPermission),
     compositionSource,
+    CoreSearchStaffWritersLive({
+      registrations: taxStaffSearchDeployment,
+      writerModuleKey: TAX_MODULE,
+    }),
   ).pipe(
     Layer.provide(Layer.succeed(DatabaseConfig, yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }))),
     Layer.provideMerge(staffAuthenticationNamespaceRegistryLayer(['tax'])),

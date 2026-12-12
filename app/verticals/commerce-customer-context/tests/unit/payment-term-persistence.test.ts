@@ -866,16 +866,24 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
     const retailRef = { ...profileRef, resourceType: 'commerce.customer-context.retail-customer-profile' as const };
     const retailState = { ...existing, profileRef: retailRef };
     const retailPayload = { change, expectedRevision: 1, profileRef: retailRef };
-    expect(retailChangeDefinitionRequests(retailState, retailPayload)).toEqual([]);
+    expect(retailChangeDefinitionRequests(retailState, retailPayload.expectedRevision, change)).toEqual([]);
     const retail = paymentTermsPersistenceForTransaction(
       persistenceContext(transactionReturning([row('PRESENT', retailState, 1)], [row('UNCHANGED', retailState, 1)])),
       { catalog: noCatalog },
     ).retailPreference;
     expect(
-      yield* retail.changePreference(retailPayload, { actionInvocationId, legalEntityId, principalId, tenantId }),
+      yield* retail.changePreference(retailPayload, {
+        actionInvocationId,
+        committedAt: '2026-10-01T00:00:00.000Z',
+        legalEntityId,
+        principalId,
+        tenantId,
+      }),
     ).toEqual({ changed: false, state: retailState });
-    expect(retailChangeDefinitionRequests(retailState, { ...retailPayload, expectedRevision: 2 })).toHaveLength(1);
-    expect(retailChangeDefinitionRequests({ ...retailState, preferences: [] }, retailPayload)).toHaveLength(1);
+    expect(retailChangeDefinitionRequests(retailState, 2, change)).toHaveLength(1);
+    expect(
+      retailChangeDefinitionRequests({ ...retailState, preferences: [] }, retailPayload.expectedRevision, change),
+    ).toHaveLength(1);
   }),
 );
 

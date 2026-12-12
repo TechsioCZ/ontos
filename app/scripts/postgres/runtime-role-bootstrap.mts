@@ -858,6 +858,19 @@ export const assertExplicitRole = (
     yield* assertManifestPrivilegesPresent(client, { grants, identity });
   });
 
+/** Readiness and bootstrap use the same enrolled gateway identities, with no extra or missing audience. */
+export const assertGatewayAudienceRoles = (
+  actual: readonly { readonly audience: string; readonly role_name: string }[],
+): Effect.Effect<void, RuntimeRoleBootstrapError> => {
+  const expected = gatewayAudienceRoles().map(({ audience, role }) => `${audience} -> ${role}`);
+  const observed = new Set(actual.map(({ audience, role_name }) => `${audience} -> ${role_name}`));
+  return observed.size === actual.length &&
+    observed.size === expected.length &&
+    expected.every((row) => observed.has(row))
+    ? Effect.void
+    : bootstrapFailure(`trust.gateway_audience_roles must contain exactly ${expected.join(', ')}`);
+};
+
 /** Post-migration readiness must reject missing objects that the pre-migration bootstrap may skip. */
 export const assertDatabaseRoleManifestComplete = (
   client: PgClient.PgClient,
@@ -914,15 +927,7 @@ export const assertDatabaseRoleManifestComplete = (
       client,
       'select audience, role_name::text from trust.gateway_audience_roles order by audience',
     );
-    const expected = gatewayAudienceRoles().map(({ audience, role }) => `${audience} -> ${role}`);
-    const actual = new Set(audiences.map(({ audience, role_name }) => `${audience} -> ${role_name}`));
-    if (
-      actual.size !== audiences.length ||
-      actual.size !== expected.length ||
-      expected.some((row) => !actual.has(row))
-    ) {
-      yield* bootstrapFailure(`trust.gateway_audience_roles must contain exactly ${expected.join(', ')}`);
-    }
+    yield* assertGatewayAudienceRoles(audiences);
     for (const entry of DATABASE_ROLE_GRANT_MANIFEST) {
       yield* assertLoginRole(client, entry);
     }

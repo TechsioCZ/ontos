@@ -146,6 +146,8 @@ it.effect(
             writes += 1;
             return store.apply(input, context);
           },
+          applyChange: () => Effect.die('An unregistered lifecycle projection does not write a registered generation'),
+          invalidate: () => Effect.die('An unregistered lifecycle projection does not write a registered generation'),
         },
         projectSearchIngestionRegistrations,
       );

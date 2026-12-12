@@ -1,10 +1,11 @@
 import {
+  DATABASE_POOLS,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
   loadDatabaseConnectionPair,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import {
   DELEGATED_GATEWAY_ASSERTION_VERSION,

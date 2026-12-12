@@ -16,7 +16,12 @@ import { isSqlError } from 'effect/sql/SqlError';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
 import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../apps/shell-super-app/api/auth/db/client.ts';
 import { account, user } from '../apps/shell-super-app/api/auth/db/schema.ts';
-import { CoreDatabase, CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
+import {
+  CoreDatabase,
+  CoreDatabaseLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+} from '../packages/core-runtime/src/db/client.ts';
 import {
   DatabaseConfig,
   parseDatabaseConnectionPair,
@@ -717,7 +722,10 @@ export const makeLocalDevelopmentRuntime = (
   configuration: Pick<LocalDevelopmentConfiguration, 'databases' | 'spiceDb'>,
 ) => {
   const runtimeConfiguration = Layer.succeed(DatabaseConfig, configuration.databases.runtime);
-  const database = CoreDatabaseLive.pipe(Layer.provide(runtimeConfiguration));
+  const database = CoreDatabaseLive.pipe(
+    Layer.provide(runtimeConfiguration),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   return Layer.mergeAll(
     AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(runtimeConfiguration)),
     localInstallationRuntime(database, configuration.spiceDb),

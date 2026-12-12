@@ -23,7 +23,7 @@ import { partyRegistryRegistration } from '../../vertical.registration.ts';
  *
  * - `identity` admits the relayed person without any Party Registry Permission. Of those operations, the customer
  *   reaches only `contact-point-counterparty-link`, which answers TIED or NOT_TIED and no contact value:
- *   `counterparty-read`, `party-match` and `create-party` refuse a Commerce Portal session themselves (Customer
+ *   `counterparty-read`, `party-match`, `create-party` and `accept-retail-enrollment-evidence` refuse a Commerce Portal session themselves (Customer
  *   Context asks them as staff or as its Storefront workload, never as the customer).
  * - `rights` asks the person's own Party Registry Permission, which a shop customer does not hold.
  */
@@ -58,19 +58,27 @@ it('admits delegated Customer Context calls to exactly the reviewed operations',
     admittedFor(operation).map(({ key, subject }) => `${subject} ${key}`),
   );
   expect(sorted(admitted)).toStrictEqual([
+    'identity party.registry.accept-retail-enrollment-evidence',
     'identity party.registry.api.contact-point-counterparty-link',
     'identity party.registry.api.counterparty-read',
     'identity party.registry.api.party-match',
     'identity party.registry.create-party',
     'rights party.registry.api.counterparty-migration-correlation',
     'rights party.registry.api.counterparty-organization-ico-facts',
+    'rights party.registry.api.customer-profile-export',
     'rights party.registry.api.guest-party-resolution',
     'rights party.registry.api.legacy-ico-inventory',
     'rights party.registry.api.organization-business-name-export',
     'rights party.registry.api.organization-record-facts',
     'rights party.registry.api.party-contact-point-detail',
     'rights party.registry.api.party-detail',
+    'rights party.registry.api.source-admission-set',
+    'rights party.registry.api.source-counterparty-admission',
     'rights party.registry.api.source-person-admission',
+    'workload party.registry.api.owned-retail-party-result',
+    'workload party.registry.api.retail-customer-profile',
+    'workload party.registry.enroll-retail-customer',
+    'workload party.registry.update-retail-customer-profile',
   ]);
 });
 

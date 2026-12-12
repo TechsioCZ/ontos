@@ -45,6 +45,7 @@ import {
   toPascalCase,
 } from './scaffolding/shared.mts';
 import { readCompiledNodeDeliveryIdentity } from './ontos-shell-runtime-contract.ts';
+import { moduleContractArtifactBuildMarker } from './module-contract-artifact-identity.mts';
 import { deriveOntosMcpContribution } from './ontos-mcp-contribution.mts';
 
 const MODULE_MANIFEST_FILE = 'vertical.manifest.ts';
@@ -321,8 +322,9 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(
-            esbuildPath,
+            process.platform === 'win32' ? process.execPath : esbuildPath,
             [
+              ...(process.platform === 'win32' ? [esbuildPath] : []),
               entryPath,
               '--bundle',
               '--format=esm',
@@ -715,13 +717,18 @@ export const generateOntosModuleContract = (input: GenerateInput) =>
       target === 'dist' && derived.sourceRevision === 'workspace'
         ? yield* readCompiledNodeDeliveryIdentity(verticalDirectory, derived.contract.deployment.appId)
         : Option.none();
-    const contract =
-      Option.isSome(compiled) && compiled.value.sourceRevision === 'workspace'
-        ? {
-            ...derived.contract,
-            deployment: { ...derived.contract.deployment, buildMarker: compiled.value.buildMarker },
-          }
-        : derived.contract;
+    const contract = {
+      ...derived.contract,
+      deployment: {
+        ...derived.contract.deployment,
+        buildMarker: moduleContractArtifactBuildMarker({
+          compiledIdentity: Option.getOrUndefined(compiled),
+          derivedBuildMarker: derived.contract.deployment.buildMarker,
+          nodeTarget: target === 'dist',
+          sourceRevision: derived.sourceRevision,
+        }),
+      },
+    };
     const { mcpToolCatalog } = derived;
     const encodedContract = yield* Schema.encodeEffect(ContractJsonTextSchema)(contract).pipe(
       Effect.mapError((cause) => failure('unable to encode the OntOS module contract', cause)),

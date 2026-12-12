@@ -578,7 +578,7 @@ it.effect('records each delegated unit against the service principal that actual
   }),
 );
 
-it.effect('leaves no row for the two delegated refusals the batch seam takes without evidence', () =>
+it.effect('records delegated subject and missing-company refusals exactly as list does', () =>
   Effect.gen(function* batchSeamRefusals() {
     const scope = delegatedScopeOf(callerOf(ORDER_CALLER));
     const agent = yield* listManyBesideList(
@@ -587,18 +587,18 @@ it.effect('leaves no row for the two delegated refusals the batch seam takes wit
     );
     expect(codesOf(agent.answers[0]?.decision)).toEqual(['deny.actor_subject_invalid']);
     expect(agent.single.entries).toHaveLength(1);
-    expect(agent.batched.entries).toHaveLength(0);
+    expect(evidenceOf(agent.batched.entries)).toEqual(evidenceOf(agent.single.entries));
 
     const companyless = yield* listManyBesideList([
       unitOf(identityCarrier, ['assigned'], { legalEntityScope: 'required', scope }),
     ]);
     expect(codesOf(companyless.answers[0]?.decision)).toEqual(['deny.scope_mismatch']);
     expect(companyless.single.entries).toHaveLength(1);
-    expect(companyless.batched.entries).toHaveLength(0);
+    expect(evidenceOf(companyless.batched.entries)).toEqual(evidenceOf(companyless.single.entries));
   }),
 );
 
-it.effect('stays DENIED for a companyless delegated unit where list cannot record its refusal', () =>
+it.effect('answers UNAVAILABLE when a delegated missing-company refusal cannot be recorded', () =>
   Effect.gen(function* unrecordableBatchSeamRefusal() {
     const asked = unitOf(identityCarrier, ['assigned'], {
       legalEntityScope: 'required',
@@ -611,7 +611,7 @@ it.effect('stays DENIED for a companyless delegated unit where list cannot recor
 
     const batched = harness({ logFails: true });
     const [answer] = yield* batched.gate.listMany([asked]);
-    expect([answer?.decision.outcome, codesOf(answer?.decision)]).toEqual([DENIED, ['deny.scope_mismatch']]);
+    expect([answer?.decision.outcome, codesOf(answer?.decision)]).toEqual([UNAVAILABLE, ['unavailable.evidence']]);
     expect(Option.isNone(answer?.predicate ?? Option.some({ groups: [] }))).toBe(true);
     expect(answer?.unsupportedDimensions).toEqual([]);
     expect(batched.entries).toHaveLength(0);

@@ -29,9 +29,9 @@ import { testCoreDatabase, deleteTestCoreOutbox } from '@app/core-runtime/testin
 import { aresLookupReadApiLive } from '../../api/ares-lookup-read-server.ts';
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { partyRegistryCommandsLive } from '../../api/party-command-server.ts';
 import { partyContactPointsReadApiLive } from '../../api/party-contact-points-read-server.ts';

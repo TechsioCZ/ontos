@@ -20,7 +20,6 @@ import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
 import {
   AccessDecisionLive,
-  AccessDecisionLogBatchLive,
   AccessDecisionLogLive,
   AccessIntentLive,
   AccessPrincipalKindSourceLive,
@@ -29,7 +28,7 @@ import {
   LegalEntityCandidatesLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Effect, FileSystem, Layer, Path, Schema, Tracer } from 'effect';
@@ -138,7 +137,7 @@ const gateLayer = (input: {
 }) =>
   Layer.unwrap(
     Effect.gen(function* buildGate() {
-      const database = yield* makeCoreDatabase(input.authorityCase.runtime);
+      const database = yield* makeCoreDatabase(input.authorityCase.runtime, DATABASE_POOLS.shellRuntime);
       const configuration = yield* loadSpiceDbConfig();
       const rpc = yield* Effect.acquireRelease(
         Effect.sync(() => spiceDbTransport.open(configuration, SPICEDB_CHECK_TIMEOUT_MS)),
@@ -165,7 +164,6 @@ const gateLayer = (input: {
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
         AccessDecisionLogLive,
-        AccessDecisionLogBatchLive,
         AccessPrincipalKindSourceLive,
         LegalEntityCandidatesLive,
         Layer.succeed(DecisionCheck, countedCheck(enginePortOf(rpc), input.counters)),

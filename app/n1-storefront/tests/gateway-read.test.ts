@@ -8,6 +8,7 @@ import { it } from "effect-rstest";
 import { readOwner } from "../src/ontos/gateway";
 import {
   RELAY_PATH,
+  TOKEN_PATH,
   TEST_ACCESS_TOKEN,
   ownerCalls,
   relayFetch,
@@ -68,6 +69,39 @@ const scenario = (
 };
 
 describe("governed read recovery", () => {
+  it.effect("sends relayed reads to a separately configured Storefront API", () => {
+    const calls: Request[] = [];
+    const requests: Request[] = [];
+    const relay = relayFetch(() => Response.json({ message: "edge owner result" }), calls);
+    const fetch: typeof globalThis.fetch = (url, init) => {
+      requests.push(new Request(url, init));
+      return relay(url, init);
+    };
+    return Effect.gen(function* separateEdgeRead() {
+      const result = yield* readOwner(
+        {
+          ...config,
+          clientId: "separate-edge-read-client",
+          storefrontApiUrl: "http://127.0.0.1:4134",
+        },
+        "merchandise",
+        "records",
+        { at: "2026-01-01" },
+        Schema.Struct({ message: Schema.String }),
+      );
+      expect(result).toEqual({ message: "edge owner result" });
+      expect(calls.map((request) => request.url)).toEqual([`http://127.0.0.1:4134${RELAY_PATH}`]);
+      expect(requests.map((request) => request.url)).toEqual([
+        `https://shell.example${TOKEN_PATH}`,
+        `http://127.0.0.1:4134${RELAY_PATH}`,
+      ]);
+      expect(requests[0]?.headers.get("authorization")).toMatch(/^Basic /u);
+      expect(calls[0]?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+    }).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  });
   it.effect.each([409, 503])(
     "reissues the combined read after declared read admission HTTP %s",
     (status) =>

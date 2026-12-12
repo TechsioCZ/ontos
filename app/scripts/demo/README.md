@@ -15,6 +15,79 @@ Install the pinned dependencies with `mise run deps` and start your Docker engin
 current Docker context, or `DOCKER_CONTEXT` / `DOCKER_HOST` if you set one. Use a local Docker engine:
 Postgres and SpiceDB must be reachable over loopback.
 
+### Existing local N1 tenant
+
+On Linux (including WSL on Windows), an already provisioned N1 fixture can use the same stack manager:
+
+```sh
+mise run demo:n1:up
+mise run demo:down
+```
+
+N1 serves at <http://localhost:3071/cs>. This profile migrates and verifies the database, builds the required
+owners with their normal checks, publishes the composition, registers internal workloads, reconciles the
+tenant's staff search corpus, and starts the worker. Start the frontend separately with `demo:n1:frontend`.
+It preserves business records,
+access assignments and portal identities. It runs no Sales fixture, permissions reset or AKROS storefront setup.
+`DEMO_RESET` must be `0`; another value is rejected before the existing stack is stopped. `DEMO_VERTICALS` adds
+owners to N1's required set. The normal Sales profile keeps its existing behavior.
+
+The frontend task receives the actual Git HEAD for observability and a 3 GiB JavaScript heap budget.
+Run it from a Git checkout; an unavailable revision fails before launching the frontend.
+
+Prepare two private, gitignored files before starting. The profile does not create a tenant, issue credentials,
+or import a catalog. Missing configuration fails before stopping the existing stack.
+
+- `.scratch/n1-local/backend.env`: `COMMERCE_CORE_IDENTITY_BASE_URL`, `COMMERCE_TENANT_CREDENTIALS`,
+  `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`, `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS`,
+  `COMMERCE_PORTAL_AUTH_URL`, `COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS`, and `N1_LOCAL_OWNER_PRINCIPAL_ID`.
+  The last value names the existing tenant owner used by the local installation reconciliation.
+- `.scratch/n1-local/storefront.env`: `ONTOS_STOREFRONT_CLIENT_ID`, `ONTOS_STOREFRONT_CLIENT_SECRET`, `ONTOS_STOREFRONT_TENANT_ID`,
+  `ONTOS_STOREFRONT_LEGAL_ENTITY_ID`, `ONTOS_SHELL_URL`, and optionally `STOREFRONT_IMAGE_HOSTS`.
+
+Both Shell addresses must point to loopback port `3020`. The Core identity base URL includes
+`/shell-super-app-api`; the storefront Shell URL is just its origin. Set the portal origin and trusted origins
+for port `3071`. `COMMERCE_TENANT_CREDENTIALS` and both identity grant settings retain their native JSON format.
+The provider principal must be separate from a principal that holds, or has ever held,
+`commerce.storefront-client`: a Storefront Client credential is admitted only by its native token flow.
+N1 uses its registered Storefront Client through the Commerce Storefront API edge, which this profile also starts.
+The local frontend task sends token requests to Shell on `3020` and relayed owner requests directly to the
+Storefront API on `4134` (`ONTOS_STOREFRONT_API_URL`). Shell does not proxy the edge's routes locally.
+Other deployments default to the Shell origin unless they explicitly configure a separate Storefront API origin.
+An existing local `ONTOS_STOREFRONT_ROUTE_LIMITS` document must include both `demo-owner-requests.relay` and
+`demo-owner-requests.live-changes`; use the current local defaults from `scripts/local-environment-values.mts`
+when preparing the private backend configuration. Environment setup preserves existing limits.
+The legacy `ONTOS_N1_STOREFRONT_API_KEY` is not a substitute for the client credentials. Follow the
+[Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md) to register its
+binding to the existing N1 application, tenant and selling company before issuing its managed key.
+The backend profile reads only the Shell origin, tenant and seller from the storefront file; it never receives the
+Storefront Client ID or secret and can start before client provisioning is complete. `demo:n1:frontend` requires
+the complete client credentials and refuses the legacy API key.
+Create machine identities and keys through Shell's managed identity operations, and register external workloads
+through `register-stage-workloads.mts`; do not add SQL grants or hand-written authorization relationships.
+For a newly registered client, register its `commerce.storefront-client` workload for the same selling company
+through that command, and activate `commerce.storefront-api` in the tenant through `activate-tenant-modules.mts`.
+Both are separate prerequisites: a token alone does not prove that the edge can relay a catalog request.
+
+Use `N1_LOCAL_BACKEND_ENV_PATH` and `N1_LOCAL_STOREFRONT_ENV_PATH` to select other private files. Credentials stay
+server-side and are never printed. The database and shared infrastructure still use the normal root environment.
+On Windows, run the backend command in the Linux checkout with its Linux dependencies and Docker access;
+the backend process manager uses POSIX process groups.
+
+For development in a Windows checkout, keep the frontend beside the files you edit and the backend in WSL:
+
+```sh
+# WSL/Linux backend checkout, from app/:
+mise run demo:n1:up
+# Windows working checkout, from app/, in another terminal:
+mise run demo:n1:frontend
+```
+
+The frontend task needs only the private `storefront.env` in its own checkout. It obtains its real Git SHA,
+keeps provider credentials in the backend checkout, and runs on port `3071` with file watching in the working tree.
+Stop this foreground frontend with Ctrl+C; `demo:down` stops the Linux backend. The backend reports its own readiness;
+verify the frontend after starting it. Keeping Next.js outside a small WSL VM also leaves room for backend services.
+
 `mise run demo:up` sets up the local database and services:
 
 1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs

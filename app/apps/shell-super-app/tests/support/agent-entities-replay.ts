@@ -32,7 +32,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/princip
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { AccessProjectionWriter } from '@app/core-runtime/access/intent/projection-writer';
 import { projectionWriteRefusal } from '../../../../packages/core-runtime/src/access/intent/projection-write-error.ts';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { agentProposals, applicationCompositionAuthority } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { InstalledModuleCatalogServiceLive } from '@app/core-runtime/modules/active-application-composition';
 import { AgentPrincipalIdSchema } from '@app/shared-contracts/agent-proposals';
@@ -133,8 +133,11 @@ export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildRepl
     );
   }
   const composition = yield* installedReleaseComposition;
-  const database = yield* makeCoreDatabase({ ...accessCase.databases.runtime, maxConnections: 6 });
-  const adminDatabase = yield* makeCoreDatabase(accessCase.databases.admin);
+  const database = yield* makeCoreDatabase(accessCase.databases.runtime, {
+    ...DATABASE_POOLS.ownerRequest,
+    maxConnections: 6,
+  });
+  const adminDatabase = yield* makeCoreDatabase(accessCase.databases.admin, DATABASE_POOLS.operator);
   // Actions lock the publisher's persisted authority, not just the installed catalog service.
   yield* adminDatabase.executor.insert(applicationCompositionAuthority).values({
     authorityKey: 'active',

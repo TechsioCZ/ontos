@@ -1,4 +1,5 @@
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { GatewayContextV2ClaimsSchema } from '@app/shared-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { executeDispatchPrivacyMeasureWithAuthorization } from '@app/privacy/api/client';
@@ -21,6 +22,7 @@ import {
 } from './support/symmy-privacy-dispatch-fixture.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),

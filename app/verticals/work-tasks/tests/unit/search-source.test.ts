@@ -141,17 +141,17 @@ it.effect('source decoding carries actual safe fields into searchable evidence b
         context,
       );
       const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
-      for (const [query, score] of [
-        ['priprava', 800],
-        [ref.resourceId, 1000],
-        [scope.principalId, 100],
-        ['2026-11-04', 100],
-        ['work-project-42', 100],
-        ['WAITING', 100],
-        ['HIGH', 100],
+      for (const query of [
+        'priprava',
+        ref.resourceId,
+        scope.principalId,
+        '2026-11-04',
+        'work-project-42',
+        'WAITING',
+        'HIGH',
       ] as const) {
         expect(yield* loadSearch(scope, query).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime))).toEqual([
-          { ref, relevance: { score, version: '1' }, selectedLegalEntityId: company, title: approvedRecord.title },
+          { ref, selectedLegalEntityId: company, title: approvedRecord.title },
         ]);
       }
       for (const query of [

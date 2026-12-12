@@ -13,13 +13,16 @@ const policiesFor = (table: PgTable) => [
   ...identityPolicies.filter((descriptor) => descriptor.table === table).map(({ policy }) => policy),
 ];
 
-it('Core Search rebuild floors are tenant/resource-scoped and cannot be deleted by runtime', () => {
+it('Core Search rebuild floors include the writer projection slice and cannot be deleted by runtime', () => {
   const rebuilds = getTableConfig(searchProjectionRebuilds);
   expect(rebuilds.enableRLS).toBe(true);
   expect(rebuilds.primaryKeys[0]?.columns.map(({ name }) => name)).toEqual([
     'tenant_id',
     'source_module_key',
     'source_resource_type',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
   ]);
   expect(
     policiesFor(searchProjectionRebuilds).map(({ for: operation, name, to }) => ({ name, operation, to })),
@@ -96,6 +99,10 @@ it('Core Search physical projection has versioned tenant-qualified lookup keys',
     'source_module_key',
     'source_resource_type',
     'source_resource_id',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
+    'generation_key',
   ]);
   const query = config.indexes.find(({ config: index }) => index.name === 'core_search_index_entries_query_idx');
   expect(query).toBeDefined();
@@ -105,6 +112,10 @@ it('Core Search physical projection has versioned tenant-qualified lookup keys',
     'source_resource_type',
     'legal_entity_id',
     'deleted',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
+    'generation_key',
   ]);
 });
 

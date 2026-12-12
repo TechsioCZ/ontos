@@ -1,6 +1,6 @@
 import { decodeAccessWorkload } from '@app/core-runtime';
 import type { LegalEntityScope, OperationalScope } from '@app/core-runtime';
-import { Effect, Result, Tracer } from 'effect';
+import { Effect, Option, Result, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -354,7 +354,9 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
               { concurrency: 1 },
             );
             const counts = new Map<string, number>();
-            const listed = yield* accessCase.gate.listMany(page).pipe(Effect.withTracer(countingTracer(counts)));
+            const listed = yield* accessCase.gate
+              .listMany(page.map((question) => ({ ...question, projectedDimensions: [] })))
+              .pipe(Effect.withTracer(countingTracer(counts)));
             expect(listed.map(({ decision }) => decision.outcome)).toEqual(['ALLOWED', 'ALLOWED', 'ALLOWED']);
             const measured = {
               scopeReads: counts.get('TenantIntentLoader.readScope') ?? 0,
@@ -386,9 +388,12 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
             expect(
               [1, 3, 4].map((index) => batched[index]).map((answer) => (answer === undefined ? [] : codesOf(answer))),
             ).toEqual([['deny.scope_mismatch'], ['deny.scope_mismatch'], ['deny.scope_mismatch']]);
-            const listed = yield* accessCase.gate.listMany(questions);
+            const listed = yield* accessCase.gate.listMany(
+              questions.map((question) => ({ ...question, projectedDimensions: [] })),
+            );
             expect(listed.map(({ decision }) => decision.outcome)).toEqual(expected);
-            expect(listed.filter(({ predicate }) => predicate !== undefined)).toHaveLength(3);
+            expect(listed.filter(({ predicate }) => Option.isSome(predicate))).toHaveLength(3);
+            expect(listed.every(({ unsupportedDimensions }) => unsupportedDimensions.length === 0)).toBe(true);
           }),
         ),
       120_000,

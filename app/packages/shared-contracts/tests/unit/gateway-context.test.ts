@@ -278,11 +278,12 @@ it('schemas publish only the required public field names', () => {
 });
 
 it('classifies every Shell token-issuing endpoint as a capability issuer with its credential', () => {
-  // Main's three gateway issuers stay in main's array; the demo's three are classified beside them.
+  // The registered Storefront Client's OAuth token issuer is classified beside the other gateway issuers.
   expect(gatewayContextAuthorizationEntrypoints.map(({ entrypointKey }) => entrypointKey)).toEqual([
     'shell.gateway-context.issue.delegated',
     'shell.gateway-context.issue.session',
     'shell.gateway-context.issue.api-key',
+    'shell.gateway-context.issue.storefront-client-token',
   ]);
   const issuers = [...gatewayContextAuthorizationEntrypoints, ...demoCapabilityIssuerEntrypoints];
   expect(
@@ -306,6 +307,11 @@ it('classifies every Shell token-issuing endpoint as a capability issuer with it
       credential: 'api_key',
       entrypointKey: 'shell.gateway-context.issue.api-key',
       path: '/shell-super-app-api/auth/api-key/gateway-context',
+    },
+    {
+      credential: 'api_key',
+      entrypointKey: 'shell.gateway-context.issue.storefront-client-token',
+      path: '/shell-super-app-api/auth/oauth2/token',
     },
     {
       credential: 'api_key',

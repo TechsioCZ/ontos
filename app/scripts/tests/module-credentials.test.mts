@@ -38,7 +38,7 @@ const { deriveOntosModuleDeploymentContract } = await import(
 );
 
 const workspace = path.resolve(import.meta.dirname, '../..');
-const DELEGATED_CLIENT = /\bacquireDelegatedGatewayContext\b/u;
+const DELEGATED_CLIENT = /\b(?:acquireDelegatedGatewayContext|declaredCall|withOwnModuleCredential)\b/u;
 const WORKLOAD_CLIENT = /\bacquireWorkloadGatewayContext\b/u;
 const ORDER = 'commerce-order';
 const MERCHANDISE = 'merchandise';

@@ -1,17 +1,9 @@
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
-import type {
-  OutboxCycleError,
-  OutboxCycleResult,
-  OutboxWorkerRequirements,
-  TrustedPrincipalContext,
-} from '@app/core-runtime';
 import {
-  ActiveApplicationCompositionService,
   CoreDatabasePool,
+  DATABASE_POOLS,
+  ActiveApplicationCompositionService,
   CoreSearchProjectionStoreLive,
   CoreSearchQueryRuntimeLive,
-  DATABASE_POOLS,
   loadDatabaseIdentityConnections,
   OutboxRuntime,
   ReadRuntime,
@@ -19,6 +11,15 @@ import {
   SHARED_RUNTIME_IDENTITY,
   runAction,
   makeActiveApplicationCompositionService,
+} from '@app/core-runtime';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import type {
+  OutboxCycleError,
+  OutboxCycleResult,
+  OutboxWorkerRequirements,
+  TrustedPrincipalContext,
 } from '@app/core-runtime';
 import { defineOutboxWorkerEntry, extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -67,7 +68,6 @@ import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
 } from '@app/party-registry-identity-contracts';
-import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 type EncodedFixturePrincipal = typeof TrustedPrincipalContextSchema.Encoded;
@@ -208,7 +208,14 @@ const purgeWorkerTenant = (admin: PgClient.PgClient, tenantId: string) =>
     { discard: true },
   );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(
+  Layer.mergeAll(
+    NodeCrypto.layer,
+    UnrecordedPartyStaffWritersLive,
+    Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker),
+  ),
+  { excludeTestServices: true },
+)((suite) => {
   suite.effect(
     'runs a Party Action, Read and Search through the production layers on the Party request identity',
     () =>

@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 
 import { getReadHandler } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
+import { acceptRetailEnrollmentEvidenceAction } from '../../src/actions/accept-retail-enrollment-evidence.action.ts';
 import { noCommercePortalCustomerPolicy } from '../../src/access/commerce-portal-customer.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
 import { partyMatchRead } from '../../src/api/party-match.read.ts';
@@ -86,20 +87,24 @@ it.effect('still lets staff and workloads reach the Counterparty read and the Pa
   }),
 );
 
-it.effect('refuses a relayed shop customer the Party create before its handler, and nobody else', () =>
-  Effect.gen(function* refusedCreate() {
-    expect(createPartyAction.descriptor.policies).toContain(noCommercePortalCustomerPolicy);
-    const evaluate = (subject: typeof portalCustomer) =>
-      noCommercePortalCustomerPolicy.evaluate({
-        action: { actionKey: 'party.registry.create-party', owningModuleKey: 'party.registry', schemaVersion: '1' },
-        payload: {},
-        principal: subject,
-        target: {},
-        transport: { correlationId: 'commerce-portal-customer-refusal' },
-      });
-    const denied = yield* evaluate(portalCustomer).pipe(Effect.flip);
-    expect(denied.reasonCode).toBe('commerce_portal_customer_refused');
-    yield* evaluate(staff);
-    yield* evaluate(workload);
-  }),
+it.effect(
+  'refuses a relayed shop customer creation and enrollment evidence before their handlers, and nobody else',
+  () =>
+    Effect.gen(function* refusedCreate() {
+      for (const { descriptor } of [createPartyAction, acceptRetailEnrollmentEvidenceAction]) {
+        expect(descriptor.policies).toContain(noCommercePortalCustomerPolicy);
+        const evaluate = (subject: typeof portalCustomer) =>
+          noCommercePortalCustomerPolicy.evaluate({
+            action: { actionKey: descriptor.actionKey, owningModuleKey: 'party.registry', schemaVersion: '1' },
+            payload: {},
+            principal: subject,
+            target: {},
+            transport: { correlationId: 'commerce-portal-customer-refusal' },
+          });
+        const denied = yield* evaluate(portalCustomer).pipe(Effect.flip);
+        expect(denied.reasonCode).toBe('commerce_portal_customer_refused');
+        yield* evaluate(staff);
+        yield* evaluate(workload);
+      }
+    }),
 );

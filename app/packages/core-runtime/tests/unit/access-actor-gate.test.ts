@@ -1078,7 +1078,7 @@ it.effect('lets a bound workload subject of a module call select only the compan
   }),
 );
 
-it.effect('selects no company for an unbound workload, and every company for a bound one on its own request', () =>
+it.effect('selects no company for an unbound workload, and only registered companies on its own request', () =>
   Effect.gen(function* selectsNoCompanyForUnboundOrDirectWorkload() {
     const unbound = harness({
       kinds: kindSource('service'),
@@ -1094,9 +1094,15 @@ it.effect('selects no company for an unbound workload, and every company for a b
     const direct = harness({
       kinds: kindSource('service'),
       legalEntities: twoCompanies,
+      workloads: workloadRegistry([storefront], workloadPrincipal, [LegalEntityIdSchema.make(uid(60))]),
+    });
+    expect(yield* direct.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([uid(60)]);
+    const unregistered = harness({
+      kinds: kindSource('service'),
+      legalEntities: twoCompanies,
       workloads: workloadRegistry([storefront]),
     });
-    expect(yield* direct.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([uid(60), uid(61)]);
+    expect(yield* unregistered.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([]);
   }),
 );
 

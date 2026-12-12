@@ -26,6 +26,9 @@ import {
 import type { FacilitySearchSnapshot } from '../../src/services/facility-search-source.ts';
 import { company, otherCompany, scope, snapshot, tenantId, workerContext } from './facility-search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const meterSnapshot: FacilitySearchSnapshot = {
   ...snapshot,
   rows: [
@@ -73,12 +76,10 @@ it.effect(
         expect(hits[0]?.selectedLegalEntityId).toBe(company);
         expect(hits[0]?.ref.tenantId).toBe(tenantId);
         expect(Schema.is(MetersProviderResponseSchema)(hits)).toBe(true);
-        expect(new Set(Object.keys(hits[0] ?? {}))).toEqual(
-          new Set(['ref', 'relevance', 'selectedLegalEntityId', 'title']),
-        );
+        expect(new Set(Object.keys(hits[0] ?? {}))).toEqual(new Set(['ref', 'selectedLegalEntityId', 'title']));
       }
       const hits = yield* searchMeter(runtime, 'VOD-ŽIŽKOV-42');
-      expect(hits[0]?.relevance).toEqual({ score: 900, version: '1' });
+      expect(hits[0]).not.toHaveProperty('relevance');
       // Shell owns the URL adapter: removing exactly the selected-company prefix yields the owner's ?meter=<localid>.
       expect(hits[0]?.ref.resourceId.slice(`${company}.`.length)).toBe('meter-1');
       expect(yield* searchMeter(runtime, 'PRIVATE-NOTE')).toEqual([]);
@@ -187,7 +188,9 @@ it.effect('rejects forged meter scope, owner, resource type, archive and subject
       { ...base, matchedSubjectRef: base.ref },
     ]) {
       const hit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)(forged);
-      const result = yield* Effect.exit(searchMeter({ search: () => Effect.succeed([hit]) }, 'VOD-ŽIŽKOV-42'));
+      const result = yield* Effect.exit(
+        searchMeter({ search: () => Effect.succeed([hit]), searchPage: unexpectedProjectionPage }, 'VOD-ŽIŽKOV-42'),
+      );
       expect(Exit.isFailure(result)).toBe(true);
     }
     return yield* Effect.void;
@@ -313,6 +316,7 @@ it.effect('uses the governed Read and canonical operational gate for actual Core
                   searched = true;
                   return runtime.search(input, trusted);
                 },
+                searchPage: unexpectedProjectionPage,
               }),
             ),
         );

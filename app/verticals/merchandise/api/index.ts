@@ -73,12 +73,12 @@ import { demoCatalogRevisionReadApiLive } from './demo-catalog-revision-read-ser
 import { recordStockMovementActionApiLive } from './record-stock-movement-action-server.ts';
 import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { reviewOrderChangesActionApiLive } from './review-order-changes-action-server.ts';
+// </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
   GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 

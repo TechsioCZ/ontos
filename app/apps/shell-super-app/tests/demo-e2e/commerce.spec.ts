@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { OpenSelectionPopulationResponseSchema } from '../../../../packages/commerce-cart-contracts/src/apis/open-selection-population.ts';
 import { PreapprovalCartObservationResponseSchema } from '../../../../packages/commerce-cart-contracts/src/apis/preapproval-cart-observation.ts';
-import { ProductDetailResponseSchema } from '../../../../verticals/catalog/shared/apis/product-detail.ts';
+import { ProductDetailResponseSchema } from '@app/catalog-selection-contracts/product-detail';
 import { SkuLookupResponseSchema } from '../../../../verticals/catalog/shared/apis/sku-lookup.ts';
 import { VariantHistoryResponseSchema } from '../../../../verticals/catalog/shared/apis/variant-history.ts';
 import { CurrentMarketCatalogResponseSchema } from '../../../../verticals/commerce-market-catalog/shared/apis/current-market-catalog.ts';

@@ -14,6 +14,9 @@ import { buildFacilitySearchDocuments } from '../../src/services/facility-search
 import { facilityOperationsRegistration } from '../../vertical.registration.ts';
 import { company, otherCompany, scope, snapshot, tenantId } from './facility-search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 export interface FacilitySearchScenario {
   readonly candidateCount?: number;
   readonly foreignCompany?: boolean;
@@ -124,6 +127,7 @@ export const runFacilitySearchScenario = (resource: FacilitySearchResource, opti
               searched = true;
               return hits;
             }),
+          searchPage: unexpectedProjectionPage,
         }),
         Effect.exit,
       );

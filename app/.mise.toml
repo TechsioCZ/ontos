@@ -18,6 +18,16 @@ env = { GIT_CEILING_DIRECTORIES = "{{config_root}}/..", pnpm_config_verify_deps_
 description = "Stop the local Sales CRM demo; use --containers to stop Docker services too"
 run = "node scripts/demo/local-stack.mts down"
 
+[tasks."demo:n1:up"]
+description = "Start the preserved local N1 backend; run demo:n1:frontend in its working checkout"
+run = "node scripts/demo/local-stack.mts up"
+env = { DEMO_PROFILE = "n1", DEMO_RESET = "0", GIT_CEILING_DIRECTORIES = "{{config_root}}/..", pnpm_config_verify_deps_before_run = "false" }
+
+[tasks."demo:n1:frontend"]
+description = "Run the N1 frontend from this checkout against its local backend"
+run = "node scripts/demo/n1-storefront.mts"
+env = { NODE_OPTIONS = "--max-old-space-size=3072", pnpm_config_verify_deps_before_run = "false" }
+
 [tasks."demo:verify"]
 description = "Check that all reference owners are active and the original demo fixtures exist"
 run = "node --env-file=.env scripts/demo/verify-local-module-coverage.mts"

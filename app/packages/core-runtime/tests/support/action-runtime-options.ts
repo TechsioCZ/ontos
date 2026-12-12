@@ -113,6 +113,7 @@ export const makeTestOperationOwner = ({
       operationContracts: [],
       reports: [],
       search: [],
+      staffSearch: [],
     },
   };
   const manifest =

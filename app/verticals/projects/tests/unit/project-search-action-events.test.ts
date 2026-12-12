@@ -10,7 +10,7 @@ import { moveProjectAction } from '../../src/actions/move-project.action.ts';
 import { unarchiveProjectAction } from '../../src/actions/unarchive-project.action.ts';
 import { updateProjectAction } from '../../src/actions/update-project.action.ts';
 import { projectsRegistration } from '../../vertical.registration.ts';
-import { creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
+import { withoutStaffWrites, creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
 
 const principal = {
   authBindingId: '40000000-0000-4000-8000-000000000001',
@@ -101,7 +101,7 @@ it.layer(Layer.succeed(ContextAccess, unusedContextAccess))('Projects search lif
           .flatMap(({ evidence }) => evidence.domainEvents)
           .every((event) => event.producerModuleKey === 'projects.core' && event.subjectResourceId === projectId),
       ).toBe(true);
-    }),
+    }).pipe(withoutStaffWrites),
   );
 
   test.effect(
@@ -139,7 +139,7 @@ it.layer(Layer.succeed(ContextAccess, unusedContextAccess))('Projects search lif
         // The scripted harness records the transient running stage without native rollback semantics.
         // No succeeded marker or committed business/event evidence may escape this failed attempt.
         expect(harness.snapshot().invocations[0]?.status).not.toBe('succeeded');
-      }),
+      }).pipe(withoutStaffWrites),
   );
 
   test.effect('current Action denial or uncertainty resolves before any owner mutation or event', () =>

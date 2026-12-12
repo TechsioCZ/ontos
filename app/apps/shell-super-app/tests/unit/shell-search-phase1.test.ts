@@ -1,14 +1,12 @@
 import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import type { ShellAccessGate } from '../../api/modules/shell-access-decisions.ts';
 import type { TenantModuleState } from '@app/core-runtime';
-import { ReadInputValidationError } from '@app/core-runtime';
 import { corePeopleSystemSearchProvider } from '@app/core-runtime/people/search';
 import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
-import { validateShellSearchResourceTypes } from '../../api/modules/shell-governed-reads.ts';
 import { compileShellSearchPresentation } from '../../api/modules/shell-search-presentation.ts';
 import {
   makeShellSearch,
@@ -470,15 +468,6 @@ it.effect('admitted types follow the captured catalog and tenant state, while un
       alphaType,
     ]);
     expect(shellSearchAdmittedResourceTypes(catalog, [])).toEqual([]);
-    yield* validateShellSearchResourceTypes(undefined, new Set([alphaType]));
-    yield* validateShellSearchResourceTypes([alphaType], new Set([alphaType]));
-    const unknown = yield* validateShellSearchResourceTypes(['unknown.type'], new Set([alphaType])).pipe(Effect.flip);
-    expect(Schema.is(ReadInputValidationError)(unknown)).toBe(true);
-    expect(unknown.code).toBe('read_input_invalid');
-    const unadmitted = yield* validateShellSearchResourceTypes([betaType], new Set([alphaType])).pipe(Effect.flip);
-    // Unknown and unadmitted share one request error, so a denied module is not distinguishable from a missing type.
-    expect(Schema.is(ReadInputValidationError)(unadmitted)).toBe(true);
-    expect(unadmitted.reason).toBe('The requested search resource types are not admitted');
   }),
 );
 

@@ -84,7 +84,14 @@ const scenario = Effect.fn('WorkforceSearchTest.source')(function* source(option
       Effect.provideService(CoreSearchWorkerSnapshot, reader),
       Effect.provideService(CoreSearchProjectionStore, {
         apply: () => Effect.die('A complete Workforce snapshot uses replacement, never partial mutation'),
+        applyChange: () => Effect.die('No incremental change'),
+        checkpoint: () => Effect.die('No checkpoint after a source failure'),
+        invalidate: () => Effect.die('No invalidation after a source failure'),
         queryCandidates: () => Effect.die('No query fallback supplies source data'),
+        queryPage: () => Effect.die('No query fallback supplies source data'),
+        readGeneration: () => Effect.die('No generation read after a source failure'),
+        readGenerationForWorker: () => Effect.die('No generation read after a source failure'),
+        rebuildGeneration: () => Effect.die('No rebuild after a source failure'),
         replace: () =>
           Effect.sync(() => {
             publications += 1;

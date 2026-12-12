@@ -357,6 +357,7 @@ import type {
   ShellCapabilityUnavailableProblem,
   ShellInternalProblem,
   ShellDocumentContextRequest,
+  OntosSearchReadInput,
   ShellDocumentTarget,
   ModuleTargetSelector,
   ResolveModuleTargetPayload,
@@ -2216,41 +2217,41 @@ const unavailableResourceGateways: ShellResourceGateways = {
   },
 };
 
+/** The discovery endpoint's own handler, shared by the mounted API and its HTTP contract proofs. */
+export const searchResourcesHandler = (request: RequestWithHeaders, payload: OntosSearchReadInput) =>
+  Effect.gen(function* searchHandler() {
+    // The session first: a caller without one is refused before the release is read.
+    const [session, catalog] = yield* Effect.all(
+      [readSearchSession(request.headers), captureShellRelease(payload.compositionRevision)],
+      { concurrency: 1 },
+    );
+    const governedReads = yield* ShellGovernedReads;
+    const response = yield* governedReads
+      .search({
+        correlationId: correlationFromRequest(request),
+        decide: session.decide,
+        principal: session.principal,
+        ...payload,
+      })
+      .pipe(
+        Effect.provideService(CapturedShellCompositionCatalog, catalog),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
+        // continuation is its own 422 the client answers by restarting from the first page.
+        Effect.catchIf(isSearchReadFailure, (error) =>
+          failShellProblem(
+            isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
+          ),
+        ),
+      );
+    return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
+  }).pipe(
+    recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () => failShellProblem(shellInternalProblem())),
+  );
+
 const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resources', (handlers) =>
   handlers
-    .handle('search', ({ payload, request }) =>
-      Effect.gen(function* searchHandler() {
-        // The session first: a caller without one is refused before the release is read.
-        const [session, catalog] = yield* Effect.all(
-          [readSearchSession(request.headers), captureShellRelease(payload.compositionRevision)],
-          { concurrency: 1 },
-        );
-        const governedReads = yield* ShellGovernedReads;
-        const response = yield* governedReads
-          .search({
-            correlationId: correlationFromRequest(request),
-            decide: session.decide,
-            principal: session.principal,
-            ...payload,
-          })
-          .pipe(
-            Effect.provideService(CapturedShellCompositionCatalog, catalog),
-            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
-            // continuation is its own 422 the client answers by restarting from the first page.
-            Effect.catchIf(isSearchReadFailure, (error) =>
-              failShellProblem(
-                isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
-              ),
-            ),
-          );
-        return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
-      }).pipe(
-        recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
-          failShellProblem(shellInternalProblem()),
-        ),
-      ),
-    )
+    .handle('search', ({ payload, request }) => searchResourcesHandler(request, payload))
     .handle('suggestions', ({ payload, request }) =>
       Effect.gen(function* suggestionsHandler() {
         // The session first: a caller without one is refused before the release is read.

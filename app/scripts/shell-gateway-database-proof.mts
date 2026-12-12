@@ -410,11 +410,11 @@ const parseModel = (file: string, source: string): Model | undefined => {
       addParents(model, node, [node.argument]);
     },
   }).visit(parsed.program);
-  model.runtimeReferences.push(
-    ...model.identifiers.filter(
-      (node) => !model.nonReferences.has(node.start) && !model.types.some((span) => inside(node, span)),
-    ),
-  );
+  for (const node of model.identifiers) {
+    if (!model.nonReferences.has(node.start) && !model.types.some((span) => inside(node, span))) {
+      model.runtimeReferences.push(node);
+    }
+  }
   return model;
 };
 const references = (model: Model): readonly Identifier[] => model.runtimeReferences;

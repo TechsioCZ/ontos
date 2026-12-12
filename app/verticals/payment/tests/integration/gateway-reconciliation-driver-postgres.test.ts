@@ -4,6 +4,8 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   ActiveApplicationCompositionService,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   OntosModuleDeploymentContractSchema,
   defineDatabaseIdentityEnrollment,
@@ -338,6 +340,7 @@ const ownedDueSource = Effect.fn('DriverNative.dueSource')(function* ownedDueSou
     GatewayReconciliationDueSourceLive.pipe(
       Layer.provide(ActionAuthorizationPreflightDatabaseLive),
       Layer.provide(CorePersistenceLive),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
       Layer.provide(DatabaseConfigLive),
     ),
   );

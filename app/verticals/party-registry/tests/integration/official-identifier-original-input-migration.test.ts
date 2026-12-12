@@ -1,5 +1,3 @@
-import { fileURLToPath } from 'node:url';
-
 import {
   DATABASE_POOLS,
   loadDatabaseConfig,
@@ -7,6 +5,8 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
+import { fileURLToPath } from 'node:url';
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';

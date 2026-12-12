@@ -62,6 +62,7 @@ const fixture = Effect.fn('payment-term-catalog.RedemptionNative.fixture')(funct
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(Layer.succeed(PgClient.PgClient, runtime)),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
@@ -139,7 +140,7 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             ).toEqual([]);
 
             // Durable atomic replay across concurrent callers and restarted instances, with
-            // audience identities kept separate.
+            // a foreign audience refused before it can create a ledger row.
             const first = yield* test.redemption;
             const second = yield* test.redemption;
             const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
@@ -160,11 +161,12 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
             const rows = yield* test.runtime.unsafe(
               'select audience from payment_term_catalog.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toHaveLength(1);
 
             // Expired input is rejected, and its replay evidence stays until the owner's scheduled
             // cleanup; accepting the next redemption neither removes it nor touches the live ones above.
@@ -184,14 +186,9 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             if (Result.isFailure(rejected)) {
               expect(Schema.is(GatewayAssertionReplayError)(rejected.failure)).toBe(true);
             }
-            expect(yield* test.runtime.unsafe(identities)).toEqual([
-              { jti: replayJti },
-              { jti: replayJti },
-              { jti: expiredJti },
-            ]);
+            expect(yield* test.runtime.unsafe(identities)).toEqual([{ jti: replayJti }, { jti: expiredJti }]);
             yield* redemption.consume(assertion(acceptedJti, now + 300));
             expect(yield* test.runtime.unsafe(identities)).toEqual([
-              { jti: replayJti },
               { jti: replayJti },
               { jti: expiredJti },
               { jti: acceptedJti },

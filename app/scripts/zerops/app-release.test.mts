@@ -10,16 +10,16 @@ import { collectToolingProcess } from '../tests/tooling-process-fixture.mts';
 const RUNTIME_PATHS = path.join(import.meta.dirname, 'app-runtime-paths.txt');
 const EXCLUDED_PACKAGES = path.join(import.meta.dirname, 'app-runtime-excluded-packages.txt');
 const LEFT_OUT = [
-  '@effect+tsgo@0.73.2',
-  '@effect+tsgo-linux-x64@0.73.2',
-  'tsrs@7.1.0-beta.tsrs3',
-  '@tsrs+linux-x64@7.1.0-beta.tsrs3',
   'oxlint@1.94.0',
   'workerd@1.20261113.1',
   '@bleedingdev+modern-js-code-tools@3.11.3-ultramodern.17_patch_hash=abc',
 ];
 const STORE = 'app/node_modules/.pnpm';
 const KEPT = [
+  '@effect+tsgo@0.73.2',
+  '@effect+tsgo-linux-x64@0.73.2',
+  'tsrs@7.1.0-beta.tsrs3',
+  '@tsrs+linux-x64@7.1.0-beta.tsrs3',
   '@effect+platform-node@4.1.4_effect@4.1.4',
   'oxc-resolver@11.24.2',
   'typescript@7.0.2',

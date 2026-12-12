@@ -1,7 +1,5 @@
-import { randomUUID } from 'node:crypto';
-
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
+  DATABASE_POOLS,
   ActiveApplicationCompositionService,
   loadDatabaseConnectionPair,
   makeActiveApplicationCompositionService,
@@ -9,6 +7,9 @@ import {
   OutboxRuntime,
   OutboxRuntimeLive,
 } from '@app/core-runtime';
+import { randomUUID } from 'node:crypto';
+
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import type {
   OutboxCycleError,
   OutboxCycleResult,
@@ -37,7 +38,7 @@ import type { SourceWorkerCall } from '../support/source-worker-delivery.fixture
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
-import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';

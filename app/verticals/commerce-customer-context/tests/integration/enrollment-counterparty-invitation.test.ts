@@ -4,6 +4,8 @@ import {
   ActionAuthorizationPreflight,
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
@@ -166,7 +168,11 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   });
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
-      fixturePreflightDatabaseLive.pipe(Layer.provideMerge(CorePersistenceLive), Layer.provide(DatabaseConfigLive)),
+      fixturePreflightDatabaseLive.pipe(
+        Layer.provideMerge(CorePersistenceLive),
+        Layer.provide(DatabaseConfigLive),
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      ),
     ),
   );
   const coreIdentityLive = CommerceCoreIdentityClientLive.pipe(Layer.provide(coreIdentityConfigurationLive));

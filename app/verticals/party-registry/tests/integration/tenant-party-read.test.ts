@@ -1,3 +1,4 @@
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import {
   loadDatabaseIdentityConnections,
   makeActiveApplicationCompositionLayer,
@@ -7,6 +8,7 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
+import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -29,13 +31,14 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyDetailRead } from '../../src/api/party-detail.read.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
-import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
+
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
-import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, UnrecordedPartyStaffWritersLive), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'tenant Party detail checks independent native tenant and module grants without selected Legal Entity',
     () =>

@@ -5,8 +5,8 @@ import { Deferred, Effect, Schema } from 'effect';
 import { afterEach, expect, it as test } from 'effect-rstest';
 import type { ReactNode } from 'react';
 
-import type { ShellSearchResponse } from '../../shared/browser-api.ts';
-import { LegalEntityIdSchema, ModuleIdSchema, ResourceIdSchema, TenantIdSchema } from '../../shared/browser-api.ts';
+import type { OntosSearchSuggestionsResponse } from '../../shared/browser-api.ts';
+import { ModuleIdSchema, ResourceIdSchema, TenantIdSchema } from '../../shared/browser-api.ts';
 import { useShellSearchSuggestions } from '../../src/routes/shell-search-suggestions.ts';
 
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
@@ -16,11 +16,9 @@ import { ShellI18n, shellLocaleCopy } from '../support/shell-i18n.tsx';
 import type { ShellLanguage } from '../support/shell-i18n.tsx';
 
 const tenantId = Schema.decodeUnknownSync(TenantIdSchema)('00000000-0000-4000-8000-000000000101');
-const legalEntityId = Schema.decodeUnknownSync(LegalEntityIdSchema)('00000000-0000-4000-8000-000000000201');
 
-const response: ShellSearchResponse = {
-  partial: false,
-  results: [
+const response: OntosSearchSuggestionsResponse = {
+  suggestions: [
     {
       kind: 'resource',
       ref: {
@@ -29,7 +27,6 @@ const response: ShellSearchResponse = {
         resourceType: 'work.tasks.task',
         tenantId,
       },
-      selectedLegalEntityId: legalEntityId,
       title: 'Zavolat Dvořákovi',
     },
   ],
@@ -61,14 +58,14 @@ afterEach(cleanup);
 
 test.live('a new composition revision clears old results and an old response cannot win', () =>
   Effect.gen(function* staleResponseCannotWin() {
-    const deferred = yield* Deferred.make<ShellSearchResponse>();
+    const deferred = yield* Deferred.make<OntosSearchSuggestionsResponse>();
     const received = yield* Deferred.make<boolean>();
     const answered = yield* Deferred.make<boolean>();
     const bff = makeShellBff({
-      search: () =>
+      suggestions: () =>
         Deferred.succeed(received, true).pipe(
           Effect.andThen(Deferred.await(deferred)),
-          Effect.tap(() => Deferred.succeed(answered, true)),
+          Effect.ensuring(Deferred.succeed(answered, true)),
         ),
     });
     yield* Effect.gen(function* revisionScope() {
@@ -86,8 +83,8 @@ test.live('a new composition revision clears old results and an old response can
       expect(bff.requests).toEqual([
         expect.objectContaining({
           acceptLanguage: 'en',
-          body: { compositionRevision: firstRevision, query: 'dvorak' },
-          endpoint: 'search',
+          body: { compositionRevision: firstRevision, purpose: 'suggestions', query: 'dvorak' },
+          endpoint: 'suggestions',
         }),
       ]);
 
@@ -96,7 +93,7 @@ test.live('a new composition revision clears old results and an old response can
       expect(result.current.state.status).toBe('idle');
       yield* Deferred.succeed(deferred, response);
       yield* Deferred.await(answered);
-      // The old answer has travelled back to the page, so it would be visible now if it could win.
+      // The old request has settled, whether it answered or was interrupted by the scope change.
       yield* networkIdle;
       yield* settle;
       expect(result.current.state.status).toBe('idle');
@@ -105,7 +102,7 @@ test.live('a new composition revision clears old results and an old response can
 );
 
 test.live('a language change clears results that belonged to the old language', () => {
-  const bff = makeShellBff({ search: () => Effect.succeed(response) });
+  const bff = makeShellBff({ suggestions: () => Effect.succeed(response) });
   return Effect.gen(function* languageChangeClearsResults() {
     const { rerender, result } = renderSuggestions({ language: 'en', revision: 'c'.repeat(64) });
 

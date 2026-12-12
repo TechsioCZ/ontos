@@ -199,6 +199,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
+    'owner-action-approvals',
     'purchase',
     'rule-revision-detail',
     'seal-guest-discovery-coverage',

@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 
 import {
   CorePersistenceLive,
+  CoreDatabasePool,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
@@ -18,7 +19,7 @@ import {
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -767,7 +768,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       tenantId,
       writerConnectionString: Redacted.make(connections.runtime.connectionString),
     });
-    const admin = yield* makeCoreDatabase(connections.admin);
+    const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
     const seedStorefront = Effect.fn('CatalogVariantOnHandPageTest.seedStorefront')(function* seedStorefront(
       label: string,
       registeredCompanies?: readonly string[],
@@ -807,7 +808,9 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
     const gateLayer = AccessDecisionLive.pipe(
       Layer.provideMerge(AccessEnforcementPortsLive),
       Layer.provide(TenantIntentLoaderLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(
         Layer.succeed(
           DatabaseConfig,

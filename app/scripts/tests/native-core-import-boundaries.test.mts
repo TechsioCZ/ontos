@@ -27,7 +27,7 @@ const write = (root: string, file: string, source: string) =>
     await writeFile(path.join(root, file), source);
   });
 
-// Only the mounted gateway sources are needed beyond the import fixtures: main's three
+// Only the mounted gateway sources are needed beyond the import fixtures: the four native
 // gateway issuers plus the demo capability issuers (demo exception 6) in their own groups.
 // Keeping those valid lets positive cases finish the actual checker, not merely
 // reach a later expected failure.
@@ -47,12 +47,15 @@ const documentGatewayGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'd
   .handle('issueDocumentGatewayContexts', () => Effect.void));
 const documentContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'documentContext', (handlers) => handlers
   .handle('documentContext', () => Effect.void));
+const storefrontClientTokenGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'storefrontClientToken', (handlers) => handlers
+  .handle('issueStorefrontClientToken', () => Effect.void));
 export const makeShellAuthenticationApiRuntime = () => {
   const apiHandlersLive = Layer.mergeAll(
     gatewayContextGroupLive,
     apiKeyGatewayReadGroupLive,
     documentGatewayGroupLive,
     documentContextGroupLive,
+    storefrontClientTokenGroupLive,
   );
   return assembleEffectBffRuntime({ api: ShellAuthenticationApi, handlers: apiHandlersLive });
 };
@@ -62,6 +65,7 @@ export default apiRuntime;
   'apps/shell-super-app/shared/api.ts': `
 import { GatewayContextApiGroup } from '@app/shared-contracts';
 import { ApiKeyGatewayReadApiGroup } from '@app/shared-contracts';
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
 import { HttpApi } from '@modern-js/bff-effect/effect-client';
 import { ShellDocumentContextApiGroup } from './browser-api.ts';
 import { DocumentGatewayApiGroup } from './document-gateway-api.ts';
@@ -69,7 +73,8 @@ export const ShellAuthenticationApi = HttpApi.make('shell')
   .add(GatewayContextApiGroup)
   .add(ApiKeyGatewayReadApiGroup)
   .add(DocumentGatewayApiGroup)
-  .add(ShellDocumentContextApiGroup);
+  .add(ShellDocumentContextApiGroup)
+  .add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));
 `,
   'apps/shell-super-app/shared/browser-api.ts': `
 import { HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
@@ -93,7 +98,13 @@ export const shellGatewayContextContract = {
   issueGatewayContextPath: '/shell-super-app-api/auth/gateway-context',
   issueApiKeyGatewayContextPath: '/shell-super-app-api/auth/api-key/gateway-context',
   issueDelegatedGatewayContextPath: '/shell-super-app-api/auth/delegated/gateway-context',
+  issueStorefrontClientTokenPath: '/shell-super-app-api/auth/oauth2/token',
 };
+`,
+  'packages/shared-contracts/src/storefront-client-token.ts': `
+import { HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+export const StorefrontClientTokenApiGroup = HttpApiGroup.make('storefrontClientToken')
+  .add(HttpApiEndpoint.post('issueStorefrontClientToken', '/auth/oauth2/token', {}));
 `,
 };
 
@@ -174,6 +185,23 @@ const check = (root: string) =>
     Effect.provide(NodeServices.layer),
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_SOURCE_REVISION: 'working-tree' }))),
   );
+
+it.live('requires the Storefront Client issuer mount in an otherwise valid published-library fixture', () =>
+  Effect.gen(function* rejectsMissingNativeIssuer() {
+    const root = yield* fixture("export type { Contract } from '@app/runtime-support/contract';\n", true);
+    const file = 'apps/shell-super-app/shared/api.ts';
+    yield* write(
+      root,
+      file,
+      gatewaySources[file].replace('.add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary))', ''),
+    );
+    const result = yield* Effect.exit(check(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      expect(Cause.pretty(result.cause)).toContain('/shell-super-app-api/auth/oauth2/token');
+    }
+  }),
+);
 
 // Owners enrol worker hosts through the published `@app/core-runtime/outbox/worker` entry and never import a
 // `db/` subpath of a workspace library, published or not (main's cross-vertical private-import rule).

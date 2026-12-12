@@ -46,6 +46,7 @@ import {
 } from '../../src/portal-auth/communications/protected-handoff.ts';
 import { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 import { CommercePortalAuthTrustedScope } from '../../src/portal-auth/communications/trusted-scope.ts';
+import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
@@ -119,6 +120,7 @@ const everyPersonGranted = Layer.effect(
       decideMany: real.decideMany,
       list: real.list,
       listMany: real.listMany,
+      listResolutions: real.listResolutions,
       selectableLegalEntities: real.selectableLegalEntities,
     };
     return gate;
@@ -364,15 +366,16 @@ const world = Effect.gen(function* admissionWorld() {
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
-        everyPersonGranted,
+        { decisions: everyPersonGranted },
       ),
       CommerceAuthenticationNamespaceRegistryLive,
+      commerceAuthSha256Live.pipe(Layer.provide(NodeCrypto.layer)),
       NodeCrypto.layer,
     ).pipe(Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(FIXTURE_DATABASE_IDENTITY_ENROLLMENT))),
   );
   const tenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
   const otherTenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
-  const handoff = yield* owner;
+  const handoff = yield* owner.pipe(Effect.provide(runtime));
   const capture = makeCapturingCounterpartyInvitationProofSealer();
   // committed once, by the first case that asks the invitation Reads: the Portal Auth cases need none
   const committedInvitation = yield* Effect.cached(

@@ -1,3 +1,21 @@
+import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  ContextAccessLive,
+  CorePersistenceLive,
+  DatabaseConfig,
+  DatabaseIdentityEnrollmentContext,
+  ReadRuntime,
+  makeReadRuntimeLive,
+  decodeDatabaseDriverFailure,
+  findPostgresFailure,
+  OntosModuleDeploymentContractSchema,
+  TenantModuleStateServiceLive,
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  makeContextPermissionRelationshipMutationLive,
+  parseDatabaseConfig,
+} from '@app/core-runtime';
 import type { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts';
 import type { CurrentPricingDecisionEvaluationFactoryService } from '../../src/services/current-pricing-decision-evaluation.service.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../../src/integrations/material-evidence-owner-final-fence.ts';
@@ -6,7 +24,7 @@ import { currentPricingDecisionRead } from '../../src/api/current-pricing-decisi
 import { sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { isSqlError } from 'effect/sql/SqlError';
-import { CoreDatabasePool, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { CurrentPricingDecisionSubjectAuthority } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
@@ -45,22 +63,6 @@ import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-ca
 import { pricingExternalOwnerEvidenceValidationService } from '../../src/services/external-owner-evidence-validation.service.ts';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
-import {
-  ContextAccessLive,
-  CorePersistenceLive,
-  DatabaseConfig,
-  DatabaseIdentityEnrollmentContext,
-  ReadRuntime,
-  makeReadRuntimeLive,
-  decodeDatabaseDriverFailure,
-  findPostgresFailure,
-  OntosModuleDeploymentContractSchema,
-  TenantModuleStateServiceLive,
-  TrustedPrincipalContextSchema,
-  defineDatabaseIdentityEnrollment,
-  makeContextPermissionRelationshipMutationLive,
-  parseDatabaseConfig,
-} from '@app/core-runtime';
 import type { OperationalScope, ReadEvidencePersistenceError, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   ModuleEntrypointGatewayLive,

@@ -48,7 +48,7 @@ import {
   staffAuthenticationNamespaceRegistration,
   STAFF_AUTHENTICATION_NAMESPACE_ID,
 } from '../../../../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
-import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import { makeDatabaseIdentityEnrollmentLive } from '../../../../packages/core-runtime/src/db/database-identities.ts';
 import { DatabaseConfig, loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import {
@@ -189,8 +189,8 @@ it.live(
       expect(pair.admin.database).toBe(pair.runtime.database);
       const graphConfiguration = yield* loadSpiceDbConfig();
       expect(graphConfiguration.endpoint).toMatch(/^localhost:\d+$/u);
-      const database = yield* makeCoreDatabase(pair.runtime);
-      const admin = yield* makeCoreDatabase(pair.admin);
+      const database = yield* makeCoreDatabase(pair.runtime, DATABASE_POOLS.shellRuntime);
+      const admin = yield* makeCoreDatabase(pair.admin, DATABASE_POOLS.operator);
       const graph = yield* Effect.acquireRelease(
         Effect.sync(() => newSpiceDbGrpcClient(graphConfiguration)),
         (client) => Effect.sync(() => client.close()),

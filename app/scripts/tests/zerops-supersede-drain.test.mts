@@ -33,6 +33,7 @@ import { TestClock, TestConsole } from 'effect/testing';
 import { hostApplication, PUBLIC_PORT_FINISH_BUDGET, PUBLIC_PORT_FORCE_CLOSE_AFTER } from '../zerops/app-host.mts';
 import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceProcesses, PROCESS_PORT_STRIDE } from '../zerops/http-processes.mts';
 import {
   APP_SERVICE_HOSTNAME,
   containerBoot,
@@ -204,13 +205,21 @@ const twoHosts = (console?: TestConsole.TestConsole) =>
     const published = yield* Ref.make(true);
     const none = Effect.succeed(Option.none<string>());
     const drain = makeSupersedeDrain();
-    const oldHost = hostApplication(new Map([['crm', oldUnit]]), published, none, makeHostRefusalLog(), drain);
+    const oldHost = hostApplication(
+      new Map([['crm', oldUnit - PROCESS_PORT_STRIDE]]),
+      published,
+      none,
+      makeHostRefusalLog(),
+      drain,
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+    );
     const newHost = hostApplication(
-      new Map([['crm', newUnit]]),
+      new Map([['crm', newUnit - PROCESS_PORT_STRIDE]]),
       published,
       none,
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
     );
     const oldPort = yield* serveOn(
       console === undefined ? oldHost : oldHost.pipe(Effect.provideService(Console.Console, console)),
@@ -244,11 +253,12 @@ const standingHost = (release: string) =>
     const published = yield* Ref.make(true);
     const drain = makeSupersedeDrain();
     const app = hostApplication(
-      new Map([['crm', unit]]),
+      new Map([['crm', unit - PROCESS_PORT_STRIDE]]),
       published,
       Effect.succeed(Option.none<string>()),
       makeHostRefusalLog(),
       drain,
+      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
     );
     const port = yield* serveOn(app, publicScope);
     const supersede = (peers: Effect.Effect<readonly DrainPeer[]>, duration = Duration.seconds(10)) =>

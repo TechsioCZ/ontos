@@ -1,11 +1,15 @@
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import type { Cause } from 'effect';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeContextPermissionRelationshipMutationLive } from '@app/core-runtime';
+import {
+  DatabaseIdentityEnrollmentContext,
+  defineDatabaseIdentityEnrollment,
+  makeContextPermissionRelationshipMutationLive,
+} from '@app/core-runtime';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
@@ -145,6 +149,12 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       }),
       (value) => value.close().pipe(Effect.orDie),
     );
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: fixture.manager.principalId,
+      snapshot: composition,
+      tenantId: fixture.tenantId,
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));
     const permissions = yield* makeContextPermissionRelationshipMutationLive();
     const principal = { principalId: fixture.manager.principalId, tenantId: fixture.tenantId };
     const targets = [

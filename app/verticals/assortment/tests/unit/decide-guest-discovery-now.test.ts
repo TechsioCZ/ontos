@@ -161,7 +161,7 @@ const scopedTransaction = Effect.fnUntraced(function* makeTransaction(storedBuil
     Effect.provideService(OperationalScopeTransaction, {
       delete: database.delete.bind(database),
       insert: database.insert.bind(database),
-      install: () => Effect.void,
+      install: () => Effect.succeed('session_setting'),
       scopedRoutineInvoker: () => ({
         invoke: (routine, values) =>
           Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(answer(routine, values)).pipe(Effect.orDie),

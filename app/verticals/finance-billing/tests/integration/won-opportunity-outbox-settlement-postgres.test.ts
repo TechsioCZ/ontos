@@ -1,3 +1,4 @@
+import { DATABASE_POOLS, loadActiveApplicationComposition } from '@app/core-runtime';
 // A won opportunity the worker cannot or need not draft is an ordinary outcome of selling, not a system failure: its
 // Outbox delivery completes. Run through Core's real Outbox runtime and repository on PostgreSQL, each business outcome
 // leaves its delivery `done`, and the app host's startup gate (`scripts/zerops/outbox-dead-startup-gate.mts`, over
@@ -5,7 +6,6 @@
 // not-ready window) stays pending for its retry.
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { loadActiveApplicationComposition } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import {
@@ -18,7 +18,7 @@ import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { DATABASE_POOLS, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import {
   actionInvocations,
   domainEvents,

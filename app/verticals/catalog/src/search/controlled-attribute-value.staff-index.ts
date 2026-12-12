@@ -139,11 +139,7 @@ export const upsertControlledAttributeValueStaffIndexEntry = Effect.fn('Controll
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneControlledAttributeValueStaffIndexEntry = Effect.fn(
   'ControlledAttributeValueStaffIndex.tombstone',
 )(function* tombstoneControlledAttributeValueStaffIndexEntry(
@@ -158,11 +154,7 @@ export const tombstoneControlledAttributeValueStaffIndexEntry = Effect.fn(
   );
 });
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginControlledAttributeValueStaffIndexRebuild = Effect.fn(
   'ControlledAttributeValueStaffIndex.beginRebuild',
 )(function* beginControlledAttributeValueStaffIndexRebuild(scope: OperationalScope) {
@@ -183,11 +175,7 @@ export const backfillControlledAttributeValueStaffIndexEntry = Effect.fn('Contro
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipControlledAttributeValueStaffIndexRebuild = Effect.fn(
   'ControlledAttributeValueStaffIndex.flipRebuild',
 )(function* flipControlledAttributeValueStaffIndexRebuild(

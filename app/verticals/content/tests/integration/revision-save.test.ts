@@ -1,3 +1,10 @@
+import {
+  authoringServicesIn,
+  makeContentDatabase,
+  nativeServices,
+  nextId,
+  principalId,
+} from '../support/persistence.fixture.ts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ContentKind } from '@app/content-contracts/content';
@@ -22,13 +29,6 @@ import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
 import { draftPayload } from '../support/model.fixture.ts';
 import type { DraftTarget } from '../support/model.fixture.ts';
-import {
-  authoringServicesIn,
-  makeContentDatabase,
-  nativeServices,
-  nextId,
-  principalId,
-} from '../support/persistence.fixture.ts';
 
 type Document = typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document;
 type Block = Document['blocks'][number];

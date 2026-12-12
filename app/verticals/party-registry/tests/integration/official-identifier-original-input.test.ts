@@ -1,6 +1,7 @@
+import { DATABASE_POOLS, DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
-import { DatabaseConfig, findPostgresFailure, DATABASE_POOLS } from '@app/core-runtime';
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -21,9 +22,9 @@ import { assert, expect, it } from 'effect-rstest';
 
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { partyRegistryCommandsLive } from '../../api/party-command-server.ts';
 import { partyOfficialIdentifierHistoryReadApiLive } from '../../api/party-official-identifier-history-read-server.ts';

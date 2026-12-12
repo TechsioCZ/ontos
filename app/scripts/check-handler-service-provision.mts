@@ -369,7 +369,7 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     visit(layer);
     return discharged;
   };
-  /** Plain services a Layer outputs; route middleware outputs only request markers, never the service itself. */
+  /** Plain build services and the request services a native router middleware provides. */
   const outputsOf = (node: Node, visited: ReadonlySet<Node>): Services => {
     const layer = unwrap(node);
     if (visited.has(layer)) {
@@ -386,7 +386,7 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     }
     const declared: Services = new Map(
       members(output)
-        .filter((service) => requestRequirement(service) === undefined)
+        .map((service) => requestRequirement(service) ?? service)
         .map((service) => [service.id, checker.typeToString(service)] as const),
     );
     if (isIdentifier(layer)) {
@@ -511,6 +511,71 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     }
   };
 
+  // A native API Layer builds its handler providers too. Later .provide steps supply earlier
+  // providers, while a provider's own build-only inputs never become handler request services.
+  const nativePipeProviders = (
+    expression: CallExpression,
+    provided: Services,
+    seen: ReadonlySet<Node>,
+    visit: (node: Node, services: Services, visited: ReadonlySet<Node>) => void,
+  ): Services => {
+    let inner = provided;
+    for (const step of expression.arguments.toReversed()) {
+      const operation = unwrap(step);
+      const member = calledMember(operation);
+      if (isCall(operation) && member !== undefined && PROVIDING_COMBINATORS.has(member)) {
+        for (const provider of operation.arguments) {
+          visit(provider, inner, seen);
+        }
+        inner = union(inner, ...operation.arguments.map((provider) => outputsOf(provider, new Set())));
+      } else if (isCall(operation) && member === 'merge') {
+        for (const sibling of operation.arguments) {
+          visit(sibling, provided, seen);
+        }
+      }
+    }
+    return inner;
+  };
+  const walkNativeAssembly = (node: Node, provided: Services, visited: ReadonlySet<Node>): void => {
+    const expression = unwrap(node);
+    if (visited.has(expression)) {
+      return;
+    }
+    const seen = new Set(visited).add(expression);
+    const initializer = isIdentifier(expression) ? initializerOf(expression) : undefined;
+    const member = calledMember(expression);
+    if (initializer !== undefined) {
+      walkNativeAssembly(initializer, provided, seen);
+    } else if (isCall(expression) && member === 'pipe') {
+      walkNativeAssembly(
+        calleeObject(expression),
+        nativePipeProviders(expression, provided, seen, walkNativeAssembly),
+        seen,
+      );
+    } else if (isCall(expression) && member !== undefined && MERGING_COMBINATORS.has(member)) {
+      for (const layer of expression.arguments) {
+        walkNativeAssembly(layer, provided, seen);
+      }
+    } else if (
+      isCall(expression) &&
+      member !== undefined &&
+      PROVIDING_COMBINATORS.has(member) &&
+      expression.arguments.length > 1
+    ) {
+      const [self, ...providers] = expression.arguments;
+      for (const provider of providers) {
+        walkNativeAssembly(provider, provided, seen);
+      }
+      walkNativeAssembly(
+        self ?? expression,
+        union(provided, ...providers.map((provider) => outputsOf(provider, new Set()))),
+        seen,
+      );
+    } else {
+      walkHandlers(expression, provided, visited);
+    }
+  };
+
   let assemblies = 0;
   const visit = (node: Node): void => {
     const callee = isCall(node) ? unwrap(node.expression) : undefined;
@@ -519,14 +584,16 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     if (
       callee !== undefined &&
       isIdentifier(callee) &&
-      callee.text === 'assembleEffectBffRuntime' &&
+      (callee.text === 'assembleEffectBffRuntime' || callee.text === 'defineEffectBff') &&
       assembly !== undefined &&
       isObjectLiteralExpression(assembly)
     ) {
       assemblies += 1;
       for (const property of assembly.properties) {
         const layer = assemblyProperty(property);
-        if (layer?.name === 'handlers') {
+        if (layer?.name === 'layer' && callee.text === 'defineEffectBff') {
+          walkNativeAssembly(layer.value, new Map(), new Set());
+        } else if (layer?.name === 'handlers') {
           walkHandlers(layer.value, new Map(), new Set());
         } else if (layer?.name === 'transport') {
           checkTransport(layer.value);

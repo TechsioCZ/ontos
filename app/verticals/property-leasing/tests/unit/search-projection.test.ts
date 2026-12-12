@@ -209,15 +209,15 @@ it.effect('refreshes updates, tombstones withdrawals/deletion and rebuilds idemp
   }),
 );
 
-it.effect('returns verified Core relevance v1 scores and never invents one', () =>
+it.effect('computes Core relevance v1 from current lease state', () =>
   Effect.gen(function* relevanceScenario() {
     const snapshot = yield* fixture;
     const store = makeInMemoryCoreSearchProjectionStore();
     yield* projectSearchSnapshot(snapshot, context, false).pipe(
       Effect.provideService(CoreSearchProjectionStore, store),
     );
-    const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
-    const search = searchWithRuntime(runtime, scope);
+    const search = (query: string) =>
+      loadOwnerSearch(scope, query, 'property.leasing.occupancy', { groups: [] }, currentFor(snapshot));
     const exact = yield* search('40000000-0000-4000-8000-000000000001');
     expect(exact).toHaveLength(1);
     const prefix = yield* search('najem');

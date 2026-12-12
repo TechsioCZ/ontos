@@ -1,4 +1,5 @@
-import { ActionRuntime, ReadRuntime, findPostgresFailure } from '@app/core-runtime';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS, ActionRuntime, ReadRuntime, findPostgresFailure } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -45,8 +46,6 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
-import { DATABASE_POOLS } from '@app/core-runtime/db/client';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -276,7 +275,7 @@ const waitForProfileLockWaiter = (
     ),
   );
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(services, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((suite) => {
   suite.effect('schema-valid invalid phone or surname removal cannot partially change the profile', () =>
     Effect.gen(function* invalidPhoneRollback() {
       const fixture = yield* makeProfileFixture();

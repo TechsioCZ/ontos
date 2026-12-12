@@ -43,6 +43,7 @@ import { ResolvedModuleTargetSchema, ResolveModuleTargetPayloadSchema } from '..
 import type { ResolveModuleTargetPayload } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
+import { unusedOntosSearchFactoryLive } from '../support/ontos-search-double.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { tenantModuleTargetTestCarrier } from '../support/tenant-module-target-carrier.ts';
 
@@ -285,6 +286,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
         Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
         ShellCompositionFactoryLive,
         ShellResourceServicesFactoryLive,
+        unusedOntosSearchFactoryLive,
       ),
     ),
   );
@@ -301,7 +303,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
     shellSystemReads: registrations,
   });
   const layer = createShellGovernedReadsLayer(registrations).pipe(
-    Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
+    Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
   );
   const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
   // The real Core scope resolver revalidates the staff namespace, exactly as the deployed runtime does.
@@ -413,6 +415,7 @@ describe('tenant-only module target admission', () => {
               Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
               ShellCompositionFactoryLive,
               ShellResourceServicesFactoryLive,
+              unusedOntosSearchFactoryLive,
             ),
           ),
         );
@@ -430,7 +433,7 @@ describe('tenant-only module target admission', () => {
           shellSystemReads: registrations,
         });
         const layer = createShellGovernedReadsLayer(registrations).pipe(
-          Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
+          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
         );
         const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
         const exit = yield* reads

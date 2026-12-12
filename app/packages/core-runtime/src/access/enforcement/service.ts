@@ -26,7 +26,7 @@ import {
   resolveListAccess,
   resolveListAccessMany,
 } from '../decision/engine.ts';
-import type { ListAccessResolution } from '../decision/engine.ts';
+import type { ListAccessResolution, ListDecisionInput } from '../decision/engine.ts';
 import type { ListAccessPredicate } from '../decision/list-access.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 import { withOptional } from '../decision/optional.ts';
@@ -2133,16 +2133,21 @@ export const makeAccessDecisionService = (
           return Effect.succeed([]);
         }
         const { scope } = first.one;
-        return resolveListAccessMany(
-          ports.authorityFor(scope),
-          ports.check,
-          entries.map(({ actor, capability, legalEntityId, one }) => ({
-            actor: actorInputOf(scope, legalEntityId, actor),
-            capability,
-            mode: DEFAULT_MODE,
-            now: one.now,
-          })),
-        ).pipe(Effect.map((listings) => engineListsSettled(entries, listings)));
+        const authority = ports.authorityFor(scope);
+        const questions = entries.map(({ actor, capability, legalEntityId, one }): ListDecisionInput => ({
+          actor: actorInputOf(scope, legalEntityId, actor),
+          capability,
+          mode: DEFAULT_MODE,
+          now: one.now,
+        }));
+        // A joined port belongs to the caller's transaction: each LIST must resolve its own scope read.
+        const answers =
+          authority.readsThroughCallerTransaction === true
+            ? Effect.forEach(questions, (question) => resolveListAccess(authority, ports.check, question), {
+                concurrency: 1,
+              })
+            : resolveListAccessMany(authority, ports.check, questions);
+        return answers.pipe(Effect.map((listings) => engineListsSettled(entries, listings)));
       },
       // One request scope after another, each one engine call over the shared pool.
       { concurrency: 1 },

@@ -437,6 +437,7 @@ it.effect('full replacements converge on update and deletion after the snapshot 
           }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),

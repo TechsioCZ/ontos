@@ -151,19 +151,17 @@ it.effect('finds actual task identifiers, owner ID, local project ID, due date a
       ],
     };
     yield* publishWithStore(store, next);
-    for (const [query, score] of [
-      ['priprava', 800],
-      [ref.resourceId, 1000],
-      [scope.principalId, 100],
-      [projectId, 100],
-      [dueDate, 100],
-      ['IN_PROGRESS', 100],
-      ['HIGH', 100],
+    for (const query of [
+      'priprava',
+      ref.resourceId,
+      scope.principalId,
+      projectId,
+      dueDate,
+      'IN_PROGRESS',
+      'HIGH',
     ] as const) {
       const hits = yield* loadSearch(scope, query).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime));
-      expect(hits).toEqual([
-        { ref, relevance: { score, version: '1' }, selectedLegalEntityId: company, title: 'Příprava kanceláře' },
-      ]);
+      expect(hits).toEqual([{ ref, selectedLegalEntityId: company, title: 'Příprava kanceláře' }]);
     }
     for (const query of ['fabricated-customer', 'fabricated-assignee']) {
       expect(yield* loadSearch(scope, query).pipe(Effect.provideService(CoreSearchQueryRuntime, runtime))).toEqual([]);

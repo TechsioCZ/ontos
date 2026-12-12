@@ -1,7 +1,7 @@
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { Array as EffectArray, DateTime, Effect, Layer, Option, Order, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
   readDemoNewsletterChoice,
@@ -249,7 +249,7 @@ it.live(
   'round-trips server timestamps and conflicts through the production owner runner and choice adapter',
   Effect.fn('DemoNewsletterChoice.adapterPostgres')(function* adapterPostgres() {
     const { connections, scope: ownScope } = yield* fixture('d3000000-0000-4000-8000-000000000014');
-    const database = yield* makeCoreDatabase(connections.runtime);
+    const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
     const productionRunner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
       Layer.provide(fixturePreflightDatabaseLive),
       Layer.provide(Layer.succeed(CoreDatabase, database)),

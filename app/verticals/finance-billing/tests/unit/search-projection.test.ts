@@ -1,8 +1,13 @@
+import {
+  makeInMemoryCoreSearchProjectionStore,
+  CoreSearchProjectionHitSchema,
+  CoreSearchQueryRuntime,
+  CoreSearchProjectionStore,
+} from '@app/core-runtime';
 import { SearchSource } from '../../src/services/search-source.ts';
 import { SearchProjectionUnavailable } from '../../shared/domain/search-projection-error.ts';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { CoreSearchProjectionHitSchema, CoreSearchQueryRuntime, CoreSearchProjectionStore } from '@app/core-runtime';
 import { FinanceStateSchema, FinanceInvoiceResourceIdSchema } from '../../shared/apis/records.ts';
 import { buildSearchDocuments, loadSearchHits, createSearchProjector } from '../../src/services/search-projection.ts';
 import { InvoicesProviderRequestSchema, InvoicesProviderResponseSchema } from '../../shared/apis/invoices-search.ts';
@@ -205,6 +210,7 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
           }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
@@ -247,6 +253,7 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
         load: () => Effect.succeed({ companies: [], projectionVersion: '4', tenantId: otherCompany }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),

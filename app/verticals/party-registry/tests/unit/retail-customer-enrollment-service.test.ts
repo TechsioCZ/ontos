@@ -1,3 +1,4 @@
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import { ActionRuntime, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
@@ -27,7 +28,6 @@ import { evaluatePartySubjectEvidence } from '../../src/policies/create-party-wi
 import { tenantIdentityWriteLockKey } from '../../src/services/party-identifier-claim.service.ts';
 import { retailCustomerEnrollmentService } from '../../src/services/retail-customer-enrollment.service.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
-import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const TENANT = '10000000-0000-4000-8000-000000000001';
 const COMPANY = '20000000-0000-4000-8000-000000000001';
@@ -293,184 +293,233 @@ it('accepts subject-only recovery without claiming verified email while refusing
   }
 });
 
-it.effect('recovers only the exact committed Create idempotency result without replaying owner writes', () =>
-  Effect.gen(function* exactLookup() {
-    const fixture = yield* makeFixture();
-    expect(fixture.harness.snapshot().committed).toHaveLength(1);
-    expect(yield* fixture.service.lookup(lookupOf())).toMatchObject({
-      createResult: outcomeOf(),
-      invocationId: fixture.invocationId,
-      state: 'COMMITTED',
-    });
-    expect(fixture.queries[0]).toEqual({ table: 'party_match_decisions', params: [TENANT, fixture.invocationId, 1] });
-    const queries = fixture.queries.length;
-    expect(yield* fixture.service.lookup(lookupOf({ idempotencyKey: `${KEY}-different` }))).toMatchObject({
-      state: 'NOT_STARTED',
-    });
-    expect(fixture.queries).toHaveLength(queries);
-    expect(fixture.queries.some((query) => query.table === 'identity_write_lock')).toBe(false);
-    expect(fixture.harness.snapshot().committed).toHaveLength(1);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-it.effect('fences mutating proof with the native tenant identity key before reading the Party decision', () =>
-  Effect.gen(function* fenceOwnedRetailParty() {
-    const fixture = yield* makeFixture();
-    expect(yield* fixture.service.prove(payloadOf(fixture.invocationId))).toEqual(partyRef);
-    expect(fixture.queries.slice(0, 2)).toEqual([
-      { params: [tenantIdentityWriteLockKey(TENANT)], table: 'identity_write_lock' },
-      { params: [TENANT, fixture.invocationId, 1], table: 'party_match_decisions' },
-    ]);
-    expect(fixture.queries.filter((query) => query.table === 'identity_write_lock')).toHaveLength(1);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-it.effect('proves a committed owned Create and derives its retained canonical PERSON reference', () =>
-  Effect.gen(function* ownedPerson() {
-    const fixture = yield* makeFixture();
-    expect(yield* fixture.service.prove(payloadOf(fixture.invocationId))).toEqual(partyRef);
-    expect(fixture.queries.some((query) => query.table === 'party_aliases')).toBe(true);
-    expect(fixture.queries.some((query) => query.table === 'parties')).toBe(true);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-const foreignOwnershipCases: readonly (readonly [string, ScopeOverrides])[] = [
-  ['foreign principal', { principalId: OTHER }],
-  ['foreign tenant', { tenantId: OTHER }],
-  ['foreign company', { legalEntityId: OTHER }],
-];
-for (const [label, overrides] of foreignOwnershipCases) {
-  it.effect(`rejects ${label} ownership before reading any owner decision`, () =>
-    Effect.gen(function* foreignOwnership() {
+it.layer(UnrecordedPartyStaffWritersLive)('Party owner staff writer context', (suite) => {
+  suite.effect('recovers only the exact committed Create idempotency result without replaying owner writes', () =>
+    Effect.gen(function* exactLookup() {
       const fixture = yield* makeFixture();
-      const foreignScope = scopeOf(overrides);
-      const matchingEvidence = yield* Schema.decodeUnknownEffect(RetailEnrollmentEvidenceSchema)({
-        ...evidence,
-        tenantId: foreignScope.tenantId,
-        sellingLegalEntityId: foreignScope.legalEntityId,
+      expect(fixture.harness.snapshot().committed).toHaveLength(1);
+      expect(yield* fixture.service.lookup(lookupOf())).toMatchObject({
+        createResult: outcomeOf(),
+        invocationId: fixture.invocationId,
+        state: 'COMMITTED',
       });
-      const service = yield* retailCustomerEnrollmentService(fixture.database, foreignScope).pipe(
-        Effect.provideService(ActionRuntime, fixture.harness.runtime),
-      );
-      expect(
-        Predicate.isTagged(
-          yield* service.prove(payloadOf(fixture.invocationId, { evidence: matchingEvidence })).pipe(Effect.flip),
-          'PartyEvidenceInsufficient',
-        ),
-      ).toBe(true);
-      expect(yield* service.lookup(lookupOf({ evidence: matchingEvidence }))).toMatchObject({ state: 'NOT_STARTED' });
-      expect(fixture.queries).toEqual([]);
-    }).pipe(withStubbedPersistenceStaffWriters),
+      expect(fixture.queries[0]).toEqual({ table: 'party_match_decisions', params: [TENANT, fixture.invocationId, 1] });
+      const queries = fixture.queries.length;
+      expect(yield* fixture.service.lookup(lookupOf({ idempotencyKey: `${KEY}-different` }))).toMatchObject({
+        state: 'NOT_STARTED',
+      });
+      expect(fixture.queries).toHaveLength(queries);
+      expect(fixture.queries.some((query) => query.table === 'identity_write_lock')).toBe(false);
+      expect(fixture.harness.snapshot().committed).toHaveLength(1);
+    }),
   );
-}
 
-it.effect('rejects mismatched evidence scope before native resolution or owner lookup', () =>
-  Effect.gen(function* wrongEvidenceScope() {
-    const fixture = yield* makeFixture();
-    for (const overrides of [{ tenantId: OTHER }, { sellingLegalEntityId: OTHER }]) {
-      const mismatched = yield* Schema.decodeUnknownEffect(RetailEnrollmentEvidenceSchema)({
-        ...evidence,
-        ...overrides,
-      });
-      expect(
-        Predicate.isTagged(
-          yield* fixture.service.prove(payloadOf(fixture.invocationId, { evidence: mismatched })).pipe(Effect.flip),
-          'PartyEvidenceInsufficient',
-        ),
-      ).toBe(true);
-      expect(
-        Predicate.isTagged(
-          yield* fixture.service.lookup(lookupOf({ evidence: mismatched })).pipe(Effect.flip),
-          'PartyEvidenceInsufficient',
-        ),
-      ).toBe(true);
-    }
-    expect(fixture.queries).toEqual([]);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
+  suite.effect('fences mutating proof with the native tenant identity key before reading the Party decision', () =>
+    Effect.gen(function* fenceOwnedRetailParty() {
+      const fixture = yield* makeFixture();
+      expect(yield* fixture.service.prove(payloadOf(fixture.invocationId))).toEqual(partyRef);
+      expect(fixture.queries.slice(0, 2)).toEqual([
+        { params: [tenantIdentityWriteLockKey(TENANT)], table: 'identity_write_lock' },
+        { params: [TENANT, fixture.invocationId, 1], table: 'party_match_decisions' },
+      ]);
+      expect(fixture.queries.filter((query) => query.table === 'identity_write_lock')).toHaveLength(1);
+    }),
+  );
 
-it.effect('rejects an absent required company before owner lookup', () =>
-  Effect.gen(function* requiredCompany() {
-    const fixture = yield* makeFixture();
-    const service = yield* retailCustomerEnrollmentService(
-      fixture.database,
-      scopeOf({ legalEntityId: undefined }),
-    ).pipe(Effect.provideService(ActionRuntime, fixture.harness.runtime));
-    expect(
-      Predicate.isTagged(
-        yield* service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
-        'PartyEvidenceInsufficient',
-      ),
-    ).toBe(true);
-    expect(fixture.queries).toEqual([]);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
+  suite.effect('proves a committed owned Create and derives its retained canonical PERSON reference', () =>
+    Effect.gen(function* ownedPerson() {
+      const fixture = yield* makeFixture();
+      expect(yield* fixture.service.prove(payloadOf(fixture.invocationId))).toEqual(partyRef);
+      expect(fixture.queries.some((query) => query.table === 'party_aliases')).toBe(true);
+      expect(fixture.queries.some((query) => query.table === 'parties')).toBe(true);
+    }),
+  );
 
-it.effect('refuses an unknown original invocation before reading owner data', () =>
-  Effect.gen(function* unknownInvocation() {
-    const fixture = yield* makeFixture();
-    expect(
-      Predicate.isTagged(yield* fixture.service.prove(payloadOf(OTHER)).pipe(Effect.flip), 'PartyEvidenceInsufficient'),
-    ).toBe(true);
-    expect(fixture.queries).toEqual([]);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-it.effect('returns native REJECTED lookup and refuses proof for a permission-rejected Create', () =>
-  Effect.gen(function* rejectedCreate() {
-    const original = yield* makeCommittedCreate({ access: 'denied' });
-    const store = yield* makeOwnerStore(original.invocationId);
-    const service = yield* retailCustomerEnrollmentService(store.database, scope).pipe(
-      Effect.provideService(ActionRuntime, original.harness.runtime),
+  const foreignOwnershipCases: readonly (readonly [string, ScopeOverrides])[] = [
+    ['foreign principal', { principalId: OTHER }],
+    ['foreign tenant', { tenantId: OTHER }],
+    ['foreign company', { legalEntityId: OTHER }],
+  ];
+  for (const [label, overrides] of foreignOwnershipCases) {
+    suite.effect(`rejects ${label} ownership before reading any owner decision`, () =>
+      Effect.gen(function* foreignOwnership() {
+        const fixture = yield* makeFixture();
+        const foreignScope = scopeOf(overrides);
+        const matchingEvidence = yield* Schema.decodeUnknownEffect(RetailEnrollmentEvidenceSchema)({
+          ...evidence,
+          tenantId: foreignScope.tenantId,
+          sellingLegalEntityId: foreignScope.legalEntityId,
+        });
+        const service = yield* retailCustomerEnrollmentService(fixture.database, foreignScope).pipe(
+          Effect.provideService(ActionRuntime, fixture.harness.runtime),
+        );
+        expect(
+          Predicate.isTagged(
+            yield* service.prove(payloadOf(fixture.invocationId, { evidence: matchingEvidence })).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+        expect(yield* service.lookup(lookupOf({ evidence: matchingEvidence }))).toMatchObject({ state: 'NOT_STARTED' });
+        expect(fixture.queries).toEqual([]);
+      }),
     );
-    expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'REJECTED' });
-    expect(
-      Predicate.isTagged(
-        yield* service.prove(payloadOf(original.invocationId)).pipe(Effect.flip),
-        'PartyEvidenceInsufficient',
-      ),
-    ).toBe(true);
-    expect(store.queries).toEqual([]);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
+  }
 
-it.effect(
-  'rejects a committed owned non-Create action and does not resolve its identical idempotency key as Create',
-  () =>
-    Effect.gen(function* wrongNativeAction() {
-      const party = yield* Schema.decodeUnknownEffect(PartySchema)({
-        archivedAt: null,
-        businessName: null,
-        createdAt: timestamp,
-        displayName: 'Retail Customer',
-        firstName: 'Retail',
-        lastName: 'Customer',
-        partyRef,
-        partyType: 'PERSON',
-        revision: 2,
-        updatedAt: timestamp,
-      });
+  suite.effect('rejects mismatched evidence scope before native resolution or owner lookup', () =>
+    Effect.gen(function* wrongEvidenceScope() {
+      const fixture = yield* makeFixture();
+      for (const overrides of [{ tenantId: OTHER }, { sellingLegalEntityId: OTHER }]) {
+        const mismatched = yield* Schema.decodeUnknownEffect(RetailEnrollmentEvidenceSchema)({
+          ...evidence,
+          ...overrides,
+        });
+        expect(
+          Predicate.isTagged(
+            yield* fixture.service.prove(payloadOf(fixture.invocationId, { evidence: mismatched })).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+        expect(
+          Predicate.isTagged(
+            yield* fixture.service.lookup(lookupOf({ evidence: mismatched })).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+      }
+      expect(fixture.queries).toEqual([]);
+    }),
+  );
+
+  suite.effect('rejects an absent required company before owner lookup', () =>
+    Effect.gen(function* requiredCompany() {
+      const fixture = yield* makeFixture();
+      const service = yield* retailCustomerEnrollmentService(
+        fixture.database,
+        scopeOf({ legalEntityId: undefined }),
+      ).pipe(Effect.provideService(ActionRuntime, fixture.harness.runtime));
+      expect(
+        Predicate.isTagged(
+          yield* service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
+          'PartyEvidenceInsufficient',
+        ),
+      ).toBe(true);
+      expect(fixture.queries).toEqual([]);
+    }),
+  );
+
+  suite.effect('refuses an unknown original invocation before reading owner data', () =>
+    Effect.gen(function* unknownInvocation() {
+      const fixture = yield* makeFixture();
+      expect(
+        Predicate.isTagged(
+          yield* fixture.service.prove(payloadOf(OTHER)).pipe(Effect.flip),
+          'PartyEvidenceInsufficient',
+        ),
+      ).toBe(true);
+      expect(fixture.queries).toEqual([]);
+    }),
+  );
+
+  suite.effect('returns native REJECTED lookup and refuses proof for a permission-rejected Create', () =>
+    Effect.gen(function* rejectedCreate() {
+      const original = yield* makeCommittedCreate({ access: 'denied' });
+      const store = yield* makeOwnerStore(original.invocationId);
+      const service = yield* retailCustomerEnrollmentService(store.database, scope).pipe(
+        Effect.provideService(ActionRuntime, original.harness.runtime),
+      );
+      expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'REJECTED' });
+      expect(
+        Predicate.isTagged(
+          yield* service.prove(payloadOf(original.invocationId)).pipe(Effect.flip),
+          'PartyEvidenceInsufficient',
+        ),
+      ).toBe(true);
+      expect(store.queries).toEqual([]);
+    }),
+  );
+
+  suite.effect(
+    'rejects a committed owned non-Create action and does not resolve its identical idempotency key as Create',
+    () =>
+      Effect.gen(function* wrongNativeAction() {
+        const party = yield* Schema.decodeUnknownEffect(PartySchema)({
+          archivedAt: null,
+          businessName: null,
+          createdAt: timestamp,
+          displayName: 'Retail Customer',
+          firstName: 'Retail',
+          lastName: 'Customer',
+          partyRef,
+          partyType: 'PERSON',
+          revision: 2,
+          updatedAt: timestamp,
+        });
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          databaseIdentities: PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
+          ownerRegistration: partyRegistryBackendRegistration,
+          services: [
+            bindActionTestServices(updatePartyAction, {
+              update: () => Effect.succeed({ _tag: 'found', value: party }),
+            }),
+          ],
+        });
+        yield* harness.runtime.runAction({
+          payload: {
+            expectedRevision: 1,
+            firstName: 'Retail',
+            partyRef,
+            provenanceMethod: 'MANUAL',
+            provenanceSource: 'test',
+            validFrom: timestamp,
+          },
+          principal: scope,
+          registration: updatePartyAction,
+          transport: { correlationId: scope.correlationId, idempotencyKey: KEY },
+        });
+        const [invocation] = harness.snapshot().invocations;
+        if (invocation === undefined) {
+          return yield* Effect.die('The native runtime did not reserve an invocation');
+        }
+        const store = yield* makeOwnerStore(invocation.actionInvocationId);
+        const service = yield* retailCustomerEnrollmentService(store.database, scope).pipe(
+          Effect.provideService(ActionRuntime, harness.runtime),
+        );
+        expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'NOT_STARTED' });
+        expect(
+          Predicate.isTagged(
+            yield* service.prove(payloadOf(invocation.actionInvocationId)).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+        expect(store.queries).toEqual([]);
+      }),
+  );
+
+  suite.effect('returns native RUNNING without reading owner results until the Create commits', () =>
+    Effect.gen(function* runningCreate() {
+      const entered = yield* Deferred.make<boolean>();
+      const release = yield* Deferred.make<boolean>();
       const harness = yield* makeActionTestHarness({
         access: 'allowed',
         databaseIdentities: PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
         ownerRegistration: partyRegistryBackendRegistration,
         services: [
-          bindActionTestServices(updatePartyAction, { update: () => Effect.succeed({ _tag: 'found', value: party }) }),
+          bindActionTestServices(createPartyAction, {
+            createOrMatch: () =>
+              Deferred.succeed(entered, true).pipe(Effect.andThen(Deferred.await(release)), Effect.as(outcomeOf())),
+          }),
         ],
       });
-      yield* harness.runtime.runAction({
-        payload: {
-          expectedRevision: 1,
-          firstName: 'Retail',
-          partyRef,
-          provenanceMethod: 'MANUAL',
-          provenanceSource: 'test',
-          validFrom: timestamp,
-        },
-        principal: scope,
-        registration: updatePartyAction,
-        transport: { correlationId: scope.correlationId, idempotencyKey: KEY },
-      });
+      const fiber = yield* harness.runtime
+        .runAction({
+          payload: { candidate: candidateJson },
+          principal: scope,
+          registration: createPartyAction,
+          transport: { correlationId: scope.correlationId, idempotencyKey: KEY },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
       const [invocation] = harness.snapshot().invocations;
       if (invocation === undefined) {
         return yield* Effect.die('The native runtime did not reserve an invocation');
@@ -479,7 +528,7 @@ it.effect(
       const service = yield* retailCustomerEnrollmentService(store.database, scope).pipe(
         Effect.provideService(ActionRuntime, harness.runtime),
       );
-      expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'NOT_STARTED' });
+      expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'RUNNING' });
       expect(
         Predicate.isTagged(
           yield* service.prove(payloadOf(invocation.actionInvocationId)).pipe(Effect.flip),
@@ -487,152 +536,110 @@ it.effect(
         ),
       ).toBe(true);
       expect(store.queries).toEqual([]);
-    }).pipe(withStubbedPersistenceStaffWriters),
-);
+      yield* Deferred.succeed(release, true);
+      yield* Fiber.join(fiber);
+    }),
+  );
 
-it.effect('returns native RUNNING without reading owner results until the Create commits', () =>
-  Effect.gen(function* runningCreate() {
-    const entered = yield* Deferred.make<boolean>();
-    const release = yield* Deferred.make<boolean>();
-    const harness = yield* makeActionTestHarness({
-      access: 'allowed',
-      databaseIdentities: PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
-      ownerRegistration: partyRegistryBackendRegistration,
-      services: [
-        bindActionTestServices(createPartyAction, {
-          createOrMatch: () =>
-            Deferred.succeed(entered, true).pipe(Effect.andThen(Deferred.await(release)), Effect.as(outcomeOf())),
-        }),
-      ],
-    });
-    const fiber = yield* harness.runtime
-      .runAction({
-        payload: { candidate: candidateJson },
-        principal: scope,
-        registration: createPartyAction,
-        transport: { correlationId: scope.correlationId, idempotencyKey: KEY },
-      })
-      .pipe(Effect.forkChild);
-    yield* Deferred.await(entered);
-    const [invocation] = harness.snapshot().invocations;
-    if (invocation === undefined) {
-      return yield* Effect.die('The native runtime did not reserve an invocation');
-    }
-    const store = yield* makeOwnerStore(invocation.actionInvocationId);
-    const service = yield* retailCustomerEnrollmentService(store.database, scope).pipe(
-      Effect.provideService(ActionRuntime, harness.runtime),
-    );
-    expect(yield* service.lookup(lookupOf())).toMatchObject({ state: 'RUNNING' });
-    expect(
-      Predicate.isTagged(
-        yield* service.prove(payloadOf(invocation.actionInvocationId)).pipe(Effect.flip),
-        'PartyEvidenceInsufficient',
-      ),
-    ).toBe(true);
-    expect(store.queries).toEqual([]);
-    yield* Deferred.succeed(release, true);
-    yield* Fiber.join(fiber);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-it.effect('allows unresolved AMBIGUOUS recovery but refuses to derive a customer Party', () =>
-  Effect.gen(function* ambiguousCreate() {
-    const fixture = yield* makeFixture({ ambiguous: true });
-    expect(yield* fixture.service.lookup(lookupOf())).toMatchObject({
-      createResult: outcomeOf(true),
-      state: 'COMMITTED',
-    });
-    expect(
-      Predicate.isTagged(
-        yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
-        'PartyEvidenceInsufficient',
-      ),
-    ).toBe(true);
-    expect(fixture.queries.some((query) => query.table === 'parties')).toBe(false);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
-
-const invalidRetainedCases: readonly (readonly [string, OwnerStoreOptions])[] = [
-  ['an alias instead of the canonical Party', { alias: true }],
-  ['an archived person', { archived: true }],
-  ['a missing retained Party', { partyMissing: true }],
-  ['an organization', { partyType: 'ORGANIZATION' }],
-  ['an unresolved Party type', { partyType: 'UNRESOLVED' }],
-  ['a missing original native decision', { decisionMissing: true }],
-  ['a retained MATCH operation', { operation: 'MATCH' }],
-];
-for (const [label, input] of [
-  ['an archived Party', { archived: true }],
-  ['a Party that has become an alias', { alias: true }],
-] as const) {
-  it.effect(`recovers historical Create for ${label} but refuses a new customer write`, () =>
-    Effect.gen(function* recoverHistoricalPartyWithoutNewWriteProof() {
-      const fixture = yield* makeFixture(input);
+  suite.effect('allows unresolved AMBIGUOUS recovery but refuses to derive a customer Party', () =>
+    Effect.gen(function* ambiguousCreate() {
+      const fixture = yield* makeFixture({ ambiguous: true });
       expect(yield* fixture.service.lookup(lookupOf())).toMatchObject({
-        createResult: outcomeOf(),
-        invocationId: fixture.invocationId,
+        createResult: outcomeOf(true),
         state: 'COMMITTED',
       });
-      expect(fixture.queries.some((query) => query.table === 'identity_write_lock')).toBe(false);
       expect(
         Predicate.isTagged(
           yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
           'PartyEvidenceInsufficient',
         ),
       ).toBe(true);
-      expect(fixture.harness.snapshot().committed).toHaveLength(1);
-    }).pipe(withStubbedPersistenceStaffWriters),
+      expect(fixture.queries.some((query) => query.table === 'parties')).toBe(false);
+    }),
   );
-}
 
-for (const [label, input] of invalidRetainedCases) {
-  it.effect(`rejects ${label}`, () =>
-    Effect.gen(function* invalidRetainedResult() {
-      const fixture = yield* makeFixture(input);
-      expect(
-        Predicate.isTagged(
-          yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
-          'PartyEvidenceInsufficient',
-        ),
-      ).toBe(true);
-    }).pipe(withStubbedPersistenceStaffWriters),
-  );
-}
+  const invalidRetainedCases: readonly (readonly [string, OwnerStoreOptions])[] = [
+    ['an alias instead of the canonical Party', { alias: true }],
+    ['an archived person', { archived: true }],
+    ['a missing retained Party', { partyMissing: true }],
+    ['an organization', { partyType: 'ORGANIZATION' }],
+    ['an unresolved Party type', { partyType: 'UNRESOLVED' }],
+    ['a missing original native decision', { decisionMissing: true }],
+    ['a retained MATCH operation', { operation: 'MATCH' }],
+  ];
+  for (const [label, input] of [
+    ['an archived Party', { archived: true }],
+    ['a Party that has become an alias', { alias: true }],
+  ] as const) {
+    suite.effect(`recovers historical Create for ${label} but refuses a new customer write`, () =>
+      Effect.gen(function* recoverHistoricalPartyWithoutNewWriteProof() {
+        const fixture = yield* makeFixture(input);
+        expect(yield* fixture.service.lookup(lookupOf())).toMatchObject({
+          createResult: outcomeOf(),
+          invocationId: fixture.invocationId,
+          state: 'COMMITTED',
+        });
+        expect(fixture.queries.some((query) => query.table === 'identity_write_lock')).toBe(false);
+        expect(
+          Predicate.isTagged(
+            yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+        expect(fixture.harness.snapshot().committed).toHaveLength(1);
+      }),
+    );
+  }
 
-const invalidProofCases: readonly (readonly [string, Schema.JsonObject])[] = [
-  ['unsupported subject rule', { subjectEligibilityVersion: 'party-concrete-subject.v999' }],
-  [
-    'mixed manual evidence',
-    {
-      evidence: [
-        attestation,
-        {
-          kind: 'MANUAL_DECLARATION',
-          observedSubject: 'PERSON',
-          statement: 'A manual person declaration',
-          subjectKey: evidence.providerSubjectId,
-        },
-      ],
-    },
-  ],
-  ['another provider subject', { evidence: [{ ...attestation, subjectKey: 'different-provider-subject' }] }],
-];
-for (const [label, overrides] of invalidProofCases) {
-  it.effect(`rejects ${label} before following the native result`, () =>
-    Effect.gen(function* invalidProof() {
-      const decoded = yield* Schema.decodeUnknownEffect(PartyEvidenceEvaluationSchema)({
-        ...evaluationJson,
-        ...overrides,
-      });
-      const retained = yield* Schema.encodeEffect(PartyEvidenceEvaluationSchema)(decoded);
-      const fixture = yield* makeFixture({ evaluation: retained });
-      expect(
-        Predicate.isTagged(
-          yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
-          'PartyEvidenceInsufficient',
-        ),
-      ).toBe(true);
-      expect(fixture.queries.map((query) => query.table)).toEqual(['identity_write_lock', 'party_match_decisions']);
-    }).pipe(withStubbedPersistenceStaffWriters),
-  );
-}
+  for (const [label, input] of invalidRetainedCases) {
+    suite.effect(`rejects ${label}`, () =>
+      Effect.gen(function* invalidRetainedResult() {
+        const fixture = yield* makeFixture(input);
+        expect(
+          Predicate.isTagged(
+            yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+      }),
+    );
+  }
+
+  const invalidProofCases: readonly (readonly [string, Schema.JsonObject])[] = [
+    ['unsupported subject rule', { subjectEligibilityVersion: 'party-concrete-subject.v999' }],
+    [
+      'mixed manual evidence',
+      {
+        evidence: [
+          attestation,
+          {
+            kind: 'MANUAL_DECLARATION',
+            observedSubject: 'PERSON',
+            statement: 'A manual person declaration',
+            subjectKey: evidence.providerSubjectId,
+          },
+        ],
+      },
+    ],
+    ['another provider subject', { evidence: [{ ...attestation, subjectKey: 'different-provider-subject' }] }],
+  ];
+  for (const [label, overrides] of invalidProofCases) {
+    suite.effect(`rejects ${label} before following the native result`, () =>
+      Effect.gen(function* invalidProof() {
+        const decoded = yield* Schema.decodeUnknownEffect(PartyEvidenceEvaluationSchema)({
+          ...evaluationJson,
+          ...overrides,
+        });
+        const retained = yield* Schema.encodeEffect(PartyEvidenceEvaluationSchema)(decoded);
+        const fixture = yield* makeFixture({ evaluation: retained });
+        expect(
+          Predicate.isTagged(
+            yield* fixture.service.prove(payloadOf(fixture.invocationId)).pipe(Effect.flip),
+            'PartyEvidenceInsufficient',
+          ),
+        ).toBe(true);
+        expect(fixture.queries.map((query) => query.table)).toEqual(['identity_write_lock', 'party_match_decisions']);
+      }),
+    );
+  }
+});

@@ -1,3 +1,4 @@
+import { DATABASE_POOLS, DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT } from '@app/party-registry-identity-contracts';
 import {
@@ -13,7 +14,7 @@ import { executePartySourceEffectReceiptWithAuthorization } from '../../src/api/
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
-import { DatabaseConfig, findPostgresFailure, DATABASE_POOLS } from '@app/core-runtime';
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -44,9 +45,9 @@ import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { partyRegistryCommandsLive, partyRegistryCommandRecoveryLive } from '../../api/party-command-server.ts';
 import { partyMatchDecisionReadApiLive } from '../../api/party-match-decision-read-server.ts';

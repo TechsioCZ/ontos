@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -121,6 +122,7 @@ interface WireOptions {
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: WireOptions = {}) {
+  yield* holdTestModuleCredentials({ 'commerce-storefront-api': 'synthetic-storefront-module-credential-0123456789' });
   let delegations = 0;
   const composition = yield* makeApplicationCompositionSnapshotFixture(
     ['commerce-storefront-api'],
@@ -228,7 +230,6 @@ const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: W
   const runtime = makeCommerceStorefrontApiApiRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
-    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(options.deadlineMillis ?? defaultDeadlineMillis),
   });

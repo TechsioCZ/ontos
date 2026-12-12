@@ -26,7 +26,6 @@ import {
   outboxMessages,
   tenantModuleStates,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
-import { lockApplicationCompositionAuthority } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
@@ -101,7 +100,6 @@ const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
 const makeEvidenceRuntimes = Effect.fn('EvidenceNative.makeRuntimes')(function* makeEvidenceRuntimes(
   database: EvidenceNativeDatabase,
   compositionRevision: string,
-  lockCompositionAuthority: typeof lockApplicationCompositionAuthority = openActionRuntimeOptions.lockCompositionAuthority,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
   const accessDecision = makeScriptedBoundAccessGate('allowed').bound;
@@ -114,7 +112,6 @@ const makeEvidenceRuntimes = Effect.fn('EvidenceNative.makeRuntimes')(function* 
       ...openActionRuntimeOptions,
       accessDecision,
       contextAccess: evidenceContextAccess,
-      lockCompositionAuthority,
       ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
       ownerRegistration: paymentRegistration,
       resolveCompositionRevision: () => Effect.succeed(compositionRevision),
@@ -278,7 +275,7 @@ const recoveryDelivery = Effect.fn('EvidenceRecoveryTest.delivery')(function* re
     tenantId: scope.tenantId,
   });
   const { revision } = snapshot.composition;
-  const r1 = yield* makeEvidenceRuntimes(database, revision, lockApplicationCompositionAuthority);
+  const r1 = yield* makeEvidenceRuntimes(database, revision);
   const evidence = evidenceScenarioOf({ native: database, r1, r2: r1, scope });
   const crypto = yield* SecureRandom.SecureRandom;
   const repository = makeOutboxRepository(database.database, crypto);
@@ -770,6 +767,7 @@ it.live('#1151 Late callback is admitted by a compatible new runtime and preserv
 it.live('#1151 Business waiting does not fabricate a perpetual execution lease or a pending task', () =>
   native(
     Effect.gen(function* businessWaiting() {
+      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
       const collect = yield* evidence.startOperation({

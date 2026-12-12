@@ -1,6 +1,7 @@
-// @effect-diagnostics asyncFunction:off -- Native proof fixture child owns a Node HTTP listener and its lifecycle at the process entrypoint; expires: 2027-03-31.
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
+// @effect-diagnostics asyncFunction:off -- Native proof fixture child owns a Node HTTP listener and its lifecycle at the process entrypoint; expires: 2027-03-31.
+
 import { DatabaseIdentityEnrollmentContext, makeDatabaseConfigLive } from '@app/core-runtime';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
@@ -14,9 +15,9 @@ import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { partyRegistryApiRuntime } from './party-registry-api-runtime.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   partyRegistryActionRuntimeLive,

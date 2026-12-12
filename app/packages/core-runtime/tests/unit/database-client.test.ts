@@ -8,11 +8,7 @@ import { expect, it } from 'effect-rstest';
 
 import { guardedPgClientLayer } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
-import {
-  DATABASE_POOLS,
-  DEFAULT_DATABASE_POOL_DEADLINES,
-  configureDatabasePool,
-} from '../../src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
 
 /** One physical backend session the fake server accepted. */
 interface FakeSession {
@@ -289,11 +285,16 @@ const ownerClient = (
   settings?: { readonly maxConnections?: number; readonly statementTimeout?: number },
 ) =>
   Effect.gen(function* openOwnerClient() {
-    const configuration = yield* configureDatabasePool(url, {
+    const pool = {
       ...DATABASE_POOLS.ownerRequest,
-      deadlines: { statement_timeout: settings?.statementTimeout ?? DEFAULT_DATABASE_POOL_DEADLINES.statement_timeout },
       maxConnections: settings?.maxConnections ?? DATABASE_POOLS.ownerRequest.maxConnections,
-    });
+    };
+    const configuration = yield* configureDatabasePool(
+      url,
+      settings?.statementTimeout === undefined
+        ? pool
+        : { ...pool, deadlines: { statement_timeout: settings.statementTimeout } },
+    );
     const reactivity = yield* Reactivity.make;
     return yield* openDatabaseClient(configuration).pipe(
       Effect.provideService(Reactivity.Reactivity, reactivity),
@@ -347,14 +348,14 @@ it.live('serves twelve owners from the process budget and queues another checkou
     const leases = yield* Effect.forEach(Array.from({ length: 12 }), () =>
       Effect.gen(function* reserveForOwner() {
         const scope = yield* Scope.fork(parent);
-        const client = yield* ownerClient(url, parent);
+        const client = yield* ownerClient(url, parent, { maxConnections: 12 });
         yield* client.reserve.pipe(Scope.provide(scope));
         return scope;
       }),
     );
     expect(fake.sessions).toHaveLength(12);
 
-    const next = yield* ownerClient(url, parent);
+    const next = yield* ownerClient(url, parent, { maxConnections: 12 });
     const acquired = yield* Deferred.make<boolean>();
     const started = yield* Deferred.make<boolean>();
     yield* Effect.scoped(

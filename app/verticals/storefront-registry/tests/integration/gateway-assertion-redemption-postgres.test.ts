@@ -15,9 +15,9 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  gatewayAssertionRedemptionPgClient,
   makeGatewayAssertionRedemption,
   sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';

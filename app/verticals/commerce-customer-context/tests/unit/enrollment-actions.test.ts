@@ -227,6 +227,7 @@ const selectionGate = (companies: readonly string[] | 'unavailable'): AccessDeci
   decideMany: () => Effect.die('The enrollment preflight asks no decision'),
   list: () => Effect.die('The enrollment preflight asks no list'),
   listMany: () => Effect.die('The enrollment preflight asks no list'),
+  listResolutions: () => Effect.die('The enrollment preflight asks no list'),
   selectableLegalEntities: () =>
     companies === 'unavailable'
       ? Effect.fail(accessDecisionUnavailable('the workload registry is unavailable'))

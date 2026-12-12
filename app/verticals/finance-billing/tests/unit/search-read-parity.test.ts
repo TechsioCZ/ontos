@@ -448,7 +448,7 @@ it.effect('current public labels recompute stale high scores, while legacy helpe
       if (current === undefined) {
         return yield* Effect.die('Fixture current record missing');
       }
-      const stale = yield* Schema.decodeEffect(CoreSearchProjectionHitSchema)({
+      const stale = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
         ...current,
         title: query,
       });

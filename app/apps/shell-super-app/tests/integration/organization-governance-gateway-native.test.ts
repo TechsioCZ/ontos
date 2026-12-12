@@ -35,7 +35,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
   AccessDecisionGate,
   AccessDecisionLive,
@@ -318,8 +318,8 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(isolated.connections.admin);
-        const runtime = yield* makeCoreDatabase(isolated.connections.runtime);
+        const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.shellRuntime);
         const auth = yield* makeAuthDatabase({
           connectionString: isolated.connections.runtime.connectionString,
           expectedRole: isolated.connections.runtime.expectedRole,
