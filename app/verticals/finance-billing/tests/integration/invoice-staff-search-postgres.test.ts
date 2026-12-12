@@ -132,7 +132,7 @@ const saveInvoiceIn = Effect.fn('FinanceInvoiceStaffSearchTest.saveInvoice')(fun
 /** The discovery page request of one search word, as OntOS Search asks it. */
 const pageRequest = (tenantId: string, fingerprint: string, text: string): CoreSearchStructuredPageRequestInput => ({
   binding: 'ontos-search.discovery',
-  codes: { compatibility: 'strict', probes: [text] },
+  codes: { compatibility: 'strict', prefix: true, probes: [text] },
   counts: [],
   filters: [],
   include: { matchedMembers: 0, total: true },
