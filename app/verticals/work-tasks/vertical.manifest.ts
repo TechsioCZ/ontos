@@ -12,8 +12,6 @@ import { workTasksMcpContribution } from './shared/mcp/contribution.ts';
 
 import { workTasksRuntimeManifest } from './vertical.runtime-declaration.ts';
 
-const moduleKey = workTasksRuntimeManifest.module.id;
-
 export const workTasksManifest = defineOntosModuleManifest({
   ...workTasksRuntimeManifest,
   activation: {
@@ -47,12 +45,6 @@ export const workTasksManifest = defineOntosModuleManifest({
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'work.tasks.tasks',
-        owningModuleId: moduleKey,
-        resourceType: 'work.tasks.task',
-      },
       // </generated-module-manifest-search>
     ],
     staffSearch: [...workTasksStaffSearchRegistrations],

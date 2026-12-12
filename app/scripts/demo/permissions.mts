@@ -508,7 +508,7 @@ export const facilityFullReaderKeys = [
     `facility.operations.navigation-${page}.read`,
     `facility.operations.page-${page}.read`,
   ]),
-  ...['assets', 'devices', 'documents', 'meters'].map((resource) => `facility.operations.search-${resource}.read`),
+  ...['asset', 'device', 'document', 'meter'].map((resource) => `facility.operations.${resource}.read`),
 ];
 const withFacilityOperations = (role: DemoRole): DemoRole => ({
   ...role,

@@ -10,7 +10,7 @@ import { demoModuleIds } from '../demo/permissions.mts';
 import type { PolicyRole } from '../demo/access-policy.mts';
 
 const TASK_MODULE = 'work.tasks';
-const TASK_SEARCH = 'work.tasks.search-tasks.read';
+const TASK_SEARCH = 'work.tasks.task.read';
 const TASK_RECORDS = 'work.tasks.api-records.read';
 const TASK_COMMAND = 'work.tasks.apply-command.write';
 
