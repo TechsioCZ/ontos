@@ -11,9 +11,6 @@
     "./contracts/apply-command": "./shared/actions/apply-command.ts",
     "./contracts/records": "./shared/apis/records.ts",
     "./domain/common": "./shared/domain/common.ts",
-    "./outbox-worker-host": "./src/worker-host/entry.ts",
-    "./outbox/facility-operations-search-rebuild-requested-v1": "./shared/outbox/facility-operations-search-rebuild-requested-v1.ts",
-    "./outbox/facility-operations-search-refresh-requested-v1": "./shared/outbox/facility-operations-search-refresh-requested-v1.ts",
     "./resources/asset": "./shared/resources/asset.ts",
     "./resources/device": "./shared/resources/device.ts",
     "./resources/document": "./shared/resources/document.ts",
@@ -32,8 +29,7 @@
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

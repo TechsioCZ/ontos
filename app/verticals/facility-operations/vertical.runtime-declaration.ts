@@ -14,16 +14,21 @@ import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
+import { AssetDetailApi } from './shared/apis/asset-detail.ts';
+import { assetDetailRead } from './src/api/asset-detail.read.ts';
+import { DeviceDetailApi } from './shared/apis/device-detail.ts';
+import { deviceDetailRead } from './src/api/device-detail.read.ts';
+import { DocumentDetailApi } from './shared/apis/document-detail.ts';
+import { documentDetailRead } from './src/api/document-detail.read.ts';
+import { MeterDetailApi } from './shared/apis/meter-detail.ts';
+import { meterDetailRead } from './src/api/meter-detail.read.ts';
 import { OverviewApi } from './shared/apis/overview.ts';
 import { overviewRead } from './src/api/overview.read.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { updatePersonalAgendaAction } from './src/actions/update-personal-agenda.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -83,12 +88,15 @@ export const facilityOperationsRuntimeManifest: VerticalRuntimeRegistrationInput
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       updatePersonalAgendaAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'asset-detail': AssetDetailApi,
+      'device-detail': DeviceDetailApi,
+      'document-detail': DocumentDetailApi,
+      'meter-detail': MeterDetailApi,
       overview: OverviewApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
@@ -96,6 +104,26 @@ export const facilityOperationsRuntimeManifest: VerticalRuntimeRegistrationInput
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'asset-detail',
+        operationKey: 'assetDetail.execute',
+        registration: assetDetailRead,
+      },
+      {
+        apiKey: 'device-detail',
+        operationKey: 'deviceDetail.execute',
+        registration: deviceDetailRead,
+      },
+      {
+        apiKey: 'document-detail',
+        operationKey: 'documentDetail.execute',
+        registration: documentDetailRead,
+      },
+      {
+        apiKey: 'meter-detail',
+        operationKey: 'meterDetail.execute',
+        registration: meterDetailRead,
+      },
       {
         apiKey: 'overview',
         operationKey: 'overview.execute',
@@ -616,12 +644,14 @@ export const facilityOperationsRuntimeDeclaration: VerticalRuntimeRegistrationIn
   manifest: facilityOperationsRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
+    assetDetailRead,
+    deviceDetailRead,
+    documentDetailRead,
+    meterDetailRead,
     overviewRead,
     recordsRead,
     // </generated-module-registration-reads>

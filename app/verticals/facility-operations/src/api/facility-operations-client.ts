@@ -15,11 +15,6 @@ export const getFacilityOperationsReadiness = Effect.fn('FacilityOperations.read
 export { executeApplyCommand, executeApplyCommandWithAuthorization } from './apply-command-action-client.ts';
 export type { ApplyCommandActionClientOptions } from './apply-command-action-client.ts';
 export {
-  executeRequestSearchRebuild,
-  executeRequestSearchRebuildWithAuthorization,
-} from './request-search-rebuild-action-client.ts';
-export type { RequestSearchRebuildActionClientOptions } from './request-search-rebuild-action-client.ts';
-export {
   executeUpdatePersonalAgenda,
   executeUpdatePersonalAgendaWithAuthorization,
 } from './update-personal-agenda-action-client.ts';
@@ -27,6 +22,14 @@ export type { UpdatePersonalAgendaActionClientOptions } from './update-personal-
 // </generated-action-http-client-exports>
 
 // <generated-module-api-client-exports>
+export { executeAssetDetail, executeAssetDetailWithAuthorization } from './asset-detail-client.ts';
+export type { AssetDetailClientOptions } from './asset-detail-client.ts';
+export { executeDeviceDetail, executeDeviceDetailWithAuthorization } from './device-detail-client.ts';
+export type { DeviceDetailClientOptions } from './device-detail-client.ts';
+export { executeDocumentDetail, executeDocumentDetailWithAuthorization } from './document-detail-client.ts';
+export type { DocumentDetailClientOptions } from './document-detail-client.ts';
+export { executeMeterDetail, executeMeterDetailWithAuthorization } from './meter-detail-client.ts';
+export type { MeterDetailClientOptions } from './meter-detail-client.ts';
 export { executeRecords, executeRecordsWithAuthorization } from './records-client.ts';
 export type { RecordsClientOptions } from './records-client.ts';
 // </generated-module-api-client-exports>

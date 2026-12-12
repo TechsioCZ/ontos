@@ -1748,6 +1748,308 @@
       ]
     },
     {
+      "moduleId": "facility.operations",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "asset-services"
+            ],
+            "identifiers": [
+              "asset-inventory-number",
+              "asset-serial-number"
+            ],
+            "secondary": [
+              "asset-numbers",
+              "asset-category",
+              "asset-location"
+            ],
+            "title": "asset-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.asset.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "asset-name",
+                "gates": []
+              },
+              {
+                "field": "asset-numbers",
+                "gates": []
+              },
+              {
+                "field": "asset-category",
+                "gates": []
+              },
+              {
+                "field": "asset-location",
+                "gates": []
+              },
+              {
+                "field": "asset-services",
+                "gates": []
+              },
+              {
+                "field": "asset-inventory-number",
+                "gates": []
+              },
+              {
+                "field": "asset-serial-number",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.asset-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.asset",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "device-supplier"
+            ],
+            "identifiers": [
+              "device-serial-number"
+            ],
+            "secondary": [
+              "device-numbers",
+              "device-type",
+              "device-location"
+            ],
+            "title": "device-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.device.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "device-name",
+                "gates": []
+              },
+              {
+                "field": "device-numbers",
+                "gates": []
+              },
+              {
+                "field": "device-type",
+                "gates": []
+              },
+              {
+                "field": "device-location",
+                "gates": []
+              },
+              {
+                "field": "device-supplier",
+                "gates": []
+              },
+              {
+                "field": "device-serial-number",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.device-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.device",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "document-description"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "document-category",
+              "document-file-name"
+            ],
+            "title": "document-title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "document-title",
+                "gates": []
+              },
+              {
+                "field": "document-category",
+                "gates": []
+              },
+              {
+                "field": "document-file-name",
+                "gates": []
+              },
+              {
+                "field": "document-description",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.document",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "meter-serial",
+              "meter-supply-point"
+            ],
+            "secondary": [
+              "meter-medium",
+              "meter-supply-point-text",
+              "meter-location"
+            ],
+            "title": "meter-serial-number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.meter.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "meter-serial-number",
+                "gates": []
+              },
+              {
+                "field": "meter-medium",
+                "gates": []
+              },
+              {
+                "field": "meter-supply-point-text",
+                "gates": []
+              },
+              {
+                "field": "meter-location",
+                "gates": []
+              },
+              {
+                "field": "meter-serial",
+                "gates": []
+              },
+              {
+                "field": "meter-supply-point",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.meter-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.meter",
+            "writerModuleKey": "facility.operations"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "integration.symmy",
       "staffSearch": [
         {

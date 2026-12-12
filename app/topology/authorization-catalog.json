@@ -22286,6 +22286,118 @@
         },
         {
           "accessDeclaration": {
+            "key": "facility.operations.asset.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "facility-operations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "facility.operations.api.asset-detail",
+            "moduleKey": "facility.operations",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "facility.operations.device.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "facility-operations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "facility.operations.api.device-detail",
+            "moduleKey": "facility.operations",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "facility.operations.document.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "facility-operations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "facility.operations.api.document-detail",
+            "moduleKey": "facility.operations",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "facility.operations.meter.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "facility-operations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "facility.operations.api.meter-detail",
+            "moduleKey": "facility.operations",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "facility.operations.navigation-agenda.read",
             "kind": "read",
             "modes": [
@@ -22703,34 +22815,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "facility.operations.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "facility-operations",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "facility.operations.request-search-rebuild",
-            "moduleKey": "facility.operations",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "facility.operations.search-assets.read",
             "kind": "read",
             "modes": [
@@ -22740,7 +22824,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "sensitive",
+            "risk": "routine",
             "selectors": [
               "all"
             ]
@@ -22768,7 +22852,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "sensitive",
+            "risk": "routine",
             "selectors": [
               "all"
             ]
@@ -22796,7 +22880,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "sensitive",
+            "risk": "routine",
             "selectors": [
               "all"
             ]
@@ -22824,7 +22908,7 @@
               "group": "facility-operations",
               "level": "basic"
             },
-            "risk": "sensitive",
+            "risk": "routine",
             "selectors": [
               "all"
             ]

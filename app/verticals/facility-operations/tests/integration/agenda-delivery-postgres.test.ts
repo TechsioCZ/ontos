@@ -23,6 +23,7 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
 import { agendaStates, facilityOperationsRelations } from '../../src/database/schema.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 const nativeAgendaDelivery = Effect.scoped(
   Effect.gen(function* nativeAgendaDelivery() {
@@ -122,7 +123,7 @@ const nativeAgendaDelivery = Effect.scoped(
     );
     expect(Schema.is(FacilityOperationsReferenceUnavailable)(unavailable)).toBe(true);
   }),
-);
+).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native agenda notification delivery', (suite) => {
   suite.effect(

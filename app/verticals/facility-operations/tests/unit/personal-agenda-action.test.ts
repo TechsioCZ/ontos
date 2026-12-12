@@ -16,6 +16,7 @@ import { UpdatePersonalAgendaActionApi } from '../../shared/apis/update-personal
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { updatePersonalAgendaActionSchemaErrorLive } from '../../api/update-personal-agenda-action-problems.ts';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 const tenantId = '70000000-0000-4000-8000-000000000020';
 const actor = { principalId: '72000000-0000-4000-8000-000000000024', tenantId };
@@ -63,6 +64,8 @@ it('the registered granular carrier and payload do not include exports, delivery
 
 const personalTestLayer = Layer.mergeAll(
   NodeCrypto.layer,
+  // Agenda saves write staff entries nowhere: this suite proves the personal agenda Action, not search.
+  UnrecordedStaffWritersLive,
   Layer.succeed(AccessDecisionGate, makeTestAccessDecision({ defaultAnswer: { outcome: 'DENIED' } })),
 );
 const operationTime = DateTime.makeUnsafe('2026-11-07T00:00:00Z');

@@ -4,7 +4,7 @@ import { defineOntosMcpContribution } from '@app/core-runtime';
 const personalAgendaActionSlug = 'update-personal-agenda';
 
 export const facilityOperationsMcpContribution = defineOntosMcpContribution({
-  actions: { 'request-search-rebuild': 'hidden' },
+  actions: {},
   approvals: true,
   commandFieldLabels: {
     amountMinor: 'Částka',
@@ -137,6 +137,10 @@ export const facilityOperationsMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Provoz – majetek, měřidla, agenda, nákupy', en: 'Facility operations' },
   page: '/provoz/prehled',
   reads: {
+    'asset-detail': { title: { cs: 'Detail majetku', en: 'Asset detail' } },
+    'device-detail': { title: { cs: 'Detail zabezpečovacího zařízení', en: 'Security device detail' } },
+    'document-detail': { title: { cs: 'Detail dokumentu', en: 'Document detail' } },
+    'meter-detail': { title: { cs: 'Detail měřidla', en: 'Meter detail' } },
     overview: {
       title: {
         cs: 'Termíny, incidenty a vyhledávání provozu',

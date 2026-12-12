@@ -1,3 +1,12 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { assetStaffIndexUnit } from '../src/search/asset.staff-index.ts';
+import {
+  AssetStaffFirstBuildLive,
+  DeviceStaffFirstBuildLive,
+  DocumentStaffFirstBuildLive,
+  MeterStaffFirstBuildLive,
+} from '../src/services/facility-staff-index.service.ts';
+import { facilityOperationsStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -8,8 +17,6 @@ import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals
 import { facilityOperationsBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -57,13 +64,12 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { assetsReadApiLive } from './assets-search-server.ts';
-import { devicesReadApiLive } from './devices-search-server.ts';
-import { documentsReadApiLive } from './documents-search-server.ts';
-import { metersReadApiLive } from './meters-search-server.ts';
+import { assetDetailReadApiLive } from './asset-detail-read-server.ts';
+import { deviceDetailReadApiLive } from './device-detail-read-server.ts';
+import { documentDetailReadApiLive } from './document-detail-read-server.ts';
+import { meterDetailReadApiLive } from './meter-detail-read-server.ts';
 import { overviewReadApiLive } from './overview-read-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { updatePersonalAgendaActionApiLive } from './update-personal-agenda-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -155,6 +161,23 @@ const governedActionRuntimeLive = makeActionRuntimeLive(
   ),
 );
 
+/**
+ * Facility Operations' OntOS Search staff writers: every agenda save writes the entries of the records it changed in
+ * its own transaction, and the first builds fill the units Core provisioned, each as Facility Operations' own writer.
+ */
+const facilityStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: facilityOperationsStaffSearchDeployment,
+  writerModuleKey: assetStaffIndexUnit.writerModuleKey,
+});
+
+/** The first builds of the facility staff units for every Tenant Core provisioned them in. */
+const facilityStaffFirstBuildsLive = GovernedReadLayer.mergeAll(
+  AssetStaffFirstBuildLive,
+  DeviceStaffFirstBuildLive,
+  DocumentStaffFirstBuildLive,
+  MeterStaffFirstBuildLive,
+).pipe(GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, facilityStaffWritersLive)));
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(facilityOperationsApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -166,33 +189,12 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  assetsReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
-  devicesReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
-  documentsReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
-  metersReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
+  assetDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  deviceDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  documentDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  meterDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   overviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   updatePersonalAgendaActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
@@ -205,6 +207,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // </generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),
+  GovernedReadLayer.provide(facilityStaffWritersLive),
+  // The first builds of the staff units run for the lifetime of the handler layer; they serve no route.
+  GovernedReadLayer.provide(facilityStaffFirstBuildsLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

@@ -30,6 +30,12 @@
       "moduleKey": "demo.workforce",
       "reason": "Employees are written to the OntOS Search staff corpus in the Workforce save's own transaction and built by the owner's first build; the old employee search projection and its rebuild Action are removed.",
       "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "facility.operations.request-search-rebuild.write",
+      "moduleKey": "facility.operations",
+      "reason": "Assets, security devices, documents and meters are written to the OntOS Search staff corpus in the agenda save's own transaction and built by the owner's first builds; the old facility search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
     }
   ]
 }
