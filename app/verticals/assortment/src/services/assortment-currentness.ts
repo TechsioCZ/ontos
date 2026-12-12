@@ -7,6 +7,7 @@ import type {
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
+import type { CreateClosedAssortmentBoundaryPayload } from '../../shared/actions/boundary-administration.ts';
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
 import { ruleRetirementFacts, ruleRevisions } from '../database/schema.ts';
 import { and, eq } from 'drizzle-orm';
@@ -212,8 +213,8 @@ const boundaryReplacementCurrentness = (
   operationAt: DateTime.Utc,
   target: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_boundary'; readonly mode: 'replace' }>,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
-  // The old Boundary must still be live and the replacement Boundary needs the owner-evidence contract
-  // that does not exist yet, so a replacement stays unavailable exactly as before.
+  // The old Boundary must still be live, and the replacement carries no proposed Boundary for Party Registry and
+  // Catalog to prove, so a replacement stays unavailable exactly as before.
   Effect.all(
     [
       configurationCurrentness(transaction, scope, operationAt, target.boundary),
@@ -351,6 +352,37 @@ type ProposedCurrentnessCheck = (
   target: AssortmentCurrentnessTarget,
 ) => Effect.Effect<OwnerAuthorizationDecision> | null;
 
+/** The Boundary a create-boundary Action proposes, when its fingerprinted proposal travelled with the owner facts. */
+const proposedBoundary = (
+  operationKey: string,
+  target: AssortmentCurrentnessTarget,
+): CreateClosedAssortmentBoundaryPayload | undefined =>
+  target.kind === 'assortment_boundary' &&
+  target.mode === 'create' &&
+  operationKey === 'commerce.assortment.create-closed-assortment-boundary'
+    ? target.proposal
+    : undefined;
+
+/** The Boundary names the selected company as seller on an OntOS sales channel. */
+const boundaryScopeIsOwnCompany = (
+  commercialScope: CreateClosedAssortmentBoundaryPayload['commercialScope'],
+  scope: OperationalScope,
+): boolean => {
+  const { channelRef, sellingLegalEntityRef } = commercialScope;
+  return (
+    scope.legalEntityId !== undefined &&
+    sellingLegalEntityRef.resourceId === scope.legalEntityId &&
+    sellingLegalEntityRef.tenantId === scope.tenantId &&
+    ((sellingLegalEntityRef.moduleId === 'core.identity' &&
+      sellingLegalEntityRef.resourceType === 'core.identity.legal-entity') ||
+      (sellingLegalEntityRef.moduleId === 'party.registry' &&
+        sellingLegalEntityRef.resourceType === 'party.registry.legal-entity')) &&
+    channelRef.moduleId === 'commerce.channel' &&
+    channelRef.resourceType === 'commerce.channel.channel' &&
+    channelRef.tenantId === scope.tenantId
+  );
+};
+
 /** A proposed Product's currentness as the owner decision. */
 const productDecision = (currentness: ProposedProductCurrentness): OwnerAuthorizationDecision => {
   if (currentness === 'current') {
@@ -371,7 +403,46 @@ const ordinaryOwnerDecision = (
     .pipe(Effect.map((result) => ownerDecisionFor(result.status)));
 
 const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
-  const { bindingScope, product } = yield* AssortmentProposedOwnerCurrentness;
+  const { bindingScope, counterparty, product } = yield* AssortmentProposedOwnerCurrentness;
+  /**
+   * A Boundary is Current when its Counterparty is a Current Counterparty of the selected company (Party Registry) and
+   * every Product it admits is ACTIVE (Catalog). A decided refusal of either owner refuses the Boundary.
+   */
+  const boundaryDecision = (input: OwnerAuthorizationInput, proposal: CreateClosedAssortmentBoundaryPayload) =>
+    Effect.gen(function* proveProposedBoundary() {
+      const { operationAt, scope } = input;
+      const { commercialScope, subject } = proposal;
+      if (subject.kind !== 'COUNTERPARTY') {
+        // Commerce Customer Context publishes no Retail Customer Profile currentness: such a Boundary is unprovable.
+        return 'denied' as const;
+      }
+      // Only Party Registry and Catalog publish what a Boundary names; a Market or storefront scope stays unproven.
+      if (
+        !boundaryScopeIsOwnCompany(commercialScope, scope) ||
+        commercialScope.commerceMarketRef !== undefined ||
+        commercialScope.storefrontRef !== undefined
+      ) {
+        return 'unavailable' as const;
+      }
+      const subjectCurrentness = yield* counterparty(scope, subject.counterpartyRef);
+      if (subjectCurrentness.status !== 'current') {
+        return subjectCurrentness.status === 'not_current' ? ('denied' as const) : ('unavailable' as const);
+      }
+      // Catalog publishes the currentness of a Product only, never of a Category, Variant or Package Option.
+      const admitted = yield* Effect.forEach(
+        proposal.admissionSet.entries,
+        (entry): Effect.Effect<OwnerAuthorizationDecision> =>
+          entry.kind === 'PRODUCT'
+            ? product(scope, operationAt, entry.productRef).pipe(Effect.map(productDecision))
+            : Effect.succeed(entry.kind === 'ALL' ? 'allowed' : 'unavailable'),
+        { concurrency: 1 },
+      );
+      return (
+        admitted.find((decision) => decision === 'denied') ??
+        admitted.find((decision) => decision !== 'allowed') ??
+        'allowed'
+      );
+    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationDecision => 'unavailable'));
   const check: ProposedCurrentnessCheck = (transaction, input, target) => {
     const { operation, operationAt, operationKey, scope } = input;
     if (operation !== 'action') {
@@ -392,14 +463,9 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       }
       return product(scope, operationAt, proposal.selector.productRef).pipe(Effect.map(productDecision));
     }
-    if (
-      target.kind === 'assortment_boundary' &&
-      target.mode === 'create' &&
-      operationKey === 'commerce.assortment.create-closed-assortment-boundary'
-    ) {
-      // No owner publishes the currentness of a Boundary's Counterparty subject, so no Boundary can be proven Current:
-      // a decided refusal, never a transient unavailability.
-      return Effect.succeed<OwnerAuthorizationDecision>('denied');
+    const boundary = proposedBoundary(operationKey, target);
+    if (boundary !== undefined) {
+      return boundaryDecision(input, boundary);
     }
     if (
       target.kind !== 'assortment_binding' ||

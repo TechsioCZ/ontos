@@ -901,6 +901,32 @@ export const endCounterpartyRoleRecord = Effect.fn('CounterpartyPersistenceServi
   },
 );
 
+/** The identities and lifecycle a Counterparty currentness answer needs, read only inside the selected Legal Entity. */
+export const findCounterpartyCurrentness = Effect.fn('CounterpartyPersistenceService.findCounterpartyCurrentness')(
+  function* findCurrentness(
+    transaction: CounterpartyTransaction,
+    tenantId: string,
+    legalEntityId: string,
+    counterpartyId: string,
+  ) {
+    const counterparty = yield* findCounterpartyRow(transaction, tenantId, legalEntityId, counterpartyId, false);
+    if (Option.isNone(counterparty)) {
+      return Option.none();
+    }
+    const party = yield* resolveCanonicalParty(transaction, tenantId, counterparty.value.partyId);
+    if (Option.isNone(party)) {
+      return yield* unavailable();
+    }
+    return Option.some({
+      counterpartyArchived: counterparty.value.archivedAt !== null,
+      legalEntityId: counterparty.value.legalEntityId,
+      partyArchived: party.value.archivedAt !== null,
+      partyId: party.value.partyId,
+      storedPartyId: counterparty.value.partyId,
+    });
+  },
+);
+
 export const findCounterpartyRecord = Effect.fn('CounterpartyPersistenceService.findCounterpartyRecord')(
   function* findCounterparty(
     transaction: CounterpartyTransaction,
