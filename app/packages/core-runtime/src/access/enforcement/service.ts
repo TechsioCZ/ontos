@@ -510,12 +510,14 @@ const prepareDelegatedEntry = (params: {
   readonly group: DelegatedGroup;
   readonly index: number;
   readonly preambles: ReadonlyMap<string, GatePreamble>;
+  /** Whether a delegated refusal is evidenced in the subject's tenant (`decideMany`); the `listMany` seam leaves none. */
+  readonly refusalEvidence: boolean;
   readonly scope: OperationalScope;
 }): GatePrepared => {
   const { refusalScopeId } = params.group;
   /** A refusal evidenced in the subject's tenant scope, exactly as `delegatedPreambleOf` records it. */
   const refusedInTenant = (decision: AccessDecision, subject: EvidenceSubject | undefined): GatePrepared =>
-    subject === undefined || refusalScopeId === undefined
+    !params.refusalEvidence || subject === undefined || refusalScopeId === undefined
       ? { decision }
       : {
           decision,
@@ -1873,6 +1875,7 @@ export const makeAccessDecisionService = (
   const prepareGroup = Effect.fn('AccessDecisionGate.prepareGroup')(function* prepareGroupEffect(params: {
     readonly group: GateGroup;
     readonly input: readonly GateInput[];
+    readonly refusalEvidence: boolean;
   }) {
     const { group, input } = params;
     const { scope } = group;
@@ -1912,6 +1915,7 @@ export const makeAccessDecisionService = (
           },
           index,
           preambles,
+          refusalEvidence: params.refusalEvidence,
           scope,
         });
       }
@@ -1991,7 +1995,9 @@ export const makeAccessDecisionService = (
   ) {
     const groups = gateGroupsOf(input);
     // Each group reads identity and scope through the pool: two at a time, never more of a small shared pool.
-    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 2 });
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input, refusalEvidence: true }), {
+      concurrency: 2,
+    });
     const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
     const decided = yield* decideAccessMany(
       ports.check,
@@ -2185,7 +2191,10 @@ export const makeAccessDecisionService = (
    */
   const listManyBatch = Effect.fn('AccessDecisionGate.listMany')(function* listManyGate(input: readonly GateInput[]) {
     const groups = gateGroupsOf(input);
-    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 4 });
+    // The batch seam's two delegated refusals leave no row here (see above), unlike `decideMany`'s.
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input, refusalEvidence: false }), {
+      concurrency: 4,
+    });
     const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
     // The shared snapshot is taken once every scope has asked or finished, so all scopes run at once on purpose:
     // a bound below the scope count would hold the snapshot forever.
