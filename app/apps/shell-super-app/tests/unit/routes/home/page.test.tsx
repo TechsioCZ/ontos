@@ -303,6 +303,30 @@ it.live('typing in the search bar shows caller-visible suggestions without unsup
   }).pipe(Effect.provide(bff.browser));
 });
 
+it.live('a suggestion opens the record page its owner declared', () => {
+  const unitId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
+  const bff = makeShellBff({
+    suggestions: () =>
+      Effect.succeed({
+        suggestions: [
+          {
+            kind: 'resource' as const,
+            opens: { kind: 'page' as const, path: '/sklad/polozky', search: { item: 'unit-1' } },
+            ref: { moduleId: inventoryModuleId, resourceId: unitId, resourceType: 'stock-item' },
+            title: 'Unit 1',
+          },
+        ],
+      }),
+  });
+  return Effect.gen(function* typeaheadRecordPage() {
+    const user = userEvent.setup();
+    yield* renderHome(authenticatedModel());
+    yield* Effect.promise(() => user.type(screen.getByLabelText('Search this legal entity'), 'Uni'));
+    const link = yield* Effect.promise(() => screen.findByRole('link', { name: 'Unit 1' }));
+    expect(link.getAttribute('href')).toBe('/en/sklad/polozky?item=unit-1');
+  }).pipe(Effect.provide(bff.browser));
+});
+
 it.live('logout clears the authenticated composition together', () => {
   const bff = switchingBff();
   return Effect.gen(function* logoutClearsTheAuthenticatedCompositionTogether() {

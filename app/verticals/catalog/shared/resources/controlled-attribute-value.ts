@@ -31,4 +31,5 @@ export const controlledAttributeValueResourceDescriptor = {
   key: 'commerce.catalog.controlled-attribute-value',
   label: 'Controlled Attribute Value',
   owningModuleId: 'commerce.catalog',
+  recordPage: { none: 'Catalog has no Shell page for a controlled attribute value yet.' },
 } as const satisfies OntosResourceType;

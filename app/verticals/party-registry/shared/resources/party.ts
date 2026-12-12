@@ -29,4 +29,5 @@ export const partyResourceDescriptor = {
   key: 'party.registry.party',
   label: 'Party',
   owningModuleId: 'party.registry',
+  recordPage: { none: 'Party Registry has no Shell page for a party yet.' },
 } as const satisfies OntosResourceType;

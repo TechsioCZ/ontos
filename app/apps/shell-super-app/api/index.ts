@@ -353,6 +353,7 @@ import type {
 import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
 import { OntosSearchRequestRejected } from './ontos-search/contracts.ts';
+import { withRecordDestinations } from './modules/shell-record-pages.ts';
 import { OntosSearchCorpusLive, OntosSearchFactoryLive } from './ontos-search/service.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
@@ -1590,7 +1591,8 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
               ),
             ),
           );
-        return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
+        const answer = yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
+        return { ...answer, results: withRecordDestinations(catalog, answer.results) };
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
           failShellProblem(shellInternalProblem()),
@@ -1622,7 +1624,8 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
               ),
             ),
           );
-        return yield* decodeResponse(OntosSearchSuggestionsResponseSchema, response, shellInternalProblem);
+        const answer = yield* decodeResponse(OntosSearchSuggestionsResponseSchema, response, shellInternalProblem);
+        return { suggestions: withRecordDestinations(catalog, answer.suggestions) };
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Shell search suggestions defect', () =>
           failShellProblem(shellInternalProblem()),

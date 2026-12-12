@@ -608,9 +608,25 @@ export const OntosSearchUnitReportSchema = Schema.Struct({
 });
 export type OntosSearchUnitReport = typeof OntosSearchUnitReportSchema.Type;
 
+/**
+ * Where a record opens, as its owner declared it: a page of the owning module (its path without the locale, and the
+ * query that selects the record), or the Shell's record view of the owner's detail read.
+ */
+export const ShellRecordDestinationSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('page'),
+    path: Schema.String.check(Schema.isMaxLength(2000), Schema.isPattern(/^\/[^/\\]/u)),
+    search: Schema.optionalKey(Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(1000)))),
+  }),
+  Schema.Struct({ kind: Schema.Literal('record-view') }),
+]);
+export type ShellRecordDestination = typeof ShellRecordDestinationSchema.Type;
+
 /** One result row: a resource reference, with its title only when the caller's field grants show it. */
 export const OntosSearchResultSchema = Schema.Struct({
   kind: Schema.Literal('resource'),
+  /** Absent for a record kind no page opens. */
+  opens: Schema.optionalKey(ShellRecordDestinationSchema),
   ref: ResourceRefSchema,
   title: Schema.optionalKey(searchText),
 });

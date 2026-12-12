@@ -49,6 +49,7 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
         key: 'projects.project',
         label: 'Project',
         owningModuleId: projectModuleKey,
+        recordPage: { none: 'Projects has no page of its own for a project; the Shell record view shows it.' },
       },
       // </generated-module-manifest-resources>
     ],

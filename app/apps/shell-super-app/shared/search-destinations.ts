@@ -1,6 +1,6 @@
 import type { OntosSearchResult } from './browser-api.ts';
 
-/** Only record types with a production Shell detail adapter get an opening affordance. */
+/** The one record type the Shell's owner detail gateway reads. */
 export const projectDetailDestination = {
   apiKey: 'projects.core.read-project',
   appId: 'projects',
