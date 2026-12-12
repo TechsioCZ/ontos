@@ -231,7 +231,7 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
           if (failure.reason === 'owner_denied') {
             return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Discovery denied' });
           }
-          return yield* queryUnavailable(context.scope, 'QueryProjectionUnavailable', failure);
+          return yield* queryUnavailable(context.scope, 'TransactionUnavailable', failure);
         }),
       ),
     );
