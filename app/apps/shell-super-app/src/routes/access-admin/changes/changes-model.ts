@@ -104,19 +104,20 @@ export const roleChoiceKey = (itemId: string, roleId: string): string => `${item
 
 /**
  * The roles an adoption reaches: only an item with several suggested roles offers a choice, and the
- * choice names at least one of them. A single item is the only adoption that chooses roles.
+ * choice names at least one of them. Every adopted item whose person unchecked a role is named, in a
+ * batch as well.
  */
 export const roleChoicesFor = (
   items: readonly ChangeItemView[],
   chosenRoleKeys: readonly string[],
 ): readonly ChangeRoleChoice[] => {
-  const [item] = items;
-  if (items.length !== 1 || item === undefined || item.suggestedRoleIds.length < 2) {
-    return [];
-  }
   const chosen = new Set(chosenRoleKeys);
-  const roleIds = item.suggestedRoleIds.filter((roleId) => chosen.has(roleChoiceKey(item.id, roleId)));
-  return roleIds.length === item.suggestedRoleIds.length ? [] : [{ itemId: item.id, roleIds }];
+  return items.flatMap((item) => {
+    const roleIds = item.suggestedRoleIds.filter((roleId) => chosen.has(roleChoiceKey(item.id, roleId)));
+    return item.suggestedRoleIds.length < 2 || roleIds.length === item.suggestedRoleIds.length
+      ? []
+      : [{ itemId: item.id, roleIds }];
+  });
 };
 
 /** An adoption that offers a choice needs at least one chosen role; the others never lose the default. */

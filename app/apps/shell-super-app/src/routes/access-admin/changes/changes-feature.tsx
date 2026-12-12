@@ -83,6 +83,8 @@ export const ChangesFeature = ({
     clearSelection();
     run(client.list(), (result) => {
       setList(result);
+      // Again now that the items are here: the form takes its default roles only when it mounts.
+      clearSelection();
       setRequiresRefresh(false);
     });
   };
@@ -162,6 +164,7 @@ export const ChangesFeature = ({
         run(client.list(list.nextCursor), (result) => {
           const additional = result.items.filter((item) => !loaded.has(item.id));
           setList({ ...result, items: [...list.items, ...additional] });
+          clearSelection();
         });
       }}
       onPreview={requestPreview}

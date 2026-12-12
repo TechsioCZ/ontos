@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Latch, Result, Schema } from 'effect';
+import { Deferred, Effect, Latch, Result, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
@@ -18,7 +18,7 @@ import { routeMeta } from '../../src/routes/[lang]/access/changes/route.meta.ts'
 import type { AuthenticatedHomePageModel } from '../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
 import { ChangesClientFailure } from '../../src/routes/access-admin/changes/changes-client.ts';
-import type { ChangesClient } from '../../src/routes/access-admin/changes/changes-client.ts';
+import type { ChangesClient, ChangesListView } from '../../src/routes/access-admin/changes/changes-client.ts';
 import { ChangeDeclaration, ChangeRoleDiff } from '../../src/routes/access-admin/changes/changes-diff.tsx';
 import { ChangesFeature } from '../../src/routes/access-admin/changes/changes-feature.tsx';
 import {
@@ -363,6 +363,54 @@ it.effect('invalidates a routine preview when the selection changes', () =>
     );
     expect(screen.queryByRole('button', { name: key('adopt') })).toBeNull();
     expect(decide).not.toHaveBeenCalled();
+  }),
+);
+
+const twoRoles: ChangeItemView = {
+  ...routine,
+  capabilityKey: 'core.shell.pair.read',
+  id: 'pair',
+  roleNames: { 'role-editors': 'Editors', 'role-readers': 'Readers' },
+  suggestedRoleIds: ['role-readers', 'role-editors'],
+  suggestedRoles: ['Readers', 'Editors'],
+};
+
+it.effect('previews a batch with the roles the person left checked, never every suggested one', () =>
+  Effect.gen(function* batchRoleChoice() {
+    const user = userEvent.setup();
+    const preview = rstest.fn(makeClient([twoRoles, another]).preview);
+    show([twoRoles, another], { ...makeClient([twoRoles, another]), preview });
+    for (const item of [twoRoles, another]) {
+      yield* Effect.promise(() =>
+        user.click(screen.getByRole('checkbox', { name: `${key('selectItem')}${item.capabilityKey}` })),
+      );
+    }
+    yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: 'Editors' })));
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('previewBatch') })));
+    expect(preview.mock.calls.map((call) => call[2])).toEqual([[{ itemId: 'pair', roleIds: ['role-readers'] }]]);
+  }),
+);
+
+it.effect('starts every suggested role checked for an item that Load more brings in', () =>
+  Effect.gen(function* loadMoreDefaults() {
+    const user = userEvent.setup();
+    // A real request answers later: the form has already remounted by the time the page arrives.
+    const page = yield* Deferred.make<ChangesListView>();
+    const list = rstest.fn(() => Deferred.await(page));
+    render(
+      <ChangesFeature
+        client={{ ...makeClient([routine]), list }}
+        initial={{ items: [routine], nextCursor: 'page-2', writeAvailability: { available: true, reason: '' } }}
+        initialNotice={null}
+      />,
+      { wrapper: ShellCopy },
+    );
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('loadMore') })));
+    yield* Deferred.succeed(page, { items: [twoRoles], nextCursor: null });
+    for (const name of ['Readers', 'Editors']) {
+      const box = yield* Effect.promise(() => screen.findByRole('checkbox', { name }));
+      expect(box).toHaveProperty('checked', true);
+    }
   }),
 );
 
