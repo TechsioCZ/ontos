@@ -10,6 +10,7 @@ import { HttpServerRequest } from 'effect/http';
 import { Layer, Effect, Schema } from 'effect';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import { expect, it } from 'effect-rstest';
 import { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
@@ -20,6 +21,7 @@ import { CrmReferenceUnavailable } from '../../shared/errors/crm-reference-unava
 const unusedReference = () => Effect.die('Unexpected reference boundary access');
 const referenceBoundary = Layer.mergeAll(
   makeTestAccessGateLayers(),
+  UnrecordedStaffWritersLive,
   Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unusedReference())),
   Layer.succeed(GatewayPrincipalVerifierConfiguration, { configuration: unusedReference() }),
   Layer.succeed(

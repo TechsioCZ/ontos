@@ -147,23 +147,33 @@ const refused = (
     Effect.andThen(Effect.fail(unavailable(failure))),
   );
 
-const writeOrder = (transaction: ScopedTransactionExecutor, scope: OperationalScope, row: OrderStaffRow) =>
-  withStaffWriterOf(
+const writeOrder = Effect.fn('MerchandiseStaffIndex.writeOrder')(function* writeOrder(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  row: OrderStaffRow,
+) {
+  yield* withStaffWriterOf(
     transaction,
     Option.match(row.view, {
       onNone: () => tombstoneOrderStaffIndexEntry(row.id, String(row.revision), row.legalEntityId, scope),
       onSome: (view) => upsertOrderStaffIndexEntry(orderStaffIndexEntry(row, view), scope),
     }),
   );
+});
 
-const writeProduct = (transaction: ScopedTransactionExecutor, scope: OperationalScope, row: ProductStaffRow) =>
-  withStaffWriterOf(
+const writeProduct = Effect.fn('MerchandiseStaffIndex.writeProduct')(function* writeProduct(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  row: ProductStaffRow,
+) {
+  yield* withStaffWriterOf(
     transaction,
     Option.match(row.view, {
       onNone: () => tombstoneProductStaffIndexEntry(row.id, String(row.revision), row.legalEntityId, scope),
       onSome: (view) => upsertProductStaffIndexEntry(productStaffIndexEntry(row, view), scope),
     }),
   );
+});
 
 /**
  * Writes the staff entries of the orders and products `target` in the business transaction `transaction`, from the

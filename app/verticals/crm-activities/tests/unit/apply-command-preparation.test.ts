@@ -1,5 +1,6 @@
 import { ActivityReferenceVerifier, prepareActivityCommand } from '../../src/services/persistence.service.ts';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
@@ -16,6 +17,7 @@ import { HttpServerRequest } from 'effect/http';
 
 const unusedReference = () => Effect.die('Unexpected reference boundary access');
 const referenceBoundary = Layer.mergeAll(
+  UnrecordedStaffWritersLive,
   Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unusedReference())),
   Layer.succeed(GatewayPrincipalVerifierConfiguration, { configuration: unusedReference() }),
   Layer.succeed(
