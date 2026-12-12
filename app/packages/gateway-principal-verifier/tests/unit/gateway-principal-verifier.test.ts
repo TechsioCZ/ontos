@@ -1641,3 +1641,45 @@ it.effect('accepts a storefront search read again within its life without redeem
     expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
   }).pipe(withGatewayComposition),
 );
+
+it.effect('accepts a remembered storefront search read within its life only', () =>
+  Effect.scoped(
+    Effect.gen(function* rememberStorefrontSearchRead() {
+      const fixture = yield* makeFixture(
+        'commerce-search',
+        DELEGATED_GATEWAY_ASSERTION_VERSION,
+        storefrontApplicationPrincipal,
+        {
+          act: { ...calledBy, appId: 'commerce-storefront-api' },
+          expiresAt: 1_700_000_005,
+          readUse: STOREFRONT_SEARCH_READ_USE,
+        },
+      );
+      // One cached configuration, as a runtime holds it: the second presentation is answered from the first.
+      const context = yield* Layer.build(
+        GatewayPrincipalVerifierLive.pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(fixture.environment))),
+        ),
+      );
+      const verifier = bindGatewayPrincipalVerifier('commerce-search', {
+        appId: 'commerce-search',
+        buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+      });
+      const authorization = Redacted.make(`Bearer ${fixture.token}`);
+      const redemptions = makeRedemptionCounter();
+      const at = (seconds: number) =>
+        verifier
+          .verifyAndRedeem(authorization, {
+            currentTimeSeconds: Effect.succeed(seconds),
+            redemption: { consume: redemptions.consume },
+          })
+          .pipe(Effect.provideContext(context));
+      const first = yield* at(1_700_000_001);
+      const again = yield* at(1_700_000_004);
+      expect(readVerifiedStorefrontSearchRead(again)).toStrictEqual(readVerifiedStorefrontSearchRead(first));
+      expect(redemptions.count()).toBe(0);
+      const expired = yield* at(1_700_000_005).pipe(Effect.flip);
+      expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
+    }),
+  ).pipe(withGatewayComposition),
+);
