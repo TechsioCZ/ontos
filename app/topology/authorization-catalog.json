@@ -17616,6 +17616,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17843,6 +17844,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17936,6 +17938,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
