@@ -37,6 +37,8 @@ import { ModuleEntrypointSchema } from './module-entrypoint.ts';
 import { LEGAL_ENTITY_SCOPES } from '../operations/legal-entity-scope.ts';
 import {
   OntosShellContributionsSchema,
+  ShellRecordPageSchema,
+  shellRecordPageIssue,
   shellSearchPresentationBindingIssue,
   shellSearchPresentationPageIssue,
   validateShellContributions,
@@ -170,6 +172,8 @@ export const OntosResourceTypeSchema = Schema.Struct({
   key: OntosModuleIdSchema,
   label: nonEmptyString,
   owningModuleId: OntosModuleIdSchema,
+  /** Where one of its records opens; every type a staff search unit finds declares it. */
+  recordPage: Schema.optionalKey(ShellRecordPageSchema),
 });
 
 export const OntosPublicEventContractSchema = Schema.Struct({
@@ -1381,6 +1385,16 @@ const decodeRegisteredWorkloadCalls = (calls: OntosModuleManifestInput['register
  * Defines the owner-authored contract. Executable values remain direct references in this
  * in-process value and are never part of the serializable deployment contract.
  */
+/** Every declared record page is one page of the module whose route takes exactly the record parameter. */
+const assertRecordPages = (resources: readonly OntosResourceType[], pages: OntosShellContributions['pages']): void => {
+  for (const resource of resources) {
+    const issue = resource.recordPage === undefined ? undefined : shellRecordPageIssue(resource.recordPage, pages);
+    if (issue !== undefined) {
+      throw invalidManifest(`resource type ${resource.key} ${issue}`);
+    }
+  }
+};
+
 export const defineOntosModuleManifest = <const Input extends OntosModuleManifestInput>(
   input: Input,
 ): OntosModuleManifest<Input> & { readonly originatorActions: readonly string[] } => {
@@ -1516,6 +1530,8 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
   if (presentationIssue !== undefined) {
     throw invalidManifest(presentationIssue);
   }
+
+  assertRecordPages(resources, shellContributions.pages);
 
   const publicSurface = {
     ...input.publicSurface,

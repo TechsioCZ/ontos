@@ -28,4 +28,5 @@ export const orderResourceDescriptor = {
   key: 'demo.merchandise.order',
   label: 'Order',
   owningModuleId: 'demo.merchandise',
+  recordPage: { page: 'demo.merchandise.page.orders', parameter: { in: 'query', name: 'orderId' } },
 } as const satisfies OntosResourceType;

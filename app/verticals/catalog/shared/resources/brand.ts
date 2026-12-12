@@ -19,4 +19,5 @@ export const brandResourceDescriptor = {
   key: 'commerce.catalog.brand',
   label: 'Brand',
   owningModuleId: 'commerce.catalog',
+  recordPage: { none: 'Catalog has no Shell page for a brand yet.' },
 } as const satisfies OntosResourceType;

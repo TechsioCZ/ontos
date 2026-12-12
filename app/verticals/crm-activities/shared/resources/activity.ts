@@ -29,4 +29,5 @@ export const activityResourceDescriptor = {
   key: 'crm.activities.activity',
   label: 'Activity',
   owningModuleId: 'crm.activities',
+  recordPage: { page: 'crm.activities.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

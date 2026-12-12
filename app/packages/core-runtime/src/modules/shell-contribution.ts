@@ -188,15 +188,6 @@ export const ShellNavigationContributionSchema = Schema.Struct({
 }).check(protectedDeclaration);
 
 /**
- * The record a governed page opens: the page's own route parameter and the resource type that parameter identifies.
- * Both are semantic names the owner already declares, never a record route value.
- */
-export const ShellPageRecordTargetSchema = Schema.Struct({
-  idParameter: routeParameterName,
-  resourceType: stableKey,
-});
-
-/**
  * A page contribution may opt in, one page at a time, to being opened by a tenant-authenticated session that has not
  * selected a company. The only opt-in value is `optional`; an absent key keeps the existing company requirement, so a
  * contribution that does not declare it is byte-identical to before. The Shell still admits a tenant-only request
@@ -209,11 +200,6 @@ export const ShellPageContributionSchema = Schema.Struct({
   entrypoint: pageEntrypoint,
   expose,
   legalEntityScope: Schema.optionalKey(Schema.Literal('optional')),
-  /**
-   * The resource a page opens. `idParameter` must be the page's only route parameter and `resourceType` must be a type
-   * the declaring module publishes, so the Shell can open the owner's exact record page from composed evidence.
-   */
-  recordTarget: Schema.optionalKey(ShellPageRecordTargetSchema),
   routePath,
 }).check(protectedDeclaration);
 
@@ -286,6 +272,61 @@ export const ShellMediaAttachmentContributionSchema = Schema.Struct({
   resourceType: stableKey,
 }).check(protectedDeclaration);
 
+/**
+ * Where a record of one resource type opens: a page of the owning module that selects the record by its ID, in a
+ * route parameter or a query parameter, or no page at all, with the reason. `company-prefixed` IDs carry their
+ * company as a `<company>.` prefix the page does not take.
+ */
+export const ShellRecordPageSchema = Schema.Union([
+  Schema.Struct({
+    page: stableKey,
+    parameter: Schema.Struct({
+      in: Schema.Literals(['path', 'query']),
+      name: routeParameterName,
+      recordId: Schema.optionalKey(Schema.Literal('company-prefixed')),
+    }),
+  }),
+  Schema.Struct({ none: Schema.String.check(Schema.isMinLength(10), Schema.isMaxLength(300)) }),
+]);
+export type ShellRecordPage = typeof ShellRecordPageSchema.Type;
+
+/** Why a record page does not resolve to exactly one same-module page whose route takes exactly its parameter. */
+export const shellRecordPageIssue = (
+  recordPage: ShellRecordPage,
+  pages: readonly { readonly contributionKey: string; readonly routePath: string }[],
+): string | undefined => {
+  if ('none' in recordPage) {
+    return undefined;
+  }
+  const candidates = pages.filter((page) => page.contributionKey === recordPage.page);
+  const [page] = candidates;
+  if (candidates.length !== 1 || page === undefined) {
+    return `record page ${recordPage.page} is not a page contribution of the module`;
+  }
+  const parameters = pageRouteParameters(page.routePath);
+  const expected = recordPage.parameter.in === 'path' ? [recordPage.parameter.name] : [];
+  return parameters.length === expected.length && parameters.every((name, index) => name === expected[index])
+    ? undefined
+    : `record page ${recordPage.page} route ${page.routePath} does not take exactly its record parameter`;
+};
+
+/** The Shell location (path without the locale, and query) that opens the record on its page; none for an ID the page cannot take. */
+export const shellRecordPageLocation = (
+  recordPage: Extract<ShellRecordPage, { readonly page: string }>,
+  pageRoute: string,
+  resourceId: string,
+): { readonly path: string; readonly search?: Readonly<Record<string, string>> } | undefined => {
+  const { parameter } = recordPage;
+  const separator = resourceId.indexOf('.');
+  const id = parameter.recordId === 'company-prefixed' ? resourceId.slice(separator + 1) : resourceId;
+  if (id.length === 0 || (parameter.recordId === 'company-prefixed' && separator < 1)) {
+    return undefined;
+  }
+  return parameter.in === 'path'
+    ? { path: pageRoute.replace(`/:${parameter.name}`, `/${encodeURIComponent(id)}`) }
+    : { path: pageRoute, search: { [parameter.name]: id } };
+};
+
 export const OntosShellContributionsSchema = Schema.Struct({
   mediaAttachments: Schema.Array(ShellMediaAttachmentContributionSchema),
   navigation: Schema.Array(ShellNavigationContributionSchema),
@@ -344,37 +385,6 @@ const validatePageReferences = (
     }
   }
 
-  return undefined;
-};
-
-/**
- * A page's record target is bound to that page: the parameter must be the page route's only parameter, and the type
- * must be one this module publishes. One page per type keeps the Shell's exact lookup unambiguous; a second page for
- * the same record type is a manifest error, not a runtime choice.
- */
-const validatePageRecordTargets = (
-  contributions: OntosShellContributions,
-  references: ShellContributionReferenceSets,
-): string | undefined => {
-  const declared = new Set<string>();
-  for (const page of contributions.pages) {
-    const target = page.recordTarget;
-    if (target === undefined) {
-      continue;
-    }
-    const resourceIssue = referenceIssue(references.resourceTypeKeys, target.resourceType, 'page record target');
-    if (resourceIssue !== undefined) {
-      return resourceIssue;
-    }
-    const parameters = pageRouteParameters(page.routePath);
-    if (parameters.length !== 1 || parameters[0] !== target.idParameter) {
-      return `page record target must name the only route parameter of ${page.routePath}`;
-    }
-    if (declared.has(target.resourceType)) {
-      return `ambiguous page record destinations for resource type ${target.resourceType}`;
-    }
-    declared.add(target.resourceType);
-  }
   return undefined;
 };
 
@@ -553,7 +563,6 @@ const validateReferences = (
     }
   }
   return (
-    validatePageRecordTargets(contributions, references) ??
     validatePageReferences(contributions, references) ??
     validateDiscoveryReferences(contributions, references) ??
     validateResourceReferences(contributions, references) ??

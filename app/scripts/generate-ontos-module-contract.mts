@@ -665,6 +665,28 @@ export const deriveOntosModuleStaffSearch = (input: DeriveOntosModuleContractInp
     })),
   );
 
+/**
+ * What a module declares about opening its records: its resource types (each with its record page), its Shell pages
+ * and the resource types of the units staff search finds. Derived from the same owner values as the contract.
+ */
+export const deriveOntosModuleRecordPages = (input: DeriveOntosModuleContractInput) =>
+  Effect.gen(function* deriveModuleRecordPagesProgram() {
+    const platformPath = yield* Path.Path;
+    const workspaceRoot = platformPath.resolve(input.workspaceRoot ?? platformPath.join(import.meta.dirname, '..'));
+    const vertical = yield* assertPlainTarget(input.vertical, 'vertical', canonicalSlugPattern);
+    const verticalDirectory = platformPath.join(workspaceRoot, 'verticals', vertical);
+    const { manifest } = yield* loadOwnerValues(workspaceRoot, verticalDirectory, vertical);
+    const { resourceTypes, shellContributions } = manifest.publicSurface;
+    return {
+      moduleId: manifest.module.id,
+      pages: shellContributions.pages,
+      resourceTypes,
+      searchableUnits: (manifest.publicSurface.staffSearch ?? []).flatMap(({ declaration, unit }) =>
+        declaration.searchable ? [unit.resourceType] : [],
+      ),
+    };
+  });
+
 export const deriveOntosModuleDeploymentContract = (input: DeriveOntosModuleContractInput) =>
   deriveOntosModuleRelease(input).pipe(Effect.map(({ contract }) => contract));
 

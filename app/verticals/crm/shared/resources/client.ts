@@ -27,4 +27,5 @@ export const clientResourceDescriptor = {
   key: 'demo.crm.client',
   label: 'Client',
   owningModuleId: 'demo.crm',
+  recordPage: { page: 'demo.crm.page.clients', parameter: { in: 'query', name: 'klient' } },
 } as const satisfies OntosResourceType;

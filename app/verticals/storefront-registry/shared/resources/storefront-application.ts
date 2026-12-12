@@ -36,4 +36,5 @@ export const storefrontApplicationResourceDescriptor = {
   key: 'commerce.storefront-registry.storefront-application',
   label: 'Storefront Application',
   owningModuleId: 'commerce.storefront-registry',
+  recordPage: { none: 'Storefront Registry has no Shell page for a storefront application yet.' },
 } as const satisfies OntosResourceType;

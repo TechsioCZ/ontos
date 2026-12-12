@@ -31,4 +31,5 @@ export const attributeDefinitionResourceDescriptor = {
   key: 'commerce.catalog.attribute-definition',
   label: 'Attribute Definition',
   owningModuleId: 'commerce.catalog',
+  recordPage: { none: 'Catalog has no Shell page for an attribute definition yet.' },
 } as const satisfies OntosResourceType;

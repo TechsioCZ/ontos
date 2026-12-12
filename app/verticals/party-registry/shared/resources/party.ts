@@ -29,4 +29,5 @@ export const partyResourceDescriptor = {
   key: 'party.registry.party',
   label: 'Party',
   owningModuleId: 'party.registry',
+  recordPage: { page: 'party.registry.page.party-identity', parameter: { in: 'path', name: 'partyId' } },
 } as const satisfies OntosResourceType;

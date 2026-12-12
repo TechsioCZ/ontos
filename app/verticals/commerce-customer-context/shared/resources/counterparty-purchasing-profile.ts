@@ -68,4 +68,5 @@ export const counterpartyPurchasingProfileResourceDescriptor = {
   key: 'commerce.customer-context.counterparty-purchasing-profile',
   label: 'Counterparty Purchasing Profile',
   owningModuleId: 'commerce.customer-context',
+  recordPage: { none: 'Customer Context has no Shell page for a purchasing profile yet.' },
 } as const satisfies OntosResourceType;
