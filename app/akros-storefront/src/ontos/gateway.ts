@@ -129,13 +129,6 @@ const ownerWork = async <A, E>(
     ),
   );
 
-/**
- * Native failures of a connection the peer reset under a request. Zerops' L7 balancer in front of OntOS resets every
- * client connection about every two minutes, mid-request and without `Connection: close` (measured on DEV,
- * 2026-12-12): a read that met such a reset is sent once more, on a new connection. An Action never is.
- */
-const RESET_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "UND_ERR_SOCKET"]);
-
 /** The Web fetch Promise enters Effect only at this native transport boundary. */
 const reach = (
   url: string,
@@ -143,17 +136,12 @@ const reach = (
   operation: Operation,
   phase: GatewayPhase,
   onResponse?: (response: Response) => Effect.Effect<void>,
-  replayOnReset = false,
 ) =>
   operation.run(
     Effect.tryPromise({
       catch: (error) => error,
       try: async () => await shellFetch(url, { ...init, signal: operation.signal }),
     }).pipe(
-      Effect.retry({
-        times: replayOnReset ? 1 : 0,
-        while: (cause) => RESET_CODES.has(nativeFetchCode(cause)),
-      }),
       catchEffect((cause) =>
         Effect.logWarning("AKROS gateway fetch failed").pipe(
           Effect.annotateLogs({
@@ -391,8 +379,7 @@ const relayOwner = Effect.fn("akros.relayOwner")(function* relayOwner(
   request: OwnerRelayRequest,
   shopper: Shopper,
   operation: Operation,
-  onResponse: ((response: Response) => Effect.Effect<void>) | undefined,
-  replayOnReset: boolean,
+  onResponse?: (response: Response) => Effect.Effect<void>,
 ) {
   const send = (token: string) =>
     reach(
@@ -409,8 +396,6 @@ const relayOwner = Effect.fn("akros.relayOwner")(function* relayOwner(
       },
       operation,
       "owner-request",
-      undefined,
-      replayOnReset,
     );
   const token = yield* accessToken(operation);
   let response = yield* send(token);
@@ -474,8 +459,6 @@ export const readRecords = async <Query>(
           { body: query, idempotencyKey: null, method: "POST", owner: vertical, path },
           shopper,
           operation,
-          undefined,
-          true,
         );
         return yield* ownerBody(relayed, path);
       }),
@@ -528,7 +511,6 @@ export const ownerRequest = async (
         shopper,
         operation,
         options.onResponse,
-        safeAccountRead(path, request),
       );
       if (
         safeAccountRead(path, request) &&
@@ -560,8 +542,6 @@ export const callAction = async <Payload>(
         { body: payload, idempotencyKey, method: "POST", owner: vertical, path },
         shopper,
         operation,
-        undefined,
-        false,
       );
       return yield* ownerBody(relayed, path);
     }),
