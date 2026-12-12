@@ -343,6 +343,7 @@ const gateOf = (script: Script) => {
       ),
     list: () => Effect.die(new FixtureInvalid({ reason: 'the Role editor reads no list predicate' })),
     listMany: () => Effect.die(new FixtureInvalid({ reason: 'the Role editor reads no list predicate' })),
+    listResolutions: () => Effect.die(new FixtureInvalid({ reason: 'the Role editor reads no list predicate' })),
     selectableLegalEntities: () => Effect.succeed([]),
   };
   return { asked, service };
