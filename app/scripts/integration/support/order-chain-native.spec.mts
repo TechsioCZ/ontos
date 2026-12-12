@@ -585,7 +585,7 @@ const pageRequest = (tenantId: string, fingerprint: string, text: string): CoreS
 });
 
 /** The staff members whose pages the proof reads, by what they are authorized for (`staffSearch`). */
-export const StaffMemberSchema = Schema.Literals(['nothing', 'ordersAndParties', 'otherCompany', 'partiesOnly']);
+const StaffMemberSchema = Schema.Literals(['nothing', 'ordersAndParties', 'otherCompany', 'partiesOnly']);
 export type StaffMember = typeof StaffMemberSchema.Type;
 
 const registration = (registrations: readonly CoreSearchStaffUnitRegistration[], resourceType: string) =>

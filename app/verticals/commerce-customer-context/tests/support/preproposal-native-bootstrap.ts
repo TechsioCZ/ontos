@@ -67,7 +67,7 @@ export const bootstrapPreproposalNativeSource = Effect.fn('PreproposalNative.boo
 
 /** The native proofs over one disposable source: the basis, its approval, and the Order committed from it. */
 const orderChainCase = 'order-chain';
-export const PreproposalNativeCaseSchema = Schema.Literals(['basis', 'approval', orderChainCase]);
+const PreproposalNativeCaseSchema = Schema.Literals(['basis', 'approval', orderChainCase]);
 export type PreproposalNativeCase = typeof PreproposalNativeCaseSchema.Type;
 
 const caseFlag = '--case';
