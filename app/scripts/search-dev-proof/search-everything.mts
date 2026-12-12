@@ -8,6 +8,7 @@
  *   node scripts/search-dev-proof/search-everything.mts work
  *   node scripts/search-dev-proof/search-everything.mts codes
  *   node scripts/search-dev-proof/search-everything.mts property
+ *   node scripts/search-dev-proof/search-everything.mts storefront-orders
  *   node scripts/search-dev-proof/search-everything.mts existing <label> <query> <resourceId> <visible account keys>
  *   node scripts/search-dev-proof/search-everything.mts discover <query>…
  *
@@ -25,7 +26,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Console, DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
   OntosSearchResponseSchema,
@@ -102,15 +103,17 @@ import { runToken } from '../search-local/seed-data.mts';
 import { ownerCallContext, signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { activateProduct } from '../search-local/storefront-setup.mts';
-import { PROOF_ACCOUNT_KEYS, loadConfig } from './config.mts';
+import { PROOF_ACCOUNT_KEYS, loadConfig, loadNamedAccounts } from './config.mts';
 import type { DevProofConfig, ProofAccountKey } from './config.mts';
-import { decodeAnswer, shellPost } from './http.mts';
+import { decodeAnswer, exchange, shellPost, statusField } from './http.mts';
+import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive, check, record } from './report.mts';
 import { seedRun } from './seed.mts';
-import { explainedReaders, signInAll } from './staff.mts';
+import { explainedReaders, signInAccount, signInAll } from './staff.mts';
 import type { StaffBrowser } from './staff.mts';
 
 const PHASE = 'staff-search';
+const PHASE_STOREFRONT = 'storefront';
 const CATALOG_MODULE = 'commerce.catalog';
 const SEED = 'seed';
 const PARTY_AUDIENCE = 'party-registry';
@@ -1302,6 +1305,279 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
     }
   });
 
+/** One storefront whose public checkout writes a Merchandise order into its own tenant. */
+interface StorefrontCheckout {
+  /** The storefront's public origin. */
+  readonly origin: string;
+  /** Places one guest order for `customer` through the storefront's own checkout route; its order number. */
+  readonly place: (
+    origin: string,
+    customer: { readonly email: string; readonly lastName: string },
+  ) => Effect.Effect<
+    Option.Option<string>,
+    Config.ConfigError,
+    HttpClient.HttpClient | ProofRecorder | SecureRandom.SecureRandom
+  >;
+  /** The storefront tenant's slug in the accounts file: its proof staff are `<slug>-reader` and `<slug>-norole`. */
+  readonly slug: string;
+}
+
+const CheckoutOptionsSchema = Schema.Struct({
+  shippingMethods: Schema.Array(Schema.Struct({ id: Schema.String, priceMinor: Schema.Int })),
+});
+const StorefrontHitsSchema = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ hasVariants: Schema.Boolean, slug: Schema.String })),
+});
+const StorefrontVariantsSchema = Schema.Struct({
+  product: Schema.Struct({ id: Schema.String, priceMinor: Schema.Int }),
+  variants: Schema.Array(
+    Schema.Struct({ id: Schema.String, priceMinor: Schema.Int, stockCount: Schema.Number, unit: Schema.String }),
+  ),
+});
+const QuoteSchema = Schema.Struct({ canCheckout: Schema.Boolean });
+const PlacedSchema = Schema.Struct({ orderNumber: Schema.String, outcome: Schema.Literals(['PLACED', 'REPLAYED']) });
+
+/** One cart line as the AKROS storefront's browser cart holds it (`akros-storefront/src/ontos/quote.ts`). */
+interface AkrosCartLine {
+  readonly priceMinor: number;
+  readonly productId: string;
+  readonly quantity: number;
+  readonly unit: string;
+  readonly variantId: string;
+}
+
+/**
+ * The AKROS storefront's checkout as its browser drives it: the shop search for a word, a product's variants, the
+ * cart quote, the shipping options and `POST /cs/api/ontos/orders` with the checkout form (a guest order). The first
+ * variant in stock that the quote lets through to checkout is ordered once.
+ */
+const akrosCheckout: StorefrontCheckout['place'] = (origin, customer) =>
+  Effect.gen(function* akros() {
+    const client = (yield* HttpClient.HttpClient).pipe(HttpClient.mapRequest(HttpClientRequest.setHeaders({ origin })));
+    const api = `${origin}/cs/api/ontos`;
+    const post = (path: string, body: JsonBody) =>
+      exchange(client, HttpClientRequest.post(`${api}${path}`).pipe(HttpClientRequest.bodyJsonUnsafe(body)));
+    const query = yield* Config.String('SEARCH_EVERYTHING_AKROS_QUERY').pipe(Config.withDefault('šroub'));
+    // The shop search answers partially while its catalogue page is read; the next ask has it.
+    const searched = yield* post('/search', { q: query }).pipe(
+      Effect.map((answer) => decodeAnswer(StorefrontHitsSchema, answer)),
+      Effect.repeat({ times: 5, until: (hits) => Option.exists(hits, ({ items }) => items.length > 0) }),
+    );
+    const items = Option.match(searched, { onNone: () => [], onSome: ({ items: found }) => found });
+    let line: AkrosCartLine | undefined;
+    for (const { slug } of items.filter(({ hasVariants }) => hasVariants).slice(0, 10)) {
+      const read = decodeAnswer(
+        StorefrontVariantsSchema,
+        yield* exchange(client, HttpClientRequest.get(`${api}/product-variants/${slug}`)),
+      );
+      for (const product of Option.toArray(read)) {
+        for (const variant of product.variants.filter(
+          ({ priceMinor, stockCount }) => stockCount > 0 && priceMinor > 0,
+        )) {
+          const candidate = {
+            priceMinor: variant.priceMinor,
+            productId: product.product.id,
+            quantity: 1,
+            unit: variant.unit,
+            variantId: variant.id,
+          };
+          const quote = decodeAnswer(
+            QuoteSchema,
+            yield* post('/cart', { cart: { lines: [{ ...candidate }], version: 3 } }),
+          );
+          if (Option.exists(quote, ({ canCheckout }) => canCheckout)) {
+            line = candidate;
+            break;
+          }
+        }
+      }
+      if (line !== undefined) {
+        break;
+      }
+    }
+    if (line === undefined) {
+      yield* record(
+        check(PHASE_STOREFRONT, `AKROS cart of "${query}" can check out`, 'FAIL', {
+          expected: 'a variant in stock the quote lets through',
+          fields: { products: items.length },
+        }),
+      );
+      return Option.none<string>();
+    }
+    const options = decodeAnswer(
+      CheckoutOptionsSchema,
+      yield* exchange(client, HttpClientRequest.get(`${api}/checkout`)),
+    );
+    const [shipping] = Option.match(options, { onNone: () => [], onSome: ({ shippingMethods }) => shippingMethods });
+    const address = {
+      city: 'Praha',
+      country: 'CZ',
+      firstName: 'Proof',
+      lastName: customer.lastName,
+      phone: '777123456',
+      postalCode: '110 00',
+      street: 'Zkušební 1',
+    };
+    const placed = yield* post('/orders', {
+      cart: { lines: [{ ...line }], version: 3 },
+      clientRequestId: `sf-${yield* newId}`,
+      draft: {
+        billing: address,
+        company: '',
+        companyId: '',
+        delivery: address,
+        deliveryId: shipping?.id ?? '',
+        differentDeliveryAddress: false,
+        email: customer.email,
+        vatId: '',
+      },
+    });
+    const order = decodeAnswer(PlacedSchema, placed);
+    yield* record(
+      check(
+        PHASE_STOREFRONT,
+        `AKROS checkout places the order of Proof ${customer.lastName}`,
+        Option.isSome(order) ? 'PASS' : 'FAIL',
+        {
+          expected: 'an order number',
+          fields: {
+            orderNumber: Option.match(order, { onNone: () => null, onSome: ({ orderNumber }) => orderNumber }),
+            productId: line.productId,
+            variantId: line.variantId,
+          },
+          ...statusField(placed),
+        },
+      ),
+    );
+    return order.pipe(Option.map(({ orderNumber }) => orderNumber));
+  });
+
+const STOREFRONT_CHECKOUTS: readonly StorefrontCheckout[] = [
+  { origin: 'https://ontos-akros.web-revolution.cz', place: akrosCheckout, slug: 'akros' },
+];
+
+/** One signed-in witness of a storefront order search and whether it must find the order. */
+interface Witness {
+  readonly label: string;
+  readonly staff: StaffBrowser;
+  readonly visible: boolean;
+}
+
+/** Every witness searches the order: one that must see it finds it in the answer it asks, every other one finds nothing and no count. */
+const orderSearch = (
+  witnesses: readonly Witness[],
+  fallback: string,
+  label: string,
+  query: string,
+  match: HitMatch,
+  typed?: string,
+) =>
+  Effect.forEach(
+    witnesses,
+    ({ label: who, staff, visible }) =>
+      Effect.gen(function* oneWitness() {
+        const answer = yield* ask(staff, revisionOf(staff, fallback), query, match, typed);
+        const hidden = !answer.fullHit && !answer.suggestHit && (answer.total ?? 0) === 0 && answer.results <= 0;
+        const found = typed === undefined ? answer.fullHit : answer.suggestHit;
+        const passes = visible ? found : hidden;
+        return yield* record(
+          check(
+            PHASE,
+            `${who} ${visible ? 'finds' : 'does not find'} ${label} "${typed ?? query}"`,
+            passes ? 'PASS' : 'FAIL',
+            {
+              fields: {
+                fullHit: answer.fullHit,
+                results: answer.results,
+                suggestHit: answer.suggestHit,
+                total: answer.total,
+                typed: answer.typed,
+              },
+            },
+          ),
+        );
+      }),
+    { discard: true },
+  );
+
+/**
+ * Storefront checkout orders (#1599): each storefront's own public checkout places a guest order whose customer is
+ * named by the run word, as a shopper's browser does. Its tenant's reader (Plný přístup, not the owner) finds the order
+ * by its number, as the start of its number is typed and by the customer's name; its tenant's account without a role,
+ * the other storefront tenant's reader and demo-owner (OntOS Demo) find nothing and get no count.
+ */
+const storefrontOrdersProof = Effect.gen(function* storefrontOrders() {
+  const home = yield* Config.String('HOME');
+  const accountsPath = `${home}/.config/ontos-dev/accounts.json`;
+  const config = yield* required(
+    yield* loadConfig({
+      accounts: accountsPath,
+      devConfig: `${home}/.config/ontos-zerops/dev-config.json`,
+      outPath: `${home}/.cache/search-everything-proof.json`,
+      storefrontApi: Option.none(),
+      storefrontClient: `${home}/.config/ontos-dev/storefront-search-client.json`,
+    }),
+    'the DEV proof configuration',
+  );
+  const wanted = yield* Config.String('SEARCH_EVERYTHING_STOREFRONTS').pipe(Config.withDefault('akros'));
+  const storefronts = STOREFRONT_CHECKOUTS.filter(({ slug }) => wanted.split(',').includes(slug));
+  const domain = new URL(config.shellOrigin).hostname;
+  const named = yield* required(
+    yield* loadNamedAccounts(
+      accountsPath,
+      storefronts.flatMap(({ slug }) => [
+        { email: `${slug}-reader@${domain}`, state: 'authenticated' as const },
+        { email: `${slug}-norole@${domain}`, state: 'access_blocked' as const },
+      ]),
+    ),
+    'the storefront tenants proof staff',
+  );
+  const signedIn = (account: (typeof named)[number]) =>
+    signInAccount(config.shellOrigin, account).pipe(
+      Effect.flatMap((staff) => required(staff, `${account.email} signed in`)),
+    );
+  const demoOwner = yield* signedIn(config.accounts.owner);
+  const fallback = yield* required(demoOwner.compositionRevision, 'demo-owner composition');
+  const staffOf = new Map<string, StaffBrowser>();
+  for (const account of named) {
+    staffOf.set(account.email, yield* signedIn(account));
+  }
+  const token = runToken(yield* newId).slice(2);
+  yield* Console.log(`run ${token}`);
+  for (const storefront of storefronts) {
+    const lastName = `${storefront.slug}kupec${token}`;
+    const number = yield* storefront.place(storefront.origin, { email: `proof-${lastName}@example.com`, lastName });
+    if (Option.isNone(number)) {
+      continue;
+    }
+    const witnesses: Witness[] = [
+      ...storefronts
+        .flatMap(({ slug }) => [
+          {
+            label: `${slug}-reader`,
+            staff: staffOf.get(`${slug}-reader@${domain}`),
+            visible: slug === storefront.slug,
+          },
+          { label: `${slug}-norole`, staff: staffOf.get(`${slug}-norole@${domain}`), visible: false },
+        ])
+        .flatMap(({ label, staff, visible }) => (staff === undefined ? [] : [{ label, staff, visible }])),
+      { label: 'demo-owner', staff: demoOwner, visible: false },
+    ];
+    const isOrder: HitMatch = (title) => title.startsWith(`Objednávka ${number.value}`);
+    const what = `${storefront.slug} order`;
+    yield* orderSearch(witnesses, fallback, `${what} by number`, number.value, isOrder);
+    yield* orderSearch(
+      witnesses,
+      fallback,
+      `${what} by number prefix`,
+      number.value,
+      isOrder,
+      number.value.slice(0, -2),
+    );
+    yield* orderSearch(witnesses, fallback, `${what} by customer name`, lastName, isOrder);
+  }
+});
+
 export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
@@ -1468,6 +1744,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('codes', {}, () => proofRun.pipe(Effect.flatMap(codesProof))),
     Command.make('property', {}, () => proofRun.pipe(Effect.flatMap(propertyProof))),
     Command.make('crm', {}, () => proofRun.pipe(Effect.flatMap(crmProof))),
+    Command.make('storefront-orders', {}, () => storefrontOrdersProof),
     Command.make(
       'existing',
       {

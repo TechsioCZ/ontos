@@ -55,7 +55,7 @@ export interface StaffBrowser {
   readonly legalEntityId: Option.Option<string>;
 }
 
-const signInAccount = (shellOrigin: string, account: ProofAccount) =>
+export const signInAccount = (shellOrigin: string, account: ProofAccount) =>
   Effect.gen(function* signInOne() {
     const step = `${account.email} signs in`;
     const browser = yield* openShellBrowser(shellOrigin);
