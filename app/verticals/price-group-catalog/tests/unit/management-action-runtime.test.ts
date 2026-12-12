@@ -54,14 +54,10 @@ import type { PriceGroupDefinitionRevision } from '../../shared/domain/price-gro
 import { createPriceGroupDefinitionRevisionAction } from '../../src/actions/create-price-group-definition-revision.action.ts';
 import { createPriceGroupAction } from '../../src/actions/create-price-group.action.ts';
 import { retirePriceGroupAction } from '../../src/actions/retire-price-group.action.ts';
-import type { PriceGroupCatalogPersistence } from '../../src/persistence/price-group-catalog-persistence.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
+import type { PriceGroupCatalogPersistence } from '../../src/persistence/price-group-catalog-persistence.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
-const installAndReadScopeSql =
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const principalId = '22222222-2222-4222-8222-222222222222';
 const priceGroupId = '33333333-3333-4333-8333-333333333333';
 const definitionRevisionId = '44444444-4444-4444-8444-444444444444';
@@ -264,6 +260,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
   let serviceResolutionCount = 0;
   let rollbackCount = 0;
   let commitCount = 0;
+  // Demo divergence: the demo Core runtime's invocation record names its Action.
   let currentInvocation: ActionInvocationRecord & { readonly actionKey: string } = {
     actionInvocationId: invocationId,
     actionKey: createPriceGroupAction.descriptor.actionKey,
@@ -322,8 +319,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
   const database = {
     executor: yield* makeTestDatabase((statement, values) => {
       const sql = statement.toLowerCase();
-      // A session-setting role installs its scope and reads back the connected role in one statement.
-      if (statement === installAndReadScopeSql) {
+      if (sql.includes('set_config')) {
         const [installedTenant, installedLegalEntity] = values;
         if (Predicate.isString(installedTenant)) {
           installedTenantId = installedTenant;
@@ -331,9 +327,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         if (Predicate.isString(installedLegalEntity)) {
           installedLegalEntityId = installedLegalEntity;
         }
-        return Effect.succeed([
-          { legal_entity_id: installedLegalEntityId, role: 'ontos_runtime', tenant_id: installedTenantId },
-        ]);
       }
       if (sql === 'commit' && options.commitIndeterminate === true) {
         return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: { code: '08007' } }) }));
@@ -363,8 +356,16 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
           ]),
         );
       }
-      if (sql.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: new Date('2026-11-30T00:00:00.000Z') }]);
+      if (sql.includes('current_setting')) {
+        // The governed opener's scope read-back also carries the trusted operation time.
+        return Effect.succeed([
+          {
+            legal_entity_id: installedLegalEntityId,
+            operation_at: new Date('2026-11-30T00:00:00.000Z'),
+            role: 'ontos_runtime',
+            tenant_id: installedTenantId,
+          },
+        ]);
       }
       // The shared access fence every Action transaction pins its authority to: one resolved access
       // scope for this tenant/company, locked through the routine and reported Ready, as the production
@@ -477,7 +478,8 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     {
       accessDecision: accessGate.bound,
       contextAccess,
-      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      // Demo divergence: the demo Core runtime installs scope for the connected role's enrolled database identity.
+      databaseIdentities: defineDatabaseIdentityEnrollment([]),
       moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
       moduleStateGate,
       ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
@@ -486,7 +488,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         makeActiveApplicationCompositionService(Effect.succeed(approvedComposition)),
         ultramodernApiMarker,
       ),
-
       resolveHandler: (registration) => {
         handlerResolutionCount += 1;
         return getActionHandler(registration);

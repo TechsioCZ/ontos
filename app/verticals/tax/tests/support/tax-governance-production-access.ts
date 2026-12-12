@@ -109,6 +109,11 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
         expect(params).toEqual([tenantId, principalId, 1]);
         return Option.some(Effect.succeed([{ kind: 'human' }]));
       }
+      if (sql.includes('from "core"."access_projection_tokens"')) {
+        expect(params).toEqual([tenantId]);
+        // No tenant access write recorded a projection token: the gate asks the engine without one.
+        return Option.some(Effect.succeed([]));
+      }
       if (sql.includes('from "core"."access_scopes"')) {
         scoped();
         expect(params).toEqual([tenantId]);
