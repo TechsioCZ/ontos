@@ -41,11 +41,7 @@ import {
   shellSearchPresentationPageIssue,
   validateShellContributions,
 } from './shell-contribution.ts';
-import {
-  CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN,
-  CoreSearchStaffUnitSchema,
-  coreSearchStaffUnitKey,
-} from '../search/foundation/contracts.ts';
+import { CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN, CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
 import {
   OntosModuleIdSchema,
@@ -355,7 +351,9 @@ const staffSearchRelationsIssue = (
   relations: readonly (typeof CoreSearchStaffUnitSchema.Encoded)[],
   unit: typeof CoreSearchStaffUnitSchema.Encoded,
 ): string | undefined => {
-  const keys = relations.map(coreSearchStaffUnitKey);
+  const keys = relations.map(
+    ({ moduleId, resourceType, writerModuleKey }) => `${moduleId}/${resourceType}/${writerModuleKey}`,
+  );
   if (new Set(keys).size !== keys.length) {
     return `staff search unit ${unit.resourceType} declares a relation twice`;
   }
