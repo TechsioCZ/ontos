@@ -124,7 +124,6 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
         const snapshotQuery = queryBuilder
           .select({
             revision: financeStates.revision,
-            staffIndexedRevision: financeStates.staffIndexedRevision,
             state: financeStates.state,
           })
           .from(financeStates)
@@ -144,9 +143,7 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
               execute: ({ params, scope }) => {
                 expect(scope).toEqual({ legalEntityId: principal.legalEntityId, tenantId: principal.tenantId });
                 expect(params).toEqual(snapshotQuery.params);
-                return Effect.succeed([
-                  { revision: 0, staffIndexedRevision: 0, state: { financialPlanEntries: [], invoices: [] } },
-                ]);
+                return Effect.succeed([{ revision: 0, state: { financialPlanEntries: [], invoices: [] } }]);
               },
               sql: snapshotQuery.sql,
             },
@@ -156,7 +153,6 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
               load: () =>
                 Effect.succeed({
                   revision: 0,
-                  staffIndexedRevision: 0,
                   state: { financialPlanEntries: [], invoices: [] },
                 }),
               loadDocument: unused,

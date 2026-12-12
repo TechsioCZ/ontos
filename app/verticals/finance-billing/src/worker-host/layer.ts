@@ -3,6 +3,8 @@
 import { Layer } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import type { OutboxRuntime } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import type { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import {
   OutboxWorkerInfrastructureLive,
@@ -10,6 +12,7 @@ import {
 } from '@app/core-runtime/outbox/worker';
 import { FinanceTaxRatesLive } from '../integrations/tax-rates.ts';
 import type { FinanceTaxRates } from '../integrations/tax-rates.ts';
+import { financeBillingStaffSearchDeployment } from '../staff-search.registrations.ts';
 import { OpportunityInvoiceLedger, opportunityInvoiceLedgerLive } from '../workers/opportunity-invoice-ledger.ts';
 
 export { CorePersistenceLive as outboxWorkerCorePersistenceLive } from '@app/core-runtime/outbox/worker';
@@ -19,8 +22,18 @@ export { OutboxRepositoryLive as outboxWorkerRepositoryLive } from '@app/core-ru
 /** Add owner-local repositories and services required by worker handlers here. */
 const outboxWorkerHandlerLayer = Layer.succeed(OpportunityInvoiceLedger, opportunityInvoiceLedgerLive);
 
+/** Finance's staff writers: the won-opportunity worker writes the invoices it drafts in the draft's transaction. */
+const financeWorkerStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: financeBillingStaffSearchDeployment,
+  writerModuleKey: 'finance.billing',
+});
+
 export const outboxWorkerLayer: Layer.Layer<
-  OutboxRuntime | OutboxWorkerLegalEntityScopeFanout | OpportunityInvoiceLedger | FinanceTaxRates,
+  | CoreSearchStaffWriters
+  | OutboxRuntime
+  | OutboxWorkerLegalEntityScopeFanout
+  | OpportunityInvoiceLedger
+  | FinanceTaxRates,
   Layer.Error<typeof OutboxWorkerInfrastructureLive>,
   | Layer.Services<typeof OutboxWorkerInfrastructureLive>
   | Layer.Services<typeof OutboxWorkerLegalEntityScopeFanoutLive>
@@ -29,6 +42,7 @@ export const outboxWorkerLayer: Layer.Layer<
   OutboxWorkerInfrastructureLive,
   OutboxWorkerLegalEntityScopeFanoutLive,
   outboxWorkerHandlerLayer,
+  financeWorkerStaffWritersLive,
   // Won-opportunity invoices take their VAT from Tax through Finance's module calls.
   FinanceTaxRatesLive,
 );

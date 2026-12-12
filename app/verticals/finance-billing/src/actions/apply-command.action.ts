@@ -26,8 +26,7 @@ import {
 import type { ApplyCommandPayload, FinanceError } from '../../shared/actions/apply-command.ts';
 import { persistenceService } from '../services/finance-state-repository.ts';
 import { writeFinanceStaffEntries } from '../services/finance-staff-index.service.ts';
-import type { StaffLedgerBefore } from '../services/finance-staff-index.service.ts';
-import type { FinanceState } from '../../shared/apis/records.ts';
+import type { StaffLedger } from '../services/finance-staff-index.service.ts';
 import { requireFinanceRevision, transitionFinance } from '../services/persistence.service.ts';
 import { FinanceReferenceValidators } from '../services/reference-validation.ts';
 import type { FinanceValidatorRequirements } from '../services/reference-validation.ts';
@@ -42,10 +41,7 @@ type Services = Effect.Success<ReturnType<typeof persistenceService>> & {
     readonly transition: Effect.Success<ReturnType<typeof transitionFinance>>;
   };
   /** Writes the saved ledger's staff search entries in the Action's transaction. */
-  readonly writeStaffEntries: (
-    before: StaffLedgerBefore,
-    after: { readonly revision: number; readonly state: FinanceState },
-  ) => ReturnType<typeof writeFinanceStaffEntries>;
+  readonly writeStaffEntries: (before: StaffLedger, after: StaffLedger) => ReturnType<typeof writeFinanceStaffEntries>;
 };
 const samePayload = Schema.toEquivalence(ApplyCommandPayloadSchema);
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
@@ -156,10 +152,8 @@ export const prepareApplyCommandServices = Effect.fn('Finance.prepareApplyComman
     return {
       ...persistence,
       prepared: { payload, transition },
-      writeStaffEntries: (
-        before: StaffLedgerBefore,
-        after: { readonly revision: number; readonly state: FinanceState },
-      ) => writeFinanceStaffEntries(transaction, scope, before, after),
+      writeStaffEntries: (before: StaffLedger, after: StaffLedger) =>
+        writeFinanceStaffEntries(transaction, scope, before, after),
     };
   });
   return factory;

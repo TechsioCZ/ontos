@@ -88,7 +88,6 @@ const ReportSchema = Schema.Struct({
 type Report = typeof ReportSchema.Type;
 const RowSchema = Schema.Struct({
   revision: Schema.Number,
-  staffIndexedRevision: Schema.Number,
   state: Schema.toEncoded(FinanceStateSchema),
 });
 
@@ -267,10 +266,9 @@ const checkLongRunLedger = (
 const checkLedger = Effect.fn('VatWindow.ledger')(function* checkLedger(report: Report, adminPg: PgClient.PgClient) {
   const [row] = yield* adminPg.unsafe<{
     readonly revision: number;
-    readonly staffIndexedRevision: number;
     readonly state: unknown;
   }>(
-    `select revision, staff_indexed_revision as "staffIndexedRevision", state
+    `select revision, state
        from finance_billing.finance_states where tenant_id = $1 and legal_entity_id = $2`,
     [report.tenantId, report.companyId],
   );
