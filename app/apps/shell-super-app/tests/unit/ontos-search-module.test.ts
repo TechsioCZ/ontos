@@ -1,4 +1,9 @@
-import { AccessDeclarationSchema, AccessFieldGroupSchema, ReadHandlerUnavailable } from '@app/core-runtime';
+import {
+  AccessDeclarationSchema,
+  AccessFieldGroupSchema,
+  ReadHandlerUnavailable,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { StaffAccessFenceRefused } from '@app/core-runtime/search/foundation/staff-access-fence';
 import type { StaffSearchEvidenceRow } from '@app/core-runtime/search/foundation/staff-access-fence';
@@ -57,6 +62,36 @@ const me = '40000000-0000-4000-8000-000000000008';
 const colleague = '40000000-0000-4000-8000-000000000009';
 const scope = shellTestScope({ legalEntityId: firstEntity, principalId: me, tenantId });
 const tenantWide = shellTestScope({ principalId: me, tenantId });
+const operator = '40000000-0000-4000-8000-000000000010';
+const otherTenant = '10000000-0000-4000-8000-000000000002';
+
+/**
+ * A connected agent (MCP) acting for `me` through an OAuth connection its operator granted `modules`, in the
+ * selected company: the trusted principal the MCP record search asks the staff search as.
+ */
+const agentScope = (modules: 'all' | readonly string[], tenant: string = tenantId): OperationalScope => {
+  const grantId = '60000000-0000-4000-8000-000000000001';
+  return Object.freeze({
+    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authBindingId: '70000000-0000-4000-8000-000000000001',
+      authContextRef: `oauth-grant:${grantId}`,
+      authMethod: 'oauth_connection',
+      connection: {
+        agentConnection: { connectionId: '80000000-0000-4000-8000-000000000001', revision: 1 },
+        clientId: 'https://agent.test/client',
+        clientName: 'Agent',
+        grantId,
+        modules: modules === 'all' ? 'all' : modules.map((moduleId) => ({ access: 'read', moduleId })),
+        writePolicy: 'read_only',
+      },
+      delegatedByPrincipalId: operator,
+      legalEntityId: firstEntity,
+      principalId: me,
+      tenantId: tenant,
+    }),
+    correlationId: 'unit-correlation',
+  });
+};
 
 const PARTY = 'party.registry';
 const CATALOG = 'commerce.catalog';
@@ -1373,6 +1408,73 @@ it.effect('an owner-checked unit admits only the records its owner function name
 /* The staff search fast path: a kept caller admission, fenced per search                           */
 /* ------------------------------------------------------------------------------------------------ */
 
+it.effect('a connected agent finds the records of staff-search-only units its principal may list', () =>
+  Effect.gen(function* agentFindsStaffSearchOnlyUnits() {
+    const store = yield* staffCorpus;
+    // Party and Catalog register staff-search units only: no Shell search contribution names their types.
+    const catalog = yield* installedCatalog;
+    expect(catalog.contracts.flatMap(({ manifest }) => manifest.publicSurface.shellContributions.search)).toEqual([]);
+    const world = recordingWorld(store, allowedLists);
+    const response = yield* discover(world, agentScope('all'), QUERY);
+
+    expect(hitIds(response.results)).toEqual(['party-mine', 'product-visible']);
+    expect(response.total).toBe(2);
+    // Never a colleague's Party, nor a record of another company or tenant.
+    expect(response.results.every(({ ref }) => ref.tenantId === tenantId)).toBe(true);
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    // The agent's own access is decided by Core Access, as the connection's principal, in its company.
+    expect(world.gate.askedLists.map(({ scope: asked }) => asked.connection?.grantId)).toEqual([
+      '60000000-0000-4000-8000-000000000001',
+      '60000000-0000-4000-8000-000000000001',
+    ]);
+  }),
+);
+
+it.effect('a connection searches only the modules its grant names', () =>
+  Effect.gen(function* grantNarrowsUnits() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists);
+    const response = yield* discover(world, agentScope([PARTY]), QUERY);
+
+    expect(hitIds(response.results)).toEqual(['party-mine']);
+    expect(response.total).toBe(1);
+    expect(world.gate.askedLists.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([PARTY_LIST]);
+
+    const none = recordingWorld(store, allowedLists);
+    expect(yield* discover(none, agentScope([]), QUERY)).toEqual({
+      partial: false,
+      reports: [],
+      results: [],
+      total: 0,
+    });
+    expect(none.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 });
+  }),
+);
+
+it.effect('without the list read a connected agent finds nothing and counts zero', () =>
+  Effect.gen(function* agentWithoutRead() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, {});
+    expect(yield* discover(world, agentScope('all'), QUERY)).toEqual({
+      partial: false,
+      reports: [],
+      results: [],
+      total: 0,
+    });
+    expect(world.counts.pageStatements).toBe(0);
+  }),
+);
+
+it.effect('a connected agent of another tenant finds nothing of this one', () =>
+  Effect.gen(function* agentOfAnotherTenant() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists);
+    const exit = yield* Effect.exit(discover(world, agentScope('all', otherTenant), QUERY));
+    // The tenant's corpus never answers another tenant: no hit is released, whatever the gate allowed.
+    expect(Exit.isSuccess(exit) ? exit.value.results : []).toEqual([]);
+  }),
+);
+
 /**
  * A world of the fast path over the in-memory corpus: the access gate's answers and the tenant's access intent
  * generation can change between searches, as an access write changes both in one commit. The fence port observes the
@@ -1424,7 +1526,11 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
         : Effect.fail(new StaffAccessFenceRefused({ reason: 'stale' })),
   };
   const fast = ontosSearchFastPathOver(fence, pages);
-  const governed = (request: OntosSearchFastRequest, sink: Parameters<typeof runOntosSearch>[1]) => {
+  const governed = (
+    request: OntosSearchFastRequest,
+    sink: Parameters<typeof runOntosSearch>[1],
+    decided: OperationalScope = scope,
+  ) => {
     const { correlationId, principal: _principal, ...input } = request;
     const context = {
       execution: {
@@ -1433,7 +1539,7 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
         operationKey: 'core.shell.search',
         owningModuleKey: 'core.shell',
       },
-      scope: { ...scope, correlationId },
+      scope: { ...decided, correlationId },
       transaction: <A, E, R>(
         body: (
           services: { readonly admission: typeof admission; readonly now: Date },
@@ -1466,6 +1572,9 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
       fast.search(request(input, saved), (cold) => governed(cold, fast.sink)),
     /** The answer through the fast path. */
     search: (input: Parameters<typeof request>[0]) => fast.search(request(input), (cold) => governed(cold, fast.sink)),
+    /** The answer through the fast path for a caller decided as itself. */
+    searchAs: (input: Parameters<typeof request>[0], principal: OperationalScope) =>
+      fast.search(request(input, principal), (cold) => governed(cold, fast.sink, principal)),
     state,
   };
 };
@@ -1535,5 +1644,22 @@ it.effect('an admission decided in another company than the session saved is nev
     yield* world.searchSaving({ query: QUERY }, saved);
     expect(world.state.decisions).toBe(2);
     expect(world.state.evidence).toEqual([]);
+  }),
+);
+
+it.effect('a connection never answers from the kept admission of its person or of another grant', () =>
+  Effect.gen(function* connectionMemo() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    expect(hitIds(resultsOf(yield* world.searchAs({ query: QUERY }, scope)))).toEqual([
+      'party-mine',
+      'product-visible',
+    ]);
+    expect(hitIds(resultsOf(yield* world.searchAs({ query: QUERY }, agentScope([PARTY]))))).toEqual(['party-mine']);
+    expect(hitIds(resultsOf(yield* world.searchAs({ query: QUERY }, agentScope([CATALOG]))))).toEqual([
+      'product-visible',
+    ]);
+    expect(world.state.decisions).toBe(3);
   }),
 );

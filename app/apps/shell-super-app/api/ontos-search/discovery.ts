@@ -1,4 +1,4 @@
-import { decideModuleStateAccess } from '@app/core-runtime';
+import { decideModuleStateAccess, isConnectionReadAllowed } from '@app/core-runtime';
 import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContract } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import type {
@@ -690,19 +690,25 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
 ): Effect.fn.Return<OntosSearchCallerAdmission, ShellProviderUnavailableError> {
   const compositionRevision = catalog.composition.revision;
   const adoption = yield* dependencies.release(catalog);
+  // A connected application (MCP) searches as its acting principal, narrowed to the modules its grant names.
+  const granted = (moduleId: string, { key }: { readonly key: string }) =>
+    isConnectionReadAllowed(operation.scope, { owningModuleKey: moduleId, readKey: key });
+  const indexed = adoption.indexed.filter(({ carrier, moduleId }) => granted(moduleId, carrier.accessDeclaration));
   const visible = adoption.reports.flatMap((report): VisibleReport[] =>
-    report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
+    report.visibility === undefined || !granted(report.moduleId, report.visibility.accessDeclaration)
+      ? []
+      : [{ report, visibility: report.visibility }],
   );
   const none = { ...NO_CALLER(compositionRevision), profileFingerprint: adoption.profileFingerprint };
-  if (adoption.indexed.length === 0 && visible.length === 0) {
+  if (indexed.length === 0 && visible.length === 0) {
     return none;
   }
   const readable = yield* readableModules(
     dependencies.moduleStates,
-    [...adoption.indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
+    [...indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
     operation.scope.tenantId,
   );
-  const active = adoption.indexed.filter(({ moduleId }) => readable.has(moduleId));
+  const active = indexed.filter(({ moduleId }) => readable.has(moduleId));
   const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
   if (active.length === 0 && activeReports.length === 0) {
     return none;
