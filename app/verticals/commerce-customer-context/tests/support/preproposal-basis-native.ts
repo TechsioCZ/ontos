@@ -1006,10 +1006,12 @@ const whenOrdered = <Terms, World>(terms: Terms | undefined, continued: (present
 /** The owners and Actions of a native world: the purchase's, and the Order chain's when it continues to one. */
 const nativeWorldOf = (orderChain: NativeOrderChainOptions | undefined) =>
   orderChain === undefined
-    ? { actionKeys: [], definitions: ownerDefinitions, ordered: false }
+    ? { actionKeys: [], definitions: ownerDefinitions, failureSpan: 'service.resolveSubmission', ordered: false }
     : {
         actionKeys: orderChainActionKeys,
         definitions: [...ownerDefinitions, ...orderChainOwnerDefinitions],
+        // The Order chain asks Customer Context for its approved Order's Pricing context; its refusal names itself.
+        failureSpan: 'OrderFinalizationPricingContext.resolveObservation',
         ordered: true,
       };
 /** Each owner's public base under the variable its callers read, for the owners the deployment names one for. */
@@ -2314,7 +2316,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     const environment = {
       ...baseEnvironment,
       ...permissionEnvironment,
-      ONTOS_PREPROPOSAL_FAILURE_SPAN: 'service.resolveSubmission',
+      ONTOS_PREPROPOSAL_FAILURE_SPAN: world.failureSpan,
       // Run-local signing material for Pricing immutable owner proofs; never a deployed secret.
       ONTOS_PRICING_CONFIRMATION_KEY_LINEAGE_REF: 'preproposal-native-lineage',
       ONTOS_PRICING_CONFIRMATION_KEY_REF: 'preproposal-native-key',
