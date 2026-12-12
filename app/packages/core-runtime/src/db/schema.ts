@@ -2515,7 +2515,10 @@ export const searchStructuredTypoTerms = enableCoreGovernedRls(
         columns: [table.tenantId, table.scopeId, table.termId],
       }),
       uniqueIndex('core_search_structured_typo_terms_uk').on(table.tenantId, table.scopeId, table.term),
-      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys),
+      // No pending list: every indexing write updates a term's frequency (re-inserting its delete keys), and a pending
+      // list grown by those updates made the planner abandon this index for an array overlap over every term of the
+      // scope (DEV 2026-12-12: 55-190 ms per typo lookup, 8 ms through the index).
+      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys).with({ fastupdate: false }),
       structuredScopeForeignKey('core_search_structured_typo_terms_tenant_scope_fk', table.tenantId, table.scopeId),
       check('core_search_structured_typo_terms_frequency_ck', sql`${table.docFrequency} >= 0`),
       ...structuredChildPolicies('search_structured_typo_terms', table.tenantId, table.scopeId),
