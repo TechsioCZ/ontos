@@ -1,14 +1,14 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
+import type { OperationalScope, OutboxWorkerLegalEntityScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type {
+  CoreSearchStaffWriteFailure,
+  CoreSearchStaffWriterTransaction,
+} from '@app/core-runtime/search/foundation/contracts';
 import {
-  staffFirstBuildCompanies,
   staffFirstBuildScope,
-  staffFirstBuildSweep,
-  staffFirstBuildTransaction,
   staffOwnerFirstBuildSweep,
   withStaffWriterOf,
 } from '@app/core-runtime/search/foundation/staff-first-build';
-import { and, eq, lt } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
 import { FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
@@ -43,11 +43,10 @@ import type { DocumentStaffView, InvoiceStaffView } from './finance-staff-record
  * related to its Counterparty, which Party Registry names as an alias of its Party: staff who may see that Party find
  * the invoice by its current name. A Document shows its file name (title) and the number of its invoice (secondary).
  *
- * A company keeps its ledger as one revisioned state. Every Action that saves it writes, in its own transaction, the
- * entries of the invoices and documents it changed and withdraws the ones it removed, versioned by the saved revision,
- * and records that revision as the one staff search holds. The won-opportunity worker saves a ledger through its own
- * routine and has no staff writer: its ledger is left behind the revision staff search holds, the next Action on it
- * writes the whole ledger, and the host's catch-up does so within 30 seconds. A first build fills each unit.
+ * A company keeps its ledger as one revisioned state. Every save of it writes, in its own transaction, the entries of the
+ * invoices and documents it changed and withdraws the ones it removed, versioned by the saved revision: an Action in
+ * the Action's transaction, the won-opportunity worker through its scoped routines in the worker transaction that
+ * drafted the invoice. A first build fills each unit.
  */
 
 /** Every indexed fact is shown by the detail read to every caller it admits. */
@@ -184,7 +183,7 @@ interface LedgerWrites {
 }
 
 const writeLedger = Effect.fn('FinanceStaffIndex.writeLedger')(function* writeLedger(
-  transaction: ScopedTransactionExecutor,
+  transaction: CoreSearchStaffWriterTransaction,
   scope: OperationalScope,
   legalEntityId: string,
   version: string,
@@ -227,23 +226,22 @@ const writeLedger = Effect.fn('FinanceStaffIndex.writeLedger')(function* writeLe
   );
 });
 
-/** A ledger as one transaction read it, with the revision staff search held then. */
-export interface StaffLedgerBefore {
+/** A ledger at one revision: its state as a transaction read or saved it. */
+export interface StaffLedger {
   readonly revision: number;
-  readonly staffIndexedRevision: number;
   readonly state: FinanceState;
 }
 
 /**
- * Writes, in the Action's business transaction `transaction`, the staff entries of the ledger the Action saved:
- * `before` as it read it and `after` as it saved it. When staff search held `before`, only what the save changed is
- * written; when a worker saved the ledger since, its whole state is.
+ * Writes, in the business transaction `transaction` that saved the ledger, the staff entries of what the save changed:
+ * `before` as the transaction read it and `after` as it saved it. Every save of a ledger writes its entries in its own
+ * transaction, so staff search always holds `before`.
  */
 export const writeFinanceStaffEntries = Effect.fn('FinanceStaffIndex.write')(function* writeFinanceStaffEntries(
-  transaction: ScopedTransactionExecutor,
+  transaction: CoreSearchStaffWriterTransaction,
   scope: OperationalScope,
-  before: StaffLedgerBefore,
-  after: { readonly revision: number; readonly state: FinanceState },
+  before: StaffLedger,
+  after: StaffLedger,
 ) {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
@@ -251,45 +249,63 @@ export const writeFinanceStaffEntries = Effect.fn('FinanceStaffIndex.write')(fun
   }
   const previous = ledgerEntries(before.state, legalEntityId, before.revision);
   const next = ledgerEntries(after.state, legalEntityId, after.revision);
-  const held = before.staffIndexedRevision === before.revision;
   return yield* writeLedger(transaction, scope, legalEntityId, String(after.revision), {
-    documents: changed(next.documents, held ? previous.documents : undefined),
-    invoices: changed(next.invoices, held ? previous.invoices : undefined),
+    documents: changed(next.documents, previous.documents),
+    invoices: changed(next.invoices, previous.invoices),
     removedDocuments: removed(next.documents, previous.documents),
     removedInvoices: removed(next.invoices, previous.invoices),
   });
 });
 
-/** The system principal Finance's staff search builds and catch-ups run as; it names no person. */
+/** The system principal Finance's staff search builds and its won-opportunity worker write as; it names no person. */
 const STAFF_PRINCIPAL = '7c000000-0000-4000-8000-00000000f201';
 /** Records backfilled per short company transaction of a first build. */
 const PAGE_SIZE = 200;
 
+/**
+ * Writes the staff entries of a ledger the won-opportunity worker saved, through the worker's own scoped routines: they
+ * commit or roll back with the worker transaction that saved the ledger.
+ */
+export const writeFinanceStaffEntriesForWorker = Effect.fn('FinanceStaffIndex.writeForWorker')(
+  function* writeFinanceStaffEntriesForWorker(
+    scope: Pick<OutboxWorkerLegalEntityScope, 'legalEntityId' | 'routineInvoker' | 'tenantId'>,
+    before: StaffLedger,
+    after: StaffLedger,
+  ) {
+    const system = yield* staffFirstBuildScope(invoiceStaffIndexUnit.moduleId, STAFF_PRINCIPAL, scope.tenantId).pipe(
+      Effect.mapError(unavailable),
+    );
+    const operational: OperationalScope = {
+      ...system,
+      correlationId: `${invoiceStaffIndexUnit.moduleId}:worker-ledger:${scope.legalEntityId}:${String(after.revision)}`,
+      legalEntityId: scope.legalEntityId,
+    };
+    return yield* writeFinanceStaffEntries(
+      {
+        invoke: scope.routineInvoker.invoke,
+        scope: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+      },
+      operational,
+      before,
+      after,
+    );
+  },
+);
+
 /** The company's ledger in `transaction`, decoded; none when the company keeps none. */
 const companyLedger = Effect.fn('FinanceStaffIndex.companyLedger')(function* companyLedger(
   transaction: ScopedTransactionExecutor,
-  options: { readonly behind: boolean; readonly lock: boolean },
 ) {
   const { legalEntityId, tenantId } = transaction.scope;
   if (legalEntityId === undefined) {
     return [];
   }
-  const selected = transaction
-    .select({
-      revision: financeStates.revision,
-      staffIndexedRevision: financeStates.staffIndexedRevision,
-      state: financeStates.state,
-    })
+  const rows = yield* transaction
+    .select({ revision: financeStates.revision, state: financeStates.state })
     .from(financeStates)
-    .where(
-      and(
-        eq(financeStates.tenantId, tenantId),
-        eq(financeStates.legalEntityId, legalEntityId),
-        options.behind ? lt(financeStates.staffIndexedRevision, financeStates.revision) : undefined,
-      ),
-    )
-    .limit(1);
-  const rows = yield* (options.lock ? selected.for('update') : selected).pipe(Effect.mapError(unavailable));
+    .where(and(eq(financeStates.tenantId, tenantId), eq(financeStates.legalEntityId, legalEntityId)))
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
   return yield* Effect.forEach(
     rows,
     (row) =>
@@ -300,52 +316,6 @@ const companyLedger = Effect.fn('FinanceStaffIndex.companyLedger')(function* com
   );
 });
 
-/**
- * Brings one company's ledger that a worker saved since staff search last held it up to date: every invoice and
- * document is written at the ledger's revision, which staff search then holds.
- */
-const catchUpCompany = Effect.fn('FinanceStaffIndex.catchUpCompany')(function* catchUpCompany(
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-) {
-  const [ledger] = yield* companyLedger(transaction, { behind: true, lock: true });
-  const { legalEntityId } = transaction.scope;
-  if (ledger === undefined || legalEntityId === undefined) {
-    return;
-  }
-  yield* writeLedger(transaction, scope, legalEntityId, String(ledger.revision), {
-    documents: [...ledger.entries.documents.entries.values()],
-    invoices: [...ledger.entries.invoices.entries.values()],
-    removedDocuments: [],
-    removedInvoices: [],
-  });
-  yield* transaction
-    .update(financeStates)
-    .set({ staffIndexedRevision: ledger.revision })
-    .where(
-      and(
-        eq(financeStates.tenantId, transaction.scope.tenantId),
-        eq(financeStates.legalEntityId, legalEntityId),
-        eq(financeStates.revision, ledger.revision),
-      ),
-    )
-    .pipe(Effect.mapError(unavailable));
-});
-
-/** The catch-up of every company of one tenant, each in its own short company transaction. */
-const catchUpTenant = Effect.fn('FinanceStaffIndex.catchUpTenant')(function* catchUpTenant(tenantId: string) {
-  const scope = yield* staffFirstBuildScope(invoiceStaffIndexUnit.moduleId, STAFF_PRINCIPAL, tenantId);
-  const companies = yield* staffFirstBuildCompanies(scope);
-  yield* Effect.forEach(
-    companies,
-    ({ legalEntityId }) => {
-      const companyScope = { ...scope, legalEntityId };
-      return staffFirstBuildTransaction(companyScope, (transaction) => catchUpCompany(transaction, companyScope));
-    },
-    { concurrency: 1, discard: true },
-  );
-});
-
 /** One page of a company's ledger records after `after`, in id order. */
 const ledgerPage = <Entry extends { readonly resourceId: string }>(
   transaction: ScopedTransactionExecutor,
@@ -353,7 +323,7 @@ const ledgerPage = <Entry extends { readonly resourceId: string }>(
   after: string | undefined,
   limit: number,
 ) =>
-  companyLedger(transaction, { behind: false, lock: false }).pipe(
+  companyLedger(transaction).pipe(
     Effect.map(([ledger]) =>
       ledger === undefined
         ? []
@@ -388,12 +358,5 @@ const DocumentStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   unit: documentStaffIndexUnit,
 });
 
-/** The catch-up of ledgers a worker saved, for every tenant whose Finance state admits reads. */
-const FinanceStaffCatchUpLive = staffFirstBuildSweep(invoiceStaffIndexUnit.moduleId, catchUpTenant);
-
-/** Finance's staff search background work in its API host: the first builds and the worker catch-up. */
-export const FinanceStaffBackgroundLive = Layer.mergeAll(
-  InvoiceStaffFirstBuildLive,
-  DocumentStaffFirstBuildLive,
-  FinanceStaffCatchUpLive,
-);
+/** Finance's staff search first builds in its API host: the Invoice and Document units. */
+export const FinanceStaffFirstBuildLive = Layer.mergeAll(InvoiceStaffFirstBuildLive, DocumentStaffFirstBuildLive);

@@ -12,8 +12,6 @@ type Transaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>
 type EncodedState = typeof FinanceStateSchema.Encoded;
 export interface StateRow {
   readonly revision: number;
-  /** The revision whose invoices and documents OntOS Search holds (behind `revision` after a worker save). */
-  readonly staffIndexedRevision: number;
   readonly state: EncodedState;
 }
 interface RevisionRow {
@@ -105,7 +103,6 @@ export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* dec
   if (row === undefined) {
     return {
       revision: 0,
-      staffIndexedRevision: 0,
       state: {
         financialPlanEntries: [],
         invoices: [],
@@ -116,7 +113,7 @@ export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* dec
     Effect.tapError((error) => (scope === undefined ? Effect.void : warnUndecodableState(scope, error))),
     Effect.mapError(unavailable),
   );
-  return { revision: row.revision, staffIndexedRevision: row.staffIndexedRevision, state };
+  return { revision: row.revision, state };
 });
 
 export const financeStateRepository = (persistence: StatePersistence) => ({
@@ -163,7 +160,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   const loadStateRow = transaction
     .select({
       revision: financeStates.revision,
-      staffIndexedRevision: financeStates.staffIndexedRevision,
       state: financeStates.state,
     })
     .from(financeStates)
@@ -209,8 +205,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
               .values({
                 legalEntityId,
                 revision: 1,
-                // The saving Action writes the ledger's staff search entries in the same transaction.
-                staffIndexedRevision: 1,
                 state,
                 tenantId: scope.tenantId,
                 updatedAt: DateTime.toDateUtc(now),
@@ -228,7 +222,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
               .update(financeStates)
               .set({
                 revision: revision + 1,
-                staffIndexedRevision: revision + 1,
                 state,
                 updatedAt: DateTime.toDateUtc(now),
               })

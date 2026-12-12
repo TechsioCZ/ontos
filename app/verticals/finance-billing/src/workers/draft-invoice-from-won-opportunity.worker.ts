@@ -6,6 +6,7 @@
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScopeError } from '@app/core-runtime/outbox/worker';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import type { OutboxPayload } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
 import {
@@ -250,7 +251,11 @@ export const handleDraftInvoiceFromWonOpportunity = Effect.fn('DraftInvoiceFromW
   ): Effect.fn.Return<
     void,
     DraftInvoiceFromWonOpportunityRejected,
-    SecureRandom.SecureRandom | FinanceTaxRates | OpportunityInvoiceLedger | OutboxWorkerLegalEntityScopeFanout
+    | CoreSearchStaffWriters
+    | SecureRandom.SecureRandom
+    | FinanceTaxRates
+    | OpportunityInvoiceLedger
+    | OutboxWorkerLegalEntityScopeFanout
   > {
     if (!deliveryMatchesWorker(context)) {
       return yield* rejected(
@@ -314,9 +319,7 @@ export const handleDraftInvoiceFromWonOpportunity = Effect.fn('DraftInvoiceFromW
       .pipe(Effect.mapError(mapFailure(failureContext)));
     const { drafted, notDrafted, otherLedger } = yield* Ref.get(progress);
     if (drafted) {
-      // The claim's producer remains sales-pipeline. It cannot replace a finance-owned Core Search projection.
-      // A committed finance-owned refresh event needs an approved publisher; the governed finance rebuild
-      // (or a subsequent finance Action) currently picks up this invoice without failing this completed draft.
+      // The draft's worker transaction wrote the invoice's staff search entry: staff find it in that commit.
       return yield* Effect.void;
     }
     if (Option.isSome(otherLedger)) {

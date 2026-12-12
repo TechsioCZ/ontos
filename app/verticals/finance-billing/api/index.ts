@@ -54,7 +54,7 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 // </generated-governed-http-handler-support-imports>
 
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { FinanceStaffBackgroundLive } from '../src/services/finance-staff-index.service.ts';
+import { FinanceStaffFirstBuildLive } from '../src/services/finance-staff-index.service.ts';
 import { financeBillingStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-imports>
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
@@ -152,15 +152,15 @@ const governedActionRuntimeLive = makeActionRuntimeLive(
 
 /**
  * Finance's OntOS Search staff writers: every Action that saves a ledger writes its invoices and documents in its own
- * transaction, and the background work fills the units Core provisioned and catches up ledgers a worker saved.
+ * transaction, and the first builds fill the units Core provisioned.
  */
 const financeStaffWritersLive = CoreSearchStaffWritersLive({
   registrations: financeBillingStaffSearchDeployment,
   writerModuleKey: 'finance.billing',
 });
 
-/** The first builds and the worker catch-up of the Invoice and Document staff units; they serve no route. */
-const financeStaffBackgroundLive = FinanceStaffBackgroundLive.pipe(
+/** The first builds of the Invoice and Document staff units; they serve no route. */
+const financeStaffFirstBuildLive = FinanceStaffFirstBuildLive.pipe(
   GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, financeStaffWritersLive)),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
 );
@@ -200,7 +200,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(GovernedReadLayer.mergeAll(ActionPermissionLive, governedReadRuntimeLive)),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
   GovernedReadLayer.provide(financeStaffWritersLive),
-  GovernedReadLayer.provide(financeStaffBackgroundLive),
+  GovernedReadLayer.provide(financeStaffFirstBuildLive),
 );
 
 const financeBillingReadinessLayer = HttpApiBuilder.group(financeBillingApi, 'foundation', (handlers) =>
