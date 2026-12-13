@@ -16,15 +16,11 @@ import { CORE_SEARCH_FORMAT_VERSION } from '../../packages/core-runtime/src/sear
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
-/** The owners of legacy search projections. Work Tasks, Workforce and Facility Operations are found through OntOS
- * staff search since their search workers were removed (dd64e4a08e..5481a5ac2f); they have no projection here.
+/** The owners of legacy search projections. Work Tasks, Workforce, Facility Operations and Market Catalog are found
+ * through OntOS staff search since their search workers were removed (dd64e4a08e..5481a5ac2f); they have no
+ * projection here.
  */
-export const searchStageOwners = [
-  'party.registry',
-  'commerce.market-catalog',
-  'core.identity',
-  'projects.core',
-] as const;
+export const searchStageOwners = ['party.registry', 'core.identity', 'projects.core'] as const;
 
 type SearchStageOwner = (typeof searchStageOwners)[number];
 const rebuildTopicWorker = ['search-rebuild-requested', 'rebuild-search'] as const;
@@ -34,14 +30,6 @@ const refreshTopicWorkers = [['search-refresh-requested', 'refresh-search'], reb
  * Empty entries are delivery gaps, not hypothetical producers or proof of an empty source.
  */
 const searchStageTopicWorkers = {
-  'commerce.market-catalog': [
-    ['market-created', 'project-market-created-to-search'],
-    ['market-definition-revised', 'project-market-definition-revised-to-search'],
-    ['market-activated', 'project-market-activated-to-search'],
-    ['market-suspended', 'project-market-suspended-to-search'],
-    ['market-retired', 'project-market-retired-to-search'],
-    rebuildTopicWorker,
-  ],
   'core.identity': [
     ['people-search-rebuild-requested', 'rebuild-people-search'],
     ['principal-lifecycle-changed', 'project-people-lifecycle-search'],

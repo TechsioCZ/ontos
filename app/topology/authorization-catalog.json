@@ -14514,34 +14514,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.market-catalog.market.search",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "markets",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.search.markets",
-            "moduleKey": "commerce.market-catalog",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.market-catalog.market.suspend",
             "kind": "action",
             "modes": [
@@ -14565,34 +14537,6 @@
             "entrypointKey": "commerce.market-catalog.suspend-market",
             "moduleKey": "commerce.market-catalog",
             "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.market-catalog.markets.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "markets",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.search.markets",
-            "moduleKey": "commerce.market-catalog",
-            "role": "search",
             "scope": "tenant"
           }
         },
@@ -14655,32 +14599,6 @@
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.market-catalog.search-index.rebuild",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "maintenance",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.request-search-rebuild",
-            "moduleKey": "commerce.market-catalog",
-            "role": "action",
-            "scope": "tenant"
           }
         },
         {
