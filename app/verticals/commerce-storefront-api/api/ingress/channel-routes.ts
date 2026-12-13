@@ -247,15 +247,9 @@ export const channelRoutePath = (routeKey: ChannelRouteKey) =>
 
 export const channelRouteKeys = Struct.keys(channelRoutes);
 
-/**
- * Demo divergence: the demo storefronts' owner relay (`shared/demo-owner-requests.ts`), which is not a route of the
- * Storefront API. The boundary admits it like a public read whose body is its question: the current application, an
- * optional customer account read at the portal realm, and the owner itself.
- */
-export const DEMO_OWNER_REQUESTS_ROUTE = 'demo-owner-requests.relay';
 /** Demo divergence: the demo storefronts' live-changes stream, relayed from the Shell once admitted. */
 export const DEMO_LIVE_CHANGES_ROUTE = 'demo-owner-requests.live-changes';
-export type EdgeRouteKey = ChannelRouteKey | typeof DEMO_OWNER_REQUESTS_ROUTE | typeof DEMO_LIVE_CHANGES_ROUTE;
+export type EdgeRouteKey = ChannelRouteKey | typeof DEMO_LIVE_CHANGES_ROUTE;
 
 const edgeRoutes = {
   ...channelRoutes,
@@ -264,15 +258,9 @@ const edgeRoutes = {
     form: 'publicRead',
     ownerCalls: ['storefront-registry.api.current-storefront-application', 'shell-super-app live changes'],
   },
-  [DEMO_OWNER_REQUESTS_ROUTE]: {
-    body: 'question',
-    channels: ['B2C', 'B2B'],
-    form: 'publicRead',
-    ownerCalls: ['storefront-registry.api.current-storefront-application', 'commerce-customer-context', 'demo owner'],
-  },
 } as const satisfies Readonly<Record<EdgeRouteKey, ChannelRouteDeclaration>>;
 
-/** Every route the edge's boundary admits: the Storefront API's and the demo relay. */
+/** Every route the edge's boundary admits: the Storefront API's and the demo live-changes stream. */
 export const edgeRouteKeys = Struct.keys(edgeRoutes);
 
 /** What the boundary admits a route with. */
