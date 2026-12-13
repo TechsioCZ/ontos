@@ -1035,6 +1035,24 @@ const ownerBaseUrlVariables = new Map<string, string>([
   [pricingAudience, 'ONTOS_PRICING_API_BASE_URL'],
   [taxAudience, 'ONTOS_TAX_API_BASE_URL'],
 ]);
+/** The Order steps and owner gateways whose first failure the Order process reports on its stderr. */
+const orderChainFailureSpans = [
+  'OrderCommitmentService.prepare',
+  'OrderCommitmentService.revalidate',
+  'OrderCommitmentService.commit',
+  'OrderCommitmentService.completePreparation',
+  'OrderCommitmentService.recordProofSet',
+  'OrderFinalSources.verifyBeforeTax',
+  'OrderFinalSources.resolvePreparation',
+  'OrderFinalSources.pricingProof',
+  'OrderFinalizationPricingCart.loadCandidate',
+  'OrderFinalizationPricingCart.verifyQuotation',
+  'FinalizationTaxPaymentTerms.resolvePaymentTerms',
+  'FinalizationTaxPaymentTerms.finalizeTax',
+  'ApprovalOwnerGateway.loadProposal',
+  'ApprovalOwnerGateway.revalidate',
+  'ApprovalOwnerGateway.verifyProof',
+];
 /** The Actions the Order chain runs beyond the approved purchase; the buyer is their only human caller. */
 const orderChainActionKeys = [
   'commerce.cart.finalize-cart-candidate',
@@ -2383,6 +2401,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       const moduleEnvironment: typeof environment & {
         ONTOS_GATEWAY_MODULE_API_KEY?: string;
         ONTOS_GATEWAY_MODULE_BINDINGS?: string;
+        ONTOS_ORDER_CHAIN_FAILURE_SPANS?: string;
         ONTOS_PREPROPOSAL_PRICING_FAILURE_SPANS?: string;
       } = { ...environment };
       const credential = moduleCredentials.find((candidate) => candidate.appId === appId);
@@ -2391,6 +2410,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       }
       if (appId === shellAudience) {
         moduleEnvironment.ONTOS_GATEWAY_MODULE_BINDINGS = gatewayModuleBindings;
+      }
+      if (appId === orderAudience) {
+        // An Order 503 carries no cause either: every Order step and owner gateway reports its first failure.
+        moduleEnvironment.ONTOS_ORDER_CHAIN_FAILURE_SPANS = orderChainFailureSpans.join(',');
       }
       if (appId === pricingAudience) {
         // A Quotation 503 carries no cause: Pricing reports which authority refused it, innermost first, and when.
