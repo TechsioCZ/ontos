@@ -14,6 +14,7 @@ import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, judgeAll, verdictMarkdown } from './measure.mts';
 import type { AttemptRecord } from './measure.mts';
+import { probeRoutes } from './probe.mts';
 import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
@@ -21,6 +22,7 @@ import {
   issueStorefrontToken,
   measureNetworkFloor,
   readDeployedMarker,
+  routeOf,
   runAttempt,
   signInStaff,
 } from './targets.mts';
@@ -109,6 +111,7 @@ interface RunOptions {
   readonly manifestPath: string;
   readonly operatorAttempts: number;
   readonly origin: string;
+  readonly probeInFlight: Option.Option<number>;
   readonly reportPath: string;
   readonly searchAttempts: number;
   readonly summaryPath: Option.Option<string>;
@@ -298,13 +301,66 @@ const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const writeReport = Effect.fn('SearchCapacity.writeReport')(function* writeReport(
   options: RunOptions,
-  report: CapacityPlan | CapacityReport,
+  report: CapacityPlan | CapacityReport | ProbeReport,
   markdown: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   yield* fs.writeFileString(options.reportPath, `${yield* encodeJson(report)}\n`);
   if (Option.isSome(options.summaryPath)) {
     yield* fs.writeFileString(options.summaryPath.value, `${markdown}\n`, { flag: 'a' });
+  }
+});
+
+interface ProbeReport {
+  readonly dryRun: boolean;
+  readonly expectedSha: string;
+  readonly inFlight: number;
+  readonly probe: true;
+  readonly records: readonly AttemptRecord[];
+  readonly routes: readonly string[];
+}
+
+const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
+  options: RunOptions,
+  manifest: CapacityFixtureManifest,
+  inFlight: number,
+) {
+  const questions = new Map(manifest.questions.map((question) => [routeOf(question), question] as const));
+  const routes = [...questions.keys()];
+  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
+  const ready = requireDeployedSha(target, options.expectedSha);
+  const setup = yield* Effect.cached(
+    Effect.gen(function* setupClients() {
+      const credentials = yield* storefrontCredentials(manifest);
+      const staff = yield* signInAll(target, manifest, yield* readPasswords(options.accountsPath));
+      const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
+      return { http: yield* HttpClient.HttpClient, staff, storefrontToken };
+    }),
+  );
+  const ask = (route: string) =>
+    Effect.gen(function* askRoute() {
+      const question = questions.get(route);
+      if (question === undefined) {
+        return yield* new CapacityTargetError({ reason: 'missing probe question' });
+      }
+      return yield* runAttempt(target, yield* setup, {
+        cohort: question.cohort,
+        phase: 'mixed',
+        question,
+        sequence: routes.indexOf(route),
+        window: 0,
+      });
+    });
+  const records = yield* probeRoutes(options.dryRun ? [] : routes, inFlight, ask, options.dryRun ? Effect.void : ready);
+  const failed = records.find(({ outcome }) => outcome.kind !== 'answered');
+  const summary = failed === undefined ? 'complete' : `stopped at ${failed.route}: ${failed.outcome.kind}`;
+  yield* writeReport(
+    options,
+    { dryRun: options.dryRun, expectedSha: options.expectedSha, inFlight, probe: true, records, routes },
+    `Search route probe${options.dryRun ? ' dry run' : ''}: ${summary}; no capacity verdict.`,
+  );
+  if (failed !== undefined) {
+    yield* new CapacityTargetError({ reason: summary });
   }
 });
 
@@ -384,6 +440,9 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
       (issue) => new CapacityTargetError({ reason: `the fixture manifest is invalid: ${issue.message}` }),
     ),
   );
+  if (Option.isSome(options.probeInFlight)) {
+    return yield* runProbe(options, manifest, options.probeInFlight.value);
+  }
   const schedule = buildCapacitySchedule({
     attemptsPerClass: attemptsPerClass(options),
     interleaveSeed: options.interleaveSeed,
@@ -444,6 +503,10 @@ const cli = Command.make(
     manifestPath: Flag.String('manifest').pipe(Flag.withDescription('The seeded fixture manifest with its oracles')),
     operatorAttempts: integerFlag('operator-attempts', 300),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
+    probeInFlight: Flag.Int('probe-in-flight').pipe(
+      Flag.optional,
+      Flag.withDescription('Probe one question per route in batches of 1–5, stopping on failure; no capacity verdict'),
+    ),
     reportPath: Flag.String('report').pipe(Flag.withDescription('Where the JSON report is written')),
     searchAttempts: integerFlag('search-attempts', 1000),
     summaryPath: Flag.String('summary').pipe(
