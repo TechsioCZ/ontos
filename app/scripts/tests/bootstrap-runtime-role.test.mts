@@ -28,6 +28,7 @@ const ownerMigrations = [
   'commerce-market-catalog',
   'catalog',
   'inventory',
+  'availability',
   'pricing',
   'storefront-registry',
   'assortment',
@@ -36,6 +37,7 @@ const ownerMigrations = [
   'symmy-integration',
   'promotion',
   'communications',
+  'content',
 ];
 const generatedOwnerMigrations = [
   'property-portfolio',
@@ -54,6 +56,7 @@ const generatedOwnerMigrations = [
   'projects',
   'commerce-cart',
   'commerce-order',
+  'commerce-search',
 ];
 const bootstrapRuntimeRole = 'pnpm db:bootstrap-runtime-role';
 const migrate = (owners: readonly string[]) => owners.map((owner) => `pnpm --filter @app/${owner} db:migrate`);
