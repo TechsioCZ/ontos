@@ -10,14 +10,15 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  * allow). The list is derived from:
  *
  *   access/enforcement/actor.ts            `core.principals` (kind, principal_id, tenant_id)
- *   access/enforcement/legal-entities.ts   `core.legal_entities` (legal_entity_id, tenant_id)
+ *   access/enforcement/legal-entities.ts   `core.legal_entities` (legal_entity_id, tenant_id) and the tenant's
+ *                                          `core.access_projection_tokens` row
  *   access/enforcement/decision-log.ts     `core.access_decision_logs` (insert)
  *   access/workloads/bindings.ts           `core.access_workload_bindings` (the actor's active keys)
  *   access/intent/tenant-intent-loader.ts  the ten `core.access_*` read tables below, each with the
  *                                          columns its scope, membership, cell, connection and team
  *                                          queries name (`loadScope`, `loadAuthorityCells`,
  *                                          `loadConnection`, `loadTeamIds`), and
- *                                          `core.access_projection_tokens` (`loadProjectionToken`)
+ *                                          `core.access_projection_tokens` (read with the scope)
  *
  * The projection writer's catalog reads (`access_catalog_*`) and the approval store's proposal,
  * mandate and journal writes are worker and admin paths, never the request path, so the constant

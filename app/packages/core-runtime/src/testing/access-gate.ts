@@ -65,7 +65,7 @@ const inertPortAnswer = () => Effect.fail(accessDecisionUnavailable('The scripte
 
 export const inertAccessEnforcementPorts = (): AccessEnforcementPorts =>
   Object.freeze({
-    candidates: Object.freeze({ listCandidateIds: () => Effect.succeed([]) }),
+    candidates: Object.freeze({ listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
     check: Object.freeze({ checkBulk: inertPortAnswer }),
     decisionLog: Object.freeze({ record: () => Effect.void, recordAll: () => Effect.void }),
     intent: Object.freeze({

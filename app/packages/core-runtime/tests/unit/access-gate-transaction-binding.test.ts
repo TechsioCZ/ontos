@@ -115,7 +115,7 @@ it.effect('a bound decision reads the request authority until a transaction is n
     const joined = makeAuthority(spec);
     const check = makeCheck({ authority: spec });
     const decisionLog = { record: () => Effect.void, recordAll: () => Effect.void };
-    const legalEntities = { listCandidateIds: () => Effect.succeed([]) };
+    const legalEntities = { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) };
     const principalKinds = { readKind: () => Effect.succeed(Option.some('human' as const)) };
     const intent: AccessIntentSource = {
       authorityFor: () => request.port,

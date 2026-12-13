@@ -370,7 +370,9 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
         : {
             // Echo exactly the company the request selected, as the fixture's scope authority does.
             listCandidateIds: ({ legalEntityId }) =>
-              Effect.succeed(legalEntityId === undefined ? [] : [LegalEntityIdSchema.make(legalEntityId)]),
+              Effect.succeed({
+                legalEntityIds: legalEntityId === undefined ? [] : [LegalEntityIdSchema.make(legalEntityId)],
+              }),
           };
     const check: DecisionCheckPort =
       readFault === 'permission-transport'
