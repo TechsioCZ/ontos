@@ -3541,14 +3541,14 @@ const poolConfigurationEdits = {
   'pool configuration with a reworded comment': (source: string) =>
     replaceOnce(
       source,
-      '/** The native pool opens at most ten connections',
-      '/** The native pool opens up to ten connections',
+      ' * One pool a host opens on the shared PostgreSQL node.',
+      ' * Each pool a host opens on the shared PostgreSQL node.',
     ),
   'pool configuration with a search_path startup parameter': (source: string) =>
     replaceOnce(
       source,
-      'const startupParameters: Record<string, string> = {};',
-      "const startupParameters: Record<string, string> = { search_path: 'attacker' };",
+      'Object.entries(serverDeadlines).flatMap(',
+      "[['search_path', 'attacker'], ...Object.entries(serverDeadlines)].flatMap(",
     ),
 } satisfies Readonly<Record<string, (source: string) => string>>;
 /** The named pool configuration edit, or the unchanged source. */
