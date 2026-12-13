@@ -21,7 +21,7 @@ enrollments and the integration principal's workloads) is already in place on th
    `externalKey` with `identifierKind: "ITEM"`, `externalValue: "<ERP variant id>"`, `namespace: "akros-erp"`,
    `externalScope: "akros"`, `customerConfigurationId: "akros"`, `issuer`
    `{"backendId": "akros-erp", "backendKind": "external_business_system"}`; `target` `{"_tag": "STOCK_ITEM", "ref":
-<stockItemRef>}`; `ownerEvidenceRef: "akros-erp:ITEM:<ERP variant id>"`.
+   <stockItemRef>}`; `ownerEvidenceRef: "akros-erp:ITEM:<ERP variant id>"`.
 5. **Inventory › establish-catalog-to-stock-binding** (`/inventory/actions/establish-catalog-to-stock-binding`):
    `candidate.catalogSelection` = the product and variant refs, the same `exactSelectionMeaning`, the `stockItem`
    from step 2; `evidence` `{"authority": "INVENTORY_BINDING_OWNER", "ownerEvidenceRef": "…"}`.
