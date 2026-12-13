@@ -18,7 +18,6 @@ export const DemoOwnerSchema = Schema.Literals([
   'commerce-customer-context',
   'commerce-market-catalog',
   'merchandise',
-  'work-tasks',
 ]);
 export type DemoOwner = typeof DemoOwnerSchema.Type;
 

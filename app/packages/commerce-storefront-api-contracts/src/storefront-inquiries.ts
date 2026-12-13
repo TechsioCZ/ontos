@@ -64,12 +64,14 @@ export const StorefrontInquiryReceiptSchema = Schema.Struct({
 export type StorefrontInquiryReceipt = typeof StorefrontInquiryReceiptSchema.Type;
 
 const submitCodes = [
+  'ACTION_ALREADY_COMMITTED',
   'ACTION_COMMIT_UNCONFIRMED',
   'ACTION_IDEMPOTENCY_CONFLICT',
   'ACTION_IDEMPOTENCY_KEY_REQUIRED',
   'ACTION_INVALID_INPUT',
   'ACTION_PERMISSION_DENIED',
   'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
   'ACTION_SERVICE_UNAVAILABLE',
   'AUTHORIZATION_UNAVAILABLE',
   'INTERNAL_ERROR',
@@ -106,7 +108,7 @@ export const StorefrontInquiriesChannelApi = HttpApi.make('StorefrontInquiriesCh
           permission: `${SUBMIT_STOREFRONT_INQUIRY}; ${PERMISSION_RELAY}`,
           positive: [edgeTest(TEST_FILE, 'ACT-01')],
           purpose:
-            'Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task. The storefront never chooses an assignee, a project or a customer.',
+            'Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task; a `requestId` that already holds another inquiry is `ACTION_COMMIT_UNCONFIRMED`, never filed again. The storefront never chooses an assignee, a project or a customer.',
         }),
       }),
     ),

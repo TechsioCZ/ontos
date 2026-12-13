@@ -6,9 +6,7 @@ import {
   withOwnerOperation,
 } from "./owner-operation";
 import "server-only";
-import { edgeOwnerAccess } from "./edge";
-import { randomUUID } from "node:crypto";
-import { executeSubmitStorefrontInquiryWithAuthorization } from "@app/work-tasks/clients/submit-storefront-inquiry";
+import { storefrontRoute } from "./edge";
 import type { SubmitStorefrontInquiryPayload } from "@app/work-tasks/contracts/submit-storefront-inquiry";
 import { Effect, Match, Schema } from "effect";
 import type { StorefrontConfiguration } from "./config";
@@ -22,12 +20,6 @@ import {
 } from "./inquiry-model";
 import { loadCatalog } from "./catalog";
 
-/** The storefront's access to Work Tasks through the edge; the client is admitted on no Work Tasks read. */
-const inquiryAccess = (config: StorefrontConfiguration) =>
-  edgeOwnerAccess(config, "work-tasks").pipe(
-    Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })),
-  );
-
 const inquiryDispatchFailure = actionMayHaveDispatched.pipe(
   Effect.flatMap((dispatched) =>
     Effect.fail(
@@ -38,45 +30,55 @@ const inquiryDispatchFailure = actionMayHaveDispatched.pipe(
   ),
 );
 
-/** One `work.tasks.submit-storefront-inquiry` write under the given idempotency key; never repeated here. */
+/** The edge's acknowledgement of an inquiry: which task holds it. */
+const InquiryReceiptSchema = Schema.Struct({ requestId: Schema.String, taskId: Schema.String });
+
+/** The edge's refusal of a filed inquiry, by the problem it declares. */
+const inquiryRefusal = (code: string | undefined) =>
+  Match.value(code).pipe(
+    Match.when("ACTION_ALREADY_COMMITTED", () =>
+      Effect.fail(new InquiryFailure({ reason: "committed" })),
+    ),
+    Match.when("ACTION_PERMISSION_DENIED", () =>
+      Effect.fail(new InquiryFailure({ reason: "forbidden" })),
+    ),
+    Match.when("ACTION_REVISION_CONFLICT", () =>
+      Effect.fail(new InquiryFailure({ reason: "conflict" })),
+    ),
+    // Only an unconfirmed commit leaves the filing in doubt; every other refusal of the edge forwarded nothing.
+    Match.when("ACTION_COMMIT_UNCONFIRMED", () =>
+      Effect.fail(new InquiryFailure({ reason: "unconfirmed" })),
+    ),
+    Match.orElse(() => Effect.fail(new InquiryFailure({ reason: "unavailable" }))),
+  );
+
+/** One inquiry through the governed `POST /storefront/v1/inquiries` under the given idempotency key; never repeated here. */
 const writeInquiry = (
   config: StorefrontConfiguration,
   payload: SubmitStorefrontInquiryPayload,
   idempotencyKey: string,
 ) =>
   Effect.gen(function* writeInquiryProgram() {
-    const access = yield* inquiryAccess(config);
-    const result = yield* executeSubmitStorefrontInquiryWithAuthorization(
-      payload,
-      access.authorization,
-      randomUUID(),
+    const { storefrontInquiry, ...task } = payload;
+    const receipt = yield* storefrontRoute(
+      config,
       {
-        baseUrl: access.baseUrl,
+        body: { ...task, inquiry: storefrontInquiry },
         idempotencyKey,
-        transformClient: (client) => boundOwnerClient(access.relay(client), recordActionDispatch),
+        method: "POST",
+        path: "/inquiries",
       },
+      InquiryReceiptSchema,
+      (client) => boundOwnerClient(client, recordActionDispatch),
     ).pipe(
-      Effect.catchTags({
-        SubmitStorefrontInquiryActionAlreadyCommittedProblem: () =>
-          Effect.fail(new InquiryFailure({ reason: "committed" })),
-        // A request id owned by another submission, a reused key with other content: terminal, never resent.
-        SubmitStorefrontInquiryActionConflictProblem: (problem) =>
-          Effect.fail(
-            new InquiryFailure({
-              reason: problem.code === "work_revision_conflict" ? "conflict" : "unconfirmed",
-            }),
-          ),
-        SubmitStorefrontInquiryActionForbiddenProblem: () =>
-          Effect.fail(new InquiryFailure({ reason: "forbidden" })),
-      }),
       Effect.catch((error) =>
         Match.value(error).pipe(
-          Match.tag("InquiryFailure", (failure) => Effect.fail(failure)),
+          Match.tag("StorefrontRouteRefusal", (refusal) => inquiryRefusal(refusal.code)),
           Match.orElse(() => inquiryDispatchFailure),
         ),
       ),
     );
-    return yield* confirmInquiryTask(result, config.tenantId, payload.storefrontInquiry.requestId);
+    return yield* confirmInquiryTask(receipt, storefrontInquiry.requestId);
   });
 
 /** The same market-scoped public catalog backs prefill and fresh pre-write identity verification. */

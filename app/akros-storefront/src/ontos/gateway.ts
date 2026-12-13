@@ -442,6 +442,101 @@ const ownerBody = (
     ? Effect.succeed(answer.body ?? null)
     : Effect.fail(failure(response, answer.body, path));
 
+/** The Storefront API's own routes: this storefront's governed requests to OntOS (`/storefront/v1/...`). */
+const STOREFRONT_API_PATH = "/commerce-storefront-api-api/storefront/v1";
+
+/** One governed Storefront API request: its route, its JSON body and, for a change, its Idempotency-Key. */
+interface StorefrontRouteRequest {
+  readonly body: unknown;
+  readonly idempotencyKey: string | null;
+  readonly method: "GET" | "POST";
+  readonly path: string;
+}
+
+const storefrontHeaders = (token: string, shopper: Shopper, idempotencyKey: string | null) => {
+  const headers = relayHeaders(token, shopper);
+  if (idempotencyKey !== null) {
+    headers.set("idempotency-key", idempotencyKey);
+  }
+  return headers;
+};
+
+/** One Storefront API request: its JSON answer, or the edge's declared problem as an `OntosError`. */
+const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontRoute(
+  request: StorefrontRouteRequest,
+  shopper: Shopper,
+  operation: Operation,
+  replayOnReset: boolean,
+) {
+  const path = `${STOREFRONT_API_PATH}${request.path}`;
+  const init = (token: string): RequestInit => {
+    const sent: RequestInit = {
+      cache: "no-store",
+      headers: storefrontHeaders(token, shopper, request.idempotencyKey),
+      method: request.method,
+      redirect: "manual",
+    };
+    if (request.body !== undefined) {
+      sent.body = JSON.stringify(request.body);
+    }
+    return sent;
+  };
+  const send = (token: string) =>
+    reach(
+      `${getConfig().shellUrl}${path}`,
+      init(token),
+      operation,
+      "owner-request",
+      undefined,
+      replayOnReset,
+    );
+  const token = yield* accessToken(operation);
+  let response = yield* send(token);
+  if (response.status === 401) {
+    yield* readBytes(response, { maxBytes: ERROR_BYTES, operation }).pipe(Effect.ignore);
+    forgetToken(token);
+    response = yield* send(yield* accessToken(operation));
+  }
+  const bytes = yield* readBytes(response, {
+    maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES,
+    operation,
+  });
+  if (!response.ok) {
+    const problem = bytes.byteLength === 0 ? Option.none() : yield* Effect.option(parseJson(bytes));
+    return yield* Effect.fail(failure(response, Option.getOrUndefined(problem), request.path));
+  }
+  return bytes.byteLength === 0 ? null : yield* parseJson(bytes);
+});
+
+/** A governed change, sent once with its Idempotency-Key. */
+export const storefrontAction = async <Payload>(
+  path: string,
+  body: Payload & GatewayRequest<Payload>,
+  idempotencyKey: string,
+  { shopper = noShopper, ...options }: ShopperOptions = {},
+): Promise<Schema.Json> =>
+  await ownerWork(options, (operation) =>
+    storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation, false),
+  );
+
+/** A governed read (a question sent as `POST`, or a `GET`), retried while the refusal is recoverable. */
+export const storefrontRead = async <Query>(
+  path: string,
+  body: (Query & GatewayRequest<Query>) | undefined,
+  { shopper = noShopper, ...options }: ShopperOptions = {},
+): Promise<Schema.Json> =>
+  await ownerWork(options, (operation) =>
+    retryRead(
+      operation,
+      storefrontRoute(
+        { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
+        shopper,
+        operation,
+        true,
+      ),
+    ),
+  );
+
 /** Every attempt is a fresh relay; arbitrary denials/contracts never authorize replay. */
 export const readRecords = async <Query>(
   vertical: string,
