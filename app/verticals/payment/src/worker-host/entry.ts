@@ -5,15 +5,13 @@ import { Effect, Layer } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import {
   ActionAuthorizationPreflightDatabaseLive,
-  defineDatabaseIdentityEnrollment,
-  makeDatabaseIdentityEnrollmentLive,
-} from '@app/core-runtime';
-import {
   ActiveApplicationCompositionConfigLive,
   CoreDatabasePool,
   DATABASE_POOLS,
+  defineDatabaseIdentityEnrollment,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
+  makeDatabaseIdentityEnrollmentLive,
 } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';

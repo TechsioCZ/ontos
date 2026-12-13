@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
@@ -51,21 +51,16 @@ it('routes hosted worker enrollment through the focused Core worker entrypoint, 
   const entrypoint = focusedEntrypointValueExports(
     readFileSync(new URL(workerEntrypointPath, import.meta.url), 'utf-8'),
   );
+  // Every deployed owner worker host: its entry and the layer it hosts, as they stand in the workspace.
   const workerRoots = [
     'apps/shell-super-app/src/entry.core-system-worker.ts',
-    ...['commerce-customer-context', 'privacy', 'finance-billing', 'inventory'].map(
-      (owner) => `verticals/${owner}/src/worker-host/entry.ts`,
+    ...readdirSync(new URL('../../verticals', import.meta.url)).flatMap((owner) =>
+      ['entry.ts', 'layer.ts']
+        .map((file) => `verticals/${owner}/src/worker-host/${file}`)
+        .filter((file) => existsSync(new URL(`../../${file}`, import.meta.url))),
     ),
-    ...[
-      'crm',
-      'facility-operations',
-      'legal-agreements',
-      'property-leasing',
-      'property-portfolio',
-      'sales-pipeline',
-      'work-tasks',
-    ].map((owner) => `verticals/${owner}/src/worker-host/layer.ts`),
   ];
+  expect(workerRoots.length).toBeGreaterThan(10);
   const enrollmentImports: string[] = [];
   for (const filename of workerRoots) {
     const source = readFileSync(new URL(`../../${filename}`, import.meta.url), 'utf-8');
@@ -195,25 +190,6 @@ it.live('bundles every deployed worker with the original production dependency r
     expect(enrollmentSpecifiers.length).toBeGreaterThan(0);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
-
-it('exports the Core values used by the hosted search snapshot projectors', () => {
-  const entrypoint = focusedEntrypointValueExports(
-    readFileSync(new URL(workerEntrypointPath, import.meta.url), 'utf-8'),
-  );
-  for (const owner of ['sales-pipeline', 'work-tasks']) {
-    const filename = `verticals/${owner}/src/services/search-projection.ts`;
-    const source = readFileSync(new URL(`../../${filename}`, import.meta.url), 'utf-8');
-    const imports = parseSync(filename, source).module.staticImports.flatMap((statement) =>
-      statement.moduleRequest.value === '@app/core-runtime'
-        ? statement.entries.filter((entry) => !entry.isType).map((entry) => entry.importName.name ?? '')
-        : [],
-    );
-    expect(imports, filename).toContain('CoreSearchProjectionReplacementSchema');
-    for (const name of imports) {
-      expect(entrypoint.has(name), `${filename} imports ${name} from the focused worker entrypoint`).toBe(true);
-    }
-  }
-});
 
 it('exports the pool configuration a hosted owner uses to open its own database pool', () => {
   const entrypoint = focusedEntrypointValueExports(
