@@ -59,11 +59,15 @@ const inquiryOwner = () => {
     }).pipe(Effect.orDie),
   );
   return {
-    layer: ownerServer(Layer.merge(mint, action), {
-      ...storefrontClientEnvironment,
-      ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
-      ONTOS_STOREFRONT_TENANT_ID: tenantId,
-    }),
+    layer: ownerServer(
+      Layer.merge(mint, action),
+      {
+        ...storefrontClientEnvironment,
+        ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
+        ONTOS_STOREFRONT_TENANT_ID: tenantId,
+      },
+      { governed: false },
+    ),
     mints: () => mints,
     writes,
   };

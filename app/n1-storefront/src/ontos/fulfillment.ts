@@ -4,7 +4,7 @@ import { cache } from "react";
 import { Clock, Effect, Schema } from "effect";
 import { readConfiguration } from "./config";
 import type { StorefrontConfiguration } from "./config";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { MarketCatalogSchema, selectMarket } from "./market";
 import { FulfillmentSnapshotSchema, projectFulfillment } from "./fulfillment-model";
 import type { FulfillmentResult } from "./fulfillment-model";
@@ -15,18 +15,16 @@ export const readFulfillment = (config: StorefrontConfiguration, locale: string)
     Effect.gen(function* readFulfillmentProgram() {
       yield* Schema.decodeUnknownEffect(Schema.Literals(["cs", "en"]))(locale);
       const now = yield* Clock.currentTimeMillis;
-      const catalog = yield* readOwner(
+      const catalog = yield* readStorefront(
         config,
-        "commerce-market-catalog",
-        "current-market-catalog",
+        "/catalog-reads/market-catalog",
         { at: new Date(now).toISOString() },
         MarketCatalogSchema,
       );
       const market = yield* selectMarket(catalog, config, locale, now);
-      const snapshot = yield* readOwner(
+      const snapshot = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
+        "/merchandise/records",
         {
           view: {
             storefront: true,

@@ -6,17 +6,16 @@ import {
   withOwnerOperation,
 } from "./owner-operation";
 import "server-only";
-import { edgeOwnerAccess } from "./edge";
+import { storefrontRoute } from "./edge";
+import type { StorefrontRouteRefusal } from "./edge";
 import { randomUUID } from "node:crypto";
 import { cache } from "react";
-import { DateTime, Effect, Match, Predicate, Schema, Struct } from "effect";
-import { executePlaceStorefrontOrderWithAuthorization } from "@app/merchandise/clients/place-storefront-order";
-import { PlaceStorefrontOrderPayloadSchema } from "@app/merchandise/contracts/place-storefront-order";
+import { DateTime, Effect, Match, Schema, Struct } from "effect";
 import {
+  PlaceStorefrontOrderPayloadSchema,
   StorefrontOrderLineRequestSchema,
   StorefrontOrderResultSchema,
 } from "@app/merchandise-storefront-contracts/storefront-order";
-import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-command";
 import {
   OrderContactSchema,
   OrderSchema,
@@ -30,7 +29,7 @@ import type { CheckoutRecoveryRequest, CheckoutRequest } from "./checkout";
 import type { CartScope } from "./cart-quote";
 import { readConfiguration } from "./config";
 import type { StorefrontConfiguration } from "./config";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { readOrderedProducts } from "./ordered-product-server";
 import { storefrontRuntime } from "./runtime";
 import { createSharedRead } from "./shared-read";
@@ -127,11 +126,8 @@ const checkoutBuyer = (config: StorefrontConfiguration, request?: PortalRequestC
         ),
       );
 
-const correctOutcomeEvidence = (
-  request: CheckoutRequest,
-  order: NativeCheckoutOrder,
-  entityIds: readonly string[],
-) => {
+/** The edge confirms a placed order only as one of the records Merchandise wrote; N1 checks the outcome fits. */
+const correctOutcomeEvidence = (request: CheckoutRequest, order: NativeCheckoutOrder) => {
   const placed = order.outcome === "PLACED" || order.outcome === "REPLAYED";
   if (
     (request.mode === "quote" && placed) ||
@@ -140,10 +136,8 @@ const correctOutcomeEvidence = (
     return false;
   }
   return placed
-    ? order.orderId !== undefined &&
-        order.orderNumber !== undefined &&
-        entityIds.some((id) => id === order.orderId)
-    : entityIds.length === 0 && order.orderId === undefined && order.orderNumber === undefined;
+    ? order.orderId !== undefined && order.orderNumber !== undefined
+    : order.orderId === undefined && order.orderNumber === undefined;
 };
 const correctMarketEvidence = (request: CheckoutRequest, order: NativeCheckoutOrder) => {
   if (
@@ -180,14 +174,11 @@ const correctLineEvidence = (request: CheckoutRequest, order: NativeCheckoutOrde
 };
 
 /** A malformed placement reply can conceal a committed order, so it must keep the submission guard. */
-const confirmCheckoutResult = (request: CheckoutRequest, result: ApplyCommandResult) =>
+const confirmCheckoutResult = (request: CheckoutRequest, order: NativeCheckoutOrder) =>
   Effect.gen(function* confirmCheckoutResultProgram() {
     const failure = () =>
       new CheckoutFailure({ state: request.mode === "place" ? "uncertain" : "unavailable" });
-    const order = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(
-      result.storefrontOrder,
-    ).pipe(Effect.mapError(failure));
-    if (!correctOutcomeEvidence(request, order, result.entityIds)) {
+    if (!correctOutcomeEvidence(request, order)) {
       return yield* failure();
     }
     if (!correctMarketEvidence(request, order)) {
@@ -222,10 +213,9 @@ const readCheckoutReceipt = (
   buyer: PortalServerIdentity,
 ) =>
   Effect.gen(function* readGuestReceiptProgram() {
-    const snapshot = yield* readOwner(
+    const snapshot = yield* readStorefront(
       config,
-      "merchandise",
-      "records",
+      "/merchandise/records",
       {
         view: {
           includeCategories: false,
@@ -335,6 +325,33 @@ const checkoutDispatchFailure = (mode: CheckoutRequest["mode"]) =>
     ),
   );
 
+/** The edge's refusal of an order by its declared problem; anything else may have placed it. */
+const checkoutRefusal = <Failure extends { readonly _tag: string }>(
+  error: Failure,
+  mode: CheckoutRequest["mode"],
+) =>
+  Match.value<{ readonly _tag: string }>(error).pipe(
+    Match.tag("StorefrontRouteRefusal", (refusal: StorefrontRouteRefusal) =>
+      Match.value(refusal.code).pipe(
+        Match.when("ACTION_PERMISSION_DENIED", () =>
+          Effect.fail(new CheckoutFailure({ state: "forbidden" })),
+        ),
+        Match.when("CUSTOMER_SESSION_INVALID", () =>
+          Effect.fail(new CheckoutFailure({ state: "forbidden" })),
+        ),
+        Match.when("ACTION_INVALID_INPUT", () =>
+          Effect.fail(new CheckoutFailure({ state: "invalid" })),
+        ),
+        // Parked for approval: nothing was placed.
+        Match.when("ACTION_APPROVAL_REQUIRED", () =>
+          Effect.fail(new CheckoutFailure({ state: "unavailable" })),
+        ),
+        Match.orElse(() => checkoutDispatchFailure(mode)),
+      ),
+    ),
+    Match.orElse(() => checkoutDispatchFailure(mode)),
+  );
+
 export const submitCheckoutWithConfiguration = (
   config: StorefrontConfiguration,
   input: CheckoutRequest,
@@ -372,10 +389,6 @@ export const submitCheckoutWithConfiguration = (
         if (method === undefined || method.priceMinor !== request.expectedShippingPriceMinor) {
           return yield* new CheckoutFailure({ state: "invalid" });
         }
-        // A signed-in order names the admitted customer: the edge admits it only for this portal session.
-        const access = yield* edgeOwnerAccess(config, "merchandise", portal).pipe(
-          Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })),
-        );
         const quoteId = `n1-checkout-quote-${randomUUID()}`;
         const command: MutableGuestCommand = {
           _tag: "PlaceStorefrontOrder",
@@ -406,39 +419,27 @@ export const submitCheckoutWithConfiguration = (
           // Keep the Core request hash stable across duplicate submissions; no browser revision is trusted.
           expectedRevision: request.mode === "place" ? 0 : context.revision,
         }).pipe(Effect.mapError(() => new CheckoutFailure({ state: "invalid" })));
-        const result = yield* executePlaceStorefrontOrderWithAuthorization(
-          payload,
-          access.authorization,
-          randomUUID(),
+        const body = yield* Schema.encodeEffect(PlaceStorefrontOrderPayloadSchema)(payload).pipe(
+          Effect.mapError(() => new CheckoutFailure({ state: "invalid" })),
+        );
+        // A signed-in order names the admitted customer: the edge places it only for this portal session.
+        const order = yield* storefrontRoute(
+          config,
           {
-            baseUrl: access.baseUrl,
+            body,
             idempotencyKey:
               request.mode === "place" ? `n1-checkout-place-${request.clientRequestId}` : quoteId,
-            transformClient: (client) =>
-              boundOwnerClient(
-                access.relay(client),
-                request.mode === "place" ? recordActionDispatch : Effect.void,
-              ),
+            method: "POST",
+            path: "/orders",
+            shopper: portal ?? {},
           },
-        ).pipe(
-          Effect.catch((error) =>
-            Match.value(error).pipe(
-              Match.tag("PlaceStorefrontOrderActionForbiddenProblem", () =>
-                Effect.fail(new CheckoutFailure({ state: "forbidden" })),
-              ),
-              Match.tag("PlaceStorefrontOrderActionInvalidProblem", () =>
-                Effect.fail(new CheckoutFailure({ state: "invalid" })),
-              ),
-              Match.orElse(() => checkoutDispatchFailure(request.mode)),
-            ),
-          ),
-        );
-        if (Predicate.isTagged(result, "ActionProposalAccepted")) {
-          return yield* new CheckoutFailure({ state: "unavailable" });
-        }
+          StorefrontOrderResultSchema,
+          (client) =>
+            boundOwnerClient(client, request.mode === "place" ? recordActionDispatch : Effect.void),
+        ).pipe(Effect.catch((error) => checkoutRefusal(error, request.mode)));
         // Return commit evidence immediately. Canonical receipt enrichment is a separate read-only status call,
         // so its timeout cannot turn an already confirmed placement into an uncertain submission.
-        return yield* confirmCheckoutResult(request, result);
+        return yield* confirmCheckoutResult(request, order);
       }),
     ).pipe(
       Effect.catchTags({

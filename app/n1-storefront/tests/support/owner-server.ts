@@ -2,11 +2,14 @@ import { NodeHttpServer } from "@effect/platform-node";
 import type { InProcessApplication } from "@app/shared-contracts/testing/http-double";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { governedRelayRoutes } from "./owner-relay";
 
 /** Server-edge tests use Node's complete Fetch family, with a scoped owner on a real loopback origin. */
 export const ownerServer = (
   application: InProcessApplication,
   environment: Readonly<Record<string, string>>,
+  /** Whether the governed routes reach the application's relay route; off when it states them itself. */
+  { governed = true }: { readonly governed?: boolean } = {},
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* configureOwnerOrigin() {
@@ -37,8 +40,9 @@ export const ownerServer = (
     }),
   ).pipe(
     Layer.provide(
-      HttpRouter.serve(application, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.provideMerge(NodeHttpServer.layerTest),
-      ),
+      HttpRouter.serve(governed ? Layer.mergeAll(application, governedRelayRoutes) : application, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
     ),
   );

@@ -185,12 +185,6 @@ const failure = (response: Response, body: Schema.Json | undefined, path: string
     body,
   );
 };
-const segment = (value: string): string => {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value)) {
-    throw new Error(`Invalid path segment ${value}`);
-  }
-  return encodeURIComponent(value);
-};
 const retryRead = <A, E>(
   operation: Operation,
   attempt: Effect.Effect<A, E>,
@@ -448,15 +442,6 @@ const relayOwner = Effect.fn("akros.relayOwner")(function* relayOwner(
   return { answer, response: toResponse(head, bytes) };
 });
 
-/** The owner's answer of a read or Action: its JSON body, or its refusal. */
-const ownerBody = (
-  { answer, response }: { answer: OwnerAnswer; response: Response },
-  path: string,
-) =>
-  answer.status >= 200 && answer.status < 300
-    ? Effect.succeed(answer.body ?? null)
-    : Effect.fail(failure(response, answer.body, path));
-
 /** The Storefront API's own routes: this storefront's governed requests to OntOS (`/storefront/v1/...`). */
 const STOREFRONT_API_PATH = "/commerce-storefront-api-api/storefront/v1";
 
@@ -552,31 +537,6 @@ export const storefrontRead = async <Query>(
     ),
   );
 
-/** Every attempt is a fresh relay; arbitrary denials/contracts never authorize replay. */
-export const readRecords = async <Query>(
-  vertical: string,
-  readName: string,
-  query: Query & GatewayRequest<Query>,
-  { shopper = noShopper, ...options }: ShopperOptions = {},
-): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
-    retryRead(
-      operation,
-      Effect.gen(function* readAttempt() {
-        const name = yield* Effect.try({ catch: (cause) => cause, try: () => segment(readName) });
-        const path = `/reads/${name}`;
-        const relayed = yield* relayOwner(
-          { body: query, idempotencyKey: null, method: "POST", owner: vertical, path },
-          shopper,
-          operation,
-          undefined,
-          true,
-        );
-        return yield* ownerBody(relayed, path);
-      }),
-    ),
-  );
-
 const safeAccountRead = (path: string, request: PortalOwnerRequest) =>
   request.body === null &&
   [
@@ -636,28 +596,3 @@ export const ownerRequest = async (
     return safeAccountRead(path, request) ? retryRead(operation, attempt) : attempt;
   });
 };
-
-/** Mutations, including consuming GETs, are sent once. The caller owns its idempotency key. */
-export const callAction = async <Payload>(
-  vertical: string,
-  actionSlug: string,
-  payload: Payload & GatewayRequest<Payload>,
-  idempotencyKey: string,
-  { shopper = noShopper, ...options }: ShopperOptions = {},
-): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
-    Effect.gen(function* actionAttempt() {
-      const path = yield* Effect.try({
-        catch: (cause) => cause,
-        try: () => `/${segment(vertical)}/actions/${segment(actionSlug)}`,
-      });
-      const relayed = yield* relayOwner(
-        { body: payload, idempotencyKey, method: "POST", owner: vertical, path },
-        shopper,
-        operation,
-        undefined,
-        false,
-      );
-      return yield* ownerBody(relayed, path);
-    }),
-  );

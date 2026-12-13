@@ -13,7 +13,7 @@ import {
 import { assertCart } from "@/ontos/quote";
 import { readCartProducts, readProducts } from "@/ontos/catalog-server";
 import { createCatalog } from "@/ontos/catalog-model";
-import { callAction } from "@/ontos/gateway";
+import { storefrontAction } from "@/ontos/gateway";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
@@ -31,11 +31,9 @@ import {
 const isClientRequestId = Schema.is(Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)));
 const isOrderVerdict = Schema.is(
   Schema.Struct({
-    storefrontOrder: Schema.Struct({
-      issues: Schema.optional(Schema.Array(Schema.Unknown)),
-      orderNumber: Schema.optional(Schema.String),
-      outcome: Schema.String,
-    }),
+    issues: Schema.optional(Schema.Array(Schema.Unknown)),
+    orderNumber: Schema.optional(Schema.String),
+    outcome: Schema.String,
   }),
 );
 const isConfirmedOrder = Schema.is(
@@ -193,9 +191,8 @@ export const POST = async (request: Request) => {
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
     // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
-    const result = await callAction(
-      "merchandise",
-      "place-storefront-order",
+    const result = await storefrontAction(
+      "/orders",
       payload,
       `sf-${clientRequestId}-${digest}`,
       // A signed-in order names the admitted customer: the edge admits it only for this session.
@@ -210,8 +207,8 @@ export const POST = async (request: Request) => {
     if (!isOrderVerdict(result)) {
       throw new Error("Uložení objednávky nebylo potvrzeno.");
     }
-    const order = result.storefrontOrder;
-    if (order?.outcome === "REJECTED") {
+    const order = result;
+    if (order.outcome === "REJECTED") {
       // The owner's messages are Czech: each issue is worded from its code in the request's language.
       const money = { currency: market.currency, locale: market.formatLocale };
       const ownerIssues = (order.issues ?? []).filter(isOwnerIssue);

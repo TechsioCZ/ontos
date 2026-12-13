@@ -198,7 +198,8 @@ describe("market routing proxy", () => {
     ownerUnavailable = true;
     const response = await run("/sk/kosik");
     expect(rewrite(response)).toBe(`${origin}/kosik`);
-    expect(await relayedCalls(network.requests)).toHaveLength(1);
+    // The edge declares a market-catalog outage a fresh read (STOREFRONT_CONFIGURATION_UNAVAILABLE): three attempts.
+    expect(await relayedCalls(network.requests)).toHaveLength(3);
     expect(forwarded(response, "x-akros-market-locale")).toBe("sk");
   });
 });

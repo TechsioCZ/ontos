@@ -8,10 +8,8 @@ import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support
 // Regression: a denied commerce.market-catalog read must not be mistaken for proof of a pre-market
 // installation. The unrestricted /cs catalogue (no marketId, so no assortment filter in
 // catalog-server.readCatalog) is only legitimate when the owner proves emptiness — a 200 with no
-// markets and no associations — or when the module is not part of the approved Application
-// Composition at all (400 GatewayAudienceInvalidProblem; see
-// apps/shell-super-app/api/auth/gateway-issuer.ts). A 403/404 from the composed owner means markets
-// may exist and be restricted: the storefront must surface the denial, never widen the catalogue.
+// markets and no associations. Any refusal (a denial is the edge's `STOREFRONT_NOT_PERMITTED`) means
+// markets may exist and be restricted: the storefront must surface the denial, never widen the catalogue.
 
 const AKROS = "71000000-0000-4000-8000-000000000024";
 const identity = { appId: "akros-storefront", legalEntityId: AKROS };
@@ -34,18 +32,6 @@ const offer = {
   market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId: MARKET },
   products: [],
 };
-const unmarketed = {
-  kind: "live",
-  live: [{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "" }],
-  market: {
-    configured: true,
-    currency: "CZK",
-    formatLocale: "cs-CZ",
-    locale: "cs",
-    marketCode: "",
-  },
-};
-
 interface MarketModule {
   resolveStorefrontMarket: typeof resolveStorefrontMarket;
   storefrontMarketKind: typeof storefrontMarketKind;
@@ -111,29 +97,30 @@ afterEach(async () => {
   }
 });
 
-describe("legitimate pre-market installation", () => {
-  it("keeps /cs when the market module is not part of the approved composition", async () => {
-    ownerResponse = { body: { _tag: "GatewayAudienceInvalidProblem" }, status: 400 };
-    expect(await request.run(() => market$.resolveStorefrontMarket("cs"))).toEqual(unmarketed);
-    expect(await request.run(() => market$.storefrontMarketKind("sk"))).toBe("unknown");
-  });
-});
-
 describe("denied access to the market catalog", () => {
   it.each([
     ["the read is not granted", 403, "CurrentMarketCatalogForbiddenProblem"],
     ["the gateway refuses the storefront principal", 403, "GatewayForbiddenProblem"],
     ["the read is not part of the composed release", 404, "CurrentMarketCatalogNotFoundProblem"],
+    [
+      "the market module is not part of the approved composition",
+      400,
+      "GatewayAudienceInvalidProblem",
+    ],
   ])(
     "refuses /cs instead of serving the unrestricted catalogue when %s",
     async (_case, status, tag) => {
       ownerResponse = { body: { _tag: tag }, status };
-      await expect(request.run(() => market$.resolveStorefrontMarket("cs"))).rejects.toMatchObject({
-        status,
-      });
-      await expect(request.run(() => market$.storefrontMarketKind("cs"))).rejects.toMatchObject({
-        status,
-      });
+      const refused =
+        status === 400
+          ? { code: "REQUEST_INVALID", status: 400 }
+          : { code: "STOREFRONT_NOT_PERMITTED", status: 403 };
+      await expect(request.run(() => market$.resolveStorefrontMarket("cs"))).rejects.toMatchObject(
+        refused,
+      );
+      await expect(request.run(() => market$.storefrontMarketKind("cs"))).rejects.toMatchObject(
+        refused,
+      );
     },
   );
 });

@@ -10,7 +10,7 @@ import type { CatalogCategory, CatalogProduct } from "@/ontos/catalog-types";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { createCatalog } from "./catalog-model";
 import { getConfig } from "./config";
-import { readRecords } from "./gateway";
+import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads } from "./shared-read";
@@ -121,9 +121,8 @@ const readCatalog = async (
 ) => {
   // Merchandise applies the company's saved listing policy for this e-shop.
   const query = { ...storefrontCatalog, storefrontAppId: getConfig().appId };
-  const body = await readRecords(
-    "merchandise",
-    "records",
+  const body = await storefrontRead(
+    "/merchandise/records",
     {
       view: {
         storefront: true,

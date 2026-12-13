@@ -258,7 +258,8 @@ describe("actual product image route retains the owner status the edge states", 
           status === 403 || status === 404 ? null : "5",
         );
         expect(response.headers.get("cache-control")).toBe("no-store");
-        expect(reads).toBe(1);
+        // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
+        expect(reads).toBe(status === 503 ? 3 : 1);
       }).pipe(Effect.provide(ownerServer(owner, environment)));
     });
   }

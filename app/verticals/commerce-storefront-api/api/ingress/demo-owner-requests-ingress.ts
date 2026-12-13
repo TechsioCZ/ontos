@@ -5,7 +5,7 @@ import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-co
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { withOwnModuleCredential } from '@app/shared-contracts/gateway-context-server';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { ByteSize, Context, Duration, Effect, Match, Option, Record, Redacted, Result, Schema, pipe } from 'effect';
+import { ByteSize, Context, Duration, Effect, Match, Option, Record, Redacted, Schema, pipe } from 'effect';
 import {
   FetchHttpClient,
   HttpClient,
@@ -32,7 +32,6 @@ import { portalCredential } from './customer-session.ts';
  * Demo divergence (demo/sales-crm only), see `shared/demo-owner-requests.ts`. The boundary has admitted the request
  * (access token, module state, Channel, Current application and, when it carries one, the registered origin). Only the
  * owner requests listed here are relayed, each once, with a fresh credential of the edge relaying the Storefront client.
- * The customer a merchandise request names must be the account the portal realm admits for the presented session.
  */
 
 export const demoOwnerRequestsEntrypoint = defineTenantModuleEntrypoint({
@@ -48,24 +47,14 @@ const PORTAL_PREFIX = '/api/portal-auth/';
 /** The most bytes of an owner answer the relay reads; the AKROS navigation tree is about 230 kB. */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
-/** The owner requests a demo storefront may make outside the portal realm, by owner. */
-const relayedPaths = {
-  catalog: ['POST /reads/catalog-media-content'],
-  'commerce-customer-context': [],
-  'commerce-market-catalog': ['POST /reads/current-market-catalog'],
-  merchandise: ['POST /reads/records', 'POST /reads/media', 'POST /merchandise/actions/place-storefront-order'],
-} as const satisfies Record<DemoOwnerRequest['owner'], readonly string[]>;
-
 /** A route of the portal realm's storefront surface, never one outside it. */
 const isPortalRoute = (path: string) => path.startsWith(PORTAL_PREFIX) && !path.includes('..') && !path.includes('//');
 
-export const isRelayed = ({ method, owner, path }: Pick<DemoOwnerRequest, 'method' | 'owner' | 'path'>): boolean =>
-  owner === PORTAL_REALM ? isPortalRoute(path) : relayedPaths[owner].some((route) => route === `${method} ${path}`);
+export const isRelayed = ({ owner, path }: Pick<DemoOwnerRequest, 'owner' | 'path'>): boolean =>
+  owner === PORTAL_REALM && isPortalRoute(path);
 
 const notPermitted = { code: 'STOREFRONT_NOT_PERMITTED' } as const;
 const unavailable = { code: 'AUTHORIZATION_UNAVAILABLE' } as const;
-const sessionInvalid = { code: 'CUSTOMER_SESSION_INVALID' } as const;
-const invalid = { code: 'REQUEST_INVALID' } as const;
 
 const isPortalCookie = (cookie: string) =>
   cookie.replace(/^__Secure-/u, '').startsWith(COMMERCE_PORTAL_COOKIE_PREFIX) && !/[\r\n]/u.test(cookie);
@@ -79,24 +68,6 @@ interface Shopper {
 
 /** How long one owner may take to answer; the route's own deadline bounds the whole request. */
 const OWNER_TIMEOUT = Duration.seconds(25);
-
-/** The part of a merchandise records request the relay decides on; the owner receives the request unchanged. */
-const RecordsRequestSchema = Schema.Struct({
-  view: Schema.Struct({
-    storefront: Schema.Literal(true),
-    storefrontCustomerOrders: Schema.optionalKey(Schema.Struct({ customerAccountId: Schema.Json })),
-  }),
-});
-const decodeRecordsRequest = Schema.decodeUnknownOption(RecordsRequestSchema);
-
-/** The customer a storefront order names, if any; the owner receives the request unchanged (its digest is kept). */
-const OrderRequestSchema = Schema.Struct({
-  command: Schema.Struct({
-    customerAccountId: Schema.optionalKey(Schema.Json),
-    partyId: Schema.optionalKey(Schema.Json),
-  }),
-});
-const decodeOrderRequest = Schema.decodeUnknownOption(OrderRequestSchema);
 
 /** The owner answer a relay reads: bounded, never followed, never cached. */
 const ownerAnswerLimit = Context.make(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_ANSWER_BYTES));
@@ -174,92 +145,6 @@ const announceOwnerAnswer = ({ location, retryAfter, setCookies, status }: Owner
     ),
   );
 
-const AccountSchema = Schema.Struct({
-  account: Schema.Struct({
-    id: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('CustomerAccountId')),
-    partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
-  }),
-  state: Schema.Literal('authenticated'),
-});
-
-/** The customer account the portal realm admits for the presented session; a request naming a customer needs one. */
-const admittedAccount = Effect.fn('DemoOwnerRequests.account')(function* admittedAccount(
-  channel: StorefrontChannelRequestContext,
-  shopper: Shopper,
-) {
-  if (Option.isNone(shopper.cookie)) {
-    return yield* channel.refuse(sessionInvalid);
-  }
-  const answer = yield* callOwner(
-    channel,
-    { method: 'GET', owner: PORTAL_REALM, path: `${PORTAL_PREFIX}customer-account` },
-    shopper,
-  );
-  if (answer.status !== 200) {
-    return yield* channel.refuse(answer.status === 401 || answer.status === 403 ? sessionInvalid : unavailable);
-  }
-  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccountSchema))(answer.text).pipe(
-    Effect.map(({ account }) => account),
-    Effect.catchTag('SchemaError', () => channel.refuse(sessionInvalid)),
-  );
-});
-
-/** The customer a request names: the account and, for an order, its Party. */
-interface NamedCustomer {
-  readonly customerAccountId: Schema.Json;
-  readonly partyId?: Schema.Json;
-}
-
-type BodyCheck = Result.Result<Option.Option<NamedCustomer>, typeof invalid | typeof notPermitted>;
-
-const pass: BodyCheck = Result.succeed(Option.none());
-
-/**
- * Only a storefront view of the merchandise records is read, and a merchandise request that names a customer names
- * exactly the account (and its Party) the portal realm admits for the presented session. The request is never
- * rewritten: an order's idempotency digest covers its exact body.
- */
-const bodyCheck = (call: DemoOwnerRequest): BodyCheck => {
-  if (call.owner !== 'merchandise' || call.path === '/reads/media') {
-    return pass;
-  }
-  if (call.path === '/reads/records') {
-    return Option.match(decodeRecordsRequest(call.body), {
-      onNone: (): BodyCheck => Result.fail(notPermitted),
-      onSome: ({ view: { storefrontCustomerOrders } }): BodyCheck =>
-        Result.succeed(
-          Option.map(Option.fromNullishOr(storefrontCustomerOrders), ({ customerAccountId }) => ({
-            customerAccountId,
-          })),
-        ),
-    });
-  }
-  return Option.match(decodeOrderRequest(call.body), {
-    onNone: (): BodyCheck => Result.fail(invalid),
-    // A guest order names no customer; a signed-in one names the admitted customer and their Party, never another.
-    onSome: ({ command: { customerAccountId, partyId } }): BodyCheck =>
-      customerAccountId === undefined && partyId === undefined
-        ? pass
-        : Result.succeed(Option.some({ customerAccountId: customerAccountId ?? null, partyId: partyId ?? null })),
-  });
-};
-
-const admitOwnerBody = (channel: StorefrontChannelRequestContext, call: DemoOwnerRequest, shopper: Shopper) =>
-  Result.match(bodyCheck(call), {
-    onFailure: (cause) => channel.refuse(cause),
-    onSuccess: Option.match({
-      onNone: () => Effect.void,
-      onSome: (named: NamedCustomer) =>
-        admittedAccount(channel, shopper).pipe(
-          Effect.flatMap((account) =>
-            named.customerAccountId === account.id && (named.partyId === undefined || named.partyId === account.partyId)
-              ? Effect.void
-              : channel.refuse(sessionInvalid),
-          ),
-        ),
-    }),
-  });
-
 /** The Shell's live-changes stream, which this edge reaches as itself for an admitted storefront. */
 const SHELL_LIVE_CHANGES_PATH = '/shell-super-app-api/live-changes';
 const STOREFRONT_API_APP_ID = 'commerce-storefront-api';
@@ -336,7 +221,6 @@ const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
     cookie: presented === undefined ? Option.none() : portalCredential(Redacted.make(presented)),
     origin: request.headers['origin'],
   };
-  yield* admitOwnerBody(channel, payload, shopper);
   const answer = yield* callOwner(channel, payload, shopper);
   yield* announceOwnerAnswer(answer);
   return answer.text;

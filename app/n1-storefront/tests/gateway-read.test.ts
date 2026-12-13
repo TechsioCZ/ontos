@@ -5,13 +5,13 @@ import { Effect, Fiber, Logger, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { it } from "effect-rstest";
-import { readOwner } from "../src/ontos/gateway";
+import { readStorefront } from "../src/ontos/gateway";
 import {
-  RELAY_PATH,
+  STOREFRONT_API_PATH,
   TEST_ACCESS_TOKEN,
-  ownerCalls,
-  relayFetch,
   storefrontClient,
+  tokenAnswer,
+  TOKEN_PATH,
 } from "./support/owner-relay";
 
 const config = {
@@ -22,6 +22,18 @@ const config = {
   tenantId: "70000000-0000-4000-8000-000000000099",
 };
 
+/** The edge as N1 meets it: every governed read answered as `answer` does, recorded in `calls`. */
+const edgeFetch =
+  (answer: () => Response, calls: Request[]): typeof globalThis.fetch =>
+  async (url, init) => {
+    const request = new Request(url, init);
+    if (new URL(request.url).pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    calls.push(request.clone());
+    return answer();
+  };
+
 const scenario = (
   statuses: readonly number[],
   {
@@ -31,7 +43,7 @@ const scenario = (
   }: { operation?: Operation; problem?: unknown; validContract?: boolean } = {},
 ) => {
   const calls: Request[] = [];
-  const fetch = relayFetch(() => {
+  const fetch = edgeFetch(() => {
     const index = calls.length - 1;
     const status = statuses[index] ?? statuses.at(-1) ?? 503;
     const unavailable =
@@ -53,10 +65,9 @@ const scenario = (
       },
     );
   }, calls);
-  const program = readOwner(
+  const program = readStorefront(
     config,
-    "commerce-market-catalog",
-    "current-market-catalog",
+    "/catalog-reads/market-catalog",
     { at: "2026-11-03T00:00:00Z" },
     Schema.Struct({ message: Schema.String }),
     { operation },
@@ -81,15 +92,15 @@ describe("governed read recovery", () => {
           2,
         );
         for (const call of owner.calls) {
-          expect(call.url).toBe(`https://shell.example${RELAY_PATH}`);
+          expect(call.url).toBe(
+            `https://shell.example${STOREFRONT_API_PATH}/catalog-reads/market-catalog`,
+          );
           expect(call.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
           expect(call.headers.get("x-api-key")).toBeNull();
         }
-        const [read] = yield* Effect.promise(() => ownerCalls(owner.calls));
-        expect(read).toMatchObject({
-          owner: "commerce-market-catalog",
-          query: { at: "2026-11-03T00:00:00Z" },
-          readName: "current-market-catalog",
+        const [read] = owner.calls;
+        expect(yield* Effect.promise(async () => await read?.json())).toEqual({
+          at: "2026-11-03T00:00:00Z",
         });
       }),
   );
@@ -209,10 +220,9 @@ describe("governed read timing log", () => {
         expect(logs.map((log) => log.annotations)).toEqual(
           owner.calls.map((call, index) => ({
             attempt: index + 1,
-            audience: "commerce-market-catalog",
             correlationId: call.headers.get("x-correlation-id"),
             durationMs: 0,
-            readName: "current-market-catalog",
+            route: "/catalog-reads/market-catalog",
             serverTiming: index === 0 ? "gateway;dur=2" : "gateway;dur=2, owner;dur=7",
             status: index === 0 ? 503 : 200,
           })),
@@ -235,10 +245,9 @@ describe("governed read timing log", () => {
       const started = Promise.withResolvers<null>();
       const operation = yield* createOperation({ timeoutMs: 50 });
       const fiber = yield* Effect.forkChild(
-        readOwner(
+        readStorefront(
           config,
-          "merchandise",
-          "records",
+          "/merchandise/records",
           { at: "2026-11-03T00:00:00Z" },
           Schema.Struct({ message: Schema.String }),
           { operation },
@@ -260,9 +269,8 @@ describe("governed read timing log", () => {
       expect(logs).toHaveLength(1);
       expect(logs[0]?.annotations).toMatchObject({
         attempt: 1,
-        audience: "merchandise",
         durationMs: 50,
-        readName: "records",
+        route: "/merchandise/records",
         serverTiming: "none",
         status: "transport",
       });

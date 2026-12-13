@@ -418,6 +418,11 @@ it('only explicit read-admission failures, never arbitrary status/denial, author
     recoverableReadAdmission(503, { retryable: true, type: 'https://ontos.dev/problems/gateway-unavailable' }),
   ).toBe(true);
   expect(recoverableReadAdmission(503, { code: 'read_handler_unavailable' })).toBe(true);
+  // The Storefront API edge's read refusals that declare a fresh read as their recovery.
+  for (const code of ['PRODUCT_DATA_UNAVAILABLE', 'STOREFRONT_CONFIGURATION_UNAVAILABLE']) {
+    expect(recoverableReadAdmission(503, { code })).toBe(true);
+    expect(recoverableReadAdmission(403, { code })).toBe(false);
+  }
   expect(
     recoverableReadAdmission(401, { retryable: true, type: 'https://ontos.dev/problems/gateway-unavailable' }),
   ).toBe(false);

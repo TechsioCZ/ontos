@@ -310,8 +310,11 @@ describe("POST /api/ontos/account/reorder", () => {
     const accountRequests = calls.filter(
       (owner) => owner.path === "/api/portal-auth/customer-account",
     );
-    expect(accountRequests).toHaveLength(1);
-    expect(accountRequests[0]?.cookie).toBe("commerce-portal.session=admitted");
+    // The storefront reads the account it resolves the order for; the edge proves it again for the orders read.
+    expect(accountRequests.map(({ cookie }) => cookie)).toStrictEqual([
+      "commerce-portal.session=admitted",
+      "commerce-portal.session=admitted",
+    ]);
     const reads = calls
       .filter((owner) => owner.readName !== undefined)
       .map((owner) => {
