@@ -7,7 +7,6 @@ import type { SqlError } from 'effect/sql/SqlError';
 
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { testDatabaseClients } from '../support/database.ts';
-import { coreSearchDocumentConstraintMatches } from '../../src/db/search-document-constraint.ts';
 
 const migrationPath = new URL(
   '../../drizzle/20261102133620_search-projection-v2-cutover/migration.sql',
@@ -16,6 +15,12 @@ const migrationPath = new URL(
 const documentCheck = 'core_search_index_entries_document_ck';
 const legacyExpression =
   'deleted or (length(btrim(title)) > 0 and length(title) <= 300 and length(body_text) <= 40000)';
+/**
+ * The v2 document check the cutover installs, exactly as it states it. 20261210150000_search-document-check later
+ * returns the shared foundation's check, so the current schema no longer describes what this migration leaves.
+ */
+const v2Expression = `deleted OR (coalesce(facets_json->'schemaVersion' = '"2"'::jsonb, false)
+  AND length(btrim(title)) > 0 AND length(title) <= 300 AND length(body_text) <= 10818202)`;
 const tenant = '10000000-0000-4000-8000-000000000001';
 const company = '20000000-0000-4000-8000-000000000001';
 
@@ -111,7 +116,18 @@ it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestService
           from pg_constraint where conrelid=$1::regclass and conname=$2`,
             [fixture.index, documentCheck],
           );
-          expect(coreSearchDocumentConstraintMatches(constraint?.definition ?? '')).toBe(true);
+          // PostgreSQL renders the reviewed v2 check on a same-shaped table, so both definitions compare exactly.
+          const reference = `${fixture.schema}.v2_document_reference`;
+          yield* fixture.client.unsafe(`create table ${reference} (
+            title text not null, body_text text not null, deleted boolean not null, facets_json jsonb not null,
+            constraint ${documentCheck} check (${v2Expression}))`);
+          const [expected] = yield* fixture.client.unsafe<{ definition: string }>(
+            `select pg_get_constraintdef(oid) as definition
+          from pg_constraint where conrelid=$1::regclass and conname=$2`,
+            [reference, documentCheck],
+          );
+          yield* fixture.client.unsafe(`drop table ${reference}`);
+          expect(constraint?.definition).toBe(expected?.definition);
           expect(yield* metadata(fixture)).toEqual(before);
           expect(
             yield* fixture.client.unsafe(`select * from ${fixture.index} where source_resource_id='current'`),
