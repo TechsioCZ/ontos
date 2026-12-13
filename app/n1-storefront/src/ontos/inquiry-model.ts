@@ -145,18 +145,11 @@ export const sendInquiry = <R>(
 
 /** A successful transport response alone is insufficient evidence of this customer's saved task. */
 export const confirmInquiryTask = (
-  result: {
-    readonly requestId?: string;
-    readonly taskRef?: { readonly resourceId: string; readonly tenantId: string };
-  },
-  tenantId: string,
+  result: { readonly requestId: string; readonly taskId: string },
   requestId: string,
 ) =>
-  result.taskRef !== undefined &&
-  result.taskRef.resourceId.length > 0 &&
-  result.taskRef.tenantId === tenantId &&
-  result.requestId === requestId
-    ? Effect.succeed(result.taskRef.resourceId)
+  result.taskId.length > 0 && result.requestId === requestId
+    ? Effect.succeed(result.taskId)
     : Effect.fail(new InquiryFailure({ reason: "unconfirmed" }));
 
 /** Compare complete origins; neither an alternate port nor a protocol downgrade is accepted. */

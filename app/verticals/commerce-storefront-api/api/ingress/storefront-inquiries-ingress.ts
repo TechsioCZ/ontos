@@ -5,7 +5,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -28,7 +28,10 @@ export const storefrontInquiriesChannelEntrypoint = defineTenantModuleEntrypoint
 /** Work Tasks' acknowledgement; the task itself is never read. */
 const WorkTasksInquiryReceiptSchema = Schema.Struct({
   requestId: Schema.String.pipe(Schema.brand('StorefrontInquiryRequestId')),
-  taskRef: Schema.Struct({ resourceId: Schema.String.pipe(Schema.brand('WorkTaskId')) }),
+  taskRef: Schema.Struct({
+    resourceId: Schema.String.pipe(Schema.brand('WorkTaskId')),
+    tenantId: Schema.String.pipe(Schema.brand('TenantId')),
+  }),
 });
 
 /** Work Tasks' Action payload: the task's text and the inquiry it holds. */
@@ -36,6 +39,27 @@ const workTasksInquiryPayload = ({ description, inquiry, title }: StorefrontInqu
   description === undefined
     ? { storefrontInquiry: inquiry, title }
     : { description, storefrontInquiry: inquiry, title };
+
+/** Work Tasks' conflict of a `requestId` that holds another inquiry: nothing to file again, and nothing confirmed. */
+const InquiryOwnerConflictSchema = Schema.Struct({
+  _tag: Schema.TemplateLiteral([Schema.String, 'ConflictProblem']),
+  code: Schema.optionalKey(Schema.String),
+});
+
+/** Work Tasks' answer as the public problem; a conflict other than a stale revision leaves the filing unconfirmed. */
+const inquiryCause = (failure: Parameters<typeof ownerChangeCause>[0]) =>
+  Option.match(
+    Schema.decodeUnknownOption(InquiryOwnerConflictSchema)(
+      Predicate.hasProperty(failure, 'problem') ? failure.problem : undefined,
+    ),
+    {
+      onNone: () => ownerChangeCause(failure),
+      onSome: ({ code }) =>
+        code === 'work_revision_conflict'
+          ? ownerChangeCause(failure)
+          : ({ code: 'ACTION_COMMIT_UNCONFIRMED' } as const),
+    },
+  );
 
 const submitInquiry = Effect.fn('StorefrontInquiriesIngress.submit')(function* submitInquiry(
   { payload }: { readonly payload: StorefrontInquirySubmitRequest },
@@ -52,9 +76,10 @@ const submitInquiry = Effect.fn('StorefrontInquiriesIngress.submit')(function* s
       owner: 'work-tasks',
       path: '/work-tasks/actions/submit-storefront-inquiry',
     }),
-    ownerChangeCause,
+    inquiryCause,
   );
-  if (receipt.requestId !== inquiry.requestId) {
+  // Only a task of this inquiry, in the storefront's own Tenant, confirms the filing.
+  if (receipt.requestId !== inquiry.requestId || receipt.taskRef.tenantId !== channel.tenantId) {
     return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
   }
   const answer: StorefrontInquiryReceipt = {

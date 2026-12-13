@@ -3,6 +3,9 @@ import { Effect, Option, Record, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { boundedBody } from "./owner-operation";
 import type { StorefrontConfiguration } from "./config";
+import { StorefrontRouteRefusal } from "./storefront-route-refusal";
+
+export { StorefrontRouteRefusal } from "./storefront-route-refusal";
 
 /*
  * N1 on registered access (ADR-0039): the server takes an access token for its Storefront Client at the Shell
@@ -273,3 +276,70 @@ export const edgeOwnerAccess = (
       relay: relayOwnerClient(config, owner, shopper),
     })),
   );
+
+/** The Storefront API's own routes (`/storefront/v1/...`): this storefront's governed requests to OntOS. */
+export const STOREFRONT_API_PATH = "/commerce-storefront-api-api/storefront/v1";
+
+const decodeProblemCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String })),
+);
+
+/** One governed route: its path below `/storefront/v1`, its JSON body and, for a change, its Idempotency-Key. */
+export interface StorefrontRouteRequest {
+  readonly body?: Schema.Json;
+  readonly idempotencyKey?: string;
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly shopper?: Shopper;
+}
+
+/**
+ * One Storefront API request with the storefront's access token: the answer decoded with `answer`, or the edge's
+ * declared problem as `StorefrontRouteRefusal`. `client` wraps the storefront's HttpClient (operation permits, Action
+ * dispatch recording) as the caller needs.
+ */
+export const storefrontRoute = Effect.fn("n1.edge.storefrontRoute")(function* storefrontRoute<
+  Answer,
+  Encoded,
+>(
+  config: StorefrontConfiguration,
+  request: StorefrontRouteRequest,
+  answer: Schema.Codec<Answer, Encoded>,
+  client: (client: HttpClient.HttpClient) => HttpClient.HttpClient = (same) => same,
+) {
+  const token = yield* storefrontAccessToken(config);
+  const shopper = request.shopper ?? {};
+  const base = HttpClientRequest.make(request.method)(
+    `${config.shellUrl}${STOREFRONT_API_PATH}${request.path}`,
+  ).pipe(
+    HttpClientRequest.setHeaders(
+      Record.getSomes({
+        authorization: Option.some(`Bearer ${token}`),
+        "idempotency-key": Option.fromNullishOr(request.idempotencyKey),
+        "ontos-channel": Option.some("B2C"),
+        "ontos-customer-session": Option.fromNullishOr(shopper.cookie).pipe(
+          Option.filter((value) => value !== ""),
+        ),
+        origin: Option.fromNullishOr(shopper.origin),
+        "x-correlation-id": Option.some(crypto.randomUUID()),
+      }),
+    ),
+  );
+  const sent =
+    request.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, request.body);
+  const response = yield* client(yield* HttpClient.HttpClient).execute(sent);
+  if (response.status < 200 || response.status >= 300) {
+    if (response.status === 401) {
+      forgetToken(config, token);
+    }
+    const problem = yield* boundedBody(response);
+    return yield* new StorefrontRouteRefusal({
+      ...Option.match(decodeProblemCode(new TextDecoder().decode(problem)), {
+        onNone: () => ({}),
+        onSome: ({ code }) => ({ code }),
+      }),
+      status: response.status,
+    });
+  }
+  return yield* HttpClientResponse.schemaBodyJson(answer)(response);
+});
