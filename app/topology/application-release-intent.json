@@ -43,6 +43,9 @@
       "appId": "commerce-order"
     },
     {
+      "appId": "promotion"
+    },
+    {
       "appId": "privacy"
     },
     {

@@ -1633,6 +1633,27 @@ const commerceProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     const catalog = yield* readersOf(config, signed, 'commerce.catalog.variant', product.variantId);
     yield* visibility(signed, fallback, 'Variant by SKU prefix', skuStart, byId(product.variantId), catalog, skuStart);
 
+    const purposeWord = word('ucel');
+    const created = yield* governedAction({
+      audience: 'privacy',
+      candidate: {
+        businessCode: purposeWord.toUpperCase(),
+        effectiveFrom: DateTime.formatIso(yield* DateTime.now),
+        governanceOwnerId: session.principalId,
+        meaning: `Search DEV proof ${purposeWord}`,
+      },
+      execute: executeCreateProcessingPurposeWithAuthorization,
+      idempotencyKey: `search-everything-${purposeWord}`,
+      phase: SEED,
+      schema: CreateProcessingPurposePayloadSchema,
+      session,
+      step: 'create processing purpose',
+    });
+    const purposeId = created.purposeRef.resourceId;
+    yield* record(check(SEED, `create processing purpose "${purposeWord}"`, 'PASS', { fields: { purposeId } }));
+    const privacy = yield* readersOf(config, signed, 'privacy.core.processing-purpose', purposeId);
+    yield* visibility(signed, fallback, 'Processing Purpose', purposeWord, byId(purposeId), privacy);
+
     const promotionWord = word('akce');
     const promotionId = yield* newId;
     yield* governedAction({
@@ -1664,27 +1685,6 @@ const commerceProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     yield* record(check(SEED, `create promotion "${promotionWord}"`, 'PASS', { fields: { promotionId } }));
     const promotion = yield* readersOf(config, signed, 'commerce.promotion.promotion', promotionId);
     yield* visibility(signed, fallback, 'Promotion', promotionWord, byId(promotionId), promotion);
-
-    const purposeWord = word('ucel');
-    const created = yield* governedAction({
-      audience: 'privacy',
-      candidate: {
-        businessCode: purposeWord.toUpperCase(),
-        effectiveFrom: DateTime.formatIso(yield* DateTime.now),
-        governanceOwnerId: session.principalId,
-        meaning: `Search DEV proof ${purposeWord}`,
-      },
-      execute: executeCreateProcessingPurposeWithAuthorization,
-      idempotencyKey: `search-everything-${purposeWord}`,
-      phase: SEED,
-      schema: CreateProcessingPurposePayloadSchema,
-      session,
-      step: 'create processing purpose',
-    });
-    const purposeId = created.purposeRef.resourceId;
-    yield* record(check(SEED, `create processing purpose "${purposeWord}"`, 'PASS', { fields: { purposeId } }));
-    const privacy = yield* readersOf(config, signed, 'privacy.core.processing-purpose', purposeId);
-    yield* visibility(signed, fallback, 'Processing Purpose', purposeWord, byId(purposeId), privacy);
   });
 
 export const proofRun = Effect.gen(function* prepare() {

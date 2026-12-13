@@ -60,6 +60,18 @@ export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
   ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
   [
+    'commerce.catalog.variant',
+    { capabilityKey: 'commerce.catalog.variant.read', recordModuleKey: 'commerce.catalog', scope: 'tenant' },
+  ],
+  [
+    'commerce.promotion.promotion',
+    { capabilityKey: 'commerce.promotion.promotion.read', recordModuleKey: 'commerce.promotion', scope: 'company' },
+  ],
+  [
+    'privacy.core.processing-purpose',
+    { capabilityKey: 'privacy.core.processing-purpose.read', recordModuleKey: 'privacy.core', scope: 'company' },
+  ],
+  [
     'party.registry.party',
     { capabilityKey: 'party.registry.party.search', recordModuleKey: 'party.registry', scope: 'tenant' },
   ],
