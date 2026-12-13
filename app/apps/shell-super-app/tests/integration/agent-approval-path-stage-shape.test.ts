@@ -1330,8 +1330,12 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   // The counts are written first, so a run that breaks a bound still leaves its numbers.
   // Count the actual role queries, not transactions: one transaction may install scope more than once.
   // After removing only those queries, every route must still meet its original cost fence.
+  // The queue's three engine snapshots each read the tenant's projection token in a read of their own (at least as
+  // fresh as the last access write, instead of a fully consistent engine evaluation): 3 more than the 38 before. The
+  // decide and approve steps read it inside their governed transaction (no read of its own) and now run one transaction
+  // fewer each than the fence recorded (measured in run 49077483308).
   expect([totalOf(queue, 'transactions'), totalOf(decide, 'transactions'), totalOf(approve, 'transactions')]).toEqual([
-    38, 50, 105,
+    41, 49, 104,
   ]);
   const installed = yield* inShell(
     Effect.gen(function* admittedCatalog() {
