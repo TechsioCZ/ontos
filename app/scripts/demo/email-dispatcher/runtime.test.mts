@@ -2,7 +2,7 @@ import { Effect, Exit, Fiber, Match, Option, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
-import { emailTransport } from '../../../packages/email-delivery/src/transport.ts';
+import { emailTransport } from '../../../packages/email-dispatch/src/transport.ts';
 import { healthResponse } from './main.mts';
 import { deleteMessages, listMessages, messagesToDelete } from './tidy-inbox.mts';
 import type { MailpitMessageSchema } from './tidy-inbox.mts';

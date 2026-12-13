@@ -1,8 +1,8 @@
 // Presentation of Shell-owned receipts; nullable wire fields remain nullable in this view.
-import { emailStatusLabels } from '@app/email-delivery/receipt-api';
-import type { EmailDeliveryReceiptSchema, EmailDeliveryStatusSchema } from '@app/email-delivery/receipt-api';
+import { emailStatusLabels } from '@app/email-dispatch/receipt-api';
+import type { EmailDeliveryReceiptSchema, EmailDeliveryStatusSchema } from '@app/email-dispatch/receipt-api';
 
-export { emailEventLabels } from '@app/email-delivery/receipt-api';
+export { emailEventLabels } from '@app/email-dispatch/receipt-api';
 
 export type EmailDeliveryStatus = typeof EmailDeliveryStatusSchema.Type;
 type ReceiptView = typeof EmailDeliveryReceiptSchema.Encoded;

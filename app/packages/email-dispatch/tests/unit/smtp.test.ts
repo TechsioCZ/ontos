@@ -12,7 +12,7 @@ import {
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from '../../src/server.ts';
+} from '@app/email-delivery/server';
 
 const smtpModes = [
   'accept',
@@ -123,7 +123,7 @@ const startFakeSmtp = (mode: Mode = 'accept') =>
   });
 
 class SmtpFixture extends Context.Service<SmtpFixture, FakeSmtp>()(
-  '@app/email-delivery/tests/unit/smtp.test/SmtpFixture',
+  '@app/email-dispatch/tests/unit/smtp.test/SmtpFixture',
 ) {}
 const smtpTestLayer = (mode: Mode, from = 'finance@najempark.demo', timeoutMs = 10_000) =>
   Layer.unwrap(

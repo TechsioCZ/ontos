@@ -1,13 +1,13 @@
 import type { SendEmail } from '@cloudflare/workers-types';
 import { Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 
-import type { EmailDeliveryMessage } from './server.ts';
+import type { EmailDeliveryMessage } from '@app/email-delivery/server';
 import {
   EmailDeliveryAcceptanceIndeterminate,
   EmailDeliveryInvalidMessage,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from './server.ts';
+} from '@app/email-delivery/server';
 
 /** Foreign Workers send_email binding. Its SDK contract requires a Promise. */
 export type CloudflareEmailBinding = Pick<SendEmail, 'send'>;

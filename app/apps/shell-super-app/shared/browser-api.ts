@@ -17,7 +17,7 @@ import {
 import { ApiKeyGatewayReadApiGroup, GatewayContextApiGroup } from '@app/shared-contracts';
 import { DocumentGatewayApiGroup } from './document-gateway-api.ts';
 import { OAuthConnectApiGroup } from './oauth-connect-api.ts';
-import { EmailReceiptsApi } from '@app/email-delivery/receipt-api';
+import { EmailReceiptsApi } from '@app/email-dispatch/receipt-api';
 import {
   accessAdminApprovalsGroup,
   accessAdminChangesGroup,
