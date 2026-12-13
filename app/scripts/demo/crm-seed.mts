@@ -69,7 +69,7 @@ const AUDIENCE = 'crm';
 const pair = (left: string, right: string) => `${left}\u0000${right}`;
 
 /** One company's CRM session: its records as first read, and the Action that commits one command after another. */
-const crmSession = Effect.fn('CrmSeed.session')(function* crmSession(client: SeedClient, label: string) {
+const crmSession = Effect.fn('CrmSeed.session')(function* crmSession(client: CrmSeedOwnerClient, label: string) {
   const read = () => client.read(AUDIENCE, Records);
   const initial = yield* read();
   let { revision } = initial;
@@ -214,7 +214,13 @@ const ensureImports = Effect.fn('CrmSeed.imports')(function* ensureImports(
   }
 });
 
-export const seedCrmPlan = Effect.fn('CrmSeed.plan')(function* seedCrmPlan(client: SeedClient, plan: CrmSeedPlan) {
+/** What the seed asks of an owner session: its records read and its Actions. */
+export type CrmSeedOwnerClient = Pick<SeedClient, 'call' | 'read'>;
+
+export const seedCrmPlan = Effect.fn('CrmSeed.plan')(function* seedCrmPlan(
+  client: CrmSeedOwnerClient,
+  plan: CrmSeedPlan,
+) {
   const session = yield* crmSession(client, plan.label);
   const salespeople = yield* ensureSalespeople(session, plan);
   const clients = yield* ensureClients(session, plan, salespeople);
