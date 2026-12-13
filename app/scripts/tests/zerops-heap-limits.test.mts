@@ -64,9 +64,11 @@ it.effect('reads a positive limit on this machine', () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it('gives the owners a 64 MiB semi-space and no old-space cap', () => {
+it('gives the owners a 64 MiB semi-space and 1536 MiB of old space, whatever the container', () => {
   expect(OWNERS_YOUNG_GENERATION_ARGUMENTS).toEqual(['--max-semi-space-size=64']);
-  expect(OWNERS_YOUNG_GENERATION_ARGUMENTS.some((flag) => flag.startsWith('--max-old-space-size'))).toBe(false);
+  for (const memory of [4 * GIB, 8 * GIB, 64 * GIB]) {
+    expect(heapLimitArguments('owners', memory)).toEqual(['--max-old-space-size=1536']);
+  }
 });
 
 it('caps each storefront search process at 320 MiB of old space on the 8 GiB container, 256 at the least', () => {
