@@ -79,8 +79,9 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const operationTime = '2030-02-01T00:00:00.000Z';
 const scope = {
-  authContextRef: `job:assortment-decision-set:${randomUUID()}`,
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
@@ -134,7 +135,10 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
   Effect.scoped(
     Effect.gen(function* decisionSetCurrentnessPostgres() {
       // Owner operations run as the Assortment request login under a gateway scope grant, as its Actions do.
-      const runScoped = assortmentRequestTransactions(yield* requestLogin, scope);
+      const databases = yield* requestLogin;
+      const runScoped = assortmentRequestTransactions(databases, scope);
+      const { legalEntityId: _seller, ...ruleScope } = scope;
+      const runRule = assortmentRequestTransactions(databases, ruleScope);
 
       const foreignTenantId = randomUUID();
       const foreignQuery = Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
@@ -194,8 +198,8 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
         selector: { kind: 'ALL' },
         stableCode: `decision-set.${tenantId}`,
       });
-      const created = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const created = yield* runRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...createRuleInput,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,
@@ -349,8 +353,9 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     const scenarioLegalEntityId = randomUUID();
     const scenarioPrincipalId = randomUUID();
     const scenarioScope = {
-      authContextRef: `job:retirement:${randomUUID()}`,
-      authMethod: 'system',
+      authBindingId: randomUUID(),
+      authContextRef: `better-auth-api-key:${randomUUID()}`,
+      authMethod: 'api_key',
       correlationId: randomUUID(),
       legalEntityId: scenarioLegalEntityId,
       principalId: scenarioPrincipalId,
@@ -387,6 +392,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     const beforeEndAt = '2030-03-31T23:59:59.999Z';
     const endedAt = '2030-04-01T00:00:00.000Z';
     const runScoped = assortmentRequestTransactions(databases, scenarioScope);
+    const { legalEntityId: _seller, ...ruleScope } = scenarioScope;
+    const runRule = assortmentRequestTransactions(databases, ruleScope);
     const queryAt = (instant: string) =>
       Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
@@ -425,8 +432,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       selector: { kind: 'PRODUCT', productRef: scenarioProduct },
       stableCode: specificCode,
     });
-    const broad = yield* runScoped((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRule({
+    const broad = yield* runRule((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...broadInput,
         actionInvocationId: randomUUID(),
         actorPrincipalId: scenarioPrincipalId,
@@ -440,8 +447,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         return created;
       }),
     );
-    const specific = yield* runScoped((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRule({
+    const specific = yield* runRule((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...specificInput,
         actionInvocationId: randomUUID(),
         actorPrincipalId: scenarioPrincipalId,
@@ -635,8 +642,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       tenantId: scenarioTenantId,
     };
     expect(
-      yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule(retirement),
+      yield* runRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule(retirement),
       ),
     ).toEqual({ retired: true });
     expect(yield* verify(fixedBeforeRetirementProof)).toEqual({ state: 'STALE', version: 1 });
@@ -652,8 +659,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     // the Binding audience, so they are asserted once rather than once per audience.
     if (audienceIndex === 0) {
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule(retirement),
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule(retirement),
         ),
       ).toEqual({ retired: false });
       expect(yield* verify(afterRetirement)).toEqual({ state: 'CURRENT', version: 1 });
@@ -661,8 +668,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         afterRetirement.completeness.evidence.proof,
       );
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule({
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
             ...retirement,
             reason: 'Changed intent under the same invocation',
           }),
@@ -678,8 +685,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         stableRuleRef: retirement.stableRuleRef,
       });
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRuleRevision({
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: scenarioPrincipalId,

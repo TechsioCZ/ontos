@@ -2,6 +2,8 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
 import {
   ActiveApplicationCompositionService,
+  ASSORTMENT_REQUEST_IDENTITY,
+  loadDatabaseConfig,
   DatabaseConfig,
   GatewayAssertionRedemptionService,
   GatewayAssertionReplayError,
@@ -20,6 +22,8 @@ import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
+import { grantExplicitRole } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
+import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../src/db/database-grants.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
@@ -39,6 +43,7 @@ const fixture = Effect.fn('assortment.RedemptionNative.fixture')(function* fixtu
     purpose: 'stabilization-1257-approval-fresh-proof',
     sourceConnections,
   });
+  yield* isolated.migrateCoreSchema();
   const migrate = Effect.gen(function* migrateActualOwnerHistory() {
     const child = yield* ChildProcess.make(
       'mise',
@@ -68,7 +73,14 @@ const fixture = Effect.fn('assortment.RedemptionNative.fixture')(function* fixtu
   });
   yield* migrate;
   const admin = yield* PgClient.makeClient({ url: Redacted.make(isolated.connections.admin.connectionString) });
-  const runtime = yield* PgClient.makeClient({ url: Redacted.make(isolated.connections.runtime.connectionString) });
+  yield* grantExplicitRole(admin, {
+    grants: ASSORTMENT_REQUEST_DATABASE_GRANTS,
+    identity: ASSORTMENT_REQUEST_IDENTITY,
+  });
+  const request = yield* loadDatabaseConfig({ envPath: '/dev/null', identity: ASSORTMENT_REQUEST_IDENTITY });
+  const url = new URL(request.connectionString);
+  url.pathname = `/${isolated.connections.admin.database}`;
+  const runtime = yield* PgClient.makeClient({ url: Redacted.make(url.href) });
   const redemption = Effect.gen(function* makeProductionRedemptionLayer() {
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
@@ -77,7 +89,7 @@ const fixture = Effect.fn('assortment.RedemptionNative.fixture')(function* fixtu
             Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
           ),
         ),
-        Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
+        Layer.provide(Layer.succeed(DatabaseConfig, { ...request, connectionString: url.href })),
       ),
     );
     return Context.get(services, GatewayAssertionRedemptionService);
@@ -116,13 +128,14 @@ it.layer(services, { excludeTestServices: true })('Assortment durable gateway re
             expect(after).toEqual(before);
             const [authority] = yield* test.admin.unsafe(`
       select not c.relrowsecurity and not c.relforcerowsecurity as global_pre_auth,
-        has_table_privilege('ontos_runtime',c.oid,'SELECT') as can_select,
-        has_table_privilege('ontos_runtime',c.oid,'INSERT') as can_insert,
-        has_table_privilege('ontos_runtime',c.oid,'DELETE') as can_delete,
-        has_table_privilege('ontos_runtime',c.oid,'UPDATE') as can_update,
-        has_table_privilege('ontos_runtime',c.oid,'TRUNCATE') as can_truncate,
-        has_table_privilege('ontos_runtime',c.oid,'REFERENCES') as can_reference,
-        has_table_privilege('ontos_runtime',c.oid,'TRIGGER') as can_trigger,
+        not has_table_privilege('ontos_runtime',c.oid,'SELECT,INSERT,DELETE,UPDATE,TRUNCATE,REFERENCES,TRIGGER') as no_shared_access,
+        has_table_privilege('assortment_runtime',c.oid,'SELECT') as can_select,
+        has_table_privilege('assortment_runtime',c.oid,'INSERT') as can_insert,
+        has_table_privilege('assortment_runtime',c.oid,'DELETE') as can_delete,
+        has_table_privilege('assortment_runtime',c.oid,'UPDATE') as can_update,
+        has_table_privilege('assortment_runtime',c.oid,'TRUNCATE') as can_truncate,
+        has_table_privilege('assortment_runtime',c.oid,'REFERENCES') as can_reference,
+        has_table_privilege('assortment_runtime',c.oid,'TRIGGER') as can_trigger,
         not exists(select 1 from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee=0) as no_public_acl,
         (select count(*)::integer from pg_constraint k where k.conrelid=c.oid and k.contype='u'
           and pg_get_constraintdef(k.oid)='UNIQUE (issuer, audience, jti)') as identity_count,
@@ -141,6 +154,7 @@ it.layer(services, { excludeTestServices: true })('Assortment durable gateway re
               global_pre_auth: true,
               identity_count: 1,
               no_public_acl: true,
+              no_shared_access: true,
             });
             expect(yield* test.runtime.unsafe('select jti from assortment.gateway_assertion_redemptions')).toEqual([]);
           }),
