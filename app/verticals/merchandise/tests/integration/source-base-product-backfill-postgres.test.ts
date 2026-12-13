@@ -8,7 +8,7 @@ import { sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { StorefrontCatalogQuerySchema } from '../../shared/apis/records.ts';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import { buildAkrosEncoded } from '../../scripts/akros-catalog.mts';
 import { products } from '../../src/database/schema.ts';
 import { storefrontProducts } from '../../src/services/merchandise-queries.ts';

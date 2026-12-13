@@ -1,0 +1,137 @@
+/**
+ * Demo divergence (demo/sales-crm only): a storefront order as Merchandise places it, the one Merchandise command a
+ * storefront may send: its request (lines with the prices the customer saw, contact, addresses, market) and its
+ * result (placed, replayed, rejected with issues, or valid on a dry run). Merchandise runs it as
+ * `PlaceStorefrontOrder`; the Storefront API edge's demo order route and the demo storefronts state it from here.
+ */
+import { Schema } from 'effect';
+
+import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
+import {
+  AvailabilitySchema,
+  ClientRequestIdSchema,
+  CustomerAccountIdSchema,
+  CustomerGroupPriceSchema,
+  MinorAmountSchema,
+  OrderAddressSchema,
+  OrderContactSchema,
+  OrderCutRequestSchema,
+  OrderCutSnapshotSchema,
+  OrderDeliveryRecipientSchema,
+  OrderIdReferenceSchema,
+  OrderStatusSchema,
+  PartyIdSchema,
+  ProductIdReferenceSchema,
+  ProductIdSchema,
+  ProfileCuttingSchema,
+  ShippingMethodSchema,
+  VariantIdReferenceSchema,
+  VariantIdSchema,
+} from './domain/merchandise-model.ts';
+import { MAX_QUANTITY, hasQuantityPrecision } from './domain/order-quantity.ts';
+
+export const QuantitySchema = Schema.Finite.check(
+  Schema.isBetween({ maximum: MAX_QUANTITY, minimum: 0.001 }),
+  Schema.makeFilter(hasQuantityPrecision),
+);
+
+/** One storefront cart line: the gross unit price the customer saw is re-validated on the server. */
+export const StorefrontOrderLineRequestSchema = Schema.Struct({
+  /**
+   * Storefront server only: the signed-in customer's Price Group price of the unit, read by the storefront from
+   * Pricing through Commerce's portal (never a browser value). Used only when it names the unit's own Catalog variant.
+   */
+  customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
+  cut: Schema.optionalKey(OrderCutRequestSchema),
+  expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedCutProfile: Schema.optionalKey(ProfileCuttingSchema),
+  expectedUnitPriceMinor: MinorAmountSchema,
+  productId: ProductIdSchema,
+  quantity: QuantitySchema,
+  variantId: Schema.optionalKey(VariantIdSchema),
+});
+export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('PlaceStorefrontOrder', {
+  billingAddress: Schema.optionalKey(OrderAddressSchema),
+  clientRequestId: Schema.Trim.pipe(
+    Schema.decodeTo(ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120))),
+  ),
+  contact: Schema.optionalKey(OrderContactSchema),
+  customerAccountId: Schema.optionalKey(CustomerAccountIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  deliveryAddress: Schema.optionalKey(OrderAddressSchema),
+  deliveryRecipient: Schema.optionalKey(OrderDeliveryRecipientSchema),
+  dryRun: Schema.optionalKey(Schema.Boolean),
+  expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+  /**
+   * Storefront market: only products offered there are accepted, every expected price (lines, shipping) is in the
+   * market currency and the order is repriced and stored in it (see `market` on the order).
+   */
+  marketId: Schema.optionalKey(MarketIdSchema),
+  note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
+  partyId: Schema.optionalKey(PartyIdSchema),
+  shippingMethod: ShippingMethodSchema,
+});
+
+export const StorefrontIssueCodeSchema = Schema.Literals([
+  'NOT_FOUND',
+  'NOT_AVAILABLE',
+  'VARIANT_REQUIRED',
+  'OUT_OF_STOCK',
+  'INSUFFICIENT_STOCK',
+  'AVAILABILITY_UNKNOWN',
+  'MINIMUM_QUANTITY',
+  'PACKAGE_QUANTITY',
+  'PRICE_CHANGED',
+  'PRICE_UNAVAILABLE',
+  'SHIPPING_PRICE_CHANGED',
+  /** The order names a market that has no offer/price list configured (no product is offered there). */
+  'MARKET_UNAVAILABLE',
+  /** The product (or variant) is not offered in the order's market. */
+  'NOT_OFFERED_IN_MARKET',
+]);
+export type StorefrontIssueCode = typeof StorefrontIssueCodeSchema.Type;
+
+export const StorefrontIssueSchema = Schema.Struct({
+  availability: Schema.optionalKey(AvailabilitySchema),
+  availableQuantity: Schema.optionalKey(Schema.Finite),
+  code: StorefrontIssueCodeSchema,
+  currentUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  message: Schema.String,
+  productId: Schema.optionalKey(ProductIdReferenceSchema),
+  variantId: Schema.optionalKey(VariantIdReferenceSchema),
+});
+export type StorefrontIssue = typeof StorefrontIssueSchema.Type;
+
+export const StorefrontOrderLineResultSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutSnapshotSchema),
+  lineTotalMinor: MinorAmountSchema,
+  name: Schema.String,
+  productId: ProductIdReferenceSchema,
+  quantity: Schema.Finite,
+  sku: Schema.String,
+  unitPriceMinor: MinorAmountSchema,
+  variantId: Schema.optionalKey(VariantIdReferenceSchema),
+  variantName: Schema.optionalKey(Schema.String),
+});
+
+export const StorefrontOrderResultSchema = Schema.Struct({
+  issues: Schema.Array(StorefrontIssueSchema),
+  lines: Schema.Array(StorefrontOrderLineResultSchema),
+  /** With `marketId`: the market every amount of this result is in. */
+  market: Schema.optionalKey(StorefrontMarketSchema),
+  orderId: Schema.optionalKey(OrderIdReferenceSchema),
+  orderNumber: Schema.optionalKey(Schema.String),
+  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID']),
+  shippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  status: Schema.optionalKey(OrderStatusSchema),
+  totalMinor: Schema.optionalKey(MinorAmountSchema),
+  totalVatMinor: Schema.optionalKey(MinorAmountSchema),
+});
+export type StorefrontOrderResult = typeof StorefrontOrderResultSchema.Type;
+
+export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
+  command: ApplyPlaceStorefrontOrderCommandSchema,
+  expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});

@@ -6,14 +6,12 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { MOVEMENT_PAGE_LIMIT, PRODUCT_DETAIL_PAGE_LIMIT } from '../../shared/apis/records.ts';
+import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
 import type {
-  CategoryTrail,
-  LedgerMovement,
-  RecordsView,
   StorefrontCatalogQuery,
   StorefrontCatalogQuerySchema,
   StorefrontOrderStatus,
-} from '../../shared/apis/records.ts';
+} from '@app/merchandise-storefront-contracts/storefront-records';
 import {
   CATEGORY_RESULT_LIMIT,
   categoryQueryWords,

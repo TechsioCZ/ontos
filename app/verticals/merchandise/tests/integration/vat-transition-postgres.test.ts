@@ -25,7 +25,8 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { MerchandiseCommandPayloadSchema, StorefrontOrderResultSchema } from '../../shared/actions/apply-command.ts';
+import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
+import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../shared/apis/records.ts';
 import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';

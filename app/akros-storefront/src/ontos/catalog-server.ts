@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { storefrontRuntime } from "./runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation, OperationOptions } from "@ontos/storefront-runtime";

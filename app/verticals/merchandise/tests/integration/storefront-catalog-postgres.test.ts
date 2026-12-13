@@ -18,11 +18,12 @@ import {
   MerchandiseCommandSchema,
   MerchandiseNotFound,
   MerchandiseRevisionConflict,
-  PlaceStorefrontOrderPayloadSchema,
   merchandiseMarketCommandSchemas,
 } from '../../shared/actions/apply-command.ts';
+import { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { RecordsViewSchema, StorefrontCatalogQuerySchema } from '../../shared/apis/records.ts';
+import { RecordsViewSchema } from '../../shared/apis/records.ts';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import { MarketIdSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
 
 import {

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type {
   CatalogQuery,
   getCatalog,

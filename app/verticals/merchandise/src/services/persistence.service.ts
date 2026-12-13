@@ -42,9 +42,8 @@ import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
   SourceUpsertResult,
-  StorefrontIssue,
-  StorefrontOrderResult,
 } from '../../shared/actions/apply-command.ts';
+import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN } from '../../shared/storefront-urls.ts';
 import type {
   MerchandiseState,
