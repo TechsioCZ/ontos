@@ -696,6 +696,67 @@ const authorizeAcceptanceAccountCreation = (
     }),
   );
 
+const recordRetailAccount = Effect.fnUntraced(function* recordRetailAccount(
+  fixture: EnrollmentAcceptanceFixture,
+  startInput: ReturnType<typeof startInputFor>,
+  actorPrincipalId: typeof EnrollmentPrincipalIdSchema.Type,
+  providerSubjectId: string,
+) {
+  const { tenantId } = fixture.scope;
+  const attempt = yield* startAcceptanceEnrollment(fixture, startInput, actorPrincipalId);
+  const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(startInput, attempt.portalEnrollmentAttemptId);
+
+  const claimed = yield* fixture.ownerStore
+    .claimTransition(
+      Schema.decodeUnknownSync(ClaimEnrollmentTransitionInputSchema)({
+        actorPrincipalId,
+        expectedRevision: attempt.revision,
+        leaseDurationMs: 30_000,
+        ownerInvocationId: claim.ownerInvocationId,
+        ownerModuleKey: claim.ownerModuleKey,
+        portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+        requestDigest: claim.requestDigest,
+        required: true,
+        tenantId,
+        transitionKey: claim.transitionKey,
+        workerId: START_WORKER_ID,
+      }),
+    )
+    .pipe(
+      Effect.flatMap(
+        claimedOrIndeterminate({
+          ownerInvocationId: claim.ownerInvocationId,
+          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+        }),
+      ),
+    );
+  expect(claimed.outcome).toBe('CLAIMED');
+  expect(commercePortalAuthEnrollmentOwesTransitionOutcome(claimed.operation, claim)).toBe(true);
+
+  // The provider call is authorized by the durable Attempt itself; the evidence and revision it
+  // answers with are exactly what the private capability hands back to the route.
+  const authorized = yield* authorizeAcceptanceAccountCreation(
+    fixture,
+    attempt.portalEnrollmentAttemptId,
+    claim.ownerInvocationId,
+  );
+
+  const recorded = yield* commercePortalAuthEnrollmentAccountCreationOutcome(
+    claim,
+    claimed.attempt,
+    claimed.operation,
+    {
+      enrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+      evidenceRef: authorized.evidenceRef,
+      outcome: 'CREATED',
+      providerSubjectId,
+      revision: authorized.revision,
+    },
+  ).pipe(Effect.flatMap((outcome) => fixture.ownerStore.recordOutcome(outcome)));
+
+  return { attempt, authorized, claim, recorded };
+});
+
 it.live('records the created portal account on the transition the start route claimed', () =>
   Effect.scoped(
     Effect.gen(function* recordsTheCreatedPortalAccount() {
@@ -706,59 +767,13 @@ it.live('records the created portal account on the transition the start route cl
         yield* enrollmentApplicationCompositionRevision,
       );
       const startInput = startInputFor(`enrollment-http-${randomUUID()}@example.test`);
-      const attempt = yield* startAcceptanceEnrollment(fixture, startInput, actorPrincipalId);
-      const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(
-        startInput,
-        attempt.portalEnrollmentAttemptId,
-      );
-
-      const claimed = yield* fixture.ownerStore
-        .claimTransition(
-          Schema.decodeUnknownSync(ClaimEnrollmentTransitionInputSchema)({
-            actorPrincipalId,
-            expectedRevision: attempt.revision,
-            leaseDurationMs: 30_000,
-            ownerInvocationId: claim.ownerInvocationId,
-            ownerModuleKey: claim.ownerModuleKey,
-            portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-            requestDigest: claim.requestDigest,
-            required: true,
-            tenantId,
-            transitionKey: claim.transitionKey,
-            workerId: START_WORKER_ID,
-          }),
-        )
-        .pipe(
-          Effect.flatMap(
-            claimedOrIndeterminate({
-              ownerInvocationId: claim.ownerInvocationId,
-              portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-            }),
-          ),
-        );
-      expect(claimed.outcome).toBe('CLAIMED');
-      expect(commercePortalAuthEnrollmentOwesTransitionOutcome(claimed.operation, claim)).toBe(true);
-
-      // The provider call is authorized by the durable Attempt itself; the evidence and revision it
-      // answers with are exactly what the private capability hands back to the route.
-      const authorized = yield* authorizeAcceptanceAccountCreation(
-        fixture,
-        attempt.portalEnrollmentAttemptId,
-        claim.ownerInvocationId,
-      );
       const providerSubjectId = `portal-user-${randomUUID()}`;
-      const recorded = yield* commercePortalAuthEnrollmentAccountCreationOutcome(
-        claim,
-        claimed.attempt,
-        claimed.operation,
-        {
-          enrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-          evidenceRef: authorized.evidenceRef,
-          outcome: 'CREATED',
-          providerSubjectId,
-          revision: authorized.revision,
-        },
-      ).pipe(Effect.flatMap((outcome) => fixture.ownerStore.recordOutcome(outcome)));
+      const { attempt, authorized, claim, recorded } = yield* recordRetailAccount(
+        fixture,
+        startInput,
+        actorPrincipalId,
+        providerSubjectId,
+      );
 
       // Discarding the provider result leaves this row IN_PROGRESS with no subject for good: the
       // Attempt can never derive completion and its reconciliation has nothing to correlate by.
@@ -914,90 +929,6 @@ const authenticatedRuntime = (
     (runtime) => Effect.promise(async () => await runtime.dispose()),
   );
 
-it.live(
-  'answers a same-Tenant caller that did not start an Attempt exactly as an absent one',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* foreignPrincipalReadsNothing() {
-        const tenantId = randomUUID();
-        const creatorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(randomUUID());
-        const fixture = yield* makeEnrollmentAcceptanceFixture(
-          { tenantId },
-          yield* enrollmentApplicationCompositionRevision,
-        );
-        const gateway = yield* makeAcceptanceGatewayIssuer(READ_ISSUER, READ_KEY_ID);
-        const runtime = yield* authenticatedRuntime(gateway);
-        const startInput = startInputFor(`enrollment-http-${randomUUID()}@example.test`);
-        const attempt = yield* startAcceptanceEnrollment(fixture, startInput, creatorPrincipalId);
-        const seller = startInput.sellingLegalEntityId;
-
-        /** One caller of this Tenant, in the scope of one seller, reading one Attempt id. */
-        const readAs = Effect.fnUntraced(function* readAs(
-          principalId: string,
-          attemptId: string,
-          legalEntityId: string = seller,
-        ) {
-          const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, READ_AUDIENCE, {
-            authBindingId: randomUUID(),
-            authContextRef: `portal-session:${principalId}`,
-            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-            authMethod: 'session',
-            legalEntityId,
-            principalId,
-            tenantId,
-          });
-          return yield* Effect.promise(
-            async () =>
-              await runtime.handler(
-                new Request(`${ORIGIN}/api/portal-auth/enrollment/${attemptId}`, {
-                  headers: {
-                    authorization: `Bearer ${assertion}`,
-                    origin: ORIGIN,
-                    'x-correlation-id': `enrollment-http-${randomUUID()}`,
-                  },
-                  method: 'GET',
-                }),
-              ),
-          );
-        });
-
-        // A second customer of the very same Tenant, holding the Attempt id, and the same customer
-        // asking for an Attempt that does not exist. The two answers must be indistinguishable.
-        const foreign = yield* readAs(randomUUID(), attempt.portalEnrollmentAttemptId);
-        const absent = yield* readAs(randomUUID(), randomUUID());
-        // The very Principal that started it, relayed for another seller: one Storefront client serving two sellers
-        // never reads one seller's enrollment through the other.
-        const otherSeller = yield* readAs(creatorPrincipalId, attempt.portalEnrollmentAttemptId, randomUUID());
-        expect(foreign.status).toBe(404);
-        expect(absent.status).toBe(404);
-        expect(otherSeller.status).toBe(404);
-        expect(foreign.headers.get('content-type')).toContain('application/problem+json');
-        const absentBody: unknown = yield* Effect.promise(async () => await absent.clone().json());
-        expect(yield* Effect.promise(async () => await foreign.clone().json())).toStrictEqual(absentBody);
-        expect(yield* Effect.promise(async () => await otherSeller.clone().json())).toStrictEqual(absentBody);
-
-        // The foreign read resumed nothing either: the Attempt is untouched at the revision it was
-        // started with. Scoping the read alone would leave that resume open to any caller.
-        expect(yield* readEnrollmentAcceptanceAttempt(fixture, attempt.portalEnrollmentAttemptId)).toStrictEqual({
-          revision: attempt.revision,
-          state: 'IN_PROGRESS',
-        });
-
-        // The customer who started it still reads it in its seller's scope, so the 404s above are about the caller
-        // and not about an unreadable Attempt.
-        const owned = yield* readAs(creatorPrincipalId, attempt.portalEnrollmentAttemptId);
-        expect(owned.status).toBe(200);
-        expect(yield* Effect.promise(async () => await owned.clone().json())).toMatchObject({
-          journey: 'RETAIL_SELF_ENROLLMENT',
-          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-          revision: attempt.revision,
-          state: 'IN_PROGRESS',
-        });
-      }),
-    ),
-  180_000,
-);
-
 it.live('serves the enrollment start route from the installed realm under ordinary governance', () =>
   Effect.scoped(
     Effect.gen(function* governedEnrollmentStart() {
@@ -1148,6 +1079,94 @@ const makeSignedInPortalAccount = Effect.fnUntraced(function* makeSignedInPortal
   }
   return { cookie, email, providerSubjectId: account.id } satisfies SignedInPortalAccount;
 });
+
+it.live(
+  'requires the Retail account session, initiating principal and seller to read an Attempt',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* foreignPrincipalReadsNothing() {
+        const tenantId = randomUUID();
+        const creatorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(randomUUID());
+        const fixture = yield* makeEnrollmentAcceptanceFixture(
+          { tenantId },
+          yield* enrollmentApplicationCompositionRevision,
+        );
+        const gateway = yield* makeAcceptanceGatewayIssuer(READ_ISSUER, READ_KEY_ID);
+        const runtime = yield* authenticatedRuntime(gateway);
+        const owner = yield* makeSignedInPortalAccount();
+        const startInput = startInputFor(owner.email);
+        const {
+          recorded: { attempt },
+        } = yield* recordRetailAccount(fixture, startInput, creatorPrincipalId, owner.providerSubjectId);
+        const seller = startInput.sellingLegalEntityId;
+
+        /** One caller of this Tenant, in the scope of one seller, reading one Attempt id. */
+        const readAs = Effect.fnUntraced(function* readAs(
+          principalId: string,
+          attemptId: string,
+          legalEntityId: string = seller,
+        ) {
+          const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, READ_AUDIENCE, {
+            authBindingId: randomUUID(),
+            authContextRef: `portal-session:${principalId}`,
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'session',
+            legalEntityId,
+            principalId,
+            tenantId,
+          });
+          return yield* Effect.promise(
+            async () =>
+              await runtime.handler(
+                new Request(`${ORIGIN}/api/portal-auth/enrollment/${attemptId}`, {
+                  headers: {
+                    authorization: `Bearer ${assertion}`,
+                    cookie: owner.cookie,
+                    origin: ORIGIN,
+                    'x-correlation-id': `enrollment-http-${randomUUID()}`,
+                  },
+                  method: 'GET',
+                }),
+              ),
+          );
+        });
+
+        // A second customer of the very same Tenant, holding the Attempt id, and the same customer
+        // asking for an Attempt that does not exist. The two answers must be indistinguishable.
+        const foreign = yield* readAs(randomUUID(), attempt.portalEnrollmentAttemptId);
+        const absent = yield* readAs(randomUUID(), randomUUID());
+        // The very Principal that started it, relayed for another seller: one Storefront client serving two sellers
+        // never reads one seller's enrollment through the other.
+        const otherSeller = yield* readAs(creatorPrincipalId, attempt.portalEnrollmentAttemptId, randomUUID());
+        expect(foreign.status).toBe(404);
+        expect(absent.status).toBe(404);
+        expect(otherSeller.status).toBe(404);
+        expect(foreign.headers.get('content-type')).toContain('application/problem+json');
+        const absentBody: unknown = yield* Effect.promise(async () => await absent.clone().json());
+        expect(yield* Effect.promise(async () => await foreign.clone().json())).toStrictEqual(absentBody);
+        expect(yield* Effect.promise(async () => await otherSeller.clone().json())).toStrictEqual(absentBody);
+
+        // The foreign read resumed nothing either: the Attempt is untouched at the revision it was
+        // started with. Scoping the read alone would leave that resume open to any caller.
+        expect(yield* readEnrollmentAcceptanceAttempt(fixture, attempt.portalEnrollmentAttemptId)).toStrictEqual({
+          revision: attempt.revision,
+          state: 'VERIFICATION_REQUIRED',
+        });
+
+        // The customer who started it still reads it in its seller's scope, so the 404s above are about the caller
+        // and not about an unreadable Attempt.
+        const owned = yield* readAs(creatorPrincipalId, attempt.portalEnrollmentAttemptId);
+        expect(owned.status).toBe(200);
+        expect(yield* Effect.promise(async () => await owned.clone().json())).toMatchObject({
+          journey: 'RETAIL_SELF_ENROLLMENT',
+          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+          revision: attempt.revision,
+          state: 'VERIFICATION_REQUIRED',
+        });
+      }),
+    ),
+  180_000,
+);
 
 /** Every Attempt of one Tenant, read with the owner role so RLS cannot mask a persisted row. */
 const enrollmentAttemptCount = (fixture: EnrollmentAcceptanceFixture): Effect.Effect<number> =>

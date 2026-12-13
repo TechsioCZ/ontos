@@ -506,6 +506,11 @@ const symmyRouteCalls = (input: RouteBindingInput): RouteCalls => {
       own(recovery, operation.entrypointKey);
     }
   }
+  for (const operation of input.inventory.admissionOperations ?? []) {
+    if (operation.access === 'read') {
+      own(operation);
+    }
+  }
   return state;
 };
 

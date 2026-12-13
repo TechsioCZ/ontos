@@ -253,7 +253,9 @@ const statedReads = (): readonly StatedRead[] =>
       ...operations.flatMap((operation) =>
         operation.caller === 'integration' ? [{ kind: 'shell' as const, read: operation, routeKey }] : [],
       ),
-      ...admissionOperations.map((read) => ({ kind: 'admission' as const, read, routeKey })),
+      ...admissionOperations
+        .filter(({ access }) => access === 'read')
+        .map((read) => ({ kind: 'admission' as const, read, routeKey })),
       ...operations.flatMap((operation) =>
         operation.caller === 'executor'
           ? (operation.integrationReads ?? []).map((read) => ({ kind: 'executor' as const, read, routeKey }))

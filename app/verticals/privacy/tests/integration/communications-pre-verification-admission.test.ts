@@ -30,8 +30,9 @@ import {
   AccessWorkloadBindingSourceLive,
   DecisionCheck,
   LegalEntityCandidates,
+  makeAccessDecisionService,
 } from '@app/core-runtime/access/enforcement';
-import type { AccessDecisionService } from '@app/core-runtime/access/enforcement';
+import type { AccessDecisionService, AccessIntentSource } from '@app/core-runtime/access/enforcement';
 import { AccessScopeIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
@@ -105,43 +106,40 @@ const operations = {
 type OperationName = keyof typeof operations;
 
 /** Core's real decision service, except that every person calling as themselves holds the grant. */
-const everyPersonGranted = Layer.effect(
-  AccessDecisionGate,
-  Effect.gen(function* grantedPeople() {
-    const real = yield* AccessDecisionGate;
-    const gate: AccessDecisionService = {
-      decide: (input) =>
-        input.scope.authMethod !== 'system' &&
-        input.scope.principalId.startsWith('aaaaaaaa') &&
-        readVerifiedGatewayActor(input.scope) === undefined
-          ? Effect.succeed({ evidence: [], outcome: 'ALLOWED', reasons: [{ code: 'allow.granted' }], selectors: [] })
-          : real.decide(input),
-      decideMany: real.decideMany,
-      list: real.list,
-      listMany: real.listMany,
-      listResolutions: real.listResolutions,
-      selectableLegalEntities: real.selectableLegalEntities,
-    };
-    return gate;
-  }),
-);
+const grantPeople = (real: AccessDecisionService): AccessDecisionService => ({
+  decide: (input) =>
+    input.scope.authMethod !== 'system' &&
+    input.scope.principalId.startsWith('aaaaaaaa') &&
+    readVerifiedGatewayActor(input.scope) === undefined
+      ? Effect.succeed({ evidence: [], outcome: 'ALLOWED', reasons: [{ code: 'allow.granted' }], selectors: [] })
+      : real.decide(input),
+  decideMany: real.decideMany,
+  list: real.list,
+  listMany: real.listMany,
+  listResolutions: real.listResolutions,
+  rebind: (ports) => grantPeople(makeAccessDecisionService(ports)),
+  selectableLegalEntities: real.selectableLegalEntities,
+});
+const everyPersonGranted = Layer.effect(AccessDecisionGate, AccessDecisionGate.pipe(Effect.map(grantPeople)));
 
+const scopeOnlyAuthority: AccessIntentSource['authorityFor'] = (scope) => ({
+  ...inertAccessEnforcementPorts().intent.authorityFor(scope),
+  readScope: ({ holders }) => {
+    const tenantId = TenantIdSchema.make(scope.tenantId);
+    return Effect.succeed(
+      Option.some({
+        deadlines: [],
+        holderDeadlines: holders.map((holder) => ({ deadlines: [], holder })),
+        scope: { _tag: 'TenantContext' as const, tenantId },
+        scopeId: AccessScopeIdSchema.make(randomUUID()),
+        tenantId,
+      }),
+    );
+  },
+});
 const scopeOnlyIntent = Layer.succeed(AccessIntent, {
-  authorityFor: (scope) => ({
-    ...inertAccessEnforcementPorts().intent.authorityFor(scope),
-    readScope: ({ holders }) => {
-      const tenantId = TenantIdSchema.make(scope.tenantId);
-      return Effect.succeed(
-        Option.some({
-          deadlines: [],
-          holderDeadlines: holders.map((holder) => ({ deadlines: [], holder })),
-          scope: { _tag: 'TenantContext' as const, tenantId },
-          scopeId: AccessScopeIdSchema.make(randomUUID()),
-          tenantId,
-        }),
-      );
-    },
-  }),
+  authorityFor: scopeOnlyAuthority,
+  joined: () => ({ authorityFor: scopeOnlyAuthority }),
 });
 
 // Privacy serves from the shared runtime database identity, as its API composition enrolls it.
@@ -285,14 +283,15 @@ const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext
           workerModuleKey: target.workerModuleKey,
         }
       : { runReference: randomUUID() };
+  const bindingIncarnation = subject.bindings[target.workloadKey] ?? randomUUID();
   const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
     admissionInvocationId: tenant.admissions[operation],
-    bindingIncarnation: subject.bindings[target.workloadKey] ?? randomUUID(),
+    bindingIncarnation,
     declarationKey: target.declarationKey,
     entrypointKey: target.entrypointKey,
     jobKey: target.jobKey,
     legalEntityScope: 'optional',
-    originalOwnerBindingIncarnation: relay.bindings[target.workloadKey],
+    originalOwnerBindingIncarnation: bindingIncarnation,
     originalPrincipalId: relay.principalId,
     originalWorkloadBindingIncarnation: relay.bindings[target.originKey],
     originalWorkloadKey: target.originKey,
@@ -315,6 +314,10 @@ const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext
     undefined,
     undefined,
     workload,
+    undefined,
+    undefined,
+    undefined,
+    'registered_workload',
   );
 };
 

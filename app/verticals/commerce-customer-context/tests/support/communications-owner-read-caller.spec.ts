@@ -181,15 +181,16 @@ export const asWorkload = (tenant: ReaderTenant, call: WorkloadCall): TrustedPri
           workerModuleKey: 'communications.core',
         }
       : { runReference: randomUUID() };
+  const bindingIncarnation = subject.bindings[target.workloadKey] ?? randomUUID();
   const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
     admissionInvocationId: randomUUID(),
-    bindingIncarnation: subject.bindings[target.workloadKey] ?? randomUUID(),
+    bindingIncarnation,
     declarationKey: target.declarationKey,
     entrypointKey: target.entrypointKey,
     jobKey: JOB,
     legalEntityScope: read.startsWith('invitation') ? 'required' : 'optional',
     ...company,
-    originalOwnerBindingIncarnation: tenant.handoffRelay.bindings[target.workloadKey],
+    originalOwnerBindingIncarnation: bindingIncarnation,
     originalPrincipalId: tenant.handoffRelay.principalId,
     originalWorkloadBindingIncarnation: tenant.handoffRelay.bindings[ORIGIN_KEY],
     originalWorkloadKey: ORIGIN_KEY,
@@ -212,6 +213,10 @@ export const asWorkload = (tenant: ReaderTenant, call: WorkloadCall): TrustedPri
     undefined,
     undefined,
     workload,
+    undefined,
+    undefined,
+    undefined,
+    'registered_workload',
   );
 };
 

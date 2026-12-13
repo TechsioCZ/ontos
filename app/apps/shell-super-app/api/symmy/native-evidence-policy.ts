@@ -39,6 +39,7 @@ import type { GatewayRegisteredWorkloadRule } from '../auth/gateway-delegation-p
 
 const intakeRequirement = 'integration.symmy.requirement.customer-intake-privacy';
 const intakeAction = 'integration.symmy.admit-symmy-job';
+const privacyReadVersion = '2';
 const privacyRead = 'privacy.core.api.source-processing-eligibility';
 const privacyModule = 'privacy.core';
 export const symmyIntakeReadWorkload = 'privacy.core.source-processing-check';
@@ -360,9 +361,9 @@ const intakeDestinationContractAllows = (
     requirement.entrypointKey === intakeAction &&
     requirement.provider.moduleId === privacyModule &&
     requirement.provider.entrypointKey === privacyRead &&
-    requirement.provider.schemaVersion === '1' &&
+    requirement.provider.schemaVersion === privacyReadVersion &&
     gatewayPublishedOperationAccess(consumer, intakeAction, '1') === 'write' &&
-    gatewayPublishedOperationAccess(destination, privacyRead, '1') === 'read'
+    gatewayPublishedOperationAccess(destination, privacyRead, privacyReadVersion) === 'read'
   );
 };
 
@@ -405,7 +406,7 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
     entrypointKey: privacyRead,
     originalWorkloadKey: admissionWorkload,
     routeRequest,
-    schemaVersion: '1',
+    schemaVersion: privacyReadVersion,
     signedRoute,
     source,
     sourceModuleId: symmyModule,
