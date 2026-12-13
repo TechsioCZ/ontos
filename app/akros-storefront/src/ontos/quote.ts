@@ -20,7 +20,7 @@ import { createCatalog } from "./catalog-model";
 import { readCartProducts } from "./catalog-server";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
-import { callAction } from "./gateway";
+import { storefrontAction } from "./gateway";
 import { ownerIssueText } from "./owner-issues";
 import type { OwnerIssue } from "./owner-issues";
 import { groupPriceClaimOf } from "./customer-prices";
@@ -166,23 +166,22 @@ export interface CartQuote {
 
 const shippingMethod = Schema.Literals(["PPL", "CESKA_POSTA"]);
 const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
+/** The edge's answer to a dry run: the storefront order result. */
 const dryRunVerdict = Schema.Struct({
-  storefrontOrder: Schema.Struct({
-    issues: Schema.optional(Schema.Array(Schema.Unknown)),
-    lines: Schema.optional(
-      Schema.Array(
-        Schema.Struct({
-          cut: Schema.optional(Schema.Unknown),
-          productId: Schema.String,
-          variantId: Schema.optional(Schema.String),
-        }),
-      ),
+  issues: Schema.optional(Schema.Array(Schema.Unknown)),
+  lines: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        cut: Schema.optional(Schema.Unknown),
+        productId: Schema.String,
+        variantId: Schema.optional(Schema.String),
+      }),
     ),
-    outcome: Schema.Literals(["VALID", "REJECTED"]),
-    shippingPriceMinor: Schema.optional(Schema.Number),
-    totalMinor: Schema.optional(Schema.Unknown),
-    totalVatMinor: Schema.optional(Schema.Unknown),
-  }),
+  ),
+  outcome: Schema.Literals(["VALID", "REJECTED"]),
+  shippingPriceMinor: Schema.optional(Schema.Number),
+  totalMinor: Schema.optional(Schema.Unknown),
+  totalVatMinor: Schema.optional(Schema.Unknown),
 });
 const decodeDryRunVerdict = Schema.decodeUnknownOption(dryRunVerdict);
 const ownerIssue = Schema.Struct({
@@ -272,9 +271,8 @@ const ownerDryRun = async (
     command.marketId = marketId;
   }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
-  const result = await callAction(
-    "merchandise",
-    "place-storefront-order",
+  const result = await storefrontAction(
+    "/orders",
     { command, expectedRevision: revision },
     // Dry runs save nothing; OntOS refuses reused keys, so every check needs a fresh key.
     `sf-quote-${randomUUID()}`,
@@ -284,7 +282,7 @@ const ownerDryRun = async (
   if (Option.isNone(verdict)) {
     throw new QuoteVerdictError();
   }
-  return { order: verdict.value.storefrontOrder, shippingIncluded: method !== undefined };
+  return { order: verdict.value, shippingIncluded: method !== undefined };
 };
 
 const lineIssue = (
@@ -507,7 +505,7 @@ const ownerLineIssue = (
 
 const applyCutOffers = (
   lines: CartLine[],
-  offers: NonNullable<typeof dryRunVerdict.Type.storefrontOrder.lines>,
+  offers: NonNullable<typeof dryRunVerdict.Type.lines>,
   issues: QuoteLineIssue[],
   t: Dictionary,
 ): boolean => {
@@ -541,7 +539,7 @@ const applyCutOffers = (
 };
 
 const quoteTotals = (
-  order: typeof dryRunVerdict.Type.storefrontOrder,
+  order: typeof dryRunVerdict.Type,
   shippingIncluded: boolean,
 ): QuoteTotals | null => {
   const { totalMinor, totalVatMinor } = order;

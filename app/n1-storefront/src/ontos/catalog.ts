@@ -4,7 +4,7 @@ import "server-only";
 import { cache } from "react";
 import { Effect, Match, Schema } from "effect";
 import { readConfiguration } from "./config";
-import { readOwner, StorefrontReadUnavailable } from "./gateway";
+import { readStorefront, StorefrontReadUnavailable } from "./gateway";
 import { selectMarket } from "./market";
 import { readCurrentMarketCatalog } from "./market-catalog-read";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
@@ -65,10 +65,9 @@ export const loadCatalog = (locale: string, query: CatalogQuery) =>
       } else if (productId !== undefined) {
         storefrontCatalog.productIds = [productId];
       }
-      const body = yield* readOwner(
+      const body = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
+        "/merchandise/records",
         {
           view: {
             storefront: true,
@@ -144,10 +143,9 @@ const loadRevision = async (operation: Operation) =>
     withOwnerOperation(
       Effect.gen(function* loadCatalogRevision() {
         const config = yield* readConfiguration(process.env);
-        const body = yield* readOwner(
+        const body = yield* readStorefront(
           config,
-          "merchandise",
-          "records",
+          "/merchandise/records",
           {
             view: {
               storefront: true,

@@ -8,7 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords, storefrontAccessToken } from "@/ontos/gateway";
+import {
+  ownerRequest,
+  storefrontAccessToken,
+  storefrontAction,
+  storefrontRead,
+} from "@/ontos/gateway";
 import { RELAY_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
 
 const secret = "private-token-apiKey-body-url";
@@ -126,11 +131,14 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
 it.each(["read", "action", "owner-request"])(
   "records native socket failure of a relayed %s without replay or changing the API error",
   async (kind: string) => {
-    failAt = RELAY_PATH;
+    failAt =
+      ({ action: "/storefront/v1/orders", read: "/storefront/v1/merchandise/records" } as const)[
+        kind
+      ] ?? RELAY_PATH;
     const dispatch = () => {
       switch (kind) {
         case "read": {
-          return readRecords("merchandise", "records", { secret }, { operation });
+          return storefrontRead("/merchandise/records", { secret }, { operation });
         }
         case "owner-request": {
           return ownerRequest(
@@ -141,7 +149,7 @@ it.each(["read", "action", "owner-request"])(
           );
         }
         default: {
-          return callAction("merchandise", "order", { secret }, secret, { operation });
+          return storefrontAction("/orders", { secret }, secret, { operation });
         }
       }
     };
@@ -161,7 +169,7 @@ it.each(["read", "action", "owner-request"])(
 
 it("records a native connection refusal, not an upstream HTTP 503", async () => {
   await network.close();
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -186,7 +194,7 @@ it.each([
       new TypeError(secret, { cause: Object.assign(new Error(secret), { code }) }),
     );
   await expect(
-    readRecords("merchandise", "records", { secret }, { operation }),
+    storefrontRead("/merchandise/records", { secret }, { operation }),
   ).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
@@ -204,7 +212,7 @@ it("does not let malformed error properties replace the original API error", asy
   const fetch = vi
     .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(error);
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -215,9 +223,9 @@ it("does not let malformed error properties replace the original API error", asy
 it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])(
   "keeps %s precedence and never replays an in-flight native fetch",
   async (kind: Parameters<Operation["abort"]>[0]) => {
-    failAt = RELAY_PATH;
+    failAt = "/storefront/v1/merchandise/records";
     hold = true;
-    const pending = readRecords("merchandise", "records", { secret }, { operation });
+    const pending = storefrontRead("/merchandise/records", { secret }, { operation });
     const abortStarted = async () => {
       await started.promise;
       operation.abort(kind);
@@ -236,7 +244,7 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
   const caller = new AbortController();
   caller.abort(new Error(secret, { cause: { code: secret } }));
   await expect(
-    readRecords("merchandise", "records", {}, { operation, signal: caller.signal }),
+    storefrontRead("/merchandise/records", {}, { operation, signal: caller.signal }),
   ).rejects.toBeInstanceOf(OperationError);
   expect(paths).toHaveLength(0);
   expect(entries).toHaveLength(0);
@@ -245,7 +253,7 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
 it("does not diagnose HTTP responses as native fetch failures", async () => {
   failAt = "never";
   responseStatus = 503;
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: expect.toSatisfy(Schema.is(Schema.Undefined)),
     status: 503,
   });

@@ -4,7 +4,7 @@ import "server-only";
 import { Effect, Schema } from "effect";
 import { constTrue } from "effect/Function";
 import { readConfiguration } from "./config";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { ASSET_ID, PRODUCT_ID } from "./media-path";
 import { storefrontRuntime } from "./runtime";
 
@@ -26,10 +26,9 @@ export interface ProductImage {
 const readProductImageProgram = (productId: string, assetId: string, size: ProductImageSize) =>
   Effect.gen(function* readProductImageEffect() {
     const config = yield* readConfiguration(process.env);
-    const media = yield* readOwner(
+    const media = yield* readStorefront(
       config,
-      "merchandise",
-      "media",
+      "/merchandise/media",
       { image: `media:${assetId}`, productId, rendition: size },
       MediaResponse,
     );

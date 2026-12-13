@@ -5,7 +5,6 @@ import type {
   MarketReadOperation,
   createMarketReadOperation,
   hasMarketData,
-  isMarketOwnerNotProvisioned,
   marketOfferOf,
   resolveActiveStorefrontMarket,
   resolveStorefrontMarket,
@@ -159,7 +158,6 @@ const CatalogQuery = Schema.Struct({ at: Schema.String });
 let market$: {
   createMarketReadOperation: typeof createMarketReadOperation;
   hasMarketData: typeof hasMarketData;
-  isMarketOwnerNotProvisioned: typeof isMarketOwnerNotProvisioned;
   marketOfferOf: typeof marketOfferOf;
   resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
   resolveStorefrontMarket: typeof resolveStorefrontMarket;
@@ -796,26 +794,6 @@ describe("before any market exists", () => {
       locale: "cs",
     });
   });
-
-  it.each([
-    [
-      "the market owner is not active (gateway audience rejected)",
-      400,
-      "GatewayAudienceInvalidProblem",
-    ],
-  ])(
-    "serves /cs without a market when %s, sharing the answer across operations",
-    async (_case: string, status: number, tag: string) => {
-      failure = { _tag: tag, code: "rejected", status };
-      expect(await market$.resolveStorefrontMarket("cs")).toEqual(unmarketed);
-      await network.idle();
-      // An audience rejection is definitive, not a transient read admission failure.
-      expect(catalogReads()).toBe(1);
-      expect(await market$.storefrontMarketKind("en")).toBe("unknown");
-      await network.idle();
-      expect(catalogReads()).toBe(1);
-    },
-  );
 
   it("reports a market owner outage instead of falling back", async () => {
     failure = { code: "down", status: 503 };

@@ -1,7 +1,7 @@
 /**
  * Demo divergence (demo/sales-crm only): the relay the demo storefronts (AKROS, ŠroubShop, N1) reach their demo-only
- * owners through. Their owners (`merchandise`, `work-tasks`, the demo Commerce Portal realm routes) do not exist on
- * main, so main's Storefront API cannot name them; this group lives outside `/storefront/` and therefore outside the
+ * owner through: the demo Commerce Portal realm's routes, which do not exist on main, so main's Storefront API cannot
+ * name them; this group lives outside `/storefront/` and therefore outside the
  * Storefront API definition, its OpenAPI document and its route table. Every request passes the same channel boundary
  * as a Storefront API route (access token, module state, Channel, Current application, allowed origin) and the edge
  * then calls the owner as itself, relaying the Storefront client (`accessActor`). Only the owner requests of
@@ -13,12 +13,8 @@ import { StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-con
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api';
 
-export const DemoOwnerSchema = Schema.Literals([
-  'catalog',
-  'commerce-customer-context',
-  'commerce-market-catalog',
-  'merchandise',
-]);
+/** The demo Commerce Portal realm; every other owner a demo storefront reaches has its governed route. */
+export const DemoOwnerSchema = Schema.Literal('commerce-customer-context');
 export type DemoOwner = typeof DemoOwnerSchema.Type;
 
 /** One owner request of a storefront, as the storefront would have sent it to the owner itself. */

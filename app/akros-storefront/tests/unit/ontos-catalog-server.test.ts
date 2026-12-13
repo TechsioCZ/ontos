@@ -463,7 +463,7 @@ describe("OntOS catalog server reads", () => {
       vi.advanceTimersByTime(20_000);
       await expect(read()).resolves.toMatchObject({ priceMinor: 121 });
       vi.advanceTimersByTime(11 * 60_000);
-      await expect(read()).rejects.toMatchObject({ code: "owner_unavailable" });
+      await expect(read()).rejects.toMatchObject({ code: "PRODUCT_DATA_UNAVAILABLE" });
     },
   );
   it("checks the revision at most every 1.5 s and reads no catalogue again while it is unchanged", async () => {

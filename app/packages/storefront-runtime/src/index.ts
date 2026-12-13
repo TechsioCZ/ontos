@@ -410,6 +410,8 @@ const RetryableUnavailable = Schema.Union([
     type: Schema.Literal('https://ontos.dev/problems/gateway-unavailable'),
   }),
   Schema.Struct({ code: Schema.Literal('read_handler_unavailable') }),
+  // The Storefront API edge's read refusals whose declared recovery is RETRY_READ (an owner's outage behind it).
+  Schema.Struct({ code: Schema.Literals(['PRODUCT_DATA_UNAVAILABLE', 'STOREFRONT_CONFIGURATION_UNAVAILABLE']) }),
 ]);
 const ReloadRequired = Schema.Struct({ type: Schema.Literal('https://ontos.dev/problems/gateway-reload-required') });
 
