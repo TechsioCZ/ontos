@@ -162,7 +162,7 @@ const logWriter = (fail = false) => {
   return { log, state };
 };
 
-const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed([]) };
+const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) };
 
 /**
  * The scope read of a real intent loader: a holder with no live membership resolves no scope (R5a-1). `members`
@@ -1054,7 +1054,8 @@ it.effect('runs the real workload-only Action lifecycle but rejects propose befo
 
 /** The company list of the tenant: two companies, before any selection narrows them. */
 const twoCompanies: AccessLegalEntityCandidates = {
-  listCandidateIds: () => Effect.succeed([uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id))),
+  listCandidateIds: () =>
+    Effect.succeed({ legalEntityIds: [uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id)) }),
 };
 
 it.effect('lets a bound workload subject of a module call select only the companies it is registered for', () =>

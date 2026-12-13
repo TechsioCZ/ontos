@@ -240,7 +240,7 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
-  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
+  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
   Layer.succeed(DecisionCheck, {
     checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),
   }),

@@ -72,7 +72,7 @@ const gateFor = (input: {
   const authority = makeAuthority(spec);
   const check = makeCheck({ authority: spec });
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: check.port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => authority.port },

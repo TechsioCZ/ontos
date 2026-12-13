@@ -172,7 +172,7 @@ const canonicalGate = (
     joined: () => intent,
   };
   const ports: AccessEnforcementPorts = {
-    candidates: { listCandidateIds: () => Effect.succeed([company]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [company] }) },
     check: {
       checkBulk: (items) => {
         remoteCalls += 1;

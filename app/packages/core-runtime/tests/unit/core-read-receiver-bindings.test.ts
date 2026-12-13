@@ -278,7 +278,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
           authorityFor: () => (holdsRight ? authority.port : deniedAuthority.port),
           check: check.port,
           decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-          legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+          legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
           principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
         });
         return gate.decide({
@@ -437,7 +437,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
           authorityFor: () => makeAuthority(granted).port,
           check: makeCheck({ authority: granted }).port,
           decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-          legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+          legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
           principalKinds: { readKind: () => Effect.succeed(Option.some('human')) },
         });
         const input = {

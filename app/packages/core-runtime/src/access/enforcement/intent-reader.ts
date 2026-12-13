@@ -19,7 +19,6 @@ export type AccessIntentReads = Pick<
   | 'loadCompanyOwnership'
   | 'loadConfigureBases'
   | 'loadConnection'
-  | 'loadProjectionToken'
   | 'loadScope'
   | 'loadTeamIds'
 >;
@@ -45,28 +44,24 @@ export const decisionAuthorityOf = (
   joined = false,
 ): DecisionAuthorityPort =>
   withOptional(
-    withOptional(
-      {
-        readCells: (query: Parameters<DecisionAuthorityPort['readCells']>[0]) =>
-          reads.loadAuthorityCells(scope, query).pipe(Effect.mapError(intentUnavailable)),
-        readCellsMany: (queries: Parameters<NonNullable<DecisionAuthorityPort['readCellsMany']>>[0]) =>
-          reads.loadAuthorityCellsMany(scope, queries).pipe(Effect.mapError(intentUnavailable)),
-        readCompanyOwnership: (query: Parameters<DecisionAuthorityPort['readCompanyOwnership']>[0]) =>
-          reads.loadCompanyOwnership(scope, query).pipe(Effect.mapError(intentUnavailable)),
-        readConfigureBases: (query: Parameters<NonNullable<DecisionAuthorityPort['readConfigureBases']>>[0]) =>
-          reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
-        readConnection: (query: Parameters<DecisionAuthorityPort['readConnection']>[0]) =>
-          reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
-        readScope: (query: Parameters<DecisionAuthorityPort['readScope']>[0]) =>
-          reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
-        readTeamIds: (query: Parameters<DecisionAuthorityPort['readTeamIds']>[0]) =>
-          reads.loadTeamIds(scope, query).pipe(Effect.mapError(intentUnavailable)),
-      },
-      'readsThroughCallerTransaction',
-      joined ? (true as const) : undefined,
-    ),
-    'readProjectionToken',
-    reads.loadProjectionToken?.(scope).pipe(Effect.mapError(intentUnavailable)),
+    {
+      readCells: (query: Parameters<DecisionAuthorityPort['readCells']>[0]) =>
+        reads.loadAuthorityCells(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readCellsMany: (queries: Parameters<NonNullable<DecisionAuthorityPort['readCellsMany']>>[0]) =>
+        reads.loadAuthorityCellsMany(scope, queries).pipe(Effect.mapError(intentUnavailable)),
+      readCompanyOwnership: (query: Parameters<DecisionAuthorityPort['readCompanyOwnership']>[0]) =>
+        reads.loadCompanyOwnership(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readConfigureBases: (query: Parameters<NonNullable<DecisionAuthorityPort['readConfigureBases']>>[0]) =>
+        reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readConnection: (query: Parameters<DecisionAuthorityPort['readConnection']>[0]) =>
+        reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readScope: (query: Parameters<DecisionAuthorityPort['readScope']>[0]) =>
+        reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readTeamIds: (query: Parameters<DecisionAuthorityPort['readTeamIds']>[0]) =>
+        reads.loadTeamIds(scope, query).pipe(Effect.mapError(intentUnavailable)),
+    },
+    'readsThroughCallerTransaction',
+    joined ? (true as const) : undefined,
   );
 
 /** The seam's intent source, built once from the one loader over Core's own rows. */

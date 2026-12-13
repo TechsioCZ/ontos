@@ -166,7 +166,6 @@ export interface TenantIntentLoaderService {
    * decision checks the graph at least as fresh as it, so it sees every committed access write. A loader
    * without it (a scripted double) leaves the engine to check fully consistent.
    */
-  readonly loadProjectionToken?: (scope: OperationalScope) => Effect.Effect<Option.Option<string>, AccessIntentError>;
   /** The scope an actor asks in, with the membership deadlines of every holder taking part (D6). */
   readonly loadScope: (
     scope: OperationalScope,
@@ -782,6 +781,13 @@ const newestEntryByKey = (
   return [...newest.values()];
 };
 
+/** The engine token of the tenant's last committed projection write, read in the scope's own snapshot. */
+const readProjectionTokens = (transaction: CoreTransaction, tenantId: string) =>
+  transaction
+    .select({ projectionToken: accessProjectionTokens.projectionToken })
+    .from(accessProjectionTokens)
+    .where(eq(accessProjectionTokens.tenantId, tenantId));
+
 const makeIntentLoaderOver = (
   transactions: AccessTransactions,
   {
@@ -829,8 +835,12 @@ const makeIntentLoaderOver = (
     query: ScopeQuery,
     at: Date,
   ) {
-    const [scopeRows, memberships] = yield* Effect.all(
-      [readScopeRows(transaction, query.tenantId), readMemberships(transaction, query.tenantId)],
+    const [scopeRows, memberships, tokens] = yield* Effect.all(
+      [
+        readScopeRows(transaction, query.tenantId),
+        readMemberships(transaction, query.tenantId),
+        readProjectionTokens(transaction, query.tenantId),
+      ],
       { concurrency: 1 },
     );
     const { checkedCompany } = query;
@@ -869,7 +879,8 @@ const makeIntentLoaderOver = (
       ]),
       holder,
     }));
-    return Option.some({
+    return Option.some<ResolvedAccessScope>({
+      ...optionalProperty({}, 'projectionToken', tokens[0]?.projectionToken),
       deadlines: uniqueDeadlines(holderDeadlines.flatMap(({ deadlines }) => deadlines)),
       holderDeadlines,
       scope: resolvedScope.scope,
@@ -1518,19 +1529,6 @@ const makeIntentLoaderOver = (
     },
   );
 
-  const loadProjectionToken = Effect.fn('TenantIntentLoader.loadProjectionToken')(function* loadProjectionTokenEffect(
-    scope: OperationalScope,
-  ) {
-    const { tenantId } = yield* scopeIdsOf(scope);
-    const rows = yield* readScoped<readonly { readonly projectionToken: string }[]>(scope, (transaction) =>
-      transaction
-        .select({ projectionToken: accessProjectionTokens.projectionToken })
-        .from(accessProjectionTokens)
-        .where(eq(accessProjectionTokens.tenantId, tenantId)),
-    );
-    return Option.fromUndefinedOr(rows[0]?.projectionToken);
-  });
-
   return Object.freeze({
     joined: (transaction: CoreTransaction, joinedAt?: DateTime.Utc) =>
       makeIntentLoaderOver(callerTransactions(transaction, enrollment), { enrollment, operationAt: joinedAt }),
@@ -1540,7 +1538,6 @@ const makeIntentLoaderOver = (
     loadConfigureBases,
     loadConnection,
     loadProjection,
-    loadProjectionToken,
     loadScope,
     loadTeamIds,
     loadTenantContextScopeId,

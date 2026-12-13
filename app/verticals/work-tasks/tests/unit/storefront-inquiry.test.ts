@@ -52,7 +52,7 @@ const gateOf = (registry: Registry) =>
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'none' as const }))) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([LegalEntityIdSchema.make(company)]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [LegalEntityIdSchema.make(company)] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(registry.kind ?? 'service')) },
     workloadBindings: {
       readWorkloadAuthority: () =>

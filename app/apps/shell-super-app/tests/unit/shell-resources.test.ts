@@ -446,7 +446,7 @@ const realAccess = (held: boolean): ShellAccessGate => {
     authorityFor: () => makeAuthority(authority).port,
     check: makeCheck({ authority }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   });
 };
