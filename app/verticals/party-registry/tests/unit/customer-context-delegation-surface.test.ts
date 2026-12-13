@@ -57,21 +57,40 @@ it('admits delegated Customer Context calls to exactly the reviewed operations',
   const admitted = [...actions, ...reads].flatMap((operation) =>
     admittedFor(operation).map(({ key, subject }) => `${subject} ${key}`),
   );
-  expect(sorted(admitted)).toStrictEqual([
-    'identity party.registry.api.contact-point-counterparty-link',
-    'identity party.registry.api.counterparty-read',
-    'identity party.registry.api.party-match',
-    'identity party.registry.create-party',
-    'rights party.registry.api.counterparty-migration-correlation',
-    'rights party.registry.api.counterparty-organization-ico-facts',
-    'rights party.registry.api.guest-party-resolution',
-    'rights party.registry.api.legacy-ico-inventory',
-    'rights party.registry.api.organization-business-name-export',
-    'rights party.registry.api.organization-record-facts',
-    'rights party.registry.api.party-contact-point-detail',
-    'rights party.registry.api.party-detail',
-    'rights party.registry.api.source-person-admission',
-  ]);
+  expect(sorted(admitted)).toStrictEqual(
+    [
+      // Demo: retail self-enrolment attests the verified evidence as the Storefront workload (an enrolment Originator);
+      // a relayed shop customer is refused by `noCommercePortalCustomerPolicy`.
+      'identity party.registry.accept-retail-enrollment-evidence',
+      'identity party.registry.api.contact-point-counterparty-link',
+      'identity party.registry.api.counterparty-read',
+      'identity party.registry.api.party-match',
+      'identity party.registry.create-party',
+      'rights party.registry.api.counterparty-migration-correlation',
+      'rights party.registry.api.counterparty-organization-ico-facts',
+      'rights party.registry.api.guest-party-resolution',
+      'rights party.registry.api.legacy-ico-inventory',
+      'rights party.registry.api.organization-business-name-export',
+      'rights party.registry.api.organization-record-facts',
+      'rights party.registry.api.party-contact-point-detail',
+      'rights party.registry.api.party-detail',
+      'rights party.registry.api.source-person-admission',
+      // Demo: the Symmy customer export page reads Party profiles for the requester under their own Party right.
+      'rights party.registry.api.customer-profile-export',
+      // Demo: Symmy customer intake proves a page of source customers in one admission set read, under the actor's right.
+      'rights party.registry.api.source-admission-set',
+      // Demo: a source customer read hands the exact CCC actor over (bcc3c06304), under the actor's right.
+      'rights party.registry.api.source-counterparty-admission',
+      // Demo: self-enrolment recovers only the original Party command the enrolling Storefront workload owns.
+      'workload party.registry.api.owned-retail-party-result',
+      // Demo: the portal reads the customer's own profile through the Storefront workload, attested by its session owner.
+      'workload party.registry.api.retail-customer-profile',
+      // Demo: self-enrolment enrols the verified retail customer through the Storefront workload.
+      'workload party.registry.enroll-retail-customer',
+      // Demo: the portal changes the customer's own profile through the Storefront workload, attested by its session owner.
+      'workload party.registry.update-retail-customer-profile',
+    ].toSorted((left, right) => left.localeCompare(right)),
+  );
 });
 
 /** A shop customer's Commerce Portal session as the Shell relays it from Customer Context. */
