@@ -35,5 +35,8 @@ it('the host builds its public and control servers through the helper', () => {
 });
 
 it('every unit server, the Shell and the owners, receives the helper before it listens', () => {
-  expect(zeropsSource('serve-units.mts')).toContain('await start(unit.port, keepConnectionsAlive);');
+  const serveUnits = zeropsSource('serve-units.mts');
+  // A unit served by one process gets the helper itself; a replica's own-port server gets it too.
+  expect(serveUnits).toContain('onNone: () => keepConnectionsAlive,');
+  expect(serveUnits).toContain('return keepConnectionsAlive(server);');
 });
