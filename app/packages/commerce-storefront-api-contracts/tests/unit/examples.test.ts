@@ -3,8 +3,8 @@ import {
   StorefrontClientTokenRequestSchema,
   StorefrontClientTokenResponseSchema,
 } from '@app/shared-contracts/storefront-client-token';
-import { Effect, Exit, Schema } from 'effect';
-import { HttpApiSchema, OpenApi } from 'effect/http-api';
+import { Effect, Exit, Option, Schema } from 'effect';
+import { HttpApi, HttpApiSchema, OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
 import published from '../../examples/storefront-v1.json' with { type: 'json' };
@@ -25,6 +25,28 @@ import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const { endpoints: definition } = readStorefrontEndpoints(StorefrontApi);
 const inventory = new Map(definition.map((endpoint) => [endpoint.operationId, endpoint]));
+
+/** What a Server-Sent Events answer (`HttpApiSchema.StreamSse`) states: its content types and its event codec. */
+const SseAnswerSchema = Schema.Struct({
+  _tag: Schema.Literal('StreamSse'),
+  contentTypes: Schema.Array(Schema.String),
+  events: Schema.declare(Schema.isSchema),
+});
+type SseAnswer = typeof SseAnswerSchema.Type;
+const sseAnswerOf = Schema.decodeUnknownOption(SseAnswerSchema);
+
+/** The stream answers each operation declares (Server-Sent Events), which the reflected successes leave out. */
+const streamsOf = new Map<string, readonly SseAnswer[]>();
+HttpApi.reflect(StorefrontApi, {
+  onEndpoint: ({ endpoint, group }) => {
+    streamsOf.set(
+      `${group.identifier}.${endpoint.identifier}`,
+      // A schema is a callable value: its stated members are read off a plain copy.
+      [...endpoint.success].flatMap((schema) => Option.toArray(sseAnswerOf({ ...schema }))),
+    );
+  },
+  onGroup: () => {},
+});
 
 /** The success status each operation documents, as the derived OpenAPI states it. */
 const methods = ['delete', 'get', 'patch', 'post', 'put'] as const;
@@ -56,6 +78,10 @@ const requestHeadersOf = (versioned: boolean, sendsKey: boolean) => {
 };
 
 const values = Schema.Record(Schema.String, Schema.Json);
+const StreamExample = Schema.Struct({
+  contentType: Schema.String,
+  events: Schema.NonEmptyArray(values),
+});
 const Exchange = Schema.Struct({
   request: Schema.Struct({
     body: Schema.optionalKey(values),
@@ -68,6 +94,8 @@ const Exchange = Schema.Struct({
     body: Schema.optionalKey(values),
     headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     status: Schema.Int,
+    /** A stream answer (Server-Sent Events): its content type and events, each as the stream's event codec states it. */
+    stream: Schema.optionalKey(StreamExample),
   }),
 });
 const Examples = Schema.Struct({
@@ -138,6 +166,28 @@ const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, 
   return channels.includes(headers['ontos-channel'] ?? '');
 });
 
+/**
+ * A stream answer as its route declares it: a Server-Sent Events success of the stated content type whose every event
+ * decodes with the stream's own event codec. A stream example carries no body.
+ */
+const checkStream = Effect.fnUntraced(function* checkStream(
+  streams: readonly SseAnswer[],
+  stream: typeof StreamExample.Type,
+) {
+  const [declared, ...others] = streams;
+  expect(others).toStrictEqual([]);
+  if (declared === undefined) {
+    return yield* Effect.fail(new Error('the route declares no Server-Sent Events answer'));
+  }
+  if (!declared.contentTypes.includes(stream.contentType)) {
+    return yield* Effect.fail(new Error(`the stream is not declared as ${stream.contentType}`));
+  }
+  for (const event of stream.events) {
+    yield* exactly(declared.events, event);
+  }
+  return declared;
+});
+
 /** The body a success declares, inside its headers where it has them. */
 const bodyOf = (schema: Schema.Top) => (HttpApiSchema.isWithHeaders(schema) ? schema.schema : schema);
 
@@ -151,6 +201,11 @@ const checkSuccess = Effect.fnUntraced(function* checkSuccess(
   response: typeof Exchange.Type.response,
 ) {
   expect(successStatuses.get(routeKey)).toContain(response.status);
+  if (response.stream !== undefined) {
+    expect(response.body).toBeUndefined();
+    yield* checkStream(streamsOf.get(routeKey) ?? [], response.stream);
+    return;
+  }
   // A route with two successes (an invitation create: 201 CREATED, 200 ALREADY_PENDING) tells them apart by the body.
   const matching: Schema.Top[] = [];
   for (const schema of successes) {
@@ -227,7 +282,7 @@ describe('Commerce Storefront published examples', () => {
         expect(admitted).toBe(!channelRefused);
       }
       const declared = inventory.get(routeKey)?.schemas.successes ?? [];
-      expect(declared.length).toBeGreaterThan(0);
+      expect(declared.length + (streamsOf.get(routeKey)?.length ?? 0)).toBeGreaterThan(0);
       for (const { response } of successes) {
         yield* checkSuccess(routeKey, declared, response);
       }
@@ -235,6 +290,34 @@ describe('Commerce Storefront published examples', () => {
         yield* checkRefusal(routeKey, exchange);
       }
     }),
+  );
+
+  it.effect(
+    'describes a stream answer by its content type and events, and refuses one the stream does not declare',
+    () =>
+      Effect.gen(function* streamExamples() {
+        const successes = streamsOf.get('storefront-live-changes.changes') ?? [];
+        const contentType = 'text/event-stream';
+        yield* checkStream(successes, {
+          contentType,
+          events: [
+            { data: 'catalog,merchandise', event: 'change', id: '1765612800000.4' },
+            { data: 'all', event: 'reset' },
+          ],
+        });
+        for (const refused of [
+          { contentType: 'application/json', events: [{ data: 'catalog', event: 'change' }] },
+          { contentType, events: [{ data: '{"owners":["catalog"]}', event: 'change' }] },
+          { contentType, events: [{ data: 'catalog', event: 'removed' }] },
+          { contentType, events: [{ data: 'catalog', event: 'change', secret: 'never declared' }] },
+        ] satisfies readonly (typeof StreamExample.Type)[]) {
+          expect(Exit.isFailure(yield* Effect.exit(checkStream(successes, refused)))).toBe(true);
+        }
+        const plain = streamsOf.get('markets.list') ?? [];
+        expect(Exit.isFailure(yield* Effect.exit(checkStream(plain, { contentType, events: [{ data: 'x' }] })))).toBe(
+          true,
+        );
+      }),
   );
 
   it.effect('shows the token exchange as Shell declares it', () =>

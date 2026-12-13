@@ -21,10 +21,27 @@ export const StorefrontLiveChangesQuerySchema = Schema.Struct({
 });
 export type StorefrontLiveChangesQuery = typeof StorefrontLiveChangesQuerySchema.Type;
 
+const ownerList = /^[a-z][a-z0-9-]{0,99}(?:,[a-z][a-z0-9-]{0,99})*$/u;
+/** The Shell's event id: its change log's epoch and sequence, which a reconnecting storefront presents. */
+const eventId = Schema.String.check(Schema.isPattern(/^\d+\.\d+$/u));
+
+/**
+ * One event of the stream: `change` names the changed owners (comma-separated, sorted), `reset` asks the storefront to
+ * read everything it shows afresh. The Shell also writes comments (`: connected`, `: ping`) and a `retry:` hint, which
+ * carry no event.
+ */
+export const StorefrontLiveChangeEventSchema = Schema.Union([
+  Schema.Struct({
+    data: Schema.String.check(Schema.isPattern(ownerList)),
+    event: Schema.Literal('change'),
+    id: Schema.optional(eventId),
+  }),
+  Schema.Struct({ data: Schema.Literal('all'), event: Schema.Literal('reset'), id: Schema.optional(eventId) }),
+]);
+export type StorefrontLiveChangeEvent = typeof StorefrontLiveChangeEventSchema.Type;
+
 /** Server-Sent Events naming changed owners while the stream lasts; a storefront reconnects when it ends. */
-export const StorefrontLiveChangesSchema = Schema.String.pipe(
-  HttpApiSchema.asText({ contentType: 'text/event-stream' }),
-);
+export const StorefrontLiveChangesSchema = HttpApiSchema.StreamSse({ events: StorefrontLiveChangeEventSchema });
 
 const TEST_FILE = 'storefront-live-changes';
 
