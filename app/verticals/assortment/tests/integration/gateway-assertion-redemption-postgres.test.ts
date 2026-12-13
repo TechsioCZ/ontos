@@ -55,11 +55,14 @@ const fixture = Effect.fn('assortment.RedemptionNative.fixture')(function* fixtu
         stdout: 'pipe',
       },
     );
-    const [code] = yield* Effect.all([child.exitCode, Stream.runDrain(child.stdout), Stream.runDrain(child.stderr)], {
-      concurrency: 3,
-    });
+    const [code, , stderr] = yield* Effect.all(
+      [child.exitCode, Stream.runDrain(child.stdout), child.stderr.pipe(Stream.decodeText, Stream.mkString)],
+      { concurrency: 3 },
+    );
     if (code !== 0) {
-      return yield* new RedemptionNativeSetupFailed({ reason: 'The isolated owner migration failed' });
+      return yield* new RedemptionNativeSetupFailed({
+        reason: `The isolated owner migration failed: ${stderr.slice(-4000)}`,
+      });
     }
     return yield* Effect.void;
   });
