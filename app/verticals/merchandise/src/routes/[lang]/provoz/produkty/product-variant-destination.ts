@@ -1,7 +1,7 @@
 import { Option, Schema } from 'effect';
 import { Url, UrlParams } from 'effect/http';
-import type { ProductVariant, VariantId } from '../../../../../shared/domain/merchandise-model.ts';
-import { VariantIdSchema, isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductVariant, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { VariantIdSchema, isRealVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 /** The opaque URL target and the exact row it selects; no other variant may stand in for it. */
 export type ProductVariantDestination =

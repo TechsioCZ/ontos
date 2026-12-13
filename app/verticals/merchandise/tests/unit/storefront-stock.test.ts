@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
-import { OrderStatusSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderStatusSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';

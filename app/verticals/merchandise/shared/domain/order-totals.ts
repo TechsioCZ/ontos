@@ -3,8 +3,8 @@ import {
   orderLineVatMinor,
   vatInGrossMinor,
 } from '@app/shared-contracts/order-line-amounts';
-import { grossUnitPriceMinor } from './merchandise-model.ts';
-import type { Order, OrderLine } from './merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { Order, OrderLine } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export { orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
 

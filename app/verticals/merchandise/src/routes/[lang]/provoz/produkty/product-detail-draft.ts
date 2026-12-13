@@ -3,9 +3,13 @@ import { Option, Schema } from 'effect';
 import { orderLineVatMinor } from '../../../../../shared/domain/order-totals.ts';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import { isRealVariant, ProductMetadataSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import { isRealVariant, ProductMetadataSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { moneyInputText } from '../../../../form-number.ts';
-import type { ProductMetadata, ProductUnit, ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import type {
+  ProductMetadata,
+  ProductUnit,
+  ProductVariant,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 import { DEFAULT_TAX_CLASSIFICATION } from './product-tax-classification.ts';
 

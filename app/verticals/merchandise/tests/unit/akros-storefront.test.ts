@@ -1,7 +1,7 @@
 import { Array as EffectArray, DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
-import { SourceGroupIdSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { SourceGroupIdSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';

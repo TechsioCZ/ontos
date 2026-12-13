@@ -53,6 +53,7 @@
     "@app/email-delivery": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/inventory": "workspace:*",
+    "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/party-registry": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",
     "@app/pricing": "workspace:*",

@@ -12,7 +12,7 @@ import { expect, it } from 'effect-rstest';
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
 import { AKROS_LEGAL_ENTITY_ID, assertCommandAllowed } from '../../shared/actions/command-guard.ts';
 import { orderCustomerSeedEligible } from '../../scripts/order-presentation.ts';
-import { OrderIdSchema, PartyIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderIdSchema, PartyIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MerchandiseStateSchema, OrderSchema } from '../../shared/apis/records.ts';
 import { convertOrderCustomer, OrderCustomerConversionError } from '../../shared/order-customer-conversion.ts';
 import type { OrderCustomerOwners } from '../../shared/order-customer-conversion.ts';

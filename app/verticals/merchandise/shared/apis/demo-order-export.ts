@@ -5,7 +5,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { OrderIdSchema, OrderSchema } from '../domain/merchandise-model.ts';
+import { OrderIdSchema, OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export { SYMMY_DEMO_ORDER_EXPORT_WORKLOAD, demoOrderExportOperation } from '../demo-order-export-operation.ts';
 

@@ -1,4 +1,4 @@
-import { AKROS_CUT_PILOT } from "@app/merchandise/domain/merchandise-model";
+import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
 import Image from "next/image";

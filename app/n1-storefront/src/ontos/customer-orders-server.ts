@@ -2,7 +2,7 @@ import { withOwnerOperation } from "./owner-operation";
 import "server-only";
 import { OrderSchema } from "@app/merchandise/contracts/records";
 import type { RecordsViewSchema } from "@app/merchandise/contracts/records";
-import { orderCurrency } from "@app/merchandise/domain/merchandise-model";
+import { orderCurrency } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Effect, Schema } from "effect";
 import type { StorefrontConfiguration } from "./config";
 import { readConfiguration } from "./config";

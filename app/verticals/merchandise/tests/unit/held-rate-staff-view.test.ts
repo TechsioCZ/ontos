@@ -4,7 +4,7 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { ProductSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { detailGrossOf, detailVatOf } from '../../src/routes/[lang]/provoz/produkty/product-detail-draft.ts';
 import { withStaffVat, withStorefrontVat } from '../../src/services/merchandise-queries.ts';

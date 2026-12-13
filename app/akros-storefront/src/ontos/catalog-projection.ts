@@ -1,4 +1,4 @@
-import { ProfileCuttingSchema } from "@app/merchandise/domain/merchandise-model";
+import { ProfileCuttingSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { flow, identity } from "effect/Function";
 import { CZK_MONEY, priceUnavailableCode } from "@/lib/format";
@@ -7,7 +7,7 @@ import { imagePlaceholder, isImagePlaceholder, productMediaPath } from "./media-
 import { purchaseConstraints } from "./purchase-constraints";
 import { sourceUnitWeightKg } from "./variant-weights";
 import { assertCategoryForest } from "@app/merchandise/domain/category-forest";
-import { firstOrderableQuantity } from "@app/merchandise/domain/order-quantity";
+import { firstOrderableQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
 import type {
   CatalogVariantSummary,
   CatalogData,

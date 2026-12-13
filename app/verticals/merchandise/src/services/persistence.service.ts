@@ -69,7 +69,7 @@ import {
   sameSku,
   shippingMethodFor,
   shippingMethods,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   Availability,
   CustomerGroupPrice,
@@ -83,7 +83,7 @@ import type {
   ProductVariant,
   StockMovement,
   ProfileCutting,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
@@ -106,7 +106,7 @@ import {
   orderQuantityRules,
   orderQuantityStep,
   QUANTITY_DECIMAL_PLACES,
-} from '../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
 import {
   assignCategory,
@@ -185,15 +185,19 @@ import {
 import type { StockLevels } from './stock-levels.ts';
 import { normalizeSearchText } from './storefront-catalog.ts';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
-import { isMediaImageReference, mediaImageReference, photoLibraryAfter } from '../../shared/domain/product-images.ts';
+import {
+  isMediaImageReference,
+  mediaImageReference,
+  photoLibraryAfter,
+} from '@app/merchandise-storefront-contracts/product-images';
 import { galleryAfterChange, readProductImage } from './product-media.ts';
 import {
   convertGrossMinor,
   currencyOf,
   formatMarketMoney,
   isOfferedInMarket,
-} from '../../shared/domain/market-offers.ts';
-import type { MarketCurrency, MarketId, OrderMarket } from '../../shared/domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
+import type { MarketCurrency, MarketId, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { applyMarketCommand, isMarketCommand } from './market-commands.ts';
 import type { MarketCommand } from './market-commands.ts';
 import {

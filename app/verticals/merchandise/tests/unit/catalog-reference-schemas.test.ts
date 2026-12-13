@@ -8,8 +8,8 @@ import {
   ProductSchema,
   ProductVariantSchema,
   VariantRecordSchema,
-} from '../../shared/domain/merchandise-model.ts';
-import type { PriceGroupIdReferenceSchema } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { PriceGroupIdReferenceSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 const SourceReferencesSchema = Schema.Struct({
   catalogProductId: ProductSchema.fields.catalogProductId,

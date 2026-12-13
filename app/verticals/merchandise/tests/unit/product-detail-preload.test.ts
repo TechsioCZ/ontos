@@ -25,7 +25,7 @@ import {
   ManageCatalogActionApi,
   ManageCatalogActionConflictProblemSchema,
 } from '../../shared/apis/manage-catalog-action.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord, RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-catalog.ts';
 import {

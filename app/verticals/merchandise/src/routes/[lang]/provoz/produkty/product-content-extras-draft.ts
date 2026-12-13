@@ -3,7 +3,10 @@
 import { Option } from 'effect';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { CategoryTrail, ProductRecord } from '../../../../../shared/apis/records.ts';
-import { CatalogCategoryIdSchema, ProductIdReferenceSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import {
+  CatalogCategoryIdSchema,
+  ProductIdReferenceSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export interface DocumentDraft {
   readonly key: number;

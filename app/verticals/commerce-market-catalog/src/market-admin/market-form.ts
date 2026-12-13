@@ -1,8 +1,12 @@
 // Market definition and price-list forms of the staff screens (DESIGN 4): what the person types, its validation, and
 // the Action/command inputs it becomes. Pure; the dialogs decode the result with the owners' schemas before sending.
 import { DateTime, Option, Schema } from 'effect';
-import { MarketCurrencySchema, MarketOfferModeSchema } from '@app/merchandise/domain/market-offers';
-import type { MarketCurrency, MarketOfferMode, MarketSettings } from '@app/merchandise/domain/market-offers';
+import { MarketCurrencySchema, MarketOfferModeSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import type {
+  MarketCurrency,
+  MarketOfferMode,
+  MarketSettings,
+} from '@app/merchandise-storefront-contracts/market-offers';
 import type { CurrentMarket, MarketChannel } from './eshops-model.ts';
 
 export const marketChannels: readonly MarketChannel[] = ['B2C', 'B2B'];

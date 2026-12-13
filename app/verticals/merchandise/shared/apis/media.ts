@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { MediaRenditionSchema } from '@app/core-runtime/media/image-contract';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { Schema } from 'effect';
-import { ImageRefSchema, ProductIdSchema } from '../domain/merchandise-model.ts';
+import { ImageRefSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export const MediaRequestSchema = Schema.Struct({
   /** The gallery reference of the image, exactly as the product lists it. */

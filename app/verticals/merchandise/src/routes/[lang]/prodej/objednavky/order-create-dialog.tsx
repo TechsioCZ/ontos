@@ -33,8 +33,12 @@ import { useRef, useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { CustomerDirectory, CustomerEntry } from './customers-directory.ts';
 import { lineAmounts, sumAmounts } from './orders-model.ts';
-import { PartyIdSchema, ProductRecordSchema, VariantIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
-import type { ProductId, VariantId } from '../../../../../shared/domain/merchandise-model.ts';
+import {
+  PartyIdSchema,
+  ProductRecordSchema,
+  VariantIdSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductId, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecordState } from '../../provoz/produkty/product-reads.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { NewOrderLine } from './orders-records.ts';

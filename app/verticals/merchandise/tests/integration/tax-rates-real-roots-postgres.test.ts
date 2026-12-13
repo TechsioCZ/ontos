@@ -71,7 +71,7 @@ import { executePlaceStorefrontOrderWithAuthorization } from '../../src/api/plac
 import { executeRecordStockMovementWithAuthorization } from '../../src/api/record-stock-movement-action-client.ts';
 import { executeRecordsWithAuthorization } from '../../src/api/records-client.ts';
 import { PlaceStorefrontOrderPayloadSchema } from '../../shared/actions/place-storefront-order.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { bootstrapScopesOf } from '../../../../packages/core-runtime/src/access/bootstrap/persistence.ts';
 import {

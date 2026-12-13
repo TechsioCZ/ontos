@@ -7,8 +7,8 @@ import { expect, it } from 'effect-rstest';
 
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { OrderMarketSchema, convertGrossMinor } from '../../shared/domain/market-offers.ts';
-import { ProductIdSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderMarketSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { ProductIdSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { draftOf, editCommandOf } from '../../src/routes/[lang]/prodej/objednavky/order-edit-draft.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';

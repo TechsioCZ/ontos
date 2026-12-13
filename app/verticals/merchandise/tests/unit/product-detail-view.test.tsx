@@ -17,7 +17,7 @@ import { DateTime, Effect, Layer, Match, Option, Predicate, Schema } from 'effec
 import { constVoid } from 'effect/Function';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { act } from 'react';
-import { ProductRecordSchema, ProductSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema, ProductSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-action-problems.ts';
 import { recordStockMovementActionSchemaErrorLive } from '../../api/record-stock-movement-action-problems.ts';

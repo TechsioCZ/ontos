@@ -36,7 +36,7 @@ import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime'
 import type { RegisteredRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { storefrontBrandOf } from '../../../../../shared/domain/storefront-brand.ts';
 import csResource from '../../../../../locales/cs/merchandise.json';
 import enResource from '../../../../../locales/en/merchandise.json';

@@ -26,7 +26,7 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
-import { OrderSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { catalogHeads, orders } from '../../src/database/schema.ts';
 import { orderStaffIndexUnit } from '../../src/search/order.staff-index.ts';
 import { writeMerchandiseStaffEntries } from '../../src/services/merchandise-staff-index.service.ts';

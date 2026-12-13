@@ -3,7 +3,7 @@ import { it } from "effect-rstest";
 import { Effect, Fiber, Result, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import type { OrderSchema } from "@app/merchandise/domain/merchandise-model";
+import type { OrderSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { StorefrontConfiguration } from "../src/ontos/config";
 import { CheckoutRequestSchema, CheckoutResultSchema } from "../src/ontos/checkout";
 import type { CheckoutRequest } from "../src/ontos/checkout";

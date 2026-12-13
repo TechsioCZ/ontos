@@ -1,4 +1,8 @@
-import { isStockQuantity, MAX_QUANTITY, MIN_STOCK_QUANTITY } from '../../../../../shared/domain/order-quantity.ts';
+import {
+  isStockQuantity,
+  MAX_QUANTITY,
+  MIN_STOCK_QUANTITY,
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 // E-shop product administration: real variants (SKU, price, stock, active), publication and availability.
 import { Badge } from '@techsio/ui-kit/atoms/badge';
@@ -32,13 +36,17 @@ import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
 import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { Availability, ProfileCutting, ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import type {
+  Availability,
+  ProfileCutting,
+  ProductVariant,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   ProfileCuttingSchema,
   VariantIdSchema,
   grossUnitPriceMinor,
   isRealVariant,
-} from '../../../../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MONEY_FORMAT, QUANTITY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { canReleaseStockSave, productVersionOf, runStockProjection } from './products-api.ts';

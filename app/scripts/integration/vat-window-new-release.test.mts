@@ -31,7 +31,7 @@ import {
   OrderSchema,
   ProductIdSchema,
   grossUnitPriceMinor,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations } from '../../verticals/merchandise/src/database/schema.ts';
 import { withStorefrontVat } from '../../verticals/merchandise/src/services/merchandise-queries.ts';
 import {

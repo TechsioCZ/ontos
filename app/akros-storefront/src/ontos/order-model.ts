@@ -1,4 +1,4 @@
-import type { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { CZK_MONEY, isStoreCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 

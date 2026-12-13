@@ -4,12 +4,12 @@ import {
   checkedStockDelta,
   firstOrderableQuantity,
   normalizeQuantity,
-} from '../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { shownGrossOf } from '../../shared/domain/unit-price.ts';
 // Stock levels and the derived product/variant record (availability, gross price, stock value). Pure; the
 // store keeps the levels as columns, in-memory callers derive them from the movement ledger.
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { isRealVariant } from '../../shared/domain/merchandise-model.ts';
+import { isRealVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   Availability,
   Product,
@@ -17,7 +17,7 @@ import type {
   ProductVariant,
   StockMovement,
   VariantRecord,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { heldRateOf } from './tax-rates.ts';
 import type { HeldProductRates, SellableVatRates } from './tax-rates.ts';
 

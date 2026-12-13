@@ -19,7 +19,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { MarketSettingsSchema } from '@app/merchandise/domain/market-offers';
+import { MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { saveLabelsFor } from '@app/admin-ui';
 import { Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { constVoid } from 'effect/Function';

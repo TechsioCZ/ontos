@@ -1,5 +1,5 @@
 import { RecordsResponseSchema } from "@app/merchandise/contracts/records";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Effect, Schema } from "effect";
 
 /** Reuse the public owner contract; never infer offers from the shipping enum. */

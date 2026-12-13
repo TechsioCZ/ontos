@@ -2,7 +2,7 @@
 // with rule revisions in force since 2000. Tests price with it exactly as a synced company does.
 import { DateTime } from 'effect';
 
-import { TaxRuleRevisionIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { CommandTax } from '../../src/services/persistence.service.ts';
 import type { CompanyTaxRates, FetchedTaxRates, SellableVatRates, TaxRateBook } from '../../src/services/tax-rates.ts';
 

@@ -7,7 +7,7 @@ import { expect, it } from 'effect-rstest';
 
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { ProductSchema, grossUnitPriceMinor } from '../../shared/domain/merchandise-model.ts';
+import { ProductSchema, grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { withStorefrontVat } from '../../src/services/merchandise-queries.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import type { CommandTax } from '../../src/services/persistence.service.ts';

@@ -21,8 +21,8 @@ import {
   restoreImage,
   setGallery,
   shownPhotosOf,
-} from '../../shared/domain/product-images.ts';
-import type { Product } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/product-images';
+import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MerchandiseLifecycleConflict } from '../../shared/errors/merchandise-lifecycle-conflict.ts';
 import { MerchandisePersistenceUnavailable } from '../../shared/errors/merchandise-persistence-unavailable.ts';
 import { products } from '../database/schema.ts';

@@ -26,7 +26,7 @@ import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 
-import { TaxRuleRevisionIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { baseGrossOf } from '../../shared/domain/unit-price.ts';
 import {
   TaxRateSource,

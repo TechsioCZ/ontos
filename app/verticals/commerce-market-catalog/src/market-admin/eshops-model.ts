@@ -1,7 +1,7 @@
 // The staff "E-shopy" overview (DESIGN 4): every registered e-shop with the markets it sells in, and the markets no
 // e-shop sells in yet. Pure: joins the storefront registry list, the current market catalog and the merchandise
 // market settings by their references; it never shows a technical identifier.
-import type { MarketCurrency, MarketSettings } from '@app/merchandise/domain/market-offers';
+import type { MarketCurrency, MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 import type {
   StorefrontApplicationLifecycle,
   StorefrontApplicationSummary,
