@@ -6,6 +6,7 @@
 export const DEMO_STOREFRONT_GROUPS: ReadonlySet<string> = new Set([
   'storefront-catalog-reads',
   'storefront-inquiries',
+  'storefront-live-changes',
   'storefront-merchandise',
   'storefront-orders',
 ]);

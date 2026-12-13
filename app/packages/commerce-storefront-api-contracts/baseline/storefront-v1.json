@@ -9056,6 +9056,36 @@
         }
       }
     },
+    "storefront-live-changes.changes": {
+      "method": "GET",
+      "path": "/storefront/v1/live-changes",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.owners": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {}
+    },
     "storefront-merchandise.customer-orders": {
       "method": "GET",
       "path": "/storefront/v1/merchandise/customer-orders",

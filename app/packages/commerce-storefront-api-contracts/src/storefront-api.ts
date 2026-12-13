@@ -12,6 +12,7 @@ import { MarketsChannelApi } from './markets.ts';
 import { StorefrontInquiriesChannelApi } from './storefront-inquiries.ts';
 import { StorefrontMerchandiseChannelApi } from './storefront-merchandise.ts';
 import { StorefrontOrdersChannelApi } from './storefront-orders.ts';
+import { StorefrontLiveChangesChannelApi } from './storefront-live-changes.ts';
 import { StorefrontCatalogReadsChannelApi } from './storefront-catalog-reads.ts';
 import { MeChannelApi } from './me.ts';
 import { PortalAccountChangesChannelApi } from './portal-account-changes.ts';
@@ -59,6 +60,7 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(StorefrontInquiriesChannelApi)
   .addHttpApi(StorefrontMerchandiseChannelApi)
   .addHttpApi(StorefrontOrdersChannelApi)
+  .addHttpApi(StorefrontLiveChangesChannelApi)
   .addHttpApi(StorefrontCatalogReadsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)

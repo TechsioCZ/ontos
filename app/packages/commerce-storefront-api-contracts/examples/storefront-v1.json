@@ -5402,6 +5402,39 @@
         }
       ]
     },
+    "storefront-live-changes.changes": {
+      "availability": "BLOCKED_ON_OWNER",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/live-changes",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "owners": "merchandise"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ],
+      "note": "The answer is a Server-Sent Events stream (text/event-stream), which these JSON examples cannot show: each event names changed owners, e.g. `event: change` / `data: {\"owners\":[\"merchandise\"]}`."
+    },
     "storefront-merchandise.customer-orders": {
       "availability": "PUBLISHED",
       "exchanges": [

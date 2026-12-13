@@ -230,6 +230,7 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'storefront-catalog-reads.market-catalog': declared('storefront-catalog-reads.market-catalog'),
       'storefront-catalog-reads.media': declared('storefront-catalog-reads.media'),
       'storefront-inquiries.submit': declared('storefront-inquiries.submit'),
+      'storefront-live-changes.changes': declared('storefront-live-changes.changes'),
       'storefront-merchandise.customer-orders': declared('storefront-merchandise.customer-orders'),
       'storefront-merchandise.media': declared('storefront-merchandise.media'),
       'storefront-merchandise.records': declared('storefront-merchandise.records'),
@@ -247,43 +248,13 @@ export const channelRoutePath = (routeKey: ChannelRouteKey) =>
 
 export const channelRouteKeys = Struct.keys(channelRoutes);
 
-/**
- * Demo divergence: the demo storefronts' owner relay (`shared/demo-owner-requests.ts`), which is not a route of the
- * Storefront API. The boundary admits it like a public read whose body is its question: the current application, an
- * optional customer account read at the portal realm, and the owner itself.
- */
-export const DEMO_OWNER_REQUESTS_ROUTE = 'demo-owner-requests.relay';
-/** Demo divergence: the demo storefronts' live-changes stream, relayed from the Shell once admitted. */
-export const DEMO_LIVE_CHANGES_ROUTE = 'demo-owner-requests.live-changes';
-export type EdgeRouteKey = ChannelRouteKey | typeof DEMO_OWNER_REQUESTS_ROUTE | typeof DEMO_LIVE_CHANGES_ROUTE;
-
-const edgeRoutes = {
-  ...channelRoutes,
-  [DEMO_LIVE_CHANGES_ROUTE]: {
-    channels: ['B2C', 'B2B'],
-    form: 'publicRead',
-    ownerCalls: ['storefront-registry.api.current-storefront-application', 'shell-super-app live changes'],
-  },
-  [DEMO_OWNER_REQUESTS_ROUTE]: {
-    body: 'question',
-    channels: ['B2C', 'B2B'],
-    form: 'publicRead',
-    ownerCalls: ['storefront-registry.api.current-storefront-application', 'commerce-customer-context', 'demo owner'],
-  },
-} as const satisfies Readonly<Record<EdgeRouteKey, ChannelRouteDeclaration>>;
-
-/** Every route the edge's boundary admits: the Storefront API's and the demo relay. */
-export const edgeRouteKeys = Struct.keys(edgeRoutes);
-
-/** What the boundary admits a route with. */
-export const edgeRoute = (routeKey: EdgeRouteKey): ChannelRouteDeclaration => edgeRoutes[routeKey];
-
 /** What a route's body is: `question` when the body is the whole free-text question of a public read. */
-export const channelRouteBody = (routeKey: EdgeRouteKey): ChannelRouteDeclaration['body'] => edgeRoute(routeKey).body;
+export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['body'] =>
+  channelRoutes[routeKey].body;
 
 /** The least owner attempt budget a route's configuration may state. */
-export const channelRouteOwnerAttempts = (routeKey: EdgeRouteKey): number => {
-  const { ownerAttempts, ownerCalls }: ChannelRouteDeclaration = edgeRoutes[routeKey];
+export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => {
+  const { ownerAttempts, ownerCalls }: ChannelRouteDeclaration = channelRoutes[routeKey];
   return ownerAttempts ?? ownerCalls.length;
 };
 
@@ -309,7 +280,7 @@ const ChannelRouteLimitSchema = Schema.Struct({
   maxOwnerAttempts: positive,
 });
 
-const attemptBudgetCovers = (routeKey: EdgeRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
+const attemptBudgetCovers = (routeKey: ChannelRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
   maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey);
 const attemptBudgetMessage = 'An owner attempt budget must cover the owner calls of its route';
 
@@ -335,7 +306,7 @@ const routeLimitsDocument = Config.schema(
   'ONTOS_STOREFRONT_ROUTE_LIMITS',
 );
 
-const decodeRouteLimit = (routeKey: EdgeRouteKey) =>
+const decodeRouteLimit = (routeKey: ChannelRouteKey) =>
   Schema.decodeUnknownEffect(
     ChannelRouteLimitSchema.check(
       Schema.makeFilter((limit) => (attemptBudgetCovers(routeKey, limit) ? undefined : attemptBudgetMessage)),
@@ -346,7 +317,7 @@ const decodeRouteLimit = (routeKey: EdgeRouteKey) =>
  * The limits of one route, read from the deployment document per request. Only the entry of this route has to be
  * present and usable, so a missing or invalid entry never takes down another route.
  */
-export const channelRouteLimits = (routeKey: EdgeRouteKey) =>
+export const channelRouteLimits = (routeKey: ChannelRouteKey) =>
   routeLimitsDocument.pipe(
     Effect.flatMap((document) =>
       decodeRouteLimit(routeKey)(document[routeKey]).pipe(Effect.mapError((cause) => new Config.ConfigError(cause))),
