@@ -7541,6 +7541,7 @@ class FactoryResolver {
     if (
       this.consumerOriginalCallClosed(module, call, readModule, read, wanted, captures) ||
       this.guardedCorePoolAcquisition(module, call) ||
+      this.guardedCorePoolObservation(module, call) ||
       this.nativeSchemaComposition(module, call, 0)
     ) {
       return true;
@@ -8066,6 +8067,28 @@ class FactoryResolver {
       configured &&
       (this.native(module, call.callee, 'PgClient', 'make') ||
         this.coreDatabaseImport(module, call.callee, 'openDatabaseClient', 'database-client.ts'))
+    );
+  }
+  /**
+   * Security fence: guarded Core pool. Inside Core's `db/client.ts`, the pinned pool configuration's
+   * `observeDatabasePool(settings)` and its application to the acquired client's `poolStats` only report the pool.
+   */
+  guardedCorePoolObservation(module: Module, call: CallExpression): boolean {
+    const observer = unwrap(call.callee);
+    const [stats] = call.arguments;
+    const statsNode = stats === undefined || stats.type === 'SpreadElement' ? undefined : unwrap(stats);
+    const observes = (candidate: CallExpression) =>
+      candidate.arguments.length === 1 &&
+      !candidate.optional &&
+      this.coreDatabaseImport(module, candidate.callee, 'observeDatabasePool', 'pool-configuration.ts');
+    return (
+      !call.optional &&
+      (observes(call) ||
+        (observer.type === 'CallExpression' &&
+          observes(observer) &&
+          call.arguments.length === 1 &&
+          statsNode?.type === 'MemberExpression' &&
+          propertyName(statsNode) === 'poolStats'))
     );
   }
   /**

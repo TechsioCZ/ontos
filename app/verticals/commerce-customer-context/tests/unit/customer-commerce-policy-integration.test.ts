@@ -46,7 +46,7 @@ import { marketBootstrapPolicyCurrentRead } from '../../src/api/market-bootstrap
 import { paymentTermPolicyCurrentRead } from '../../src/api/payment-term-policy-current.read.ts';
 import { purchaseCurrencyPolicyCurrentRead } from '../../src/api/purchase-currency-policy-current.read.ts';
 import { customerCommercePolicyRepositoryForScope } from '../../src/persistence/customer-commerce-policy-persistence.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../../src/services/customer-commerce-policy-administration.service.ts';
+import { makeCustomerCommercePolicyAdministrationService } from '../../src/services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationService } from '../../src/services/customer-commerce-policy-administration.service.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
@@ -586,7 +586,7 @@ describe('Customer Commerce Policy integration', () => {
   it.effect('persists a changed mutation once, replays idempotently, and maps stale generation', () => {
     const { calls, invoker } = statefulInvoker();
     return Effect.gen(function* mutationRoundTrip() {
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const changed = yield* service.administerPurchaseCurrencyPolicy(purchaseCurrencyCommand);
       const replay = yield* service.administerPurchaseCurrencyPolicy(purchaseCurrencyCommand);
       const stale = yield* Effect.flip(service.administerPurchaseCurrencyPolicy(stalePurchaseCurrencyCommand));
@@ -603,7 +603,7 @@ describe('Customer Commerce Policy integration', () => {
   it.effect('combines quantity owner sets and rejects an incomplete bootstrap seller exchange', () => {
     const { invoker } = statefulInvoker({ sellers: [] });
     return Effect.gen(function* currentReads() {
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const quantity = yield* service.readCurrentCommerceQuantityPolicy(purchaseCurrencyCommand.observedAt);
       const bootstrapFailure = yield* Effect.flip(
         service.readCurrentMarketBootstrapPolicyCandidates({
@@ -623,7 +623,7 @@ describe('Customer Commerce Policy integration', () => {
   it.effect('projects resolver-facing Current sets without private administration metadata', () => {
     const { invoker } = statefulInvoker(emptyBootstrapBatch, currentProjectionStates);
     return Effect.gen(function* safeCurrentProjections() {
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const currency = yield* service.readCurrentPurchaseCurrencyPolicy(at);
       const paymentTerm = yield* service.readCurrentPaymentTermPolicy(at);
       const quantity = yield* service.readCurrentCommerceQuantityPolicy(at);
@@ -1226,7 +1226,7 @@ describe('quantity assignment profile admission', () => {
           }
           return { outcome };
         });
-        const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+        const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
         for (const read of [
           service.readCurrentCommerceQuantityAssignments(at).pipe(Effect.asVoid),
           service.readCurrentCommerceQuantityPolicy(at).pipe(Effect.asVoid),
@@ -1249,7 +1249,7 @@ describe('quantity assignment profile admission', () => {
       const { calls, invoker } = statefulInvoker(emptyBootstrapBatch, currentProjectionStates, () => ({
         outcome: 'PROFILE_NOT_FOUND',
       }));
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const current = yield* service.readCurrentCommerceQuantityAssignments('2026-09-20T10:00:00.000Z');
       expect(current.assignments).toEqual([]);
       expect(calls.some(({ name }) => name === 'inspect_commerce_quantity_assignment_profile')).toBe(false);
@@ -1272,7 +1272,7 @@ describe('quantity assignment profile admission', () => {
         },
         () => inspection,
       );
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const trusted = {
         actionInvocationId: '70000000-0000-4000-8000-000000000001',
         actorPrincipalId: principalId,
@@ -1334,7 +1334,7 @@ describe('quantity assignment profile admission', () => {
         },
         () => ({ outcome: 'PROFILE_NOT_FOUND' }),
       );
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const command = toTrustedCommerceQuantityAssignmentCommand(
         quantityAssignmentPayload,
         {
@@ -1365,7 +1365,7 @@ describe('quantity profile verification truth', () => {
           outcome: 'PROFILE_UNVERIFIABLE',
           reason,
         }));
-        const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+        const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
         const failure = yield* Effect.flip(service.readCurrentCommerceQuantityAssignments(at));
         expect(failure).toMatchObject({
           code: 'PERSISTENCE_UNAVAILABLE',
@@ -1390,7 +1390,7 @@ describe('quantity profile verification truth', () => {
     it.effect(`refuses malformed profile inspection ${JSON.stringify(result)}`, () =>
       Effect.gen(function* malformedOwnerProof() {
         const { invoker } = statefulInvoker(emptyBootstrapBatch, currentProjectionStates, () => result);
-        const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+        const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
         const failure = yield* Effect.flip(service.readCurrentCommerceQuantityAssignments(at));
         expect(failure).toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE', retryable: true });
         expect(failure.reason).toBe(
@@ -1415,7 +1415,7 @@ describe('quantity profile verification truth', () => {
           ],
         }),
       });
-      const service = yield* customerCommercePolicyAdministrationServiceFactory(invoker, scope);
+      const service = yield* makeCustomerCommercePolicyAdministrationService(invoker, scope);
       const current = yield* service.readCurrentCommerceQuantityAssignments(at);
       expect(current.assignments).toHaveLength(2);
       const proofs = calls.filter(({ name }) => name === 'inspect_commerce_quantity_assignment_profile');
