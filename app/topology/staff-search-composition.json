@@ -1754,6 +1754,127 @@
       ]
     },
     {
+      "moduleId": "commerce.promotion",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "promotion-name"
+            ],
+            "identifiers": [
+              "voucher-code"
+            ],
+            "secondary": [
+              "state"
+            ],
+            "title": "code"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.promotion.voucher.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "read-vouchers",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "voucher-code",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "promotion-name",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.promotion.api.voucher-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.promotion",
+            "resourceType": "commerce.promotion.voucher",
+            "writerModuleKey": "commerce.promotion"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.promotion.promotion.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "read-promotions",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.promotion.api.promotion-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.promotion",
+            "resourceType": "commerce.promotion.promotion",
+            "writerModuleKey": "commerce.promotion"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.search",
       "staffSearch": []
     },
