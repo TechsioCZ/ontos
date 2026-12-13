@@ -219,7 +219,7 @@ const addResourceType = Effect.fn('addResourceType')(function* addResourceTypeEf
             scope: 'tenant',
           },
           resourceType: '${GENERATED_OWNER.resourceType}',
-          view: { request: { recordId: 'id' } },
+          view: { request: { resourceId: 'id' }, title: 'title' },
         },
       ],`,
   );
