@@ -15,5 +15,4 @@ export const variantResourceDescriptor = {
   key: 'commerce.catalog.variant',
   label: 'Variant',
   owningModuleId: 'commerce.catalog',
-  recordPage: { none: 'Catalog has no Shell page for a variant yet.' },
 } as const satisfies OntosResourceType;
