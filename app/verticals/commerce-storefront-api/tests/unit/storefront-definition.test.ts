@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import {
   renderStorefrontRouteTables,
   storefrontRouteTablesEnd,
@@ -44,7 +45,9 @@ describe('Commerce Storefront API definition', () => {
     );
   });
 
-  it.each(endpoints)(
+  // Demo divergence: the demo groups' Merchandise routes prove a named customer at the portal realm themselves
+  // (`storefront-shopper.ts`); main's refusal-by-form rules describe main's routes.
+  it.each(endpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId)))(
     'lists only the refusals a $operationId of its form can answer',
     ({ annotations, operationId }) => {
       const { form } = declarationOf(operationId);

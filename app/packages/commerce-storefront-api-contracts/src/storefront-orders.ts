@@ -1,0 +1,79 @@
+/**
+ * Demo divergence (demo/sales-crm only): a demo storefront's (AKROS, N1) order, placed by Merchandise. Merchandise
+ * exists only on demo, so main's Storefront API cannot name it. The storefront sends the order as Merchandise states it
+ * (`@app/merchandise-storefront-contracts/storefront-order`): a guest order names no customer; an order that names a
+ * customer account (and its Party) is placed only for the account the presented portal session proves.
+ */
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+
+import {
+  PlaceStorefrontOrderPayloadSchema,
+  StorefrontOrderResultSchema,
+} from '@app/merchandise-storefront-contracts/storefront-order';
+
+import { storefrontEndpoints } from './annotations.ts';
+import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import { edgeTest, publicAction } from './endpoint-facts.ts';
+import type { StorefrontProblemCode } from './error-catalogue.ts';
+import { storefrontProblemSchemas } from './problems.ts';
+import { PORTAL_CUSTOMER_ACCOUNT } from './storefront-merchandise.ts';
+
+/** Merchandise's storefront order Action. */
+export const PLACE_STOREFRONT_ORDER = 'demo.merchandise.place-storefront-order';
+
+const PERMISSION_RELAY = 'the commerce.storefront-client workload relayed by this edge (accessActor)';
+const TEST_FILE = 'storefront-orders';
+
+const placeCodes = [
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'AUTHORIZATION_UNAVAILABLE',
+  'CUSTOMER_SESSION_INVALID',
+  'CUSTOMER_SESSION_REQUIRED',
+  'INTERNAL_ERROR',
+  'ORIGIN_NOT_ALLOWED',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN',
+  'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+  'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+] as const satisfies readonly StorefrontProblemCode[];
+
+const storefrontOrdersEndpoints = [
+  HttpApiEndpoint.post('place', '/storefront/v1/orders', {
+    error: storefrontProblemSchemas,
+    payload: PlaceStorefrontOrderPayloadSchema,
+    success: StorefrontOrderResultSchema,
+  }),
+] as const;
+
+export const StorefrontOrdersChannelApi = HttpApi.make('StorefrontOrdersChannelApi').add(
+  HttpApiGroup.make('storefront-orders')
+    .add(...storefrontOrdersEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(storefrontOrdersEndpoints, {
+        place: publicAction({
+          audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
+          errorCodes: placeCodes,
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+          ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, PLACE_STOREFRONT_ORDER],
+          permission: `${PLACE_STOREFRONT_ORDER}; ${PERMISSION_RELAY}`,
+          positive: [edgeTest(TEST_FILE, 'ACT-01')],
+          purpose:
+            'Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.',
+        }),
+      }),
+    ),
+);

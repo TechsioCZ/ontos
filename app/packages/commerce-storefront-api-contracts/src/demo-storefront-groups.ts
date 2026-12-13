@@ -3,7 +3,12 @@
  * does not have (Merchandise, Work Tasks) and the demo reads and portal routes they use. Main's inventory and REST
  * convention tests describe main's routes and leave these out by group; each demo group's own tests hold it.
  */
-export const DEMO_STOREFRONT_GROUPS: ReadonlySet<string> = new Set(['storefront-inquiries']);
+export const DEMO_STOREFRONT_GROUPS: ReadonlySet<string> = new Set([
+  'storefront-catalog-reads',
+  'storefront-inquiries',
+  'storefront-merchandise',
+  'storefront-orders',
+]);
 
 /** Whether a route (`<group>.<endpoint>`) belongs to a demo group. */
 export const isDemoStorefrontRoute = (operationId: string): boolean =>
