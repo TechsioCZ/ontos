@@ -15,7 +15,7 @@ import { captureConsoleOutput } from '../support/console-output.fixture.ts';
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
 import type { ContentResponse, ContentTenant, MountedContent } from '../support/production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities } from '../support/roles.fixture.ts';
-import { tablesHolding } from '../support/stored-text.fixture.ts';
+import { STAFF_ENTRY_TABLE, tablesHolding } from '../support/stored-text.fixture.ts';
 
 /*
  * What Core records about Content operations over the production HTTP assembly: who, in which Tenant, on which record,
@@ -349,9 +349,10 @@ describe('Content audit over the production HTTP assembly', () => {
           },
         ]);
 
-        // Only the two stored places hold the text; no Core row, signal or other table does.
+        // Only the stored places hold the text; no Core row, signal or other table does but the staff search entry.
         expect(yield* tablesHolding(content.administrator, [TITLE, NOTE])).toEqual(['content.content_revision']);
-        expect(yield* tablesHolding(content.administrator, [NAME])).toEqual(['content.content']);
+        const holdingName = yield* tablesHolding(content.administrator, [NAME]);
+        expect(holdingName.filter((table) => table !== STAFF_ENTRY_TABLE)).toEqual(['content.content']);
         expect(yield* tablesHolding(content.administrator, credentials)).toEqual([]);
         const printed = yield* output;
         // The capture sees what the assembly itself prints for these requests.

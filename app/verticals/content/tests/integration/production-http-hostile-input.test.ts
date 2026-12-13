@@ -23,7 +23,7 @@ import { publishedPage } from '../support/content-http.fixture.ts';
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
 import type { ContentResponse } from '../support/production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities } from '../support/roles.fixture.ts';
-import { tablesHolding } from '../support/stored-text.fixture.ts';
+import { STAFF_ENTRY_TABLE, tablesHolding } from '../support/stored-text.fixture.ts';
 
 /*
  * What a staff caller can send through the production HTTP assembly: markup stays plain text, and nothing executable,
@@ -313,8 +313,12 @@ describe('Content hostile input over the production HTTP assembly', () => {
         const named = yield* post(manager, 'create-content', { internalName: title, kind: 'PAGE' });
         yield* acceptedBody(CreateContentResultSchema, named);
         expect(shown.contentType).toContain('application/json');
-        // The markup is held where text is held, and by no Core row, signal or other table.
-        expect(yield* tablesHolding(administrator, [HOSTILE])).toEqual(['content.content', 'content.content_revision']);
+        // The markup is held where text is held, and by no Core row, signal or other table but the staff search entry.
+        const holding = yield* tablesHolding(administrator, [HOSTILE]);
+        expect(holding.filter((table) => table !== STAFF_ENTRY_TABLE)).toEqual([
+          'content.content',
+          'content.content_revision',
+        ]);
         expect(yield* output).not.toContain(HOSTILE);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
