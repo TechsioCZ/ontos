@@ -10,19 +10,21 @@
  * - Shell 25 %, 512..1024 → 752 / 1024. Observed RSS 410–480 MB, so its heap is at most that: ≥ 1.5× headroom.
  * - Outbox worker 25 %, 512..1024 → 752 / 1024. Observed RSS 310–350 MB: ≥ 2.1× headroom; its search rebuilds and
  *   refreshes read in pages, and a heap stop here stops the whole container, so it gets the Shell's share.
- * - Owners: no old-space cap. Measured (2026-11-12): 617 MB live after a full collection at idle with all 26 units
- *   (most of it each unit's own bundled module code and its source text), about 785 MB live on stage under storefront
- *   reads, growing to about 1.04 GB before a major collection. A cap near that only makes major collections more
- *   frequent, each as long; Node's own limit (about 1.5 GiB on stage) stays.
- *   Instead the owners get a 64 MiB semi-space (V8 derives at most 16 MiB from the heap limit). Storefront reads
+ * - Owners 1536 MiB, whatever the container. Measured on DEV (2026-12-12/13, 24 units per process, runtime.summary in
+ *   the app log): 0.90-1.0 GB heap at idle after major collections, up to 1.24 GB under storefront load, RSS
+ *   1.6-1.8 GB. 1.5 GiB stays above that peak, but bounds each of the two owner processes below Node's own 2.2 GiB
+ *   at 8 GiB, where V8 would defer major collections and let each grow by another 0.7 GB.
+ *   The owners also get a 64 MiB semi-space (V8 derives at most 16 MiB from the heap limit). Storefront reads
  *   allocate about 14 MiB each; with eight overlapping, the default young generation promoted 1.06 MiB per read to old
  *   space, 64 MiB promoted 0.60 MiB (minor collections 102 → 51, GC time 296 → 150 ms per 240 reads). It costs at most
  *   2 × 64 MiB of RSS while busy. 32 MiB measured no different from the default.
- * - Storefront search processes (the two search units alone) 5 %, 256..384 → 384 at 8 GiB, plus the owners' semi-space.
- *   They hold about 140 MB at idle, yet under storefront load each grew 140 → 490 MB of heap in 40 s on DEV
- *   (2026-12-12): with Node's own 2.2 GiB limit V8 defers major collections, and four or five such processes next to
- *   the two owner processes (1.8 GB RSS each) took the 8 GiB container past its limit and OOM-killed the whole app.
- *   384 MiB is more than twice their live data and keeps four of them under about 2.5 GB together.
+ * - Storefront search processes (the two search units alone) 384 MiB, whatever the container, plus the owners'
+ *   semi-space. Measured on DEV (2026-12-12): 130-180 MB heap at idle; under 50 storefront searches in flight each
+ *   grew to 470-630 MB of heap (RSS 700-840 MB) before a major collection brought it back to 170-260 MB. With Node's
+ *   own 2.2 GiB limit V8 defers those collections, RSS keeps the pages, and four or five such processes next to the
+ *   two owner processes took the 8 GiB container past its limit: every DEV OOM restart of 12 Dec (20:39, 21:37,
+ *   21:39, 22:01, 22:03 UTC) came under storefront load, with the search processes growing. 384 MiB is 1.5× their
+ *   live data under load.
  */
 import os from 'node:os';
 
@@ -32,7 +34,7 @@ const MIB = 1024 * 1024;
 /** Whole 16 MiB steps: a limit a few bytes off does not change the flag. */
 const STEP_MIB = 16;
 
-export const HeapLimitedRole = Schema.Literals(['outbox', 'search', 'shell']);
+export const HeapLimitedRole = Schema.Literals(['outbox', 'owners', 'search', 'shell']);
 
 interface HeapShare {
   readonly maximumMiB: number;
@@ -42,7 +44,8 @@ interface HeapShare {
 
 export const HEAP_SHARES: Readonly<Record<typeof HeapLimitedRole.Type, HeapShare>> = Object.freeze({
   outbox: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
-  search: Object.freeze({ maximumMiB: 384, minimumMiB: 256, share: 0.05 }),
+  owners: Object.freeze({ maximumMiB: 1536, minimumMiB: 1536, share: 0 }),
+  search: Object.freeze({ maximumMiB: 384, minimumMiB: 384, share: 0 }),
   shell: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
 });
 

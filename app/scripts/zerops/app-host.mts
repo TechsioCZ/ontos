@@ -605,10 +605,10 @@ export const makeCredentialHolder = Effect.fn('AppHost.makeCredentialHolder')(fu
 const mebibytes = (bytes: number) => String(Math.floor(bytes / 1024 / 1024));
 
 /**
- * Only the single-unit Shell process can use the packaged Bun binary. Every other unit process uses Node. The Shell on
- * Node gets its heap share of the container (heap-limits.mts); Bun has no V8 heap flag. The owners keep Node's own
- * old-space limit and get a larger young generation, so request garbage dies young; the storefront search processes
- * get that young generation and their own old-space share (heap-limits.mts).
+ * Only the single-unit Shell process can use the packaged Bun binary. Every other unit process uses Node. Every Node
+ * unit process gets its old-space limit (heap-limits.mts): the Shell its share of the container, the owners and the
+ * storefront search processes theirs, both with a larger young generation, so request garbage dies young. Bun has no
+ * V8 heap flag.
  */
 export const startUnitProcess = (
   ids: readonly string[],
@@ -621,16 +621,15 @@ export const startUnitProcess = (
   const shell = ids.length === 1 && ids[0] === SHELL_ID;
   const bun = runtime === 'bun' && shell;
   const search = ids.length === SEARCH_UNIT_IDS.length && ids.every((id) => SEARCH_UNIT_IDS.includes(id));
-  let heap: readonly string[] = shell ? [] : OWNERS_YOUNG_GENERATION_ARGUMENTS;
-  let limit = `Node default, semi-space ${String(OWNERS_SEMI_SPACE_MIB)} MiB`;
-  if (bun) {
-    limit = 'Bun default';
-  } else if (shell) {
+  let heap: readonly string[] = [];
+  let limit = 'Bun default';
+  if (shell && !bun) {
     heap = heapLimitArguments('shell', memoryBytes);
     limit = `${String(heapLimitMiB('shell', memoryBytes))} MiB`;
-  } else if (search) {
-    heap = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, ...heapLimitArguments('search', memoryBytes)];
-    limit = `${String(heapLimitMiB('search', memoryBytes))} MiB, semi-space ${String(OWNERS_SEMI_SPACE_MIB)} MiB`;
+  } else if (!shell) {
+    const role = search ? 'search' : 'owners';
+    heap = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, ...heapLimitArguments(role, memoryBytes)];
+    limit = `${String(heapLimitMiB(role, memoryBytes))} MiB, semi-space ${String(OWNERS_SEMI_SPACE_MIB)} MiB`;
   }
   return Console.log(`[app-host] ${name} heap limit: ${limit} (container ${mebibytes(memoryBytes)} MiB)`).pipe(
     Effect.andThen(

@@ -53,19 +53,16 @@ it('keeps both runtime settings under supervisor control rather than owner secre
 it.live('spawns only the isolated Shell with Bun, preserving arguments, environment and scoped exit handling', () =>
   Effect.gen(function* unitSpawning() {
     const memoryBytes = 4 * 1024 * 1024 * 1024;
+    const OWNERS = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, '--max-old-space-size=1536'];
+    const SEARCH = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, '--max-old-space-size=384'];
     for (const [ids, runtime, expectedCommand, heap] of [
       [[SHELL_ID], 'bun', path.join(workspaceRoot, '.zerops/bun/bin/bun'), []],
       [[SHELL_ID], 'node', process.execPath, ['--max-old-space-size=1024']],
-      [['crm', 'party-registry'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
-      [['crm', 'party-registry'], 'node', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
-      [
-        ['commerce-storefront-api', 'commerce-search'],
-        'bun',
-        process.execPath,
-        [...OWNERS_YOUNG_GENERATION_ARGUMENTS, '--max-old-space-size=256'],
-      ],
-      [['crm'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
-      [[SHELL_ID, 'crm'], 'bun', process.execPath, OWNERS_YOUNG_GENERATION_ARGUMENTS],
+      [['crm', 'party-registry'], 'bun', process.execPath, OWNERS],
+      [['crm', 'party-registry'], 'node', process.execPath, OWNERS],
+      [['commerce-storefront-api', 'commerce-search'], 'bun', process.execPath, SEARCH],
+      [['crm'], 'bun', process.execPath, OWNERS],
+      [[SHELL_ID, 'crm'], 'bun', process.execPath, OWNERS],
     ] as const) {
       let spawned = false;
       const spawnerLayer = Layer.effect(
