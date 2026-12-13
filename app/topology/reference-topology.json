@@ -13964,6 +13964,12 @@
       "description": "Availability-owned current availability read contract and generated client."
     },
     {
+      "id": "merchandise-storefront-contracts",
+      "package": "@app/merchandise-storefront-contracts",
+      "path": "packages/merchandise-storefront-contracts",
+      "description": "Demo-only Merchandise storefront-facing domain values shared by Merchandise, the Storefront API edge's demo routes and the demo storefronts."
+    },
+    {
       "id": "assortment-storefront-contracts",
       "package": "@app/assortment-storefront-contracts",
       "path": "packages/assortment-storefront-contracts",
