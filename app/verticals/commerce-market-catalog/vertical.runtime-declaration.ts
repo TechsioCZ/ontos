@@ -7,6 +7,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
@@ -58,6 +59,7 @@ import { projectMarketDefinitionRevisedToSearchWorker } from './src/workers/proj
 import { projectMarketRetiredToSearchWorker } from './src/workers/project-market-retired-to-search.worker.ts';
 import { projectMarketSuspendedToSearchWorker } from './src/workers/project-market-suspended-to-search.worker.ts';
 import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
+import { marketHistoryRead } from './src/api/market-history.read.ts';
 // </generated-module-registration-imports>
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -298,7 +300,13 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(marketHistoryRead, 'commerce.market-catalog.market', {
+          record: 'definitions.last',
+          request: { marketRef: 'ref' },
+          title: 'marketCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         searchContribution({

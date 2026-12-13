@@ -7,6 +7,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -183,7 +184,13 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(orderDetailRead, 'commerce.order.order', {
+          record: 'order',
+          request: { orderRef: 'ref' },
+          title: 'number',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

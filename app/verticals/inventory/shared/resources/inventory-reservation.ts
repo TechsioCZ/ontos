@@ -29,5 +29,4 @@ export const inventoryReservationResourceDescriptor = {
   key: 'commerce.inventory.inventory-reservation',
   label: 'Inventory Reservation',
   owningModuleId: 'commerce.inventory',
-  recordPage: { none: 'Inventory has no Shell page for a reservation yet.' },
 } as const satisfies OntosResourceType;

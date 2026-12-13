@@ -125,6 +125,7 @@ const full = () => ({
       contributionKey: `${moduleId}.resource.unit`,
       entrypoint: entrypoint('api'),
       resourceType: `${moduleId}.unit`,
+      view: { request: { unitRef: 'ref' } },
     },
   ],
   search: [

@@ -1,4 +1,4 @@
-import { Result, Schema } from 'effect';
+import { DateTime, Result, Schema } from 'effect';
 
 import { AccessDeclarationSchema, accessCarrierIssue } from '../authorization/access-declaration.ts';
 import type { AccessDeclarationInput } from '../authorization/access-declaration.ts';
@@ -240,13 +240,143 @@ export const ShellSearchContributionSchema = Schema.Struct({
   searchKey,
 }).check(protectedDeclaration);
 
+/** The inputs that name the record itself: its ref or its ID, alone or as a one-item list. */
+const ShellRecordSelectorSchema = Schema.Literals(['id', 'ids', 'ref', 'refs']);
+const isRecordSelector = Schema.is(ShellRecordSelectorSchema);
+const ShellRecordInstantSchema = Schema.Literal('now');
+const isRecordInstant = Schema.is(ShellRecordInstantSchema);
+const ShellRecordFixedValueSchema = Schema.Struct({
+  value: Schema.Union([Schema.Boolean, Schema.String.check(Schema.isMaxLength(100))]),
+});
+const isRecordFixedValue = Schema.is(ShellRecordFixedValueSchema);
+
+/**
+ * What one input field of a record's detail read receives: the record's ref, its ID, a one-item list of either, the
+ * current instant, or a fixed value.
+ */
+export const ShellRecordViewInputSchema = Schema.Union([
+  ShellRecordSelectorSchema,
+  ShellRecordInstantSchema,
+  ShellRecordFixedValueSchema,
+]);
+export type ShellRecordViewInput = typeof ShellRecordViewInputSchema.Type;
+
+const recordViewField = Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u), Schema.isMaxLength(100));
+/** A dotted path into a read's answer; `0` and `last` select the first and the last item of a list. */
+const recordViewPath = Schema.String.check(
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[a-z][A-Za-z0-9]*(?:\.(?:[a-z][A-Za-z0-9]*|0))*$/u),
+);
+
+/**
+ * How the Shell's record view asks the owner's detail read for one record and reads its answer: the read's input,
+ * where the record sits in the answer (absent: the answer itself) and which of its fields is the title (absent: the
+ * resource type's label). The view shows every other plain field of the record the read returned to the caller.
+ */
+export const ShellRecordViewSchema = Schema.Struct({
+  record: Schema.optionalKey(recordViewPath),
+  request: Schema.Record(recordViewField, ShellRecordViewInputSchema).check(
+    Schema.makeFilter((request) =>
+      Object.values(request).filter((input) => isRecordSelector(input)).length === 1
+        ? undefined
+        : 'a record view request names the record in exactly one input field',
+    ),
+  ),
+  title: Schema.optionalKey(recordViewPath),
+});
+export type ShellRecordView = typeof ShellRecordViewSchema.Type;
+
+/** The record the view opens, as the record view asks the owner's detail read for it. */
+export interface ShellRecordViewTarget {
+  readonly moduleId: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+  readonly tenantId: string;
+}
+
+/** The input of the owner's detail read for one record, as its record view declares it. */
+export const recordViewRequest = (
+  view: ShellRecordView,
+  target: ShellRecordViewTarget,
+  now: DateTime.Utc,
+): Schema.JsonObject => {
+  const ref = {
+    moduleId: target.moduleId,
+    resourceId: target.resourceId,
+    resourceType: target.resourceType,
+    tenantId: target.tenantId,
+  };
+  const selected = {
+    id: target.resourceId,
+    ids: [target.resourceId],
+    ref,
+    refs: [ref],
+  } satisfies Record<typeof ShellRecordSelectorSchema.Type, Schema.Json>;
+  const inputValue = (input: ShellRecordViewInput): Schema.Json => {
+    if (isRecordFixedValue(input)) {
+      return input.value;
+    }
+    return isRecordInstant(input) ? DateTime.formatIso(now) : selected[input];
+  };
+  return Object.fromEntries(Object.entries(view.request).map(([field, input]) => [field, inputValue(input)]));
+};
+
+/**
+ * A record view of one resource type: the owner's detail read (`apiKey`, a read under `/reads/<api>` of the module's
+ * BFF), asked as the caller under the read's own access declaration, and how the view asks it.
+ */
 export const ShellResourceDetailContributionSchema = Schema.Struct({
   accessDeclaration,
   apiKey,
   contributionKey,
   entrypoint: readableApiEntrypoint,
   resourceType: stableKey,
+  view: ShellRecordViewSchema,
 }).check(protectedDeclaration);
+
+/** A placeholder record the record view's input is proved against when it is declared. */
+const PLACEHOLDER_ID = '00000000-0000-4000-8000-000000000000';
+
+/**
+ * The record view contribution of a resource type, read by the owner's own detail read: its access declaration and
+ * entrypoint are the read's, so opening a record decides exactly what the read decides. A view whose input the read
+ * does not accept is refused when it is declared, never when a record is opened.
+ */
+export const shellRecordViewContribution = (
+  read: {
+    readonly descriptor: {
+      readonly accessDeclaration?: AccessDeclarationInput;
+      readonly entrypoint: ModuleEntrypointDescriptor;
+      readonly inputSchema: Schema.Decoder<unknown>;
+      readonly owningModuleKey: string;
+      readonly readKey: string;
+    };
+  },
+  resourceType: string,
+  view: ShellRecordView,
+): typeof ShellResourceDetailContributionSchema.Type => {
+  const { accessDeclaration: declaration, entrypoint, inputSchema, owningModuleKey, readKey } = read.descriptor;
+  const readPrefix = `${owningModuleKey}.api.`;
+  Result.getOrThrow(
+    Schema.decodeUnknownResult(inputSchema)(
+      recordViewRequest(
+        view,
+        { moduleId: owningModuleKey, resourceId: PLACEHOLDER_ID, resourceType, tenantId: PLACEHOLDER_ID },
+        DateTime.makeUnsafe(0),
+      ),
+    ),
+  );
+  return Result.getOrThrow(
+    Schema.decodeUnknownResult(ShellResourceDetailContributionSchema)({
+      accessDeclaration: declaration,
+      apiKey: `${owningModuleKey}.${readKey.slice(readPrefix.length)}`,
+      contributionKey: `${owningModuleKey}.detail.${resourceType.split('.').at(-1) ?? resourceType}`,
+      entrypoint,
+      resourceType,
+      view,
+    }),
+  );
+};
 
 export const ShellTimelineContributionSchema = Schema.Struct({
   accessDeclaration,
