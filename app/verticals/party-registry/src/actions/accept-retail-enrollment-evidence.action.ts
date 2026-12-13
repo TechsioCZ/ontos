@@ -14,6 +14,7 @@ import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../sh
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { acceptRetailEnrollmentEvidence } from '../services/party-matching-persistence.service.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
+import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
 
 const PARTY_REGISTRY_MODULE_ID = 'party.registry' as const;
 
@@ -91,7 +92,8 @@ export const acceptRetailEnrollmentEvidenceAction = defineAction(
     legalEntityScope: 'required',
     owningModuleKey: PARTY_REGISTRY_MODULE_ID,
     payloadSchema: AcceptRetailEnrollmentEvidencePayloadSchema,
-    policies: [],
+    // Customer Context attests enrolment as its Storefront workload (an enrolment `Originator`), never as a customer.
+    policies: [noCommercePortalCustomerPolicy],
     resultSchema: AcceptRetailEnrollmentEvidenceResultSchema,
     schemaVersion: '1',
   },
