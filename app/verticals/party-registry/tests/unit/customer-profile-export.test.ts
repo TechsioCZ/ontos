@@ -643,11 +643,24 @@ const makeBatchKernel = (options: BatchKernelOptions = {}) => {
   const database = makeTestDatabase((statement) =>
     Effect.sync(() => {
       statements.push(statement);
+      // The governed opener: the connected role, then the scope install and its read-back with the trusted time.
+      const scopeRow = {
+        legal_entity_id: companyId,
+        operation_at: operationAt,
+        role: 'ontos_runtime',
+        tenant_id: tenantId,
+      };
+      if (statement === 'select current_user::text as role') {
+        return [{ role: 'ontos_runtime' }];
+      }
+      if (
+        statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id") ||
+        statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")
+      ) {
+        return [scopeRow];
+      }
       if (statement.includes('statement_timestamp()')) {
         return [{ operation_at: operationAt }];
-      }
-      if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
-        return [{ legal_entity_id: companyId, role: 'ontos_runtime', tenant_id: tenantId }];
       }
       return [];
     }),
