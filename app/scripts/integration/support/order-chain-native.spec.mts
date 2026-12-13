@@ -204,6 +204,7 @@ export const prepareOrderTerms: NativeOrderChainOptions['prepareTerms'] = (conte
       result: CreatePaymentTermResultSchema,
       stage: 'payment-term',
     });
+    yield* context.allowSellerPaymentTerm(term.value.paymentTermRef);
     yield* context.grantPaymentTermsAuthority();
     const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
     const { paymentTermRef, semanticRevisionId } = term.value;

@@ -159,9 +159,13 @@ import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../
 import { CreateCounterpartyPurchasingProfileResultSchema } from '../../shared/actions/create-counterparty-purchasing-profile.ts';
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeGrantCounterpartyCommerceAccessWithAuthorization } from '../../src/api/grant-counterparty-commerce-access-action-client.ts';
+import { administerPaymentTermPolicyAction } from '../../src/actions/administer-payment-term-policy.action.ts';
 import { administerPurchaseCurrencyPolicyAction } from '../../src/actions/administer-purchase-currency-policy.action.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
-import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import {
+  PaymentTermPolicyAdministrationPayloadSchema,
+  PurchaseCurrencyPolicyAdministrationPayloadSchema,
+} from '../../shared/domain/customer-commerce-policy-administration.ts';
 import {
   CreatePurchaseProposalRevisionResultSchema,
   DecidePurchaseApprovalRequestResultSchema,
@@ -1065,6 +1069,7 @@ const orderChainActionKeys = [
   'commerce.tax.create-tax-rule',
   'commerce.tax.finalize-order-tax',
   'payment.term-catalog.create-payment-term',
+  'commerce.customer-context.administer-payment-term-policy',
   'commerce.customer-context.change-customer-payment-terms',
   'commerce.customer-context.revalidate-order-purchase-approval',
   'commerce.customer-context.consume-order-purchase-approval',
@@ -2108,6 +2113,9 @@ export interface NativeOrderChainOptions {
 
 /** The buyer's own access to the owners of the Order chain, as the native world grants it. */
 export interface NativeOrderChainContext {
+  readonly allowSellerPaymentTerm: (
+    paymentTermRef: (typeof PurchaseProposalRevisionSchema.Encoded)['paymentTerm']['definitionRef'],
+  ) => Effect.Effect<void, unknown>;
   readonly at: string;
   readonly buyerPrincipalId: string;
   readonly compositionRevision: string;
@@ -2825,6 +2833,42 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
       );
+    // Finalization resolves the approved term as an explicit choice, independently of buyer entitlement.
+    const allowSellerPaymentTerm: NativeOrderChainContext['allowSellerPaymentTerm'] = (paymentTermRef) =>
+      Effect.gen(function* registerSellerPolicy() {
+        const values = [
+          { kind: 'APPLICABLE_PAYMENT_TERM_CONSTRAINT', paymentTermRef },
+          { enabled: true, kind: 'EXPLICIT_PAYMENT_TERM_CHOICE_POLICY' },
+        ];
+        for (const [expectedGeneration, value] of values.entries()) {
+          const idempotencyKey = `${intent}:payment-term-policy:${value.kind}`;
+          const payload = yield* Schema.decodeUnknownEffect(PaymentTermPolicyAdministrationPayloadSchema)({
+            _tag: 'CREATE_REVISION',
+            expectedGeneration,
+            revision: {
+              effectiveFrom: at,
+              effectiveTo: null,
+              field: 'PAYMENT_TERM',
+              idempotencyKey,
+              lifecycle: 'ACTIVE',
+              reason: 'Allow buyers to choose the seller’s 30-day term',
+              revisionId: randomUUID(),
+              scope: { kind: 'SELLER', sellingLegalEntityId: core.legalEntityId },
+              value,
+            },
+          });
+          const result = yield* Context.get(runtimeContext, ActionRuntime)
+            .runAction({
+              audience: contextAudience,
+              payload,
+              principal: authenticatedOperator,
+              registration: administerPaymentTermPolicyAction,
+              transport: { correlationId: idempotencyKey, idempotencyKey, targetModuleKey: contextModule },
+            })
+            .pipe(Effect.provideContext(runtimeContext));
+          yield* requireProtocol(result.changed, 'registered-payment-term-policy');
+        }
+      });
     const administerCurrencyPolicy = (
       label: string,
       expectedGeneration: number,
@@ -3423,6 +3467,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         ? undefined
         : yield* orderChain
             .prepareTerms({
+              allowSellerPaymentTerm,
               at,
               buyerPrincipalId: core.manager.principalId,
               compositionRevision,
