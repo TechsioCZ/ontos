@@ -56,8 +56,9 @@ const sellingLegalEntityRef = {
   tenantId,
 } as const;
 const scope = {
-  authContextRef: `better-auth-session:${randomUUID()}`,
-  authMethod: 'session',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
@@ -125,22 +126,22 @@ it.live(
         const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
         const admin = yield* makeTestDatabaseFromClient(adminClient, assortmentRelations);
         // The owner service runs as the Assortment request login under a gateway scope grant, as its Actions do.
-        const runScoped = assortmentRequestTransactions(
-          {
-            admin: yield* makeTestDatabaseFromClient(adminClient, coreRelations),
-            gateway: {
-              admin: adminClient,
-              issuer: yield* makeTestPgClient(
-                yield* identityConnectionString(connections, SHELL_GATEWAY_ISSUER_IDENTITY),
-              ),
-            },
-            runtime: yield* makeTestDatabaseFromClient(
-              yield* makeTestPgClient(yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY)),
-              coreRelations,
+        const databases = {
+          admin: yield* makeTestDatabaseFromClient(adminClient, coreRelations),
+          gateway: {
+            admin: adminClient,
+            issuer: yield* makeTestPgClient(
+              yield* identityConnectionString(connections, SHELL_GATEWAY_ISSUER_IDENTITY),
             ),
           },
-          scope,
-        );
+          runtime: yield* makeTestDatabaseFromClient(
+            yield* makeTestPgClient(yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY)),
+            coreRelations,
+          ),
+        };
+        const runScoped = assortmentRequestTransactions(databases, scope);
+        const { legalEntityId: _seller, ...ruleScope } = scope;
+        const runRule = assortmentRequestTransactions(databases, ruleScope);
 
         const cleanup = () =>
           admin.transaction((transaction) =>
@@ -178,8 +179,8 @@ it.live(
         });
         const createInvocation = randomUUID();
         const createdRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
               actionInvocationId: createInvocation,
               actorPrincipalId: principalId,
@@ -199,8 +200,8 @@ it.live(
         expect(storedSelectorOwner[0]?.ownerModuleId).toBe('commerce.catalog');
 
         const replayedRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
               actionInvocationId: createInvocation,
               actorPrincipalId: principalId,
@@ -211,8 +212,8 @@ it.live(
         expect(replayedRule.created).toBe(false);
         expect(replayedRule.stableRuleId).toBe(createdRule.stableRuleId);
 
-        const businessConflict = yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+        const businessConflict = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
             ...createRuleInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: principalId,
@@ -238,8 +239,8 @@ it.live(
         });
         const revisionInvocation = randomUUID();
         const revisionTwo = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
               actionInvocationId: revisionInvocation,
               actorPrincipalId: principalId,
@@ -251,8 +252,8 @@ it.live(
         expect(revisionTwo.revisionNumber).toBe(2);
 
         const replayedRevision = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
               actionInvocationId: revisionInvocation,
               actorPrincipalId: principalId,
@@ -263,8 +264,8 @@ it.live(
         expect(replayedRevision.created).toBe(false);
         expect(replayedRevision.ruleRevisionId).toBe(revisionTwo.ruleRevisionId);
 
-        const revisionInvocationConflict = yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+        const revisionInvocationConflict = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionTwoInput,
             actionInvocationId: revisionInvocation,
             actorPrincipalId: principalId,
@@ -277,8 +278,8 @@ it.live(
           kind: 'conflict',
         });
 
-        const staleRevision = yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+        const staleRevision = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionTwoInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: principalId,
@@ -575,8 +576,8 @@ it.live(
         });
         const retireInvocation = randomUUID();
         const retired = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).retireRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,
               actionInvocationId: retireInvocation,
               actorPrincipalId: principalId,
@@ -586,8 +587,8 @@ it.live(
         );
         expect(retired.retired).toBe(true);
         const retiredReplay = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
-          yield* runScoped((transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).retireRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,
               actionInvocationId: retireInvocation,
               actorPrincipalId: principalId,

@@ -97,28 +97,30 @@ const transactionsOf =
     );
 
 /**
- * Runs owner operations as the Assortment request login, as its BFF does: under the scope a gateway scope grant for
- * `scope`'s Tenant, Seller and principal establishes in the database, registered on first use and renewed before it
- * expires. Only an enrolled login installs a scope on demo, and only this one holds Assortment's grants.
+ * Runs owner operations as the Assortment request login, as its BFF does: an API key caller whose gateway scope grant
+ * for the Tenant (and Seller, when given) is registered on first use and renewed before it expires. Only an enrolled
+ * login installs a scope on demo, and only this one holds Assortment's grants. Rules, revisions and retirements are
+ * Tenant-wide, so their writes run for a caller without a Seller.
  */
-export const assortmentRequestTransactions = (
-  databases: GuestVisibilityDatabases,
-  scope: OperationalScope & { readonly legalEntityId: string },
-) => {
+export const assortmentRequestTransactions = (databases: GuestVisibilityDatabases, scope: OperationalScope) => {
   const { legalEntityId, principalId, tenantId } = scope;
-  /** The Core identity a gateway scope grant names: an active Tenant, principal and Seller. */
+  const { admin } = databases.gateway;
+  /** The Core identity a gateway scope grant names: an active Tenant, principal and, for a Seller caller, Seller. */
   const seedCoreIdentity = Effect.all(
     [
-      databases.gateway.admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+      admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
         values (${tenantId}::uuid, ${`guest-visibility-${tenantId}`}, 'Guest visibility fixture', 'active', 'cs')
         on conflict do nothing`,
-      databases.gateway.admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+      admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
         values (${principalId}::uuid, ${tenantId}::uuid, 'human', 'Guest visibility fixture', 'active')
         on conflict do nothing`,
-      databases.gateway
-        .admin`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
-        values (${legalEntityId}::uuid, ${tenantId}::uuid, 'Guest visibility seller', 'CZ', ${legalEntityId}, 'active')
-        on conflict do nothing`,
+      ...(legalEntityId === undefined
+        ? []
+        : [
+            admin`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+              values (${legalEntityId}::uuid, ${tenantId}::uuid, 'Guest visibility seller', 'CZ', ${legalEntityId}, 'active')
+              on conflict do nothing`,
+          ]),
     ],
     { concurrency: 1, discard: true },
   );
@@ -130,9 +132,10 @@ export const assortmentRequestTransactions = (
       return current.value.scope;
     }
     yield* seedCoreIdentity;
+    const tenantGrant = { audience: gatewayAudience, principalId, tenantId };
     const registered = yield* registerTestGatewayScopeGrant(
       databases.gateway.issuer,
-      { audience: gatewayAudience, legalEntityId, principalId, tenantId },
+      legalEntityId === undefined ? tenantGrant : { ...tenantGrant, legalEntityId },
       enrollment,
     ).pipe(Effect.provide(NodeCrypto.layer));
     const trusted = trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64), {
@@ -194,7 +197,9 @@ export const guestVisibilityFixture = (
 
   // Policy is written as Assortment's own Actions write it: the request login under the grant's scope.
   const asRuntime = assortmentRequestTransactions(databases, scope);
-  const asOwnerWriter = asRuntime;
+  // Rules are Tenant-wide: the Tenant's caller writes them, the Seller's caller binds them.
+  const { legalEntityId: _seller, ...ruleScope } = scope;
+  const asRuleWriter = assortmentRequestTransactions(databases, ruleScope);
 
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
@@ -248,8 +253,8 @@ export const guestVisibilityFixture = (
       stableCode: `guest.${randomUUID()}`,
     });
     const rule = binding.legacy === true ? { ...decodedRule, selector } : decodedRule;
-    const created = yield* asOwnerWriter((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+    const created = yield* asRuleWriter((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...rule,
         actionInvocationId: randomUUID(),
         actorPrincipalId: principalId,
@@ -282,7 +287,7 @@ export const guestVisibilityFixture = (
             commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)(commercialScope),
           }
         : decodedInput;
-    const bound = yield* asOwnerWriter((transaction) =>
+    const bound = yield* asRuntime((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
         ...input,
         actionInvocationId: randomUUID(),
@@ -316,7 +321,7 @@ export const guestVisibilityFixture = (
           provenanceRef: 'guest-visibility:end',
           reason: fixtureReason,
         });
-        return asOwnerWriter((transaction) =>
+        return asRuntime((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
             ...end,
             actionInvocationId: randomUUID(),
