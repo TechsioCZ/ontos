@@ -1,3 +1,4 @@
+import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { ByteSize, Context, Data, Duration, Effect, Match, Option, Record, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
@@ -45,6 +46,8 @@ export interface OwnerJsonRequest<Answer> {
   readonly method: 'GET' | 'POST';
   readonly owner: string;
   readonly path: string;
+  /** For the portal realm only: the shopper's portal cookies and the origin the boundary admitted. */
+  readonly shopper?: { readonly cookie: Redacted.Redacted; readonly origin: string | undefined };
 }
 
 /**
@@ -63,7 +66,9 @@ export const ownerJson = Effect.fnUntraced(function* ownerJson<Answer>(
       HttpClientRequest.setHeaders(
         Record.getSomes({
           authorization: Option.some(Redacted.value(delegation.authorization)),
+          cookie: Option.map(Option.fromNullishOr(call.shopper), ({ cookie }) => Redacted.value(cookie)),
           'idempotency-key': Option.fromNullishOr(call.idempotencyKey),
+          origin: Option.flatMap(Option.fromNullishOr(call.shopper), ({ origin }) => Option.fromNullishOr(origin)),
           'x-correlation-id': Option.some(channel.correlationId),
           'x-ontos-composition-revision': Option.some(delegation.compositionRevision),
         }),
@@ -98,3 +103,34 @@ export const ownerChangeCause = <Failure extends { readonly _tag: string }>(fail
       Match.orElse((other) => other),
     ),
   );
+
+const timedOut = { code: 'OWNER_SERVICE_TIMEOUT' } as const;
+
+/** A read the owner refused, by its status: a record it does not serve keeps the route's `hidden` meaning. */
+const refusedReadCause = (
+  status: number,
+  hidden: StorefrontProblemCause,
+  unavailable: StorefrontProblemCause,
+): StorefrontProblemCause =>
+  Match.value(status).pipe(
+    Match.when(400, (): StorefrontProblemCause => ({ code: 'REQUEST_INVALID' })),
+    Match.when(403, () => hidden),
+    Match.when(404, () => hidden),
+    Match.when(429, (): StorefrontProblemCause => ({ code: 'REQUEST_LIMIT_EXCEEDED' })),
+    Match.orElse(() => unavailable),
+  );
+
+/**
+ * The public meaning of a failed owner read: a timeout is the owner's, a refused record keeps the route's `hidden`
+ * meaning, and anything else (a transport failure, an answer outside the route's schema) leaves it `unavailable`.
+ */
+export const ownerReadCause =
+  (hidden: StorefrontProblemCause, unavailable: StorefrontProblemCause) =>
+  <Failure extends { readonly _tag: string }>(failure: Failure): StorefrontProblemCause =>
+    Match.value<{ readonly _tag: string }>(failure).pipe(
+      Match.tag('TimeoutError', (): StorefrontProblemCause => timedOut),
+      Match.tag('OwnerJsonFailure', (owner: OwnerJsonFailure) =>
+        owner.kind === 'refused' ? refusedReadCause(owner.status, hidden, unavailable) : unavailable,
+      ),
+      Match.orElse(() => unavailable),
+    );

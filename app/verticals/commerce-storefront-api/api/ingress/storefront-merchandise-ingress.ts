@@ -1,0 +1,114 @@
+import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { StorefrontProductMediaSchema } from '@app/merchandise-storefront-contracts/storefront-media';
+import type { StorefrontProductMediaRequest } from '@app/merchandise-storefront-contracts/storefront-media';
+import {
+  StorefrontCustomerOrdersLookupSchema,
+  StorefrontRecordsAnswerSchema,
+} from '@app/merchandise-storefront-contracts/storefront-records';
+import type {
+  StorefrontPublicRecordsRequest,
+  StorefrontRecordsRequest,
+} from '@app/merchandise-storefront-contracts/storefront-records';
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+import { Effect, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import type { HttpServerRequest } from 'effect/http';
+
+import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
+import { ownerJson, ownerReadCause } from './owner-json.ts';
+import { shopperAccount } from './storefront-shopper.ts';
+
+/*
+ * Demo divergence (demo/sales-crm only), see the contract `storefront-merchandise.ts`: each route asks Merchandise one
+ * read the route states, as this edge relaying the Storefront client, and answers only the storefront fields.
+ */
+
+export const storefrontMerchandiseChannelEntrypoint = defineTenantModuleEntrypoint({
+  access: 'read',
+  authorization: { kind: 'authenticated_principal' },
+  entrypointKey: 'commerce.storefront-api.api.storefront-merchandise',
+  moduleKey: 'commerce.storefront-api',
+  role: 'api',
+});
+
+const MERCHANDISE = 'merchandise';
+const unavailable = { code: 'PRODUCT_DATA_UNAVAILABLE' } as const;
+
+/** Merchandise's refusal of a read as the public problem: a hidden record stays hidden, anything else is unavailable. */
+const readCause = (hidden: StorefrontProblemCause) => ownerReadCause(hidden, unavailable);
+
+const decodeLookup = Schema.decodeUnknownEffect(StorefrontCustomerOrdersLookupSchema);
+
+const readRecords = (channel: StorefrontChannelRequestContext, request: StorefrontRecordsRequest) =>
+  callStorefrontOwner(
+    channel,
+    ownerJson(channel, {
+      answer: StorefrontRecordsAnswerSchema,
+      body: request,
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: '/reads/records',
+    }),
+    readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
+  );
+
+const records = (
+  { payload }: { readonly payload: StorefrontPublicRecordsRequest },
+  channel: StorefrontChannelRequestContext,
+) => readRecords(channel, payload);
+
+const media = (
+  { payload }: { readonly payload: StorefrontProductMediaRequest },
+  channel: StorefrontChannelRequestContext,
+) =>
+  callStorefrontOwner(
+    channel,
+    ownerJson(channel, {
+      answer: StorefrontProductMediaSchema,
+      body: payload,
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: '/reads/media',
+    }),
+    readCause({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' }),
+  );
+
+/** The signed-in shopper's own orders: the account is the one the portal realm proves, never one the storefront names. */
+const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(function* customerOrders(
+  {
+    query,
+    request,
+  }: { readonly query: StorefrontCustomerOrdersQuery; readonly request: HttpServerRequest.HttpServerRequest },
+  channel: StorefrontChannelRequestContext,
+) {
+  const account = yield* shopperAccount(channel, request);
+  const lookup = yield* decodeLookup({ ...query, customerAccountId: account.id }).pipe(
+    Effect.catchTag('SchemaError', () => channel.refuse(unavailable)),
+  );
+  const answer = yield* readRecords(channel, { view: { storefront: true, storefrontCustomerOrders: lookup } });
+  // Only orders of the proven account are answered.
+  if (answer.orders.some((order) => order.customerAccountId !== account.id)) {
+    return yield* channel.refuse(unavailable);
+  }
+  return answer;
+});
+
+export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
+  commerceStorefrontApiApi,
+  'storefront-merchandise',
+  (handlers) =>
+    handlers
+      .handle('records', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records' }, records))
+      .handle('media', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.media' }, media))
+      .handle(
+        'customer-orders',
+        publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-orders' }, customerOrders),
+      ),
+).pipe(
+  Layer.provide(storefrontChannelBoundaryLive(storefrontMerchandiseChannelEntrypoint)),
+  Layer.provide(FetchHttpClient.layer),
+);

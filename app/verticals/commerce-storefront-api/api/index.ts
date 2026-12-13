@@ -60,6 +60,9 @@ import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-
 import { searchChannelIngressLive } from './ingress/search-ingress.ts';
 import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
 import { storefrontInquiriesChannelIngressLive } from './ingress/storefront-inquiries-ingress.ts';
+import { storefrontMerchandiseChannelIngressLive } from './ingress/storefront-merchandise-ingress.ts';
+import { storefrontOrdersChannelIngressLive } from './ingress/storefront-orders-ingress.ts';
+import { storefrontCatalogReadsChannelIngressLive } from './ingress/storefront-catalog-reads-ingress.ts';
 import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
 import { demoOwnerRequestsChannelIngressLive } from './ingress/demo-owner-requests-ingress.ts';
@@ -162,6 +165,9 @@ const apiHandlersLive = Layer.mergeAll(
   searchChannelIngressLive,
   marketsChannelIngressLive,
   storefrontInquiriesChannelIngressLive,
+  storefrontMerchandiseChannelIngressLive,
+  storefrontOrdersChannelIngressLive,
+  storefrontCatalogReadsChannelIngressLive,
   customerEnrollmentsChannelIngressLive,
   customerEnrollmentDetailChannelIngressLive,
   // </generated-governed-http-handler-layers>

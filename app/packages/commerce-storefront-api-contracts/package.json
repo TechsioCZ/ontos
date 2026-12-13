@@ -49,6 +49,9 @@
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
     "./search": "./src/search.ts",
     "./storefront-inquiries": "./src/storefront-inquiries.ts",
+    "./storefront-merchandise": "./src/storefront-merchandise.ts",
+    "./storefront-orders": "./src/storefront-orders.ts",
+    "./storefront-catalog-reads": "./src/storefront-catalog-reads.ts",
     "./demo-storefront-groups": "./src/demo-storefront-groups.ts"
   },
   "scripts": {
@@ -56,6 +59,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },
