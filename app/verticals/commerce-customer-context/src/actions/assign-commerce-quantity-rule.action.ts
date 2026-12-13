@@ -17,7 +17,7 @@ import {
   outboxProducerModuleKey as MODULE_KEY,
   outboxTopic as EVENT_TYPE,
 } from '../../shared/outbox/commerce-customer-context-commerce-quantity-rule-assignment-changed.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationService } from '../services/customer-commerce-policy-administration.service.ts';
 import { createAssignCommerceQuantityRuleCommerceCustomerContextCommerceQuantityRuleAssignmentChangedOutboxMessage as createOutboxMessage } from './assign-commerce-quantity-rule-commerce-customer-context-commerce-quantity-rule-assignment-changed.outbox-message.ts';
 
@@ -151,7 +151,7 @@ export const assignCommerceQuantityRuleAction = defineAction(
     schemaVersion: '2',
   },
   handleAssignCommerceQuantityRule,
-  (transaction, scope) => customerCommercePolicyAdministrationServiceFactory(transaction, scope),
+  (transaction, scope) => customerCommercePolicyAdministrationServiceOver(transaction, scope),
 );
 
 // <generated-outbox-message-exports>

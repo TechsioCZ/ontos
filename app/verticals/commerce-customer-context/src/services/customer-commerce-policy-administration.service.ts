@@ -319,7 +319,7 @@ const makeService = Effect.fn('CustomerCommercePolicyAdministrationService.make'
 });
 
 /** The service over any scoped routine invoker; the read runtime supplies its owner transaction. */
-export const makeCustomerCommercePolicyAdministrationService = (
+export const customerCommercePolicyAdministrationServiceOver = (
   transaction: ScopedRoutineInvoker,
   scope: OperationalScope,
 ) => makeService(transaction, scope);

@@ -23,7 +23,7 @@ import { resolveGuestPaymentTerms } from '../../shared/domain/payment-terms.ts';
 import type { PaymentTermsPolicyDecision, PaymentTermsPolicyResolution } from '../../shared/domain/payment-terms.ts';
 import { customerCommercePaymentTermsPolicyResolver } from '../integrations/customer-commerce-payment-terms-policy.ts';
 import { paymentTermCatalogPortFromCall } from '../integrations/payment-term-catalog.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 
 const moduleKey = 'commerce.customer-context' as const;
 
@@ -189,7 +189,7 @@ export const makeGuestPaymentTermsResolutionServices = Effect.fn('GuestPaymentTe
         reason: 'Guest Payment Term resolution requires trusted Legal Entity and Storefront scope',
       });
     }
-    const policyService = yield* customerCommercePolicyAdministrationServiceFactory(transaction, scope);
+    const policyService = yield* customerCommercePolicyAdministrationServiceOver(transaction, scope);
     const policy = customerCommercePaymentTermsPolicyResolver(
       'GUEST',
       {
