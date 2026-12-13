@@ -63,11 +63,12 @@ import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enroll
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
 import { demoOwnerRequestsChannelIngressLive } from './ingress/demo-owner-requests-ingress.ts';
 
+// </generated-governed-http-handler-imports>
+
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const corePersistenceLive = CorePersistenceLive.pipe(
   Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0034).
 const operationAttributes = (operationContext: OperationContext) => {

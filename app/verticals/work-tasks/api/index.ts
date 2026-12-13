@@ -64,11 +64,12 @@ import { recordsReadApiLive } from './records-read-server.ts';
 import { submitStorefrontInquiryActionApiLive } from './submit-storefront-inquiry-action-server.ts';
 import { taskDetailReadApiLive } from './task-detail-read-server.ts';
 
+// </generated-governed-http-handler-imports>
+
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
   GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
