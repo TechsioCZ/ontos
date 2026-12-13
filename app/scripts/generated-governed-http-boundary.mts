@@ -3534,6 +3534,7 @@ const stagedReadSteps = (handler: string): readonly string[] | undefined => {
   return keys === undefined ||
     steps === undefined ||
     !keys.includes('load') ||
+    keys.length < 2 ||
     new Set(keys).size !== keys.length ||
     !keys.every((key) => key !== undefined && STAGED_READ_STEPS.has(key)) ||
     !steps.every((step) => step !== undefined)
@@ -3563,6 +3564,20 @@ const hasOwnerServiceFactoryCallback = (
     factorySource !== undefined &&
     new RegExp(`^export const ${escapeRegExp(imported.imported)}\\b`, 'mu').test(factorySource) &&
     isExecutableCallback(imported.imported, factorySource)
+  );
+};
+
+/** Demo-only: a staged read step is a read handler, or an executable callback whose result is a call (an Effect). */
+const isStagedReadStep = (step: string, source: string): boolean => {
+  if (isReadHandlerCallback(step, source)) {
+    return true;
+  }
+  const resolved = /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(step) ? constInitializer(source, step) : step;
+  const returned = resolved === undefined ? undefined : callbackReturnedExpression(resolved);
+  return (
+    isExecutableCallback(step, source) &&
+    returned !== undefined &&
+    /^(?:[A-Za-z_$][A-Za-z0-9_$.]*\s*\(|Effect\.[A-Za-z]+$)/u.test(maskNonCode(returned, true).trim())
   );
 };
 
@@ -3652,7 +3667,7 @@ const hasReadCallbacks = (
       isOwnerLocalImportedFactoryResult(loadHandler) ||
       steps?.every(
         (step) =>
-          isExecutableCallback(step, source) ||
+          isStagedReadStep(step, source) ||
           isOwnerLocalImportedCallback(step) ||
           isLocalStepFactoryResult(step, source),
       ) === true) &&
@@ -4099,7 +4114,11 @@ const readDefinitionObjectViolations = (form: ReadDefinitionForm, definition: Ar
     property.type === 'Property' ? staticPropertyName(property) : undefined,
   );
   // Demo-only: a staged read `{ prepare?, load, finish? }` (`stagedReadSteps`) is a read definition too.
-  if (names.includes('load') && names.every((name) => name !== undefined && STAGED_READ_STEPS.has(name))) {
+  if (
+    names.length > 1 &&
+    names.includes('load') &&
+    names.every((name) => name !== undefined && STAGED_READ_STEPS.has(name))
+  ) {
     return [];
   }
   return [
