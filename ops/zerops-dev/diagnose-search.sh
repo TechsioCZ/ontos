@@ -44,7 +44,11 @@ if [[ "${explain_words[2]:-}" == autoexplain ]]; then
         -c "alter role ontos_runtime set auto_explain.log_min_duration = '40ms'" \
         -c "alter role ontos_runtime set auto_explain.log_analyze = on" \
         -c "alter role ontos_runtime set auto_explain.log_timing = off" \
-        -c "alter role ontos_runtime set auto_explain.log_buffers = on" ;;
+        -c "alter role ontos_runtime set auto_explain.log_buffers = on"
+      # Role settings reach only sessions opened after them, and every deploy's role bootstrap resets them: the idle
+      # ontos_runtime sessions are ended so the pools reopen them with auto_explain loaded (DEV only; busy ones stay).
+      psqlq -c "select count(pg_terminate_backend(pid)) from pg_stat_activity
+        where usename = 'ontos_runtime' and backend_type = 'client backend' and state = 'idle'" ;;
     off) psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q \
         -c "alter role ontos_runtime reset session_preload_libraries" \
         -c "alter role ontos_runtime reset auto_explain.log_min_duration" \
