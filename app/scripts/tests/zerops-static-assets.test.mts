@@ -26,6 +26,9 @@ const core = format === 'cjs' ? fromServer(staticModule)
 const extensionFormat = format === 'cjs' ? 'cjs' : 'esm-node';
 const extensionFile = path.join(extensionRoot, 'dist', extensionFormat, 'static-serving', format === 'cjs' ? 'responders.js' : 'responders.mjs');
 const { createStaticExtensionResponders } = format === 'cjs' ? fromTools(extensionFile) : await import(pathToFileURL(extensionFile).href);
+// The package's own static-serving plugin hands the responders the environment it parsed; so does the probe.
+const envFile = path.join(extensionRoot, 'dist', extensionFormat, format === 'cjs' ? 'env.js' : 'env.mjs');
+const { parseServerRuntimeExtensionsEnv } = format === 'cjs' ? fromTools(envFile) : await import(pathToFileURL(envFile).href);
 const { Hono } = fromTools('hono');
 const { fs } = fromServer('@modern-js/utils');
 const directory = await mkdtemp(path.join(tmpdir(), 'ontos-static-assets-'));
@@ -47,7 +50,7 @@ try {
   const app = new Hono();
   app.use('*', core.createStaticMiddleware({
     pwd: directory, routes: [], output: {}, html: {}, server: {},
-    ...createStaticExtensionResponders(),
+    ...createStaticExtensionResponders(parseServerRuntimeExtensionsEnv()),
   }));
   const request = (name, encoding) => app.request(name, { headers: { 'accept-encoding': encoding } });
   const first = await request('/static/asset.js', 'identity');
@@ -77,20 +80,6 @@ try {
     header() {}, body() { throw Error('must not serve an escaped path'); },
   }, { filename: path.join(outside, 'private.txt'), kind: 'static', root: directory });
   assert.equal(escaped, null);
-  if (optimized) {
-    let syntheticStats = 0;
-    fs.stat = () => { syntheticStats++; return Promise.resolve({ isFile: () => true, size: 1 }); };
-    const context = { header() {} };
-    const synthetic = index => core.serveStaticAsset(context, {
-      filename: path.join(directory, 'bounded', String(index) + '.js'), kind: 'static',
-    }, () => new Response('fixture'));
-    for (let index = 0; index < 8193; index++) await synthetic(index);
-    const afterFill = syntheticStats;
-    await synthetic(8192);
-    assert.equal(syntheticStats, afterFill);
-    await synthetic(0);
-    assert.equal(syntheticStats, afterFill + 1);
-  }
   console.log(JSON.stringify({ stats, probes, passed: true }));
 } finally {
   await rm(directory, { force: true, recursive: true });

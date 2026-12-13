@@ -35,7 +35,12 @@ import { PROCESS_PORT_STRIDE, balanceProcesses } from '../../zerops/http-process
 /** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
 /** One process in each set, as on a host with one core. */
-const oneProcessEach = () => ({ owners: balanceProcesses(1), shell: balanceProcesses(1) });
+const oneProcessEach = () => ({
+  owners: balanceProcesses(1),
+  search: balanceProcesses(1),
+  searchPorts: new Set<number>(),
+  shell: balanceProcesses(1),
+});
 
 const unit = Effect.gen(function* unitAnswer() {
   const request = yield* HttpServerRequest.HttpServerRequest;
