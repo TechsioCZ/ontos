@@ -32,6 +32,20 @@ import { promotionManifest } from '../../verticals/promotion/vertical.manifest.t
 import { storefrontRegistryManifest } from '../../verticals/storefront-registry/vertical.manifest.ts';
 import { symmyIntegrationManifest } from '../../verticals/symmy-integration/vertical.manifest.ts';
 import { taxManifest } from '../../verticals/tax/vertical.manifest.ts';
+// The demo's own MicroVerticals declare their staff search like every other.
+import { crmActivitiesManifest } from '../../verticals/crm-activities/vertical.manifest.ts';
+import { crmManifest } from '../../verticals/crm/vertical.manifest.ts';
+import { facilityOperationsManifest } from '../../verticals/facility-operations/vertical.manifest.ts';
+import { financeBillingManifest } from '../../verticals/finance-billing/vertical.manifest.ts';
+import { legalAgreementsManifest } from '../../verticals/legal-agreements/vertical.manifest.ts';
+import { merchandiseManifest } from '../../verticals/merchandise/vertical.manifest.ts';
+import { propertyLeasingManifest } from '../../verticals/property-leasing/vertical.manifest.ts';
+import { propertyPortfolioManifest } from '../../verticals/property-portfolio/vertical.manifest.ts';
+import { salesInsightsManifest } from '../../verticals/sales-insights/vertical.manifest.ts';
+import { salesPipelineManifest } from '../../verticals/sales-pipeline/vertical.manifest.ts';
+import { taggingManifest } from '../../verticals/tagging/vertical.manifest.ts';
+import { workTasksManifest } from '../../verticals/work-tasks/vertical.manifest.ts';
+import { workforceManifest } from '../../verticals/workforce/vertical.manifest.ts';
 
 /*
  * The OntOS Search adoption registry over the real module manifests (F-4): every MicroVertical
@@ -58,7 +72,13 @@ const manifests = {
   'commerce-storefront-api': commerceStorefrontApiManifest,
   communications: communicationsManifest,
   content: contentManifest,
+  crm: crmManifest,
+  'crm-activities': crmActivitiesManifest,
+  'facility-operations': facilityOperationsManifest,
+  'finance-billing': financeBillingManifest,
   inventory: inventoryManifest,
+  'legal-agreements': legalAgreementsManifest,
+  merchandise: merchandiseManifest,
   'party-registry': partyRegistryManifest,
   payment: paymentManifest,
   'payment-term-catalog': paymentTermCatalogManifest,
@@ -67,9 +87,16 @@ const manifests = {
   privacy: privacyManifest,
   projects: projectsManifest,
   promotion: promotionManifest,
+  'property-leasing': propertyLeasingManifest,
+  'property-portfolio': propertyPortfolioManifest,
+  'sales-insights': salesInsightsManifest,
+  'sales-pipeline': salesPipelineManifest,
   'storefront-registry': storefrontRegistryManifest,
   'symmy-integration': symmyIntegrationManifest,
+  tagging: taggingManifest,
   tax: taxManifest,
+  'work-tasks': workTasksManifest,
+  workforce: workforceManifest,
 } satisfies Readonly<Record<string, ManifestUnderTest>>;
 const manifestByVertical: ReadonlyMap<string, ManifestUnderTest> = new Map(Object.entries(manifests));
 

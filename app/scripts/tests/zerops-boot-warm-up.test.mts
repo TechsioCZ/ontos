@@ -53,7 +53,7 @@ it('serve-units starts the warm-up before it loads any unit, and installs the la
   expect(warmUp).toBeGreaterThan(0);
   // Not awaited: no Fiber.join or await of the fork anywhere in the program.
   expect(source).not.toMatch(/Fiber\.(?:join|await)/u);
-  expect(warmUp).toBeLessThan(command.indexOf('serveUnit(holders)'));
+  expect(warmUp).toBeLessThan(command.indexOf('serveUnit(holders,'));
   const main = source.slice(source.indexOf('if (import.meta.main)'));
   expect(main.indexOf('startProcessBootWarmUpImports')).toBeGreaterThan(0);
   expect(main.indexOf('startProcessBootWarmUpImports')).toBeLessThan(main.indexOf('Layer.build('));
