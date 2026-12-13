@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { accountMessage, portalRequest } from "@/ontos/account";
+import type { PortalRoute } from "@/ontos/account";
 import { storefrontRuntime } from "@/ontos/runtime";
 import type { Dictionary } from "@/i18n";
 import {
@@ -14,6 +15,11 @@ import {
 } from "@/ontos/http";
 
 const noStore = { "cache-control": "no-store" };
+const enrollmentRoutes = {
+  read: "enrollment",
+  restart: "enrollmentRestart",
+  resume: "enrollmentResume",
+} as const satisfies Record<string, PortalRoute>;
 const isAdmitted = Schema.is(Schema.Struct({ state: Schema.Literal("authenticated") }));
 const decodeProgress = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -60,7 +66,7 @@ const progress = async (request: Request, operation: "read" | "resume" | "restar
     const cookie = request.headers.get("cookie");
     // A created provider session is not customer admission. Recheck the real account each time.
     const admitted = await portalRequest(
-      "/customer-account",
+      "account",
       requestOrigin(request),
       cookie,
       undefined,
@@ -85,7 +91,7 @@ const progress = async (request: Request, operation: "read" | "resume" | "restar
       );
     }
     const response = await portalRequest(
-      operation === "read" ? "/enrollment/current" : `/enrollment/current/${operation}`,
+      enrollmentRoutes[operation],
       requestOrigin(request),
       cookie,
       operation === "read" ? undefined : {},

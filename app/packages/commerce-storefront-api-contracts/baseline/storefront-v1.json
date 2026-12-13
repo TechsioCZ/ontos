@@ -3269,6 +3269,11 @@
           "required": false,
           "type": "string"
         },
+        "body.phone": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "header.idempotency-key": {
           "enum": [],
           "required": true,
@@ -3696,6 +3701,1402 @@
             "SUSPENDED"
           ],
           "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.address-book": {
+      "method": "POST",
+      "path": "/storefront/v1/portal-account/address-book/commands",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.addressId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.operation": {
+          "enum": [
+            "add",
+            "remove",
+            "update"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.operationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.postalAddress": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.postalAddress.addressLine1": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.postalAddress.addressLine2": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.postalAddress.city": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.postalAddress.countryCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.postalAddress.postalCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.postalAddress.region": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.purposes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "body.purposes[]": {
+          "enum": [
+            "BILLING",
+            "DELIVERY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.revision": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "SAVED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.consent": {
+      "method": "PUT",
+      "path": "/storefront/v1/portal-account/consent",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.decision": {
+          "enum": [
+            "GRANTED",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.expectedRevision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "body.noticeAcknowledged": {
+          "enum": [],
+          "required": true,
+          "type": "boolean"
+        },
+        "body.noticeVersionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.requestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.decision": {
+          "enum": [
+            "ABSENT",
+            "GRANTED",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.notice.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice.noticeVersionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice.wording": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "portal-account-changes.email-verification": {
+      "method": "POST",
+      "path": "/storefront/v1/email-verifications",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.token": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.conflictClass": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED",
+            "EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.email-verification-request": {
+      "method": "POST",
+      "path": "/storefront/v1/email-verification-requests",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "EMAIL_VERIFICATION_REQUESTED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.enrollment-restart": {
+      "method": "POST",
+      "path": "/storefront/v1/portal-account/enrollment/restarts",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": ""
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "201.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.enrollment-resumption": {
+      "method": "POST",
+      "path": "/storefront/v1/portal-account/enrollment/resumptions",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": ""
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "201.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.password": {
+      "method": "PUT",
+      "path": "/storefront/v1/portal-account/password",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.currentPassword": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.newPassword": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "PASSWORD_CHANGED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.password-reset": {
+      "method": "POST",
+      "path": "/storefront/v1/password-resets",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.newPassword": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.token": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.conflictClass": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT",
+            "ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.password-reset-request": {
+      "method": "POST",
+      "path": "/storefront/v1/password-reset-requests",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "ACCOUNT_RECOVERY_STARTED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.profile": {
+      "method": "PUT",
+      "path": "/storefront/v1/portal-account/profile",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.contactEmail": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.displayName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.phone": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.version": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.contactEmail": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.displayName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.phone": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.version": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.sign-in": {
+      "method": "POST",
+      "path": "/storefront/v1/portal-sessions",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.password": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.rememberMe": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.methods": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "201.methods[]": {
+          "enum": [
+            "otp",
+            "totp"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "201.outcome": {
+          "enum": [
+            "MFA_REQUIRED",
+            "SESSION_CREATED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account-changes.sign-out": {
+      "method": "DELETE",
+      "path": "/storefront/v1/portal-sessions/current",
+      "request": {
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {}
+    },
+    "portal-account.addresses": {
+      "method": "GET",
+      "path": "/storefront/v1/portal-account/addresses",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.addresses": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.addresses[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.addresses[].addressId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.addresses[].postalAddress.addressLine1": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress.addressLine2": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress.city": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress.countryCode": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress.postalCode": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].postalAddress.region": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.addresses[].purposes": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.addresses[].purposes[]": {
+          "enum": [
+            "BILLING",
+            "DELIVERY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.addresses[].revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.addresses[].source": {
+          "enum": [
+            "PARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.defaults": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.defaults.billing": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.defaults.delivery": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.defaults.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "portal-account.consent": {
+      "method": "GET",
+      "path": "/storefront/v1/portal-account/consent",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.decision": {
+          "enum": [
+            "ABSENT",
+            "GRANTED",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.notice.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice.noticeVersionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.notice.wording": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "portal-account.enrollment": {
+      "method": "GET",
+      "path": "/storefront/v1/portal-account/enrollment",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account.prices": {
+      "method": "POST",
+      "path": "/storefront/v1/portal-account/catalog-page-prices",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.currencyCode": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.unit": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.unit.quantity": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.unit.unitId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variants": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "body.variants[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.variants[].productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variants[].variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "CURRENCY_NOT_CURRENT",
+            "PRICED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.prices": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.prices[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.prices[].currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.prices[].netAmount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.prices[].outcome": {
+          "enum": [
+            "NO_APPLICABLE_PRICE",
+            "PRICE_FOUND",
+            "PRICING_CONFIGURATION_ERROR",
+            "PRICING_CONFLICT",
+            "PRICING_INDETERMINATE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.prices[].priceGroupId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.prices[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account.profile": {
+      "method": "GET",
+      "path": "/storefront/v1/portal-account/profile",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.contactEmail": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.displayName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.phone": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.version": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "portal-account.session": {
+      "method": "GET",
+      "path": "/storefront/v1/portal-account",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.account": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.account.email": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.name": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.partyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.tenantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.state": {
+          "enum": [
+            "anonymous",
+            "authenticated"
+          ],
+          "required": true,
           "type": "string"
         }
       }

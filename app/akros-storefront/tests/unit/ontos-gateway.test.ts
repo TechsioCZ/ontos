@@ -4,13 +4,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  callAction,
-  createOperation,
-  OntosError,
-  ownerRequest,
-  readRecords,
-} from "@/ontos/gateway";
+import { callAction, createOperation, OntosError, readRecords, portalRoute } from "@/ontos/gateway";
 import type { OperationOptions } from "@/ontos/gateway";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { serveHttp } from "../support/http";
@@ -255,7 +249,14 @@ const relayAt = (index: number) => {
   }
   return request;
 };
-const portal = { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" };
+const portal = {
+  body: null,
+  cookie: null,
+  idempotencyKey: null,
+  method: "GET",
+  origin: "https://akros.test",
+  path: "/portal-account",
+} as const;
 
 const refusal = async (pending: Promise<Schema.Json>): Promise<OntosError> => {
   try {
@@ -468,31 +469,37 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     await network.idle();
     expect(relays()).toHaveLength(1);
   });
-  it("relays a portal request with the shopper's cookie and origin and answers the owner's cookies", async () => {
+  it("sends a portal route with the shopper's cookie and origin and answers the realm's cookies as its own", async () => {
     responses.push(
-      ownerAnswer({ state: "anonymous" }, { setCookies: ["commerce-portal.session=x; Path=/"] }),
+      Response.json(
+        { state: "anonymous" },
+        {
+          headers: {
+            "ontos-portal-set-cookies": JSON.stringify(["commerce-portal.session=x; Path=/"]),
+          },
+        },
+      ),
     );
     const response = await context.run(() =>
-      ownerRequest("commerce-customer-context", "/api/portal-auth/customer-account", {
-        ...portal,
-        cookie: "commerce-portal.session=old",
-      }),
+      portalRoute({ ...portal, cookie: "commerce-portal.session=old" }),
     );
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie()).toEqual(["commerce-portal.session=x; Path=/"]);
     expect(await response.json()).toEqual({ state: "anonymous" });
     await network.idle();
-    const request = relayAt(0);
-    expect(request.headers.get("ontos-customer-session")).toBe("commerce-portal.session=old");
-    expect(request.headers.get("origin")).toBe("https://akros.test");
+    const request = network.requests.find(
+      (sent) =>
+        new URL(sent.url).pathname === "/commerce-storefront-api-api/storefront/v1/portal-account",
+    );
+    expect(request?.method).toBe("GET");
+    expect(request?.headers.get("ontos-customer-session")).toBe("commerce-portal.session=old");
+    expect(request?.headers.get("origin")).toBe("https://akros.test");
+    expect(request?.headers.get("idempotency-key")).toBeNull();
   });
   it("rejects path traversal before sending anything", async () => {
     await expect(
       context.run(() => readRecords("merchandise", "../actions/order", {})),
     ).rejects.toThrow("Invalid path segment");
-    await expect(
-      context.run(() => ownerRequest("commerce-customer-context", "/api/../reads/records", portal)),
-    ).rejects.toThrow("Invalid owner path");
     await network.idle();
     expect(relays()).toHaveLength(0);
   });

@@ -109,7 +109,7 @@ const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf))
  * changes with the storefront's own credential; a customer reads or changes with a proven session.
  */
 const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
-  if (annotations.audience.actors.includes('guest')) {
+  if (annotations.audience.actors.some((actor) => actor === 'guest' || actor === 'portal')) {
     return annotations.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'publicRead';
   }
   return method === 'GET' ? 'customerRead' : 'customerAction';
@@ -183,6 +183,26 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),
+      'portal-account-changes.address-book': declared('portal-account-changes.address-book'),
+      'portal-account-changes.consent': declared('portal-account-changes.consent'),
+      'portal-account-changes.email-verification': declared('portal-account-changes.email-verification'),
+      'portal-account-changes.email-verification-request': declared(
+        'portal-account-changes.email-verification-request',
+      ),
+      'portal-account-changes.enrollment-restart': declared('portal-account-changes.enrollment-restart'),
+      'portal-account-changes.enrollment-resumption': declared('portal-account-changes.enrollment-resumption'),
+      'portal-account-changes.password': declared('portal-account-changes.password'),
+      'portal-account-changes.password-reset': declared('portal-account-changes.password-reset'),
+      'portal-account-changes.password-reset-request': declared('portal-account-changes.password-reset-request'),
+      'portal-account-changes.profile': declared('portal-account-changes.profile'),
+      'portal-account-changes.sign-in': declared('portal-account-changes.sign-in'),
+      'portal-account-changes.sign-out': declared('portal-account-changes.sign-out'),
+      'portal-account.addresses': declared('portal-account.addresses'),
+      'portal-account.consent': declared('portal-account.consent'),
+      'portal-account.enrollment': declared('portal-account.enrollment'),
+      'portal-account.prices': declared('portal-account.prices'),
+      'portal-account.profile': declared('portal-account.profile'),
+      'portal-account.session': declared('portal-account.session'),
       'products.availability': declared('products.availability'),
       'products.detail': declared('products.detail'),
       'products.list': declared('products.list'),

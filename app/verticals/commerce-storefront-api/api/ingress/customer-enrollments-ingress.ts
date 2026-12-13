@@ -8,7 +8,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Match, Option, Predicate, Redacted } from 'effect';
+import { Effect, Match, Option, Predicate, Redacted, Struct } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -120,6 +120,7 @@ const startEnrollment = Effect.fn('CustomerEnrollmentsIngress.start')(function* 
             email: payload.email,
             journey: 'RETAIL_SELF_ENROLLMENT' as const,
             password: payload.password,
+            ...Struct.pick(payload, ['phone']),
             sellingLegalEntityId,
           },
         };

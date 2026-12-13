@@ -11,6 +11,8 @@ import { CounterpartyProfileChannelApi } from './counterparty-profile.ts';
 import { MarketsChannelApi } from './markets.ts';
 import { StorefrontInquiriesChannelApi } from './storefront-inquiries.ts';
 import { MeChannelApi } from './me.ts';
+import { PortalAccountChangesChannelApi } from './portal-account-changes.ts';
+import { PortalAccountChannelApi } from './portal-account.ts';
 import { ProductsChannelApi } from './products.ts';
 import { RetailAddressBookChannelApi } from './retail-address-book.ts';
 import { RetailPaymentTermsChannelApi } from './retail-payment-terms.ts';
@@ -53,4 +55,7 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(MarketsChannelApi)
   .addHttpApi(StorefrontInquiriesChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
-  .addHttpApi(CustomerEnrollmentDetailChannelApi);
+  .addHttpApi(CustomerEnrollmentDetailChannelApi)
+  // Demo divergence: the demo storefronts' Commerce Portal realm routes (`portal-realm.ts`).
+  .addHttpApi(PortalAccountChannelApi)
+  .addHttpApi(PortalAccountChangesChannelApi);

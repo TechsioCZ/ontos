@@ -7,15 +7,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET, POST, PUT } from "@/app/api/ontos/enrollment/route";
 import { serveHttp } from "../support/http";
 import {
-  RELAY_PATH,
-  ownerAnswer,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
-  relayedAnswer,
-  relayedCalls,
   stubStorefrontClient,
   tokenAnswer,
 } from "../support/owner-relay";
+import {
+  STOREFRONT_API_PREFIX,
+  edgeAnswer,
+  isRouteRequest,
+  routeCalls,
+} from "../support/storefront-api";
 import { nextRequest } from "../support/next-request";
 
 const origin = "http://localhost:3070";
@@ -47,7 +49,7 @@ beforeEach(async () => {
     if (!answer) {
       throw new Error(`Unexpected owner request: ${request.method} ${path}`);
     }
-    return await relayedAnswer(answer());
+    return await edgeAnswer(answer());
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
@@ -55,9 +57,8 @@ beforeEach(async () => {
 });
 
 const expectOwnerRequests = async (requests: readonly Request[]) => {
-  for (const owner of await relayedCalls(requests)) {
-    expect(owner.owner).toBe("commerce-customer-context");
-    expect(owner.path.startsWith("/api/portal-auth/")).toBe(true);
+  for (const owner of await routeCalls(requests)) {
+    expect(owner.path.startsWith("/portal-account")).toBe(true);
     expect(owner.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
   }
 };
@@ -82,7 +83,7 @@ const requestAt = <Entry>(requests: readonly Entry[], index: number) => {
   return request;
 };
 
-const ownerRequests = async () => await relayedCalls(network.requests);
+const ownerRequests = async () => await routeCalls(network.requests);
 const ownerPaths = async () => {
   const owners = await ownerRequests();
   return owners.map((owner) => owner.path);
@@ -114,13 +115,13 @@ const serveBrokenShell = async (failures: number) => {
     yield* incoming.text;
     const path = incoming.url;
     paths.push(path);
-    if (path === RELAY_PATH && remainingFailures > 0) {
+    if (path.startsWith(STOREFRONT_API_PREFIX) && remainingFailures > 0) {
       remainingFailures -= 1;
       NodeHttpServerRequest.toIncomingMessage(incoming).socket.destroy();
       return HttpServerResponse.empty();
     }
     return HttpServerResponse.fromWeb(
-      path === TOKEN_PATH ? tokenAnswer() : ownerAnswer({ state: "authenticated" }),
+      path === TOKEN_PATH ? tokenAnswer() : Response.json({ state: "authenticated" }),
     );
   });
   const runtime = ManagedRuntime.make(
@@ -148,10 +149,10 @@ it("reloads progress from the verified owner without any browser registration ha
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(await response.json()).toEqual({ revision: 7, state: "RECONCILIATION_REQUIRED" });
   const request = requestAt(await ownerRequests(), 1);
-  expect(request.path).toBe("/api/portal-auth/enrollment/current");
+  expect(request.path).toBe("/portal-account/enrollment");
   expect(request.method).toBe("GET");
   expect(request.cookie).toBe("commerce-portal.session_token=customer");
-  expect(request.query).toBeUndefined();
+  expect(request.body).toBeUndefined();
   expect(response.headers.get("cache-control")).toBe("no-store");
 });
 
@@ -167,10 +168,7 @@ it("admits a verified customer after an explicit account read-admission failure"
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ state: "ADMITTED" });
-  expect(await ownerPaths()).toEqual([
-    "/api/portal-auth/customer-account",
-    "/api/portal-auth/customer-account",
-  ]);
+  expect(await ownerPaths()).toEqual(["/portal-account", "/portal-account"]);
   for (const request of await ownerRequests()) {
     expect(request.method).toBe("GET");
     expect(request.cookie).toBe("commerce-portal.session_token=customer");
@@ -185,13 +183,15 @@ it.each([1, 3])(
     const response = await call(GET, new Request(url, { headers: { cookie } }));
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");
-    expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([RELAY_PATH]);
+    expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([
+      `${STOREFRONT_API_PREFIX}/portal-account`,
+    ]);
   },
 );
 
 it.each([
-  [503, "storefront_not_configured"],
-  [403, "gateway_forbidden"],
+  [503, "STOREFRONT_CONFIGURATION_UNAVAILABLE"],
+  [403, "STOREFRONT_NOT_PERMITTED"],
 ])(
   "does not retry a configuration error or gateway denial (%s, %s)",
   async (status: number, code: string) => {
@@ -200,7 +200,7 @@ it.each([
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");
     // The edge's refusal is the one relay attempt; nothing is retried.
-    expect(network.requests.filter((request) => request.url.endsWith(RELAY_PATH))).toHaveLength(1);
+    expect(network.requests.filter(isRouteRequest)).toHaveLength(1);
   },
 );
 
@@ -214,9 +214,9 @@ it("reads pending enrollment after an explicit read-admission failure without in
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ revision: 3, state: "VERIFICATION_REQUIRED" });
   expect(await ownerPaths()).toEqual([
-    "/api/portal-auth/customer-account",
-    "/api/portal-auth/enrollment/current",
-    "/api/portal-auth/enrollment/current",
+    "/portal-account",
+    "/portal-account/enrollment",
+    "/portal-account/enrollment",
   ]);
 });
 
@@ -227,7 +227,7 @@ it("stops after three explicit account read-admission failures and keeps access 
   expect(await response.json()).not.toHaveProperty("state");
   expect(await ownerRequests()).toHaveLength(3);
   const paths = await ownerPaths();
-  expect(paths.every((path) => path === "/api/portal-auth/customer-account")).toBe(true);
+  expect(paths.every((path) => path === "/portal-account")).toBe(true);
 });
 
 it("sends only the native current-subject resume with no Attempt, Party or email authority", async () => {
@@ -245,10 +245,11 @@ it("sends only the native current-subject resume with no Attempt, Party or email
   );
   expect(response.status).toBe(200);
   const request = requestAt(await ownerRequests(), 1);
-  expect(request.path).toBe("/api/portal-auth/enrollment/current/resume");
+  expect(request.path).toBe("/portal-account/enrollment/resumptions");
   expect(request.method).toBe("POST");
-  expect(request.query).toEqual({});
-  expect(request.idempotencyKey).toBeUndefined();
+  expect(request.body).toEqual({});
+  // A change states its own Idempotency-Key; the realm reads none.
+  expect(request.idempotencyKey).toMatch(/^[\da-f-]{36}$/u);
 });
 
 it.each([
@@ -331,10 +332,11 @@ it("starts a native existing-account enrollment with only an empty verified-sess
   );
   expect(await response.json()).toEqual({ revision: 2, state: "IN_PROGRESS" });
   const request = requestAt(await ownerRequests(), 1);
-  expect(request.path).toBe("/api/portal-auth/enrollment/current/restart");
+  expect(request.path).toBe("/portal-account/enrollment/restarts");
   expect(request.method).toBe("POST");
-  expect(request.query).toEqual({});
-  expect(request.idempotencyKey).toBeUndefined();
+  expect(request.body).toEqual({});
+  // A change states its own Idempotency-Key; the realm reads none.
+  expect(request.idempotencyKey).toMatch(/^[\da-f-]{36}$/u);
 });
 
 it.each(['{"attemptId":"old"}', '{"partyId":"foreign"}', '{"email":"foreign@example.test"}'])(

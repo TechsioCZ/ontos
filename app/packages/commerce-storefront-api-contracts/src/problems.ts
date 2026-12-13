@@ -51,7 +51,7 @@ const retryableProblemSchema = <
 export const StorefrontInvalidRequestProblemSchema = problemSchema(
   'StorefrontInvalidRequestProblem',
   400,
-  extensions(['ACTION_INVALID_INPUT', 'REQUEST_INVALID']),
+  extensions(['ACTION_INVALID_INPUT', 'PORTAL_CURRENT_PASSWORD_INVALID', 'PORTAL_LINK_INVALID', 'REQUEST_INVALID']),
 );
 export const StorefrontAuthenticationProblemSchema = problemSchema(
   'StorefrontAuthenticationProblem',
@@ -61,6 +61,7 @@ export const StorefrontAuthenticationProblemSchema = problemSchema(
     'CUSTOMER_SESSION_EXPIRED',
     'CUSTOMER_SESSION_INVALID',
     'CUSTOMER_SESSION_REQUIRED',
+    'PORTAL_CREDENTIALS_INVALID',
     'STOREFRONT_AUTHENTICATION_FAILED',
   ]),
 );
@@ -74,6 +75,9 @@ export const StorefrontForbiddenProblemSchema = problemSchema(
     'INVITATION_NOT_AUTHORIZED',
     'INVITATION_RECIPIENT_MISMATCH',
     'ORIGIN_NOT_ALLOWED',
+    'PORTAL_ACCOUNT_DISABLED',
+    'PORTAL_EMAIL_UNVERIFIED',
+    'PORTAL_SESSION_LIMIT_REACHED',
     'PROFILE_ACCESS_DENIED',
     'STOREFRONT_CHANNEL_FORBIDDEN',
     'STOREFRONT_NOT_CURRENT',

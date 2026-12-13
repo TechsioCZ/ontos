@@ -24,6 +24,7 @@ import {
 const RequestFormSchema = Schema.Literals([
   'customerAction',
   'customerRead',
+  'portalRead',
   'publicAction',
   'publicRead',
   'versionedChange',
@@ -37,6 +38,9 @@ const isChange = (method: string) => storefrontChangeMethods.some((changeMethod)
  * that takes no key. A change of a versioned resource answers `428` without `If-Match`, so its stated errors say so.
  */
 const requestFormOf = (method: string, { audience, errorCodes }: StorefrontEndpointAnnotations): RequestForm => {
+  if (audience.actors.includes('portal')) {
+    return isChange(method) && errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'portalRead';
+  }
   const guest = audience.actors.every((actor) => actor === 'guest');
   if (!isChange(method)) {
     return guest ? 'publicRead' : 'customerRead';
@@ -55,6 +59,11 @@ const headerSchemas = {
   // A visitor's change reads no session; the one that relays an existing account hands a presented one to its owner.
   publicAction: Schema.Struct({
     ...StorefrontActionRequestHeadersSchema.fields,
+    [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
+  }),
+  // Demo divergence: a demo storefront's portal read hands a presented session to the Commerce Portal realm.
+  portalRead: Schema.Struct({
+    ...StorefrontReadRequestHeadersSchema.fields,
     [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
   }),
   publicRead: StorefrontReadRequestHeadersSchema,
@@ -106,6 +115,7 @@ const requestHeaderParameters = (form: RequestForm): readonly Parameter[] =>
 const parametersByForm = {
   customerAction: requestHeaderParameters('customerAction'),
   customerRead: requestHeaderParameters('customerRead'),
+  portalRead: requestHeaderParameters('portalRead'),
   publicAction: requestHeaderParameters('publicAction'),
   publicRead: requestHeaderParameters('publicRead'),
   versionedChange: requestHeaderParameters('versionedChange'),

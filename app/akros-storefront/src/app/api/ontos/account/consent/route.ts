@@ -46,7 +46,7 @@ export const GET = async (request: Request) => {
   try {
     return await ownerResponse(
       await portalRequest(
-        "/customer-consent",
+        "consent",
         requestOrigin(request),
         request.headers.get("cookie"),
         undefined,
@@ -78,7 +78,7 @@ export const POST = async (request: Request) => {
     }
     return await ownerResponse(
       await portalRequest(
-        "/customer-consent",
+        "consentChange",
         origin,
         request.headers.get("cookie"),
         input,

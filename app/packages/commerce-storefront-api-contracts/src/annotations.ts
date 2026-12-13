@@ -11,8 +11,12 @@ import type { StorefrontChannel } from './request-headers.ts';
  * extensions; the consumer route tables and the compatibility baseline read them back with `readStorefrontEndpoints`.
  */
 
-/** Who calls an endpoint: an anonymous visitor of the storefront, a Retail customer or a Counterparty representative. */
-export const StorefrontActorSchema = Schema.Literals(['b2b', 'guest', 'retail']);
+/**
+ * Who calls an endpoint: an anonymous visitor of the storefront, a Retail customer or a Counterparty representative.
+ * Demo divergence: `portal` is a demo storefront's shopper whose portal session, if any, the Commerce Portal realm proves
+ * itself (`portal-realm.ts`); the edge handles it as a visitor.
+ */
+export const StorefrontActorSchema = Schema.Literals(['b2b', 'guest', 'portal', 'retail']);
 export type StorefrontActor = typeof StorefrontActorSchema.Type;
 
 /** The methods of the Storefront API: reads, and the creates, sets, partial changes and removals of ADR-0037. */

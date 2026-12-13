@@ -48,7 +48,10 @@ const PORTAL_PREFIX = '/api/portal-auth/';
 /** The most bytes of an owner answer the relay reads; the AKROS navigation tree is about 230 kB. */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
-/** The owner requests a demo storefront may make outside the portal realm, by owner. */
+/**
+ * The owner requests a demo storefront may make, by owner. The Commerce Portal realm is reached through the governed
+ * `portal-account` and `portal-account-changes` routes; the relay only reads the admitted account itself.
+ */
 const relayedPaths = {
   catalog: ['POST /reads/catalog-media-content'],
   'commerce-customer-context': [],
@@ -56,11 +59,8 @@ const relayedPaths = {
   merchandise: ['POST /reads/records', 'POST /reads/media', 'POST /merchandise/actions/place-storefront-order'],
 } as const satisfies Record<DemoOwnerRequest['owner'], readonly string[]>;
 
-/** A route of the portal realm's storefront surface, never one outside it. */
-const isPortalRoute = (path: string) => path.startsWith(PORTAL_PREFIX) && !path.includes('..') && !path.includes('//');
-
 export const isRelayed = ({ method, owner, path }: Pick<DemoOwnerRequest, 'method' | 'owner' | 'path'>): boolean =>
-  owner === PORTAL_REALM ? isPortalRoute(path) : relayedPaths[owner].some((route) => route === `${method} ${path}`);
+  relayedPaths[owner].some((route) => route === `${method} ${path}`);
 
 const notPermitted = { code: 'STOREFRONT_NOT_PERMITTED' } as const;
 const unavailable = { code: 'AUTHORIZATION_UNAVAILABLE' } as const;
