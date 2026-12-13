@@ -11,7 +11,8 @@ import type { Owners, Sent } from './storefront-wire-edge.ts';
  */
 
 const SHELL_STREAM = '/shell-super-app-api/live-changes';
-const frame = 'event: change\ndata: {"owners":["merchandise"]}\n\n';
+/** The Shell's frames: its retry hint and greeting comment, then a change naming owners (`hub.ts`). */
+const frame = 'retry: 3000\n: connected\n\nid: 1765612800000.4\nevent: change\ndata: catalog,merchandise\n\n';
 
 const listen = (owners: string, headers: Readonly<Record<string, string | null>> = {}): Sent => ({
   channel: 'B2C',

@@ -5403,8 +5403,39 @@
       ]
     },
     "storefront-live-changes.changes": {
-      "availability": "BLOCKED_ON_OWNER",
+      "availability": "PUBLISHED",
       "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/live-changes",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "owners": "catalog,merchandise"
+            }
+          },
+          "response": {
+            "status": 200,
+            "stream": {
+              "contentType": "text/event-stream",
+              "events": [
+                {
+                  "data": "catalog,merchandise",
+                  "event": "change",
+                  "id": "1765612800000.4"
+                },
+                {
+                  "data": "all",
+                  "event": "reset",
+                  "id": "1765612800000.5"
+                }
+              ]
+            }
+          }
+        },
         {
           "request": {
             "method": "GET",
@@ -5432,8 +5463,7 @@
             }
           }
         }
-      ],
-      "note": "The answer is a Server-Sent Events stream (text/event-stream), which these JSON examples cannot show: each event names changed owners, e.g. `event: change` / `data: {\"owners\":[\"merchandise\"]}`."
+      ]
     },
     "storefront-merchandise.customer-orders": {
       "availability": "PUBLISHED",
