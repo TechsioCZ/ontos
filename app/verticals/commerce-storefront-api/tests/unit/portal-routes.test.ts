@@ -133,12 +133,15 @@ const realmAnswers = {
 
 const operationOf = ({ method, pathname }: OwnerRequest) => `${method} ${pathname.slice(REALM.length)}`;
 
+const answers = new Map(Object.entries(realmAnswers));
+
+/** The realm: each operation answered as scripted in `refusals` at the time of the call, else as it usually is. */
 const realm =
-  (refusals: Readonly<Record<string, () => Response>> = {}): Owners =>
+  (refusals: ReadonlyMap<string, () => Response> = new Map()): Owners =>
   (request) => {
     const operation = operationOf(request);
-    const answers = new Map(Object.entries({ ...realmAnswers, ...refusals }));
-    return request.pathname.startsWith(REALM) ? answers.get(operation)?.() : undefined;
+    const answer = refusals.get(operation) ?? answers.get(operation);
+    return request.pathname.startsWith(REALM) ? answer?.() : undefined;
   };
 
 const problem = (status: number, code: string) =>
@@ -163,7 +166,7 @@ const realmCalls = (calls: readonly OwnerRequest[]) =>
   calls.filter(({ pathname }) => pathname.startsWith(REALM)).map(operationOf);
 
 describe('demo portal routes: one fixed realm operation each', () => {
-  it.live('PORTAL-SESSION: reads the account the realm admits, and an unproven session as anonymous', () =>
+  it.live('RD-91: reads the account the realm admits, and an unproven session as anonymous', () =>
     Effect.gen(function* session() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(read('/portal-account'));
@@ -175,14 +178,14 @@ describe('demo portal routes: one fixed realm operation each', () => {
 
       const anonymous = yield* makeWire(
         makeCommerceStorefrontApiApiRuntime,
-        realm({ 'GET /customer-account': () => problem(401, 'authentication_failed') }),
+        realm(new Map([['GET /customer-account', () => problem(401, 'authentication_failed')]])),
       );
       const unproven = yield* anonymous.send(read('/portal-account'));
       expect([unproven.status, decodeJson(unproven.text)]).toStrictEqual([200, { state: 'anonymous' }]);
     }),
   );
 
-  it.live('PORTAL-ENROLLMENT PORTAL-PROFILE PORTAL-CONSENT: answers only the public fields of each read', () =>
+  it.live('RD-92 RD-93 RD-94: answers only the public fields of each read', () =>
     Effect.gen(function* reads() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const enrolled = yield* wire.send(read('/portal-account/enrollment'));
@@ -199,7 +202,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live('PORTAL-PRICES: prices the page in the token Tenant and Channel and answers each variant', () =>
+  it.live('RD-96: prices the page in the token Tenant and Channel and answers each variant', () =>
     Effect.gen(function* prices() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send({
@@ -228,7 +231,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live('PORTAL-SIGN-IN: signs in once with the origin, answering 201, Location and only the realm cookies', () =>
+  it.live('ACT-88: signs in once with the origin, answering 201, Location and only the realm cookies', () =>
     Effect.gen(function* signIn() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(
@@ -253,7 +256,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live('PORTAL-SIGN-OUT: signs out and answers 204 with the cookies that clear the session', () =>
+  it.live('ACT-89: signs out and answers 204 with the cookies that clear the session', () =>
     Effect.gen(function* signOut() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(change({ method: 'DELETE', path: '/portal-sessions/current' }));
@@ -265,7 +268,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live('PORTAL-ENROLLMENT-RESUMPTION PORTAL-ENROLLMENT-RESTART: answers the enrollment at its Location', () =>
+  it.live('ACT-92 ACT-93: answers the enrollment at its Location', () =>
     Effect.gen(function* enrollmentChanges() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       for (const [path, state] of [
@@ -284,7 +287,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live('PORTAL-PROFILE-CHANGE PORTAL-CONSENT-CHANGE PORTAL-PASSWORD: replaces each with the stated body', () =>
+  it.live('ACT-94 ACT-95 ACT-96: replaces each with the stated body', () =>
     Effect.gen(function* accountChanges() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const changedProfile = yield* wire.send(
@@ -318,46 +321,44 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
-  it.live(
-    'PORTAL-PASSWORD-RESET-REQUEST PORTAL-PASSWORD-RESET PORTAL-EMAIL-VERIFICATION-REQUEST PORTAL-EMAIL-VERIFICATION: carries each e-mail link',
-    () =>
-      Effect.gen(function* recovery() {
-        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
-        const requested = yield* wire.send(
-          change({ body: { email: 'jana@example.cz' }, method: 'POST', path: '/password-reset-requests' }),
-        );
-        expect([requested.status, decodeJson(requested.text)]).toStrictEqual([
-          200,
-          { outcome: 'ACCOUNT_RECOVERY_STARTED' },
-        ]);
-        const reset = yield* wire.send(
-          change({
-            body: { newPassword: 'new password value', token: 'reset-token' },
-            method: 'POST',
-            path: '/password-resets',
-          }),
-        );
-        expect(decodeJson(reset.text)).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
-        const resent = yield* wire.send(
-          change({ body: { email: 'jana@example.cz' }, method: 'POST', path: '/email-verification-requests' }),
-        );
-        expect(decodeJson(resent.text)).toStrictEqual({ outcome: 'EMAIL_VERIFICATION_REQUESTED' });
-        const verified = yield* wire.send(
-          change({ body: { token: 'verify-token' }, method: 'POST', path: '/email-verifications' }),
-        );
-        expect(decodeJson(verified.text)).toStrictEqual({ outcome: 'EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT' });
-        expect(realmCalls(wire.calls)).toStrictEqual([
-          'POST /request-password-reset',
-          'POST /reset-password',
-          'POST /send-verification-email',
-          'GET /verify-email',
-        ]);
-      }),
+  it.live('ACT-90 ACT-97 ACT-98 ACT-99: carries each e-mail link', () =>
+    Effect.gen(function* recovery() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
+      const requested = yield* wire.send(
+        change({ body: { email: 'jana@example.cz' }, method: 'POST', path: '/password-reset-requests' }),
+      );
+      expect([requested.status, decodeJson(requested.text)]).toStrictEqual([
+        200,
+        { outcome: 'ACCOUNT_RECOVERY_STARTED' },
+      ]);
+      const reset = yield* wire.send(
+        change({
+          body: { newPassword: 'new password value', token: 'reset-token' },
+          method: 'POST',
+          path: '/password-resets',
+        }),
+      );
+      expect(decodeJson(reset.text)).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
+      const resent = yield* wire.send(
+        change({ body: { email: 'jana@example.cz' }, method: 'POST', path: '/email-verification-requests' }),
+      );
+      expect(decodeJson(resent.text)).toStrictEqual({ outcome: 'EMAIL_VERIFICATION_REQUESTED' });
+      const verified = yield* wire.send(
+        change({ body: { token: 'verify-token' }, method: 'POST', path: '/email-verifications' }),
+      );
+      expect(decodeJson(verified.text)).toStrictEqual({ outcome: 'EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT' });
+      expect(realmCalls(wire.calls)).toStrictEqual([
+        'POST /request-password-reset',
+        'POST /reset-password',
+        'POST /send-verification-email',
+        'GET /verify-email',
+      ]);
+    }),
   );
 });
 
 describe('demo portal routes: the address book', () => {
-  it.live('PORTAL-ADDRESSES: answers each saved address by its identifier and postal text, never the realm refs', () =>
+  it.live('RD-95: answers each saved address by its identifier and postal text, never the realm refs', () =>
     Effect.gen(function* addresses() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(read('/portal-account/addresses'));
@@ -379,7 +380,7 @@ describe('demo portal routes: the address book', () => {
     }),
   );
 
-  it.live('PORTAL-ADDRESS-BOOK: sends one address book command as the customer stated it', () =>
+  it.live('ACT-91: sends one address book command as the customer stated it', () =>
     Effect.gen(function* addressChange() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const command = {
@@ -398,7 +399,7 @@ describe('demo portal routes: the address book', () => {
 });
 
 describe('demo portal routes: refusals', () => {
-  it.live('PORTAL-REFUSED: refuses a change without the shopper origin before the realm is asked', () =>
+  it.live('ID-03 RD-08: refuses a change without the shopper origin before the realm is asked', () =>
     Effect.gen(function* noOrigin() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(
@@ -409,7 +410,7 @@ describe('demo portal routes: refusals', () => {
     }),
   );
 
-  it.live('PORTAL-REFUSED: refuses a change without an Idempotency-Key before the realm is asked', () =>
+  it.live('ID-03 RD-08: refuses a change without an Idempotency-Key before the realm is asked', () =>
     Effect.gen(function* noKey() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const answer = yield* wire.send(
@@ -428,7 +429,7 @@ describe('demo portal routes: refusals', () => {
     }),
   );
 
-  it.live('PORTAL-REFUSED: refuses an undeclared body member and an unpublished realm path before the realm', () =>
+  it.live('ID-03 RD-08: refuses an undeclared body member and an unpublished realm path before the realm', () =>
     Effect.gen(function* undeclared() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
       const extra = yield* wire.send(
@@ -445,7 +446,7 @@ describe('demo portal routes: refusals', () => {
     }),
   );
 
-  it.live('PORTAL-REFUSED: answers the realm refusals as their public problems', () =>
+  it.live('ID-03 RD-08: answers the realm refusals as their public problems', () =>
     Effect.gen(function* refusals() {
       const cases = [
         [
@@ -514,8 +515,10 @@ describe('demo portal routes: refusals', () => {
           'ACTION_RATE_LIMITED',
         ],
       ] as const;
+      const scripted = new Map<string, () => Response>();
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm(scripted));
       for (const [sent, operation, refusal, status, code] of cases) {
-        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm({ [operation]: () => refusal }));
+        scripted.set(operation, () => refusal);
         const answer = yield* wire.send(sent);
         expect([answer.status, decodeCode(decodeJson(answer.text)).code], operation).toStrictEqual([status, code]);
       }

@@ -191,7 +191,7 @@ const change = (entry: {
   publicAction({
     audience: portalShopper,
     errorCodes: entry.errorCodes,
-    negative: [portalRoutesTest('PORTAL-REFUSED')],
+    negative: [portalRoutesTest('ID-03', 'RD-08')],
     ownerOperations: [entry.operation],
     permission: PERMISSION,
     positive: [portalRoutesTest(entry.row)],
@@ -227,82 +227,82 @@ export const PortalAccountChangesChannelApi = HttpApi.make('PortalAccountChanges
           operation: portalOperations.addressBookChange,
           purpose:
             "Adds a saved address to the customer's own address book, or updates or removes one at the revision the customer read (`409` ACTION_REVISION_CONFLICT when it changed meanwhile).",
-          row: 'PORTAL-ADDRESS-BOOK',
+          row: 'ACT-91',
         }),
         consent: change({
           errorCodes: revisedCodes,
           operation: portalOperations.consentUpdate,
           purpose:
             "Gives or withdraws the customer's own marketing consent under the stated notice, at `expectedRevision` (`409` ACTION_REVISION_CONFLICT when it changed meanwhile).",
-          row: 'PORTAL-CONSENT-CHANGE',
+          row: 'ACT-95',
         }),
         'email-verification': change({
           errorCodes: linkCodes,
           operation: portalOperations.verifyEmail,
           purpose:
             'Verifies the account’s e-mail address with the one-time credential of the verification e-mail; it creates no session. A used or expired credential is `400` PORTAL_LINK_INVALID.',
-          row: 'PORTAL-EMAIL-VERIFICATION',
+          row: 'ACT-99',
         }),
         'email-verification-request': change({
           errorCodes: portalChangeCodes,
           operation: portalOperations.sendVerificationEmail,
           purpose:
             'Sends the verification e-mail of an account again; the answer is the same whether the address has an account or not.',
-          row: 'PORTAL-EMAIL-VERIFICATION-REQUEST',
+          row: 'ACT-98',
         }),
         'enrollment-restart': change({
           errorCodes: enrollmentCodes,
           operation: portalOperations.enrollmentRestart,
           purpose:
             'Starts the signed-in account’s enrollment anew after the realm terminated the last one; answers `201` with `Location` of the account’s enrollment.',
-          row: 'PORTAL-ENROLLMENT-RESTART',
+          row: 'ACT-93',
         }),
         'enrollment-resumption': change({
           errorCodes: enrollmentCodes,
           operation: portalOperations.enrollmentResume,
           purpose:
             'Resumes the signed-in account’s enrollment, for example once its e-mail is verified; answers `201` with `Location` of the account’s enrollment.',
-          row: 'PORTAL-ENROLLMENT-RESUMPTION',
+          row: 'ACT-92',
         }),
         password: change({
           errorCodes: [...portalAccountChangeCodes, 'PORTAL_CURRENT_PASSWORD_INVALID'],
           operation: portalOperations.changePassword,
           purpose:
             'Changes the signed-in account’s password; a wrong current password is `400` PORTAL_CURRENT_PASSWORD_INVALID. Neither password is answered or logged.',
-          row: 'PORTAL-PASSWORD',
+          row: 'ACT-96',
         }),
         'password-reset': change({
           errorCodes: linkCodes,
           operation: portalOperations.resetPassword,
           purpose:
             'Sets a new password with the one-time credential of a password reset e-mail. A used or expired credential is `400` PORTAL_LINK_INVALID. Neither the credential nor the password is answered or logged.',
-          row: 'PORTAL-PASSWORD-RESET',
+          row: 'ACT-97',
         }),
         'password-reset-request': change({
           errorCodes: portalChangeCodes,
           operation: portalOperations.requestPasswordReset,
           purpose: 'Sends a password reset e-mail; the answer is the same whether the address has an account or not.',
-          row: 'PORTAL-PASSWORD-RESET-REQUEST',
+          row: 'ACT-90',
         }),
         profile: change({
           errorCodes: revisedCodes,
           operation: portalOperations.profileUpdate,
           purpose:
             "Replaces the customer's own contact profile, naming the `version` it replaces (`409` ACTION_REVISION_CONFLICT when it changed meanwhile).",
-          row: 'PORTAL-PROFILE-CHANGE',
+          row: 'ACT-94',
         }),
         'sign-in': change({
           errorCodes: signInCodes,
           operation: portalOperations.signIn,
           purpose:
             'Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged.',
-          row: 'PORTAL-SIGN-IN',
+          row: 'ACT-88',
         }),
         'sign-out': change({
           errorCodes: portalChangeCodes,
           operation: portalOperations.signOut,
           purpose: 'Signs the presented portal session out; answers `204` with the cookies that clear it.',
-          row: 'PORTAL-SIGN-OUT',
+          row: 'ACT-89',
         }),
       }),
     ),

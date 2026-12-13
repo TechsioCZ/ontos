@@ -2330,6 +2330,1027 @@
         }
       ]
     },
+    "portal-account-changes.address-book": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/address-book/commands",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "operation": "add",
+              "operationId": "66666666-6666-4666-8666-666666666666",
+              "postalAddress": {
+                "addressLine1": "Dlouhá 1",
+                "city": "Praha",
+                "countryCode": "CZ",
+                "postalCode": "11000"
+              },
+              "purposes": [
+                "DELIVERY"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "SAVED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/address-book/commands",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "addressId": "address-1",
+              "operation": "remove",
+              "operationId": "77777777-7777-4777-8777-777777777777",
+              "revision": 1
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 409,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.consent": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/consent",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "decision": "WITHDRAWN",
+              "expectedRevision": 2,
+              "noticeAcknowledged": false,
+              "noticeVersionId": "demo-newsletter.cs.v1",
+              "requestId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "decision": "WITHDRAWN",
+              "notice": {
+                "language": "cs",
+                "noticeVersionId": "demo-newsletter.cs.v1",
+                "wording": "Souhlasím se zasíláním novinek."
+              },
+              "revision": 3
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/consent",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "decision": "WITHDRAWN",
+              "expectedRevision": 2,
+              "noticeAcknowledged": false,
+              "noticeVersionId": "demo-newsletter.cs.v1",
+              "requestId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 409,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.email-verification": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/email-verifications",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "token": "example-verification-token"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/email-verifications",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "token": "used-verification-token"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Odkaz je neplatný nebo už vypršel. Vyžádejte si prosím nový.",
+              "status": 400,
+              "title": "portal link invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/portal-link-invalid",
+              "code": "PORTAL_LINK_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.portal.linkInvalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.email-verification-request": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/email-verification-requests",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "email": "jana@example.cz"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "EMAIL_VERIFICATION_REQUESTED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/email-verification-requests",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "email": "jana@example.cz"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Z tohoto webu není přístup k e-shopu povolen.",
+              "status": 403,
+              "title": "origin not allowed",
+              "type": "https://ontos.dev/problems/commerce-storefront/origin-not-allowed",
+              "code": "ORIGIN_NOT_ALLOWED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.originNotAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.enrollment-restart": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/enrollment/restarts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "revision": 1,
+              "state": "IN_PROGRESS"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/portal-account/enrollment"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/enrollment/restarts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Registrace nebyla nalezena.",
+              "status": 404,
+              "title": "customer enrollment not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-enrollment-not-found",
+              "code": "CUSTOMER_ENROLLMENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.enrollment.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.enrollment-resumption": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/enrollment/resumptions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "revision": 4,
+              "state": "IN_PROGRESS"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/portal-account/enrollment"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/enrollment/resumptions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Registrace nebyla nalezena.",
+              "status": 404,
+              "title": "customer enrollment not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-enrollment-not-found",
+              "code": "CUSTOMER_ENROLLMENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.enrollment.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.password": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/password",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "currentPassword": "correct horse battery staple",
+              "newPassword": "another horse battery staple"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "PASSWORD_CHANGED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/password",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "currentPassword": "wrong horse battery staple",
+              "newPassword": "another horse battery staple"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Současné heslo není správné.",
+              "status": 400,
+              "title": "portal current password invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/portal-current-password-invalid",
+              "code": "PORTAL_CURRENT_PASSWORD_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.portal.currentPasswordInvalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.password-reset": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/password-resets",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "newPassword": "another horse battery staple",
+              "token": "example-reset-token"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/password-resets",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "newPassword": "another horse battery staple",
+              "token": "used-reset-token"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Odkaz je neplatný nebo už vypršel. Vyžádejte si prosím nový.",
+              "status": 400,
+              "title": "portal link invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/portal-link-invalid",
+              "code": "PORTAL_LINK_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.portal.linkInvalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.password-reset-request": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/password-reset-requests",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "email": "jana@example.cz"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "ACCOUNT_RECOVERY_STARTED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/password-reset-requests",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "email": "jana@example.cz"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Z tohoto webu není přístup k e-shopu povolen.",
+              "status": 403,
+              "title": "origin not allowed",
+              "type": "https://ontos.dev/problems/commerce-storefront/origin-not-allowed",
+              "code": "ORIGIN_NOT_ALLOWED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.originNotAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.profile": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/profile",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "contactEmail": "jana@example.cz",
+              "displayName": "Jana Nováková",
+              "phone": "+420 600 000 000",
+              "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "contactEmail": "jana@example.cz",
+              "displayName": "Jana Nováková",
+              "phone": "+420 600 000 000",
+              "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/portal-account/profile",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "contactEmail": "jana@example.cz",
+              "displayName": "Jana Nováková",
+              "phone": "+420 600 000 000",
+              "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 409,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.sign-in": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-sessions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "email": "jana@example.cz",
+              "password": "correct horse battery staple",
+              "rememberMe": true
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "outcome": "SESSION_CREATED"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/portal-account",
+              "ontos-portal-set-cookies": "[\"commerce-portal.session_token=example-session; Path=/; HttpOnly; SameSite=Lax\"]"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-sessions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "email": "jana@example.cz",
+              "password": "wrong horse battery staple"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "E-mail nebo heslo není správné.",
+              "status": 401,
+              "title": "portal credentials invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/portal-credentials-invalid",
+              "code": "PORTAL_CREDENTIALS_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.portal.credentialsInvalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account-changes.sign-out": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/storefront/v1/portal-sessions/current",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 204,
+            "headers": {
+              "ontos-portal-set-cookies": "[\"commerce-portal.session_token=; Max-Age=0; Path=/\"]"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/storefront/v1/portal-sessions/current",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Z tohoto webu není přístup k e-shopu povolen.",
+              "status": 403,
+              "title": "origin not allowed",
+              "type": "https://ontos.dev/problems/commerce-storefront/origin-not-allowed",
+              "code": "ORIGIN_NOT_ALLOWED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.originNotAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.addresses": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "addresses": [
+                {
+                  "addressId": "address-1",
+                  "label": "Domů",
+                  "postalAddress": {
+                    "addressLine1": "Dlouhá 1",
+                    "city": "Praha",
+                    "countryCode": "CZ",
+                    "postalCode": "11000"
+                  },
+                  "purposes": [
+                    "DELIVERY"
+                  ],
+                  "revision": 2,
+                  "source": "STOREFRONT"
+                }
+              ],
+              "defaults": {
+                "delivery": "address-1",
+                "revision": 4
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.consent": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/consent",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "decision": "GRANTED",
+              "notice": {
+                "language": "cs",
+                "noticeVersionId": "demo-newsletter.cs.v1",
+                "wording": "Souhlasím se zasíláním novinek."
+              },
+              "revision": 2
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/consent",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.enrollment": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/enrollment",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "revision": 3,
+              "state": "VERIFICATION_REQUIRED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/enrollment",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Registrace nebyla nalezena.",
+              "status": 404,
+              "title": "customer enrollment not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-enrollment-not-found",
+              "code": "CUSTOMER_ENROLLMENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.enrollment.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.prices": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/catalog-page-prices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "currencyCode": "CZK",
+              "marketId": "market-cz",
+              "unit": {
+                "quantity": "1",
+                "unitId": "44444444-4444-4444-8444-444444444444"
+              },
+              "variants": [
+                {
+                  "productId": "11111111-1111-4111-8111-111111111111",
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "PRICED",
+              "prices": [
+                {
+                  "currencyCode": "CZK",
+                  "netAmount": "4.69",
+                  "outcome": "PRICE_FOUND",
+                  "priceGroupId": "price-group-1",
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/portal-account/catalog-page-prices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "currencyCode": "CZK",
+              "marketId": "market-cz",
+              "unit": {
+                "quantity": "1",
+                "unitId": "44444444-4444-4444-8444-444444444444"
+              },
+              "variants": [
+                {
+                  "productId": "11111111-1111-4111-8111-111111111111",
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.profile": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/profile",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "contactEmail": "jana@example.cz",
+              "displayName": "Jana Nováková",
+              "phone": "+420 600 000 000",
+              "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account/profile",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "portal-account.session": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "account": {
+                "email": "jana@example.cz",
+                "id": "portal-subject-1",
+                "name": "Jana Nováková",
+                "partyId": "55555555-5555-4555-8555-555555555555",
+                "tenantId": "50000000-0000-4000-8000-000000000001"
+              },
+              "state": "authenticated"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/portal-account",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K požadovaným údajům nemáte oprávnění.",
+              "status": 403,
+              "title": "profile access denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-access-denied",
+              "code": "PROFILE_ACCESS_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.profile.accessDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "products.availability": {
       "availability": "PUBLISHED",
       "exchanges": [

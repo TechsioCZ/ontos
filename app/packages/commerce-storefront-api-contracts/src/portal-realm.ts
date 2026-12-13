@@ -50,18 +50,20 @@ export const PortalRemovedSchema = HttpApiSchema.WithHeaders(
 
 /** The realm operations, by the routes of the Commerce Portal realm they are. */
 const realm = (operation: string) => `${CUSTOMER_CONTEXT}.portal-auth.${operation}`;
+/** A realm read; the edge sends it no Idempotency-Key. */
+const realmRead = (operation: string) => `${CUSTOMER_CONTEXT}.api.portal-auth.${operation}`;
 export const portalOperations = {
   addressBookChange: realm('customer-address-book.change'),
-  addressBookRead: realm('customer-address-book.read'),
-  catalogPagePrices: realm('catalog-page-prices'),
+  addressBookRead: realmRead('customer-address-book'),
+  catalogPagePrices: realmRead('catalog-page-prices'),
   changePassword: realm('change-password'),
-  consentRead: realm('customer-consent.read'),
+  consentRead: realmRead('customer-consent'),
   consentUpdate: realm('customer-consent.update'),
-  customerAccount: realm('customer-account'),
-  enrollmentCurrent: realm('enrollment.current'),
+  customerAccount: realmRead('customer-account'),
+  enrollmentCurrent: realmRead('enrollment.current'),
   enrollmentRestart: realm('enrollment.current.restart'),
   enrollmentResume: realm('enrollment.current.resume'),
-  profileRead: realm('customer-profile.read'),
+  profileRead: realmRead('customer-profile'),
   profileUpdate: realm('customer-profile.update'),
   requestPasswordReset: realm('request-password-reset'),
   resetPassword: realm('reset-password'),
