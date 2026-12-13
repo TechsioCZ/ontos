@@ -12,6 +12,11 @@ import {
   AiRunIdSchema as OwnerAiRunIdSchema,
 } from '@app/shared-contracts/ai-approvals';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
+import {
+  QuantitySchema,
+  ApplyPlaceStorefrontOrderCommandSchema,
+  StorefrontOrderResultSchema,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
 import { MerchandiseNotFound } from '../errors/merchandise-not-found.ts';
@@ -23,31 +28,21 @@ import { MerchandiseReferenceIneligible } from '../errors/merchandise-reference-
 import { MerchandisePermissionDenied } from '../errors/merchandise-permission-denied.ts';
 import { MerchandiseNotImplemented } from '../errors/merchandise-not-implemented.ts';
 import {
-  AvailabilitySchema,
   CatalogCategoryIdSchema,
   CatalogProductIdReferenceSchema,
   CatalogVariantIdReferenceSchema,
-  ClientRequestIdSchema,
-  CustomerAccountIdSchema,
-  CustomerGroupPriceSchema,
   ProductIdReferenceSchema,
-  VariantIdReferenceSchema,
-  OrderIdReferenceSchema,
   EntityIdSchema,
   ImageRefSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
   OrderAddressSchema,
   OrderContactSchema,
-  OrderCutRequestSchema,
-  OrderCutSnapshotSchema,
-  OrderDeliveryRecipientSchema,
   OrderIdSchema,
   OrderStatusSchema,
   PartyIdSchema,
   ProductIdSchema,
   ProductMetadataSchema,
-  ProfileCuttingSchema,
   StorefrontAppIdSchema,
   ProductUnitSchema,
   ShippingMethodSchema,
@@ -61,7 +56,6 @@ import {
   MarketIdSchema,
   MarketOfferModeSchema,
   RoundingMinorSchema,
-  StorefrontMarketSchema,
 } from '@app/merchandise-storefront-contracts/market-offers';
 
 export const ProductPatchSchema = Schema.Struct({
@@ -128,28 +122,6 @@ export type CategoryPatch = typeof CategoryPatchSchema.Type;
 export const OrderLineRequestSchema = Schema.Struct({
   productId: ProductIdSchema,
   quantity: Schema.Finite.check(Schema.isGreaterThan(0)),
-  variantId: Schema.optionalKey(VariantIdSchema),
-});
-
-const QuantitySchema = Schema.Finite.check(
-  Schema.isBetween({ maximum: MAX_QUANTITY, minimum: 0.001 }),
-  Schema.makeFilter(hasQuantityPrecision),
-);
-
-/** One storefront cart line: the gross unit price the customer saw is re-validated on the server. */
-export const StorefrontOrderLineRequestSchema = Schema.Struct({
-  /**
-   * Storefront server only: the signed-in customer's Price Group price of the unit, read by the storefront from
-   * Pricing through Commerce's portal (never a browser value). Used only when it names the unit's own Catalog variant.
-   */
-  customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
-  cut: Schema.optionalKey(OrderCutRequestSchema),
-  expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
-  expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
-  expectedCutProfile: Schema.optionalKey(ProfileCuttingSchema),
-  expectedUnitPriceMinor: MinorAmountSchema,
-  productId: ProductIdSchema,
-  quantity: QuantitySchema,
   variantId: Schema.optionalKey(VariantIdSchema),
 });
 
@@ -442,28 +414,6 @@ const ApplyChangeOrderStatusCommandSchema = Schema.TaggedStruct('ChangeOrderStat
   status: OrderStatusSchema,
 });
 
-const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('PlaceStorefrontOrder', {
-  billingAddress: Schema.optionalKey(OrderAddressSchema),
-  clientRequestId: Schema.Trim.pipe(
-    Schema.decodeTo(ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120))),
-  ),
-  contact: Schema.optionalKey(OrderContactSchema),
-  customerAccountId: Schema.optionalKey(CustomerAccountIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
-  deliveryAddress: Schema.optionalKey(OrderAddressSchema),
-  deliveryRecipient: Schema.optionalKey(OrderDeliveryRecipientSchema),
-  dryRun: Schema.optionalKey(Schema.Boolean),
-  expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
-  lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
-  /**
-   * Storefront market: only products offered there are accepted, every expected price (lines, shipping) is in the
-   * market currency and the order is repriced and stored in it (see `market` on the order).
-   */
-  marketId: Schema.optionalKey(MarketIdSchema),
-  note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
-  partyId: Schema.optionalKey(PartyIdSchema),
-  shippingMethod: ShippingMethodSchema,
-});
-
 const ApplyLinkOrderCustomerCommandSchema = Schema.TaggedStruct('LinkOrderCustomer', {
   counterpartyRef: CounterpartyRefSchema,
   expectedPartyId: PartyIdSchema,
@@ -603,64 +553,6 @@ export const MerchandiseCommandPayloadSchema = Schema.Struct({
 });
 export type MerchandiseCommandPayload = typeof MerchandiseCommandPayloadSchema.Type;
 export type MerchandiseCommandPayloadEncoded = typeof MerchandiseCommandPayloadSchema.Encoded;
-export const StorefrontIssueCodeSchema = Schema.Literals([
-  'NOT_FOUND',
-  'NOT_AVAILABLE',
-  'VARIANT_REQUIRED',
-  'OUT_OF_STOCK',
-  'INSUFFICIENT_STOCK',
-  'AVAILABILITY_UNKNOWN',
-  'MINIMUM_QUANTITY',
-  'PACKAGE_QUANTITY',
-  'PRICE_CHANGED',
-  'PRICE_UNAVAILABLE',
-  'SHIPPING_PRICE_CHANGED',
-  /** The order names a market that has no offer/price list configured (no product is offered there). */
-  'MARKET_UNAVAILABLE',
-  /** The product (or variant) is not offered in the order's market. */
-  'NOT_OFFERED_IN_MARKET',
-]);
-export type StorefrontIssueCode = typeof StorefrontIssueCodeSchema.Type;
-
-export const StorefrontIssueSchema = Schema.Struct({
-  availability: Schema.optionalKey(AvailabilitySchema),
-  availableQuantity: Schema.optionalKey(Schema.Finite),
-  code: StorefrontIssueCodeSchema,
-  currentUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
-  expectedUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
-  message: Schema.String,
-  productId: Schema.optionalKey(ProductIdReferenceSchema),
-  variantId: Schema.optionalKey(VariantIdReferenceSchema),
-});
-export type StorefrontIssue = typeof StorefrontIssueSchema.Type;
-
-export const StorefrontOrderLineResultSchema = Schema.Struct({
-  cut: Schema.optionalKey(OrderCutSnapshotSchema),
-  lineTotalMinor: MinorAmountSchema,
-  name: Schema.String,
-  productId: ProductIdReferenceSchema,
-  quantity: Schema.Finite,
-  sku: Schema.String,
-  unitPriceMinor: MinorAmountSchema,
-  variantId: Schema.optionalKey(VariantIdReferenceSchema),
-  variantName: Schema.optionalKey(Schema.String),
-});
-
-export const StorefrontOrderResultSchema = Schema.Struct({
-  issues: Schema.Array(StorefrontIssueSchema),
-  lines: Schema.Array(StorefrontOrderLineResultSchema),
-  /** With `marketId`: the market every amount of this result is in. */
-  market: Schema.optionalKey(StorefrontMarketSchema),
-  orderId: Schema.optionalKey(OrderIdReferenceSchema),
-  orderNumber: Schema.optionalKey(Schema.String),
-  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID']),
-  shippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
-  status: Schema.optionalKey(OrderStatusSchema),
-  totalMinor: Schema.optionalKey(MinorAmountSchema),
-  totalVatMinor: Schema.optionalKey(MinorAmountSchema),
-});
-export type StorefrontOrderResult = typeof StorefrontOrderResultSchema.Type;
-
 /** Identifiers of the entities the command created or changed, in command order. */
 export const ApplyCommandResultSchema = Schema.Struct({
   entityIds: Schema.Array(EntityIdSchema),
@@ -750,11 +642,6 @@ export const RecordStockMovementPayloadSchema = Schema.Struct({
 
 export const ChangeOrderStatusPayloadSchema = Schema.Struct({
   command: ApplyChangeOrderStatusCommandSchema,
-  expectedRevision: MerchandiseCommandPayloadSchema.fields.expectedRevision,
-});
-
-export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
-  command: ApplyPlaceStorefrontOrderCommandSchema,
   expectedRevision: MerchandiseCommandPayloadSchema.fields.expectedRevision,
 });
 

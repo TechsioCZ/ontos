@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toSearchGridItem } from "@/ontos/search-suggestions";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { getCatalogPage } from "@/ontos/catalog-server";
 import type { POST, dynamic, fetchCache } from "@/app/api/ontos/search/route";
 import { readSearchVariantMatches } from "@/ontos/search-variants";

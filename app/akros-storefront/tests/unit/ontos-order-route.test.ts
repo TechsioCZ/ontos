@@ -1,7 +1,7 @@
 import type { CartLine } from "@/features/cart/cart-state";
 // @vitest-environment node
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";

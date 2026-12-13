@@ -7,7 +7,7 @@ import { PlaceStorefrontOrderPayloadSchema } from "@app/merchandise/contracts/pl
 import {
   StorefrontOrderLineRequestSchema,
   StorefrontOrderResultSchema,
-} from "@app/merchandise/contracts/apply-command";
+} from "@app/merchandise-storefront-contracts/storefront-order";
 import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-command";
 import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Effect, Match, Predicate, Schema, Struct } from "effect";

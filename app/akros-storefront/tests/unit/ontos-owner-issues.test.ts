@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { Dictionary } from "@/i18n";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
