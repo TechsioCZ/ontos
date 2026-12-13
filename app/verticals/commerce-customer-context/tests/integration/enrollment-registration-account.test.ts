@@ -366,6 +366,13 @@ it.live('admits the new provider account immediately after verification and one 
         fixture.admin
           .transaction((transaction) =>
             Effect.gen(function* removeProfileFixture() {
+              // Enrollment grants the portal permissions, whose append-only transitions reference the binding with
+              // ON DELETE RESTRICT; they drop first, outside their append-only trigger.
+              yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
+              yield* transaction.execute(
+                sql`delete from commerce_customer_context.retail_portal_permission_grant_transitions where tenant_id = ${tenantId}::uuid`,
+                'objects',
+              );
               yield* transaction.execute(
                 sql`delete from commerce_customer_context.retail_portal_profile_bindings where tenant_id = ${tenantId}::uuid`,
                 'objects',
