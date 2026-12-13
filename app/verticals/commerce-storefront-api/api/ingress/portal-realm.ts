@@ -36,7 +36,7 @@ export interface RealmCall {
 
 /** The realm's answer as the edge reads it. */
 export interface RealmAnswer {
-  readonly body: unknown;
+  readonly body: Schema.Json | undefined;
   /** The realm's own refusal code, which only ever selects the public one. */
   readonly code: string | undefined;
   readonly retryAfterSeconds: number | undefined;
@@ -48,7 +48,7 @@ export interface RealmAnswer {
 const isPortalCookie = (cookie: string) =>
   cookie.replace(/^__Secure-/u, '').startsWith(COMMERCE_PORTAL_COOKIE_PREFIX) && !/[\r\n]/u.test(cookie);
 
-const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 const RefusalSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   retryAfterSeconds: Schema.optionalKey(Schema.Finite),

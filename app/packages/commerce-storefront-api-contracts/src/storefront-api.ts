@@ -31,11 +31,50 @@ import { RetailConsentsChannelApi } from './retail-consents.ts';
 import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
 import { SearchChannelApi } from './search.ts';
 
+/** The groups of one channel API. */
+type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+/**
+ * Every group of the Storefront API v1, stated so that its declaration names each channel API instead of spelling out
+ * every endpoint (the inferred type exceeds what the compiler serializes).
+ */
+type StorefrontGroups =
+  | GroupsOf<typeof ContextChannelApi>
+  | GroupsOf<typeof CounterpartyAccessChangeChannelApi>
+  | GroupsOf<typeof CounterpartyAccessChannelApi>
+  | GroupsOf<typeof CounterpartyAddressBookChannelApi>
+  | GroupsOf<typeof CounterpartyPaymentTermsChannelApi>
+  | GroupsOf<typeof CounterpartyProfileChannelApi>
+  | GroupsOf<typeof MeChannelApi>
+  | GroupsOf<typeof ProductsChannelApi>
+  | GroupsOf<typeof RetailAddressBookChannelApi>
+  | GroupsOf<typeof RetailPaymentTermsChannelApi>
+  | GroupsOf<typeof RetailProductPriceChannelApi>
+  | GroupsOf<typeof RetailProfileChannelApi>
+  | GroupsOf<typeof ContentsChannelApi>
+  | GroupsOf<typeof CounterpartyInvitationChannelApi>
+  | GroupsOf<typeof CounterpartyInvitationDetailChannelApi>
+  | GroupsOf<typeof InvitationAcceptanceChannelApi>
+  | GroupsOf<typeof RetailPaymentTermPreferenceChannelApi>
+  | GroupsOf<typeof RetailConsentsChannelApi>
+  | GroupsOf<typeof RetailConsentChangeChannelApi>
+  | GroupsOf<typeof SearchChannelApi>
+  | GroupsOf<typeof MarketsChannelApi>
+  | GroupsOf<typeof StorefrontInquiriesChannelApi>
+  | GroupsOf<typeof StorefrontMerchandiseChannelApi>
+  | GroupsOf<typeof StorefrontOrdersChannelApi>
+  | GroupsOf<typeof StorefrontLiveChangesChannelApi>
+  | GroupsOf<typeof StorefrontCatalogReadsChannelApi>
+  | GroupsOf<typeof CustomerEnrollmentsChannelApi>
+  | GroupsOf<typeof CustomerEnrollmentDetailChannelApi>
+  | GroupsOf<typeof PortalAccountChannelApi>
+  | GroupsOf<typeof PortalAccountChangesChannelApi>;
+
 /**
  * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
  * its readiness route; its tests hold the two equal.
  */
-export const StorefrontApi = HttpApi.make('StorefrontApi')
+export const StorefrontApi: HttpApi.HttpApi<'StorefrontApi', StorefrontGroups> = HttpApi.make('StorefrontApi')
   .addHttpApi(ContextChannelApi)
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
