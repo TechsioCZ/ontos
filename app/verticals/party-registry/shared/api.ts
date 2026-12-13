@@ -263,6 +263,8 @@ export * from './apis/counterparty-migration-correlation.ts';
 export * from './apis/legacy-ico-inventory.ts';
 
 export * from './apis/fence-legacy-ico-authority-action.ts';
+// Both proposal-capable Actions re-export Core's accepted-proposal schema; the module API names Core's one directly.
+export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 export * from './apis/source-person-admission.ts';
 
