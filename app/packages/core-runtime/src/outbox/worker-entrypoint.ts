@@ -36,6 +36,7 @@ export {
   ShellPublicComponentContributionSchema,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
+  shellRecordViewContribution,
 } from '../modules/shell-contribution.ts';
 export { readModuleOperationRequirement, requireModuleOperation } from '../modules/module-operation-requirement.ts';
 export {
