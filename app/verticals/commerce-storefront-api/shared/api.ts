@@ -31,6 +31,7 @@ import { PortalAccountChannelApi } from '@app/commerce-storefront-api-contracts/
 import { PortalAccountChangesChannelApi } from '@app/commerce-storefront-api-contracts/portal-account-changes';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
+import type { GroupsOf, StorefrontGroups } from '@app/commerce-storefront-api-contracts/storefront-api';
 
 import { identity } from 'effect';
 
@@ -58,7 +59,18 @@ export const commerceStorefrontApiFoundationApi = HttpApi.make('CommerceStorefro
     }),
   ),
 );
-export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
+/**
+ * Every group the edge mounts, stated so that the declaration names each API instead of spelling out every endpoint
+ * (the inferred type exceeds what the compiler serializes). A group added below but not to the Storefront API's
+ * groups fails this annotation.
+ */
+type CommerceStorefrontApiGroups =
+  | GroupsOf<typeof commerceStorefrontApiFoundationApi>
+  | StorefrontGroups
+  | GroupsOf<typeof StorefrontDocumentationApi>;
+type CommerceStorefrontApi = HttpApi.HttpApi<'CommerceStorefrontApiApi', CommerceStorefrontApiGroups>;
+
+export const commerceStorefrontApiApi: CommerceStorefrontApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(commerceStorefrontApiFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ContextChannelApi)

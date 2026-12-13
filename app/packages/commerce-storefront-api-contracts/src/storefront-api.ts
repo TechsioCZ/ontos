@@ -32,13 +32,13 @@ import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-pre
 import { SearchChannelApi } from './search.ts';
 
 /** The groups of one channel API. */
-type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+export type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 /**
  * Every group of the Storefront API v1, stated so that its declaration names each channel API instead of spelling out
  * every endpoint (the inferred type exceeds what the compiler serializes).
  */
-type StorefrontGroups =
+export type StorefrontGroups =
   | GroupsOf<typeof ContextChannelApi>
   | GroupsOf<typeof CounterpartyAccessChangeChannelApi>
   | GroupsOf<typeof CounterpartyAccessChannelApi>
