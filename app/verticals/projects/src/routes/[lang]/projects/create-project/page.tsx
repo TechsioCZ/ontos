@@ -169,10 +169,7 @@ export const projectTargetFailureStatus = (failure: ProjectTargetFailure): 'forb
  * contract failure, not a reason to display adjacent data or fall back to a list row. The reader principal is part
  * of the request identity, and a superseded read can never publish, so another principal's response never applies.
  */
-export const projectTargetStateOf = (
-  project: ProjectTargetRecord,
-  request: ProjectTargetRequest,
-): ProjectTargetState =>
+export const projectTargetStateOf = (project: ProjectTargetRecord, request: ProjectTargetRequest): ProjectTargetState =>
   project.projectId === request.projectId && project.tenantId === request.scope.tenantId
     ? { project, projectId: request.projectId, status: 'ready' }
     : { projectId: request.projectId, status: 'unavailable' };
