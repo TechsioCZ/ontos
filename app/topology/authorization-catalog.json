@@ -11606,12 +11606,6 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "pricing"
-            ],
-            "subject": "identity"
           }
         },
         {

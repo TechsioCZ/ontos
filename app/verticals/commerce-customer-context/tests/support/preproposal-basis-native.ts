@@ -447,6 +447,52 @@ export const createRegisteredPreproposalCart = Effect.fn('PreproposalNative.crea
 );
 
 /**
+ * A basis is completed only by its buyer and only with the Quotation Pricing issued for it: a forged issuance (an
+ * invocation that issued no Quotation for this basis), another human of the Tenant and the Pricing module acting for
+ * the buyer are each refused, and the basis stays PREPARED for the buyer's own completion.
+ */
+const refuseUnownedCompletions = Effect.fn('PreproposalNative.refuseUnownedCompletions')(
+  function* refuseUnownedCompletions<Failure, Requirements>(input: {
+    readonly completion: typeof CompletePurchaseProposalBasisPayloadSchema.Type;
+    readonly intent: string;
+    readonly preparationInvocationId: (typeof CompletePurchaseProposalBasisPayloadSchema.Type)['pricingIssuanceInvocationId'];
+    readonly transport: PreproposalNativeTransport<Failure, Requirements>;
+  }) {
+    const { completion, intent, transport } = input;
+    const attempt = (role: NativeRole, key: string, payload: typeof completion) =>
+      transport
+        .authorize(role, contextAudience, requester)
+        .pipe(
+          Effect.flatMap((credential) =>
+            Effect.exit(
+              executeCompletePurchaseProposalBasisWithAuthorization(
+                payload,
+                Redacted.value(credential.authorization),
+                `${intent}:${key}`,
+                { ...credential.options, idempotencyKey: `${intent}:${key}` },
+              ),
+            ),
+          ),
+        );
+    const forged = yield* attempt('buyer', 'forged-issuance-complete', {
+      ...completion,
+      pricingIssuanceInvocationId: input.preparationInvocationId,
+    });
+    yield* requireProtocol(Exit.isFailure(forged), 'forged-issuance-completion-refused');
+    const foreign = yield* attempt(secondHumanRole, 'foreign-buyer-complete', completion);
+    yield* requireProtocol(Exit.isFailure(foreign), 'foreign-buyer-completion-refused');
+    const pricing = yield* attempt(pricingModuleRole, 'pricing-module-complete', completion);
+    const [refusal, ...others] = refusalsOf(pricing);
+    yield* requireProtocol(
+      Exit.isFailure(pricing) &&
+        others.length === 0 &&
+        Schema.is(CompletePurchaseProposalBasisActionForbiddenProblemSchema)(refusal),
+      'pricing-module-completion-refused-as-forbidden',
+    );
+  },
+);
+
+/**
  * Right actor, wrong subject: Pricing is a declared caller of the basis read, but the only record it could act for is
  * the second human's own Cart invocation, never a request of the buyer. Pricing declares no Originator Actions, so
  * the Shell refuses to issue that context: the read is never sent and Core records no decision for it.
@@ -552,7 +598,8 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
     );
     yield* requireProtocol(prepared.status === 'PREPARED', 'registered-preparation');
     const selector = { sourceRef: prepared.proposal.proposalRevisionRef.resourceId, sourceRevision: '1' };
-    const service = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    // The buyer reads its own basis input and quotes it (ruling of 13 Dec 2026, "Order chain triggers").
+    const service = yield* transport.authorize('buyer', contextAudience);
     const pricingInput = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'PRICING_INPUT' },
       Redacted.value(service.authorization),
@@ -605,8 +652,14 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
       ...selector,
       pricingIssuanceInvocationId: invocation.actionInvocationId,
     });
-    // The Pricing issuer is the only module that completes a basis, and it acts for the basis buyer (DESIGN D6).
-    const completer = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    // The buyer completes its own basis; D6 as amended no longer admits the Pricing module (ruling of 13 Dec 2026).
+    yield* refuseUnownedCompletions({
+      completion,
+      intent,
+      preparationInvocationId: prepared.preparationInvocationId,
+      transport,
+    });
+    const completer = yield* transport.authorize('buyer', contextAudience);
     const ready = yield* requireExecutionResult(
       PurchaseProposalBasisSchema,
       executeCompletePurchaseProposalBasisWithAuthorization(
@@ -622,7 +675,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         ready.pricingIssuerPrincipalId === transport.buyerPrincipalId,
       'registered-ready-provenance',
     );
-    const currentReader = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const currentReader = yield* transport.authorize('buyer', contextAudience);
     const current = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'CURRENT' },
       Redacted.value(currentReader.authorization),
@@ -679,7 +732,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         { ...creator.options, idempotencyKey: `${intent}:create-proposal` },
       ),
     );
-    const negativeCredential = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const negativeCredential = yield* transport.authorize('buyer', contextAudience);
     const alteredIssuance = yield* Schema.decodeUnknownEffect(CompletePurchaseProposalBasisPayloadSchema)({
       ...completion,
       pricingIssuanceInvocationId: randomUUID(),
@@ -733,8 +786,8 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         stage: 'wrong-actor-read-denied-by-actor-unbound',
       },
     );
-    // Wrong actor, declared carrier: completion declares only Pricing as an accessActor caller. The subject is the
-    // buyer of the relayed request; the module CCC is the actor, so Core must refuse it with deny.actor_unbound.
+    // Wrong actor: completion admits no module at all. The subject is the buyer of the relayed request; the module CCC
+    // is the actor, so Core must refuse it with deny.actor_forbidden.
     const cccActorOnCompletion = yield* transport.authorize(cccModuleRole, contextAudience, requester);
     const completionDecisionsBefore = yield* transport.core.delegatedDecisions(contextAudience);
     const refusedCompletion = yield* Effect.exit(
@@ -757,10 +810,10 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
       rowsSince(completionDecisionsBefore, yield* transport.core.delegatedDecisions(contextAudience)),
       {
         actorPrincipalId: transport.buyerPrincipalId,
-        code: 'deny.actor_unbound',
+        code: 'deny.actor_forbidden',
         delegatePrincipalId: transport.cccReaderPrincipalId,
         outcome: 'DENIED',
-        stage: 'wrong-actor-completion-denied-by-actor-unbound',
+        stage: 'wrong-actor-completion-denied-by-actor-forbidden',
       },
     );
     const nonBuyerSubjectRefusal = yield* refuseNonBuyerSubjectRead({ transport });
@@ -784,7 +837,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
     if (rejectedInvocations.length !== 1 || rejectedInvocation === undefined) {
       return yield* new PreproposalNativeProtocolError({ stage: 'changed-issuance-registered-request-provenance' });
     }
-    const retainedCredential = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const retainedCredential = yield* transport.authorize('buyer', contextAudience);
     const retained = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'CURRENT' },
       Redacted.value(retainedCredential.authorization),

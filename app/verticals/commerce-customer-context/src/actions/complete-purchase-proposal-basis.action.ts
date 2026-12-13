@@ -36,11 +36,6 @@ const handleCompletePurchaseProposalBasis = Effect.fn('CompletePurchaseProposalB
 
 export const completePurchaseProposalBasisAction = defineAction(
   {
-    accessActor: {
-      callers: ['pricing'],
-      reason: 'Pricing completes the purchase proposal basis for the buyer it prices',
-      subject: 'identity',
-    },
     accessDeclaration: {
       key: 'commerce.customer-context.purchase-proposal-basis.complete',
       kind: 'action',
