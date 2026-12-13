@@ -7,6 +7,7 @@ import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/contex
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
+import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
@@ -72,6 +73,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'retail-product-price': RetailProductPriceChannelApi,
       'retail-profile': RetailProfileChannelApi,
       search: SearchChannelApi,
+      'storefront-inquiries': StorefrontInquiriesChannelApi,
       // </generated-module-manifest-apis>
     },
     components: {

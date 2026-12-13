@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -20,7 +21,10 @@ import {
  * nothing, and what the handlers may be made for.
  */
 
-const { endpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+const { endpoints: definedEndpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+// Demo divergence: the demo groups are held by their own tests.
+const endpoints = definedEndpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId));
+const routeKeys = channelRouteKeys.filter((routeKey) => !isDemoStorefrontRoute(routeKey));
 
 const load = () => Effect.void;
 
@@ -31,14 +35,13 @@ const routeOf = (operationId: string) => {
   return channelRoutes[routeKey ?? 'context.read'];
 };
 
-const keysOfForm = (form: string) =>
-  channelRouteKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
+const keysOfForm = (form: string) => routeKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
 
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
     expect(endpoints).toHaveLength(54);
-    expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
+    expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
   it.each(endpoints)('takes the Channels and owner operations of $operationId from its annotations', (endpoint) => {
