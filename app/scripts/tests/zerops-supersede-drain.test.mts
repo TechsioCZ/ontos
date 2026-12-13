@@ -52,7 +52,12 @@ import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.
 /** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
 /** One process in each set, as on a host with one core. */
-const oneProcessEach = () => ({ owners: balanceProcesses(1), shell: balanceProcesses(1) });
+const oneProcessEach = () => ({
+  owners: balanceProcesses(1),
+  search: balanceProcesses(1),
+  searchPorts: new Set<number>(),
+  shell: balanceProcesses(1),
+});
 
 /**
  * Two real hosts on loopback, each the real `hostApplication` on its own socket with its own `crm` unit, so a
