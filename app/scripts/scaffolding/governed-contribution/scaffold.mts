@@ -210,6 +210,9 @@ const normalizeSupportImport = (candidate: string): string =>
     );
 const governedRedemptionDatabaseImport =
   "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive, gatewayAssertionRedemptionPgClient } from './auth/gateway-assertion-redemption.ts';";
+// Demo owners whose redemption database layer is built by their own runtime import it without the pool client.
+const governedRedemptionDatabaseLayerImport =
+  "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
 // Demo-only exception 1 (owner-action approvals): an owner that publishes the approval API keeps main's principal
 // verifier import and adds only the approval authenticator binding to it. It stands in for the principal import.
 const ownerApprovalPrincipalImport = OWNER_APPROVAL_AUTHENTICATION_SUPPORT_IMPORT;
@@ -220,6 +223,7 @@ const supportedGovernedImports = new Set([
   ownerApprovalPrincipalImport,
   governedRedemptionImport,
   governedRedemptionDatabaseImport,
+  governedRedemptionDatabaseLayerImport,
 ]);
 
 const compositionIdentity = (source: string): string | undefined => {
@@ -1095,7 +1099,10 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
           supportEntries.some((entry) => !supportedGovernedImports.has(entry)) ||
           supportEntries.filter(isGovernedPrincipalImport).length > 1 ||
           supportEntries.filter(
-            (entry) => entry === governedRedemptionImport || entry === governedRedemptionDatabaseImport,
+            (entry) =>
+              entry === governedRedemptionImport ||
+              entry === governedRedemptionDatabaseImport ||
+              entry === governedRedemptionDatabaseLayerImport,
           ).length > 1
         ) {
           return raiseScaffoldFailure(
@@ -1106,7 +1113,9 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
           if (
             supportEntries.includes(supportImport) ||
             (supportImport === governedPrincipalImport && supportEntries.includes(ownerApprovalPrincipalImport)) ||
-            (supportImport === governedRedemptionImport && supportEntries.includes(governedRedemptionDatabaseImport))
+            (supportImport === governedRedemptionImport &&
+              (supportEntries.includes(governedRedemptionDatabaseImport) ||
+                supportEntries.includes(governedRedemptionDatabaseLayerImport)))
           ) {
             continue;
           }
