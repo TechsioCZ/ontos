@@ -674,6 +674,30 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       });
     }),
   );
+  suite.effect('Czech accents and letter case fold in both directions on the native corpus', () =>
+    Effect.gen(function* accentFolding() {
+      const fixture = yield* acquire();
+      const facts = [
+        { id: 'accented', title: 'Novák' },
+        { id: 'upper', title: 'NOVAK' },
+        { id: 'other', title: 'Nováček' },
+      ];
+      yield* stage(fixture, facts);
+      const both = [judgment('accented', exactTitle, direct), judgment('upper', exactTitle, direct)];
+      for (const query of ['Novak', 'novák', 'NOVÁK']) {
+        for (const pageSize of [1, 5]) {
+          yield* assertCase(
+            fixture,
+            facts,
+            query,
+            { order: 'relevance', text: both },
+            fixture.lexicalOf(query),
+            pageSize,
+          );
+        }
+      }
+    }),
+  );
   suite.effect('H5-R02: lexical tiers in default and configured order', () =>
     Effect.gen(function* lexicalTiers() {
       const fixture = yield* acquire();

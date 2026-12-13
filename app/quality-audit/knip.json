@@ -46,6 +46,7 @@
         "!tools/oxlint/effect-native/tests/fixtures/**",
         "scripts/**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "quality-audit/knip-reporter.mts",
+        "scripts/bench/search-foundation/live-manifest.mts",
         "scripts/bench/search-foundation/run.mts",
         "scripts/search-dev-proof/cli.mts",
         "scripts/search-local/cli.mts",

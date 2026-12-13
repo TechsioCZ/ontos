@@ -268,7 +268,6 @@ const PopulationSchema = Schema.Struct({
  * without it, and the report names it next to the verdict instead of claiming it.
  */
 const UnmeasuredGateSchema = Schema.Struct({ gate: text, reason: text });
-export type UnmeasuredGate = typeof UnmeasuredGateSchema.Type;
 
 const everyAccountDeclared = (manifest: {
   readonly questions: readonly CapacityQuestion[];

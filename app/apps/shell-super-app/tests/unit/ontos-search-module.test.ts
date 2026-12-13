@@ -1237,6 +1237,32 @@ it.effect('a typeahead prefix suggests only caller-visible hits in one decision 
   }),
 );
 
+it.effect('search and typeahead ignore Czech accents and letter case in both directions', () =>
+  Effect.gen(function* accentFolding() {
+    const store = yield* corpusOf(
+      contentSlots,
+      [partyUnit, productUnit],
+      [
+        { assigned: me, resourceId: 'party-accented', title: 'Kancelář Novák', unit: partyUnit },
+        { assigned: me, resourceId: 'party-upper', title: 'TISKÁRNA NOVAK', unit: partyUnit },
+      ],
+    );
+    const world = recordingWorld(store, allowedLists);
+    for (const [query, expected] of [
+      ['Novak', ['party-accented', 'party-upper']],
+      ['novák', ['party-accented', 'party-upper']],
+      ['NOVÁK', ['party-accented', 'party-upper']],
+      ['kancelar', ['party-accented']],
+      ['tiskarna', ['party-upper']],
+    ] as const) {
+      const searched = yield* world.search.search({ now, scope }, { query });
+      expect(hitIds(resultsOf(searched)), `search ${query}`).toEqual(expected);
+      const suggested = yield* world.search.suggest({ now, scope }, query);
+      expect(hitIds(suggested.suggestions), `suggest ${query}`).toEqual(expected);
+    }
+  }),
+);
+
 it.effect('a typeahead typo is corrected over the caller-visible population', () =>
   Effect.gen(function* typoSuggestions() {
     const store = yield* staffCorpus;
