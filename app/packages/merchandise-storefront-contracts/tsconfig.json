@@ -11,7 +11,7 @@
     "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__merchandise-storefront-contracts.tsbuildinfo",
     "types": ["node"]
   },
-  "include": ["src", "tests", "*.config.ts"],
+  "include": ["src"],
   "references": [
     { "path": "../core-runtime" },
     { "path": "../shared-contracts" }
