@@ -1,4 +1,5 @@
 import { cleanup, screen, within } from '@testing-library/react';
+import { ShellRecordPageSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 
@@ -16,6 +17,8 @@ import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
 import type { HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
 import { searchPageHref } from '../../../../src/routes/[lang]/search/search-page-model.ts';
+import { withRecordDestinations } from '../../../../api/modules/shell-record-pages.ts';
+import type { ShellRecordCatalog } from '../../../../api/modules/shell-record-pages.ts';
 import type { SearchPageModel } from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import SearchPage from '../../../../src/routes/[lang]/search/page.tsx';
 import { shellTestCopy } from '../../../support/shell-i18n.tsx';
@@ -57,6 +60,7 @@ const inventoryModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('inventory.st
 const plainResourceId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
 const awkwardResourceId = Schema.decodeUnknownSync(ResourceIdSchema)('unit #1/2');
 const projectsModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('projects.core');
+const recordPage = Schema.decodeUnknownSync(ShellRecordPageSchema);
 
 const authenticatedShell = (): HomePageModel => ({
   compositionRevision: '1'.repeat(64),
@@ -102,24 +106,61 @@ const authenticatedShell = (): HomePageModel => ({
   theme: businessShellTheme,
 });
 
-const readyModel = (
-  resourceType: string,
-  resourceId: typeof plainResourceId,
-): Extract<SearchPageModel, { state: 'ready' }> => ({
-  query: 'unit',
-  response: {
-    partial: false,
-    reports: [],
-    results: [
-      {
-        kind: 'resource',
-        opens: { kind: 'record-view' },
-        ref: { moduleId: projectsModuleId, resourceId, resourceType },
-        title: 'Unit 1',
+/**
+ * The release the hits of these tests come from: each Projects resource type says where its records open, and the
+ * Shell's resolver (`withRecordDestinations`, as the search endpoint runs it) turns that into each hit's destination.
+ */
+const release: ShellRecordCatalog = {
+  contracts: [
+    {
+      manifest: {
+        module: { id: projectsModuleId },
+        publicSurface: {
+          resourceTypes: [
+            {
+              key: 'projects.project',
+              recordPage: recordPage({
+                page: 'projects.core.page.project',
+                parameter: { in: 'path', name: 'projectId' },
+              }),
+            },
+            {
+              key: 'projects.milestone',
+              recordPage: recordPage({
+                page: 'projects.core.page.plan',
+                parameter: { in: 'query', name: 'milestone' },
+              }),
+            },
+            { key: 'projects.note', recordPage: recordPage({ none: 'No page; the record view shows it.' }) },
+            { key: 'projects.binding', recordPage: recordPage({ none: 'No page for a binding exists yet.' }) },
+          ],
+          shellContributions: {
+            pages: [
+              { contributionKey: 'projects.core.page.project', routePath: '/projekty/:projectId' },
+              { contributionKey: 'projects.core.page.plan', routePath: '/projekty/plan' },
+            ],
+            resourceDetails: [{ resourceType: 'projects.note' }],
+          },
+        },
       },
-    ],
-    total: 1,
-  },
+    },
+  ],
+};
+
+/** A Projects hit with the destination the resolver gives it. */
+const resolvedHit = (resourceType: string, resourceId: typeof plainResourceId, title = 'Unit 1'): OntosSearchResult => {
+  const [hit] = withRecordDestinations(release, [
+    { kind: 'resource' as const, ref: { moduleId: projectsModuleId, resourceId, resourceType }, title },
+  ]);
+  if (hit === undefined) {
+    throw new Error('the resolver answers every hit');
+  }
+  return hit;
+};
+
+const readyModel = (results: readonly OntosSearchResult[]): Extract<SearchPageModel, { state: 'ready' }> => ({
+  query: 'unit',
+  response: { partial: false, reports: [], results, total: results.length },
   shell: authenticatedShell(),
   state: 'ready',
 });
@@ -134,43 +175,75 @@ const renderSearch = (model: SearchPageModel, language: ShellLanguage = 'en') =>
     shellTestCopy(language, copy),
   );
 
-/** Links the page rendered into a resource route, in any language. */
-const resourceLinks = () =>
-  screen
-    .queryAllByRole('link')
-    .filter((link) => /^\/(?:en\/resources|cs\/zdroje)\//u.test(link.getAttribute('href') ?? ''));
+/** The links the page rendered for its hits: every link of a result row. */
+const hitLinks = () => screen.queryAllByRole('link').filter((link) => link.closest('main li') !== null);
+
+const hrefOf = (title: string) => screen.getByRole('link', { name: title }).getAttribute('href') ?? '';
+
+/** The localized href of an owner page destination, exactly as the resolver stated its path and query. */
+const ownerPageHref = (hit: OntosSearchResult, language: ShellLanguage) => {
+  if (hit.opens?.kind !== 'page') {
+    throw new Error(`expected an owner page destination for ${hit.ref.resourceType}`);
+  }
+  const query = hit.opens.search === undefined ? '' : `?${new URLSearchParams(hit.opens.search).toString()}`;
+  return `/${language}${hit.opens.path}${query}`;
+};
 
 afterEach(cleanup);
 
-it.effect('a search result links to the localised resource route of its own reference', () =>
-  Effect.gen(function* resultLink() {
-    yield* renderSearch(readyModel('projects.project', plainResourceId));
+it.effect('each hit opens the record page its resource type declares, as the resolver states it', () =>
+  Effect.gen(function* perUnitRecordPages() {
+    const project = resolvedHit('projects.project', plainResourceId, 'Project 1');
+    const milestone = resolvedHit('projects.milestone', plainResourceId, 'Milestone 1');
+    expect([project.opens?.kind, milestone.opens?.kind]).toEqual(['page', 'page']);
+    yield* renderSearch(readyModel([project, milestone]));
 
-    expect(resourceLinks()).toHaveLength(1);
-    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/en/resources/projects.core/projects.project/unit-1',
-    );
+    expect(hrefOf('Project 1')).toBe(ownerPageHref(project, 'en'));
+    expect(hrefOf('Milestone 1')).toBe(ownerPageHref(milestone, 'en'));
+    expect(hitLinks()).toHaveLength(2);
   }),
 );
 
-it.effect('a search result resolves the Czech resource route from the same canonical target', () =>
-  Effect.gen(function* czechResultLink() {
-    yield* renderSearch(readyModel('projects.project', plainResourceId), 'cs');
+it.effect('a Czech reader opens the same owner record page in Czech', () =>
+  Effect.gen(function* czechRecordPage() {
+    const project = resolvedHit('projects.project', plainResourceId);
+    yield* renderSearch(readyModel([project]), 'cs');
 
-    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/cs/zdroje/projects.core/projects.project/unit-1',
-    );
+    expect(hrefOf('Unit 1')).toBe(ownerPageHref(project, 'cs'));
   }),
 );
 
-it.effect('resource path segments stay percent-encoded per segment', () =>
-  Effect.gen(function* encodedSegments() {
-    yield* renderSearch(readyModel('projects.project', awkwardResourceId));
+it.effect('a record ID stays one encoded path segment of its owner page', () =>
+  Effect.gen(function* encodedRecordPage() {
+    const project = resolvedHit('projects.project', awkwardResourceId);
+    expect(project.opens).toMatchObject({ kind: 'page' });
+    yield* renderSearch(readyModel([project]));
 
-    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/en/resources/projects.core/projects.project/unit%20%231%2F2',
-    );
+    expect(hrefOf('Unit 1')).toBe(ownerPageHref(project, 'en'));
+    expect(hrefOf('Unit 1').split('/').at(-1)).toBe(encodeURIComponent(awkwardResourceId));
   }),
+);
+
+it.effect(
+  'a type without a record page opens the record view of its own reference, and a type with neither opens nothing',
+  () =>
+    Effect.gen(function* recordViewAndNowhere() {
+      const note = resolvedHit('projects.note', awkwardResourceId, 'Note 1');
+      const binding = resolvedHit('projects.binding', plainResourceId, 'Binding 1');
+      expect(note.opens).toEqual({ kind: 'record-view' });
+      expect(binding.opens).toBeUndefined();
+      yield* renderSearch(readyModel([note, binding]));
+
+      // The record view is addressed by the hit's reference, each segment encoded on its own.
+      expect(hrefOf('Note 1').startsWith('/en/')).toBe(true);
+      expect(
+        hrefOf('Note 1').endsWith(
+          ['projects.core', 'projects.note', awkwardResourceId].map((segment) => encodeURIComponent(segment)).join('/'),
+        ),
+      ).toBe(true);
+      expect(screen.getByText('Binding 1').closest('a')).toBeNull();
+      expect(hitLinks()).toHaveLength(1);
+    }),
 );
 
 it.effect('hits are grouped by module under its navigation label, each with its record type', () =>
@@ -221,7 +294,7 @@ it.effect('an empty result set exposes no resource affordance', () =>
     });
 
     expect(screen.getByText('No authorized results found.')).toBeTruthy();
-    expect(resourceLinks()).toHaveLength(0);
+    expect(hitLinks()).toHaveLength(0);
   }),
 );
 
@@ -234,7 +307,7 @@ it.effect('an unavailable search exposes no resource affordance', () =>
     });
 
     expect(screen.getByText('Search unavailable')).toBeTruthy();
-    expect(resourceLinks()).toHaveLength(0);
+    expect(hitLinks()).toHaveLength(0);
   }),
 );
 
@@ -266,26 +339,11 @@ it.effect('a stale search release exposes only the reload message', () =>
 
 it.effect('the next-page link keeps the query and carries the opaque continuation', () =>
   Effect.gen(function* nextSearchPage() {
-    const model = readyModel('projects.project', plainResourceId);
+    const model = readyModel([resolvedHit('projects.project', plainResourceId)]);
     yield* renderSearch({ ...model, nextPageHref: searchPageHref('/cs/hledat', 'unit + 1', 'opaque_25') }, 'cs');
     expect(screen.getByRole('link', { name: 'Next page' }).getAttribute('href')).toBe(
       '/cs/hledat?cursor=opaque_25&q=unit+%2B+1',
     );
-  }),
-);
-
-it.effect('a hit opens the owner page it declares, with the query that selects the record', () =>
-  Effect.gen(function* ownerPageLink() {
-    const result: OntosSearchResult = {
-      kind: 'resource',
-      opens: { kind: 'page', path: '/crm/clients', search: { client: 'client-7' } },
-      ref: { moduleId: projectsModuleId, resourceId: plainResourceId, resourceType: 'projects.project' },
-      title: 'Unit 1',
-    };
-    const model = readyModel('projects.project', plainResourceId);
-    yield* renderSearch({ ...model, response: { ...model.response, results: [result] } });
-
-    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe('/en/crm/clients?client=client-7');
   }),
 );
 
@@ -309,13 +367,13 @@ it.effect('a hit whose title the caller may not see is named as hidden, and an i
 
     expect(screen.getByText('Name not visible')).toBeTruthy();
     expect(screen.getByText('Some search providers are temporarily unavailable.')).toBeTruthy();
-    expect(resourceLinks()).toHaveLength(0);
+    expect(hitLinks()).toHaveLength(0);
   }),
 );
 
 it.effect("a module group is labelled in the reader's language", () =>
   Effect.gen(function* czechGroupLabel() {
-    const model = readyModel('stock-item', plainResourceId);
+    const model = readyModel([]);
     yield* renderSearch(
       {
         ...model,
