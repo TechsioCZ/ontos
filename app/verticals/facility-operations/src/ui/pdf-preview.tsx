@@ -1,4 +1,3 @@
-/// <reference types="@modern-js/ultramodern-app-tools/react-types" />
 // Render the already-authorized file in-page rather than relying on a browser PDF plug-in (absent
 // in headless browsers and on many phones). No public file URL or external document service is used.
 import { ScrollRegion } from '@app/admin-ui';

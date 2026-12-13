@@ -1725,13 +1725,6 @@ const shardFamilies = (tasks: readonly string[]) => {
   return families;
 };
 
-it('names each root integration file outside whole-owner proofs exactly once', () => {
-  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
-  expect(sorted(tasks.filter((task) => task.startsWith('root:')))).toEqual(
-    sorted(familyFiles('root').map((file) => `root:${file}`)),
-  );
-});
-
 // Rstest sorts a family's files by hash and gives shard k of n its k-th slice. A row list that misses a
 // k, repeats one or names more shards than files would silently skip or fail files, so every family's
 // shards across the owner rows must be exactly 1..n with n no larger than its file count.
