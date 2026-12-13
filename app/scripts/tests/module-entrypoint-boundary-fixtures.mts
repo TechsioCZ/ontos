@@ -23,6 +23,8 @@ export const PRIVATE_COLOCATED_CALLABLE_CASE = 'private co-located callable';
 export const PARTY_VERTICAL_PATH = 'verticals/party-registry';
 
 export const PARTY_CONTRACTS_PACKAGE_PATH = 'packages/party-registry-contracts';
+/** Party Registry's published Counterparty currentness read, which its module API mounts. */
+export const PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH = 'packages/party-registry-currentness-contracts';
 
 export const MARKET_DEPLOYMENT_ID = 'commerce-market-catalog';
 
@@ -1678,8 +1680,8 @@ export const makeActualPartyClientFixture = Effect.fn(function* actualPartyClien
       ],
     }),
   );
-  // Party Registry's resources import their identifiers from its value kernel.
-  for (const folder of [PARTY_VERTICAL_PATH, PARTY_CONTRACTS_PACKAGE_PATH]) {
+  // Party Registry's resources import their identifiers from its value kernel; its module API mounts its published read.
+  for (const folder of [PARTY_VERTICAL_PATH, PARTY_CONTRACTS_PACKAGE_PATH, PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH]) {
     for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
       yield* write(root, file, source);
     }
@@ -1716,6 +1718,7 @@ export const makeActualPartyClientFixture = Effect.fn(function* actualPartyClien
         'dir',
       ),
   );
+  yield* linkWorkspacePackages(root, [PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH]);
   yield* Effect.promise(
     async () =>
       await symlink(
@@ -1854,6 +1857,7 @@ export const makeActualPrivacyClientFixture = Effect.fn(function* actualPrivacyC
     PRIVACY_CONTRACTS_PACKAGE_PATH,
     PARTY_VERTICAL_PATH,
     PARTY_CONTRACTS_PACKAGE_PATH,
+    PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
   ]) {
     for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
       yield* write(root, file, source);
@@ -1888,7 +1892,11 @@ export const makeActualPrivacyClientFixture = Effect.fn(function* actualPrivacyC
         'dir',
       ),
   );
-  yield* linkWorkspacePackages(root, [PARTY_VERTICAL_PATH, PARTY_CONTRACTS_PACKAGE_PATH]);
+  yield* linkWorkspacePackages(root, [
+    PARTY_VERTICAL_PATH,
+    PARTY_CONTRACTS_PACKAGE_PATH,
+    PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
+  ]);
   yield* writeLinkedCoreSdk(root, workspace);
   return root;
 });
