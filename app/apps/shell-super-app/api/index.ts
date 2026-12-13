@@ -572,6 +572,7 @@ import type {
   ShellResourceGateways,
 } from './modules/shell-resources.ts';
 import { moduleSearchProviderGateway } from './modules/shell-search-provider-gateway.ts';
+import { ownerRecordGateway } from './modules/owner-record-gateway.ts';
 
 const RequestHeadersSchema = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Undefined]));
 type RequestHeaders = Schema.Schema.Type<typeof RequestHeadersSchema>;
@@ -6140,8 +6141,11 @@ export const shellProductionRuntimeArguments = Object.freeze([
   undefined,
   true,
   ExternalIdentityProviderContextAccessLive.pipe(Layer.provide(approvedModuleCatalogLive)),
-  // Search reaches each provider's approved owner release; resource detail providers are not served yet.
-  { resource: unavailableResourceGateways.resource, search: moduleSearchProviderGateway },
+  // Search and record views reach each owner's approved release; owner timelines are not served yet.
+  {
+    resource: { detail: ownerRecordGateway.detail, timeline: unavailableResourceGateways.resource.timeline },
+    search: moduleSearchProviderGateway,
+  },
   defaultScopedModuleStateFactory,
   ExternalIdentityProviderDeploymentLive.pipe(Layer.provide(approvedModuleCatalogLive)),
 ] as const satisfies ShellAuthenticationApiRuntimeArguments);

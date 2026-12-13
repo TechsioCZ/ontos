@@ -31,5 +31,4 @@ export const paymentTermResourceDescriptor = {
   key: 'payment.term-catalog.payment-term',
   label: 'Payment Term',
   owningModuleId: 'payment.term-catalog',
-  recordPage: { none: 'Payment Terms has no Shell page for a payment term yet.' },
 } as const satisfies OntosResourceType;

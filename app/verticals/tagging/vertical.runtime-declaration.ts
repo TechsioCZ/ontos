@@ -8,6 +8,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -155,7 +156,13 @@ export const taggingRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(tagDetailRead, 'demo.tagging.tag', {
+          record: 'tag',
+          request: { tagId: 'id' },
+          title: 'name',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

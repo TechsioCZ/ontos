@@ -29,5 +29,4 @@ export const tagResourceDescriptor = {
   key: 'demo.tagging.tag',
   label: 'Tag',
   owningModuleId: 'demo.tagging',
-  recordPage: { none: 'Tagging has no page for one tag; its tag list selects no record.' },
 } as const satisfies OntosResourceType;
