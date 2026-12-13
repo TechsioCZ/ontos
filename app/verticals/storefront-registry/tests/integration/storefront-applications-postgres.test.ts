@@ -79,6 +79,7 @@ const register = (runtime: Runtime, scopeTenantId: string, storefrontAppId: stri
         jsonText({
           actionInvocationId: invocation,
           allowedChannels: ['B2C', 'B2B'],
+          allowedOrigins: [],
           effectiveInterval: { effectiveFrom: '2026-09-01T10:00:00+02:00' },
           lifecycle: 'ACTIVE',
           principalId,
@@ -123,6 +124,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry applicati
                 jsonText({
                   actionInvocationId: '7a000000-0000-4000-8000-000000000104',
                   allowedChannels: ['B2C'],
+                  allowedOrigins: [],
                   effectiveInterval: {
                     effectiveFrom: '2026-09-01T08:00:00.000Z',
                     effectiveTo: '2027-01-01T00:00:00.000Z',
