@@ -7,6 +7,7 @@ import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-ca
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { CounterpartyCurrentResponseSchema } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import type { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { ConfigProvider, DateTime, Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -70,6 +71,13 @@ const exercise = <A, E, R>(
   prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* exerciseOwnerReads() {
+    // The host hands Assortment its own module key; delegation reads it from that slot, never from configuration.
+    yield* claimHostedModuleCredentials(['assortment']).pipe(
+      Effect.flatMap((receiver) =>
+        receiver.accept({ credentials: { assortment: Redacted.make(moduleKey) }, schemaVersion: 1 }),
+      ),
+      Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
+    );
     const requests: Request[] = [];
     let sequence = 0;
     const crypto = SecureRandom.make((size) => {
