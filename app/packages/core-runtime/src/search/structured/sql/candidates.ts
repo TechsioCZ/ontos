@@ -63,8 +63,9 @@ import { planTsQuerySegments, renderTsQuery, simplifyTsQuery, tsQueryExclusions 
  * real positions of one segment (consecutive segments overlap by the longest legal phrase), unless
  * an operand it needs positions of matches a positionless lexeme, or one of its exclusions is
  * undecidable on the logical vector: its item holds anywhere while an excluded lexeme is
- * positionless. The positionless parts are bounded presence probes of the actual operands; no read
- * builds a vector of the positionless lexemes.
+ * positionless. The positionless parts are probes of the actual operands on the positionless lexemes
+ * of a segment. Every condition on one logical vector is decided in one pass over its physical
+ * vectors (`structuredTextProbes`).
  */
 
 /** The tenant and the allocated scope every structured statement is confined to. */
@@ -299,33 +300,76 @@ export const structuredCallerVectorSql = (vector: SQL, caller: StructuredCallerC
     ? vector
     : sql`(case when ${caller.hidden} & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 then ${vector} else ts_filter(${vector}, ${caller.weights}) end)`;
 
-/** Where a query is evaluated on the segments of one entry. */
-interface SegmentTarget {
-  readonly entry: SQL;
-  readonly kind: number;
-  /** The vector of segment `s` as it is read: `s.lexemes`, through the caller filter where one applies. */
-  readonly lexemes: SQL;
-  readonly member: SQL;
-  readonly prefix: string;
-  /** The namespaces whose lexemes are positionless (stripped) in this logical vector. */
-  readonly stripped: readonly string[];
-}
+/*
+ * Text probes. A text condition is decided by probes: one tsquery on one logical vector of a row
+ * (the full or short vector of an entry, the own vector of a member) in one mode: on the vector as
+ * the caller sees it, on the stored vector, or on its positionless lexemes. All probes of one target
+ * are evaluated in one pass over the physical vectors of its logical vector (the row vector, or the
+ * segments), a lateral relation whose `held` column lists the ordinals of the probes that hold in
+ * some physical vector; every condition on the target is an expression over `held`. A statement
+ * therefore has one subquery and one tsquery array parameter per target, whatever the number of
+ * query parts, slots, levels, weight classes and caller variants it decides.
+ */
 
-const SEGMENT_LEXEMES = sql`s.lexemes`;
+const PROBE_VIEW = 0;
+const PROBE_STORED = 1;
+const PROBE_POSITIONLESS = 2;
+type ProbeMode = typeof PROBE_POSITIONLESS | typeof PROBE_STORED | typeof PROBE_VIEW;
+
+const ALL_WEIGHTS = sql.raw(`'{a,b,c,d}'::"char"[]`);
 const FIRST_MEMBER = sql`0`;
 /** Positionless in the full vector: the member-level lexemes and the facet markers. */
 const FULL_STRIPPED: readonly string[] = [...STRUCTURED_MEMBER_LEXEME_NAMESPACES, STRUCTURED_LEXEME_FACET];
 const NOTHING_STRIPPED: readonly string[] = [];
 
-/** The segments `s` of the target's logical vector: the relation and its restriction. */
-const targetSegmentsSql = (target: SegmentTarget): SQL =>
-  sql`${searchStructuredTextSegments} s where s.entry_id = ${target.entry} and s.vector_kind = ${structuredSqlInteger(target.kind)} and s.member_ordinal = ${target.member}`;
+/** A tsquery array as one bound text parameter. */
+const structuredTsQueryArray = (texts: readonly string[]): SQL => sql`${structuredTextArrayLiteral(texts)}::tsquery[]`;
 
-const segmentAtomSql = (target: SegmentTarget, node: TsQueryNode): SQL =>
-  sql`exists (select 1 from ${targetSegmentsSql(target)} and ${target.lexemes} @@ ${structuredTsQueryParam(node, target.prefix)})`;
+/** One logical vector, as a relation of its physical vectors: columns `stored` and `segment` (a segment, not the row vector). */
+export interface StructuredTextTarget {
+  /** Alias of the lateral relation that holds `held`. */
+  readonly alias: string;
+  /** Absent where nothing is hidden. */
+  readonly caller?: StructuredCallerColumns;
+  /** Scope prefix of the vector's lexemes (the full vector), else empty. */
+  readonly prefix: string;
+  readonly rows: SQL;
+  /** The namespaces whose lexemes are positionless (stripped) in this logical vector. */
+  readonly stripped: readonly string[];
+}
+
+/** The probes of one target: conditions over its `held` column and the lateral pass that computes it. */
+export interface StructuredTextProbes {
+  /** Whether a query holds on the logical vector as the caller sees it. */
+  readonly holds: (node: TsQueryNode) => SQL;
+  /** ` cross join lateral (…) <alias>` evaluating every probe asked for so far; empty when none was. */
+  readonly lateral: () => SQL;
+  /** Whether a query holds on the stored logical vector, positionless lexemes included. */
+  readonly storedHolds: (node: TsQueryNode) => SQL;
+}
+
+/**
+ * The physical vectors of one logical vector of a row: the row vector `inline`, or the segments of
+ * `kind` and member ordinal `member` of entry `entry` when the row is segmented.
+ */
+export const structuredVectorRowsSql = (vector: {
+  readonly entry: SQL;
+  readonly inline: SQL;
+  readonly kind: number;
+  readonly member: SQL;
+  readonly segmented: SQL;
+}): SQL =>
+  sql`select s.lexemes as stored, true as segment from ${searchStructuredTextSegments} s where ${vector.segmented} and s.entry_id = ${vector.entry} and s.vector_kind = ${structuredSqlInteger(vector.kind)} and s.member_ordinal = ${vector.member} union all select ${vector.inline}, false where not ${vector.segmented}`;
+
+/**
+ * The own vectors of every member of entry `entry` with text, while `when` holds: each member's row
+ * vector, or its segments.
+ */
+export const structuredMemberVectorRowsSql = (entry: SQL, when: SQL): SQL =>
+  sql`select s.lexemes as stored, true as segment from ${searchStructuredMembers} w join ${searchStructuredTextSegments} s on s.entry_id = w.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_MEMBER)} and s.member_ordinal = w.ordinal where ${when} and w.entry_id = ${entry} and w.segmented union all select w.lexemes, false from ${searchStructuredMembers} w where ${when} and w.entry_id = ${entry} and not w.segmented`;
 
 /** Whether a lexeme operand can match a lexeme of a stripped namespace of the target. */
-const strippable = (target: SegmentTarget, { prefix, text }: TsQueryLexemeNode): boolean =>
+const strippable = (target: StructuredTextTarget, { prefix, text }: TsQueryLexemeNode): boolean =>
   target.stripped.some((namespace) => text.startsWith(namespace) || (prefix && namespace.startsWith(text)));
 
 /** The lexeme operands whose own positions a positional node needs: not its excluded lexemes. */
@@ -339,151 +383,147 @@ const positionedOperands = (node: TsQueryNode): readonly TsQueryLexemeNode[] => 
   return 'items' in node ? node.items.flatMap(positionedOperands) : [];
 };
 
+/** Some of the operands, without weights: a probe of the positionless lexemes. */
+const bareOperands = (operands: readonly TsQueryLexemeNode[]): TsQueryNode => ({
+  items: operands.map(({ prefix, text }): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix, text })),
+  kind: KIND_OR,
+});
+
 /**
- * A bounded Boolean probe: some operand matches a positionless lexeme of the target's logical
- * vector. Each segment that holds an operand is asked whether one of its matching lexemes has no
- * positions; no lexeme set is aggregated, however many lexemes a prefix reaches.
+ * The probes of `target`. The answer is `evaluateCoreSearchSegmentedQuery`'s: `and`, `or` and the
+ * constants combine across physical vectors and every other node is one probe that holds in some
+ * physical vector. On the row vector a positional node (phrase, exclusion) holds as PostgreSQL
+ * decides it; on segments it holds on the real positions of one segment (consecutive segments
+ * overlap by the longest legal phrase), unless an operand whose positions it needs matches a
+ * positionless lexeme, or one of its exclusions is undecidable on the logical vector (its item
+ * holds anywhere while an excluded lexeme is positionless). The positionless parts are probes of
+ * the actual operands on the positionless lexemes of a segment, made only where the operand's
+ * namespace can be stripped in this vector; a row vector has none.
  */
-const strippedPresentSql = (target: SegmentTarget, operands: readonly TsQueryLexemeNode[]): SQL => {
-  const bare = operands.map(({ prefix, text }): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix, text }));
-  const matches = structuredSqlAny(
-    bare.map(({ prefix, text }) => {
-      const stored = [target.prefix, text].join('');
-      return prefix ? sql`starts_with(u.lexeme, ${stored}::text)` : sql`u.lexeme = ${stored}::text`;
-    }),
-  );
-  return sql`exists (select 1 from ${targetSegmentsSql(target)} and s.lexemes @@ ${structuredTsQueryParam({ items: bare, kind: KIND_OR }, target.prefix)} and exists (select 1 from unnest(s.lexemes) u where u.positions is null and ${matches}))`;
+export const structuredTextProbes = (target: StructuredTextTarget): StructuredTextProbes => {
+  const probes: { readonly mode: ProbeMode; readonly text: string }[] = [];
+  const ordinals = new Map<string, number>();
+  const held = sql.raw(`${target.alias}.held`);
+  const probe = (mode: ProbeMode, node: TsQueryNode): SQL => {
+    const text = renderTsQuery(node, target.prefix);
+    const key = [mode, text].join(ARRAY_SEPARATOR);
+    const ordinal = ordinals.get(key) ?? probes.push({ mode, text });
+    ordinals.set(key, ordinal);
+    return sql`(${structuredSqlInteger(ordinal)} = any(${held}))`;
+  };
+  const positional = (node: TsQueryNode): SQL => {
+    const undecided = positionedOperands(node).filter((operand) => strippable(target, operand));
+    const undecidable = [
+      ...(undecided.length === 0 ? [] : [probe(PROBE_POSITIONLESS, bareOperands(undecided))]),
+      ...tsQueryExclusions(node).flatMap(({ excluded, item }) => {
+        const stripped = excluded.filter((operand) => strippable(target, operand));
+        return stripped.length === 0
+          ? []
+          : [sql`(${probe(PROBE_POSITIONLESS, bareOperands(stripped))} and ${probe(PROBE_VIEW, item)})`];
+      }),
+    ];
+    const holds = probe(PROBE_VIEW, node);
+    return undecidable.length === 0 ? holds : sql`(${holds} and not ${structuredSqlAny(undecidable)})`;
+  };
+  const lateral = (): SQL => {
+    if (probes.length === 0) {
+      return sql.empty();
+    }
+    const view = structuredCallerVectorSql(sql`v.stored`, target.caller);
+    const positionless = probes.some(({ mode }) => mode === PROBE_POSITIONLESS)
+      ? sql`(case when v.segment then ts_delete(v.stored, tsvector_to_array(ts_filter(v.stored, ${ALL_WEIGHTS}))) end)`
+      : sql`null::tsvector`;
+    const modes = sql.raw(`'{${probes.map(({ mode }) => mode.toString()).join(ARRAY_SEPARATOR)}}'::integer[]`);
+    const matches = sql`(case p.mode when ${structuredSqlInteger(PROBE_VIEW)} then v.view @@ p.query when ${structuredSqlInteger(PROBE_STORED)} then v.stored @@ p.query else v.positionless @@ p.query end)`;
+    // Both subqueries stay apart: each vector is fetched and its caller view computed once, not once per
+    // probe. A stored vector is usually out of line; `||` with the empty vector leaves its value in memory.
+    const vectors = sql`select v.stored, ${view} as view, ${positionless} as positionless from (select v.stored || ''::tsvector as stored, v.segment from (${target.rows}) v offset 0) v offset 0`;
+    const matched = sql`select p.ordinal::integer as ordinal from unnest(${structuredTsQueryArray(probes.map(({ text }) => text))}, ${modes}) with ordinality p(query, mode, ordinal) where ${matches} offset 0`;
+    return sql` cross join lateral (select coalesce(array_agg(p.ordinal), '{}'::integer[]) as held from (${vectors}) v cross join lateral (${matched}) p) ${sql.raw(target.alias)}`;
+  };
+  return {
+    holds: (node) =>
+      structuredTsQuerySql(node, (atom) =>
+        atom.kind === KIND_PHRASE || atom.kind === KIND_EXCEPT ? positional(atom) : probe(PROBE_VIEW, atom),
+      ),
+    lateral,
+    storedHolds: (node) => probe(PROBE_STORED, node),
+  };
 };
 
-/**
- * A positional node (phrase, exclusion) on the segments, with the answer of
- * `evaluateCoreSearchSegmentedQuery`: it holds on the real positions of one segment (consecutive
- * segments overlap by the longest legal phrase), no operand whose positions it needs matches a
- * positionless lexeme (such an operand is undecidable), and no exclusion is undecidable on the
- * logical vector (its item holds anywhere while an excluded lexeme is positionless). The
- * positionless parts are bounded presence probes of the actual operands, made only where the
- * operand's namespace can be stripped in this vector; a segment is never overlaid with them.
- */
-const segmentPositionalSql = (target: SegmentTarget, node: TsQueryNode): SQL => {
-  const holds = segmentAtomSql(target, node);
-  const undecided = positionedOperands(node).filter((operand) => strippable(target, operand));
-  const undecidable = [
-    ...(undecided.length === 0 ? [] : [strippedPresentSql(target, undecided)]),
-    ...tsQueryExclusions(node).flatMap(({ excluded, item }) => {
-      const stripped = excluded.filter((operand) => strippable(target, operand));
-      return stripped.length === 0
-        ? []
-        : [sql`(${strippedPresentSql(target, stripped)} and ${segmentAtomSql(target, item)})`];
-    }),
-  ];
-  return undecidable.length === 0 ? holds : sql`(${holds} and not ${structuredSqlAny(undecidable)})`;
-};
-
-const segmentedHoldsSql = (node: TsQueryNode, target: SegmentTarget): SQL =>
-  structuredTsQuerySql(node, (atom) =>
-    atom.kind === KIND_PHRASE || atom.kind === KIND_EXCEPT
-      ? segmentPositionalSql(target, atom)
-      : segmentAtomSql(target, atom),
-  );
-
-/** What a text condition on an entry is evaluated with: the entry row alias and the caller columns. */
-export interface StructuredTextSource {
-  /** Absent where nothing is hidden. */
-  readonly caller?: StructuredCallerColumns;
-  /** Alias of a `search_structured_entries` row. */
-  readonly entry: string;
-}
-
-/** The text source of entry `entry` read with `caller`, when there is one. */
-export const structuredTextSource = (
-  entry: string,
-  caller: StructuredCallerColumns | undefined,
-): StructuredTextSource => (caller === undefined ? { entry } : { caller, entry });
-
-/**
- * Whether a document-namespace query holds on the document text as the caller sees it: the
- * scope-prefixed full vector (the short vector first, a cheaper sufficient test), or its segments.
- */
-export const structuredDocumentHoldsSql = (
+/** The full-vector target of entry row `entry` (scope prefix, positionless member lexemes and markers). */
+export const structuredFullTextTarget = (
   scope: StructuredSqlScope,
-  source: StructuredTextSource,
-  node: TsQueryNode,
-): SQL => {
-  const entry = sql.raw(source.entry);
-  const prefix = structuredScopePrefix(scope.scopeId);
-  const short = structuredCallerVectorSql(sql`${entry}.lex_short`, source.caller);
-  const full = structuredCallerVectorSql(sql`${entry}.lex_full`, source.caller);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${entry}.entry_id`,
-    kind: STRUCTURED_VECTOR_FULL,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, source.caller),
-    member: FIRST_MEMBER,
-    prefix,
-    stripped: FULL_STRIPPED,
-  });
-  return sql`(case when ${entry}.segmented then ${segmented} else (${short} @@ ${structuredTsQueryParam(node)} or ${full} @@ ${structuredTsQueryParam(node, prefix)}) end)`;
-};
-
-/** Whether a query holds on the short vector of the document (weight classes A to C), or its segments. */
-export const structuredShortHoldsSql = (source: StructuredTextSource, node: TsQueryNode): SQL => {
-  const entry = sql.raw(source.entry);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${entry}.entry_id`,
-    kind: STRUCTURED_VECTOR_SHORT,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, source.caller),
-    member: FIRST_MEMBER,
-    prefix: '',
-    stripped: NOTHING_STRIPPED,
-  });
-  const short = structuredCallerVectorSql(sql`${entry}.lex_short`, source.caller);
-  return sql`(case when ${entry}.segmented then ${segmented} else coalesce(${short} @@ ${structuredTsQueryParam(node)}, false) end)`;
-};
-
-/** Whether a query holds on the own text of member `member` (a `search_structured_members` alias). */
-export const structuredMemberHoldsSql = (
-  caller: StructuredCallerColumns | undefined,
-  member: string,
-  node: TsQueryNode,
-): SQL => {
-  const row = sql.raw(member);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${row}.entry_id`,
-    kind: STRUCTURED_VECTOR_MEMBER,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, caller),
-    member: sql`${row}.ordinal`,
-    prefix: '',
-    stripped: NOTHING_STRIPPED,
-  });
-  const lexemes = structuredCallerVectorSql(sql`${row}.lexemes`, caller);
-  return sql`(case when ${row}.segmented then ${segmented} else coalesce(${lexemes} @@ ${structuredTsQueryParam(node)}, false) end)`;
-};
-
-/** Whether some member of the entry holds the query on its own text. */
-export const structuredSomeMemberHoldsSql = (
-  caller: StructuredCallerColumns | undefined,
   entry: string,
-  node: TsQueryNode,
-): SQL =>
-  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)} offset 0)`;
-
-/** Whether some facet marker of `keyIds` is in the full vector: some member or the product carries the value. */
-export const structuredMarkerHoldsSql = (scope: StructuredSqlScope, entry: string, markers: TsQueryNode): SQL => {
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
   const row = sql.raw(entry);
-  const prefix = structuredScopePrefix(scope.scopeId);
-  // Markers are positionless: never read through the caller filter, which drops positionless lexemes.
-  const segmented = segmentAtomSql(
-    {
-      entry: sql`${row}.entry_id`,
-      kind: STRUCTURED_VECTOR_FULL,
-      lexemes: SEGMENT_LEXEMES,
-      member: FIRST_MEMBER,
-      prefix,
-      stripped: FULL_STRIPPED,
-    },
-    markers,
-  );
-  return sql`(case when ${row}.segmented then ${segmented} else coalesce(${row}.lex_full @@ ${structuredTsQueryParam(markers, prefix)}, false) end)`;
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lex_full`,
+    kind: STRUCTURED_VECTOR_FULL,
+    member: FIRST_MEMBER,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: structuredScopePrefix(scope.scopeId), rows, stripped: FULL_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
 };
+
+/** The short-vector target (weight classes A to C) of entry row `entry`. */
+export const structuredShortTextTarget = (
+  entry: string,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const row = sql.raw(entry);
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lex_short`,
+    kind: STRUCTURED_VECTOR_SHORT,
+    member: FIRST_MEMBER,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: '', rows, stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/** The own-text target of member row `member` (a `search_structured_members` alias). */
+export const structuredMemberTextTarget = (
+  member: string,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const row = sql.raw(member);
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lexemes`,
+    kind: STRUCTURED_VECTOR_MEMBER,
+    member: sql`${row}.ordinal`,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: '', rows, stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/**
+ * The target of the own texts of all members of entry `entry` together, read while `when` holds: a
+ * query part holds when it holds on some member's text.
+ */
+export const structuredSomeMemberTextTarget = (
+  entry: SQL,
+  when: SQL,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const target = { alias, prefix: '', rows: structuredMemberVectorRowsSql(entry, when), stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/** The facet markers of value ids as one stored-vector probe: some member or the product carries the value. */
+export const structuredMarkerHoldsSql = (probes: StructuredTextProbes, markers: TsQueryNode): SQL =>
+  // Markers are positionless: never read through the caller filter, which drops positionless lexemes.
+  probes.storedHolds(markers);
 
 /* The visible population ---------------------------------------------------------------------- */
 
@@ -705,23 +745,27 @@ export const structuredCodeProbesSql = (
  * The segmented entries that can satisfy `query` (column `entry_id`), a superset planned from the
  * query itself: `and` and phrases intersect, `or` unites, over the segment lookups of single
  * lexemes. Lexemes of one `and` may lie in different segments; nothing requires them to share one.
+ * The lookups are one relation over one tsquery array, whatever the number of query parts.
  */
 const segmentedCandidatesSql = (scope: StructuredSqlScope, query: TsQueryNode): SQL | undefined => {
   const prefix = structuredScopePrefix(scope.scopeId);
-  const tenant = structuredTenantParam(scope);
-  const scopeId = structuredScopeParam(scope);
+  const lookups: string[] = [];
   const planned = planTsQuerySegments<SQL>(query, {
     intersect: (sets) => sql`(${sql.join([...sets], SQL_INTERSECT)})`,
-    lookup: (lexemes) =>
-      sql`(select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, ${structuredTsQueryParam(lexemes, prefix)}) c)`,
+    lookup: (lexemes) => {
+      const ordinal = lookups.push(renderTsQuery(lexemes, prefix));
+      return sql`(select l.entry_id from lookup l where l.ordinal = ${structuredSqlInteger(ordinal)})`;
+    },
     unite: (sets) => sql`(${sql.join([...sets], SQL_UNION)})`,
   });
   if (planned.kind === 'none') {
     return undefined;
   }
-  return planned.kind === 'all'
-    ? sql`select g.entry_id from ${searchStructuredEntries} g where ${structuredScopePredicate(scope, 'g')} and g.segmented`
-    : sql`select x.entry_id from ${planned.set} x`;
+  if (planned.kind === 'all') {
+    return sql`select g.entry_id from ${searchStructuredEntries} g where ${structuredScopePredicate(scope, 'g')} and g.segmented`;
+  }
+  const lookup = sql`select l.ordinal::integer as ordinal, c.entry_id from unnest(${structuredTsQueryArray(lookups)}) with ordinality l(query, ordinal) cross join lateral core.search_structured_segment_candidates(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, l.query) c`;
+  return sql`(with lookup as (${lookup}) select x.entry_id from ${planned.set} x)`;
 };
 
 /**

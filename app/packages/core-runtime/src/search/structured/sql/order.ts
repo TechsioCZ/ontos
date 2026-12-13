@@ -45,16 +45,22 @@ import {
   structuredCodeProbesSql,
   structuredScopeParam,
   structuredScopePredicate,
-  structuredShortHoldsSql,
-  structuredSomeMemberHoldsSql,
+  structuredShortTextTarget,
+  structuredSomeMemberTextTarget,
   structuredSqlAny,
   structuredSqlInteger,
   structuredSqlList,
   structuredTenantParam,
   structuredTextArray,
+  structuredTextProbes,
   structuredTsQuerySql,
 } from './candidates.ts';
-import type { StructuredCallerColumns, StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
+import type {
+  StructuredCallerColumns,
+  StructuredSqlPlan,
+  StructuredSqlScope,
+  StructuredTextProbes,
+} from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
 import { structuredCountColumn, structuredCountExpressions, structuredTermsCountRelations } from './counts.ts';
 import {
@@ -338,41 +344,67 @@ const memberVectorLexeme = (node: TsQueryNode): TsQueryNode | undefined => {
     : { ...node, text: [namespace, node.text.slice(NAMESPACE_LENGTH)].join('') };
 };
 
+/** The texts score queries are evaluated on: the short vector, and the members' own texts where units hide classes. */
+interface ScoreText {
+  /** Absent where nothing is hidden. */
+  readonly members?: StructuredTextProbes;
+  readonly short: StructuredTextProbes;
+}
+
+/** The score texts of the ranked row: entry `e`, its `doc` row `d`. */
+const scoreText = (plan: StructuredSqlPlan): ScoreText => {
+  const caller = structuredCallerColumns(plan, 'd');
+  const short = structuredTextProbes(structuredShortTextTarget(ENTRY, caller, 'ts'));
+  if (caller === undefined) {
+    return { short };
+  }
+  // Read only where the admitting units hide classes and some member has text.
+  const hiding = sql`(d.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} <> 0 and d.has_member_text)`;
+  return {
+    members: structuredTextProbes(structuredSomeMemberTextTarget(sql`e.entry_id`, hiding, caller, 'tw')),
+    short,
+  };
+};
+
 /**
  * Whether a score query holds on the short vector as the caller sees it. Where the admitting units
  * hide weight classes, the document positions of those classes are gone and a member-level lexeme
  * of the short vector holds with the best weight class it still has in the visible text of some
  * member: a member-level lexeme with a weight restriction holds when some member's visible text
- * has it in a restricted class (`coreSearchStaffCallerDocument`).
+ * has it in a restricted class (`coreSearchStaffCallerDocument`). Where nothing is hidden, the
+ * caller sees the stored short vector.
  */
-const scoreHoldsSql = (plan: StructuredSqlPlan, node: TsQueryNode): SQL => {
-  const whole = structuredShortHoldsSql({ entry: ENTRY }, node);
-  const caller = structuredCallerColumns(plan, 'd');
-  if (caller === undefined) {
+const scoreHoldsSql = (text: ScoreText, node: TsQueryNode): SQL => {
+  const whole = text.short.holds(node);
+  const { members } = text;
+  if (members === undefined) {
     return whole;
   }
   const visible = structuredTsQuerySql(node, (atom) => {
     const member = memberVectorLexeme(atom);
-    return member === undefined
-      ? structuredShortHoldsSql({ caller, entry: ENTRY }, atom)
-      : structuredSomeMemberHoldsSql(caller, ENTRY, member);
+    return member === undefined ? text.short.holds(atom) : members.holds(member);
   });
   return sql`(case when d.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 then ${whole} else ${visible} end)`;
 };
 
-/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
-const fieldScoreSql = (plan: StructuredSqlPlan, order: RelevanceOrder): SQL => {
-  const { compiled } = plan;
+/** The class weights of a relevance order once, as the row `w` (`a`, `b`, `c`, `d`) the field score reads. */
+const classWeightsSql = (order: RelevanceOrder): SQL => {
   const { A, B, C, D } = order.classWeights;
+  return sql`(select ${A}::integer as a, ${B}::integer as b, ${C}::integer as c, ${D}::integer as d) w`;
+};
+
+/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
+const fieldScoreSql = (plan: StructuredSqlPlan, text: ScoreText): SQL => {
+  const { compiled } = plan;
   const levels = compiled.tierFormulas.flatMap((_, level) => {
     const slots = compiled.scoreQueries.flatMap((queries) => {
       const slot = queries[level];
       if (slot === undefined) {
-        return [sql`${D}::integer`];
+        return [sql`w.d`];
       }
       const [first, second, third] = slot;
       return [
-        sql`(case when ${scoreHoldsSql(plan, first)} then ${A}::integer when ${scoreHoldsSql(plan, second)} then ${B}::integer when ${scoreHoldsSql(plan, third)} then ${C}::integer else ${D}::integer end)`,
+        sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`,
       ];
     });
     return slots.length === 0 ? [] : [sql`when ${structuredSqlInteger(level)} then ${sql.join(slots, SQL_PLUS)}`];
@@ -426,7 +458,10 @@ export const structuredRankedSql = (plan: StructuredSqlPlan): SQL => {
   if (order.kind === RELEVANCE) {
     const unpinned = structuredSqlInteger(STRUCTURED_UNPINNED_ORDER);
     const base = sql`coalesce((${structuredSqlInteger(LAST_TIER_POSITION)} - x.tier_pos) * ${structuredSqlInteger(STRUCTURED_TIER_SCORE_STEP)}, 0)`;
-    const inner = sql`select ${shared}, r.current_code, ${fieldScoreSql(plan, order)} as score, ${adjustmentSql(plan, order)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')}`;
+    const text = scoreText(plan);
+    const score = fieldScoreSql(plan, text);
+    const lateral = sql`${text.short.lateral()}${text.members === undefined ? sql.empty() : text.members.lateral()}`;
+    const inner = sql`select ${shared}, r.current_code, ${score} as score, ${adjustmentSql(plan, order)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')} cross join ${classWeightsSql(order)}${lateral}`;
     return sql`select x.entry_id, x.text_tier, x.k4, x.k5, x.k6, x.tier_pos, x.metric, x.hidden, x.title, x.module_key, x.resource_type, x.source_revision, (case when x.current_code then 0 else 1 end) as k1, (case when x.current_code then ${unpinned} else x.pin end) as k2, -(case when x.current_code then x.score else ${base} + x.score + x.adjustment end) as k3 from (${inner}) x`;
   }
   const keys =
