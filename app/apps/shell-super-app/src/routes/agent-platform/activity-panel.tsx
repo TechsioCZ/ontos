@@ -70,13 +70,7 @@ const activityFailureText = (httpStatus: number): string => {
   return 'Aktivitu se nepodařilo načíst.';
 };
 
-export const ActivityText = ({
-  children,
-  path,
-}: {
-  readonly children: ReactNode;
-  readonly path: string | undefined;
-}) =>
+export const ActivityText = ({ children, path }: { readonly children: ReactNode; readonly path: string | undefined }) =>
   path === undefined ? (
     children
   ) : (

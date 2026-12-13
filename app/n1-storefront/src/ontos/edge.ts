@@ -1,5 +1,5 @@
 import "server-only";
-import { Effect, Option, Record, Redacted, Schema } from "effect";
+import { Effect, Option, Predicate, Record, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { boundedBody } from "./owner-operation";
 import type { StorefrontConfiguration } from "./config";
@@ -120,7 +120,7 @@ const relayPayload = (owner: string, request: HttpClientRequest.HttpClientReques
     owner,
     path: `${ownerPath}${url.search}`,
   };
-  if (request.body._tag === "Uint8Array") {
+  if (Predicate.isTagged(request.body, "Uint8Array")) {
     const body = decodeRequestBody(new TextDecoder().decode(request.body.body));
     if (Option.isSome(body)) {
       relayed.body = body.value;
