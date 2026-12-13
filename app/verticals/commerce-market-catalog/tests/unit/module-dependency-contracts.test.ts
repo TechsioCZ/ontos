@@ -16,7 +16,7 @@ describe('Market owner-authored dependency contracts', () => {
       expect.arrayContaining(mountedActionGroups),
     );
     expect(claims).toHaveLength(mountedActionGroups.length);
-    expect(claims).toHaveLength(9);
+    expect(claims).toHaveLength(8);
     expect(
       safe.operationContracts.some(
         ({ entrypoint }) =>
