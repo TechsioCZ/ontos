@@ -322,9 +322,6 @@ importers:
       '@app/crm-activities':
         specifier: workspace:*
         version: link:verticals/crm-activities
-      '@app/email-delivery':
-        specifier: workspace:*
-        version: link:packages/email-delivery
       '@app/email-dispatch':
         specifier: workspace:*
         version: link:packages/email-dispatch
@@ -681,9 +678,6 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
-        specifier: workspace:*
-        version: link:../../packages/email-delivery
       '@app/email-dispatch':
         specifier: workspace:*
         version: link:../../packages/email-dispatch
@@ -3379,9 +3373,6 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
-        specifier: workspace:*
-        version: link:../../packages/email-delivery
       '@app/email-dispatch':
         specifier: workspace:*
         version: link:../../packages/email-dispatch
@@ -3539,9 +3530,6 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
-        specifier: workspace:*
-        version: link:../../packages/email-delivery
       '@app/email-dispatch':
         specifier: workspace:*
         version: link:../../packages/email-dispatch
@@ -4001,9 +3989,6 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
-        specifier: workspace:*
-        version: link:../../packages/email-delivery
       '@app/email-dispatch':
         specifier: workspace:*
         version: link:../../packages/email-dispatch
