@@ -70,6 +70,7 @@ import {
 
 import { encodeExactLexicalSurface } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { normalizeLexicalText } from './lexical/text.ts';
 import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './projection-coverage.ts';
 import { coreSearchQueryMatchesScope } from './projection-store.ts';
 import { coreSearchStableDigest } from './structured/contracts.ts';
@@ -280,7 +281,7 @@ const payload = (
       value: value.value,
       ...normalizedPeriod(value),
     })),
-    normalizedText: encodeSearchSurfaces(document, normalize),
+    normalizedText: encodeSearchSurfaces(document, normalizeLexicalText),
     schemaVersion: '1',
     sourceSearchableText: document.searchableText,
   };
@@ -505,7 +506,8 @@ const searchMatchSql = (
   }
   const hidden = new Set(authorization?.hiddenTextFields);
   const surfaces = searchSurfaces(slots);
-  const required = slots ?? [[normalize(input.query)]];
+  // The folded query against the folded surface: letter case and accents never decide a match.
+  const required = slots ?? [[normalizeLexicalText(input.query)]];
   // One hit must cover all slots in the document or in ONE alias, never across aliases.
   const matches = (surface: SQL, hasTitle: boolean) =>
     and(

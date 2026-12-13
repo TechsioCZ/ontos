@@ -247,6 +247,30 @@ it.effect('Core Search identifies alias-only matches while canonical evidence ta
   });
 });
 
+it.effect('Core Search ignores letter case and Czech accents in both directions', () => {
+  const store = makeInMemoryCoreSearchProjectionStore();
+  return Effect.gen(function* testAccentFolding() {
+    const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
+    yield* store.apply({ document: party({ title: 'Jana Novák' }), kind: 'upsert' }, workerContext());
+    yield* store.apply(
+      { document: party({ ref: aliasRef, title: 'TISKÁRNA NOVAK' }), kind: 'upsert' },
+      workerContext(),
+    );
+    const titles = (query: string) =>
+      runtime
+        .search(
+          { includeArchived: false, moduleId: partyRef.moduleId, query, resourceType: partyRef.resourceType, tenantId },
+          searchScope(tenantId),
+        )
+        .pipe(Effect.map((hits) => hits.map(({ title }) => title)));
+    for (const query of ['Novak', 'novák', 'NOVÁK']) {
+      expect(yield* titles(query), query).toEqual(['Jana Novák', 'TISKÁRNA NOVAK']);
+    }
+    expect(yield* titles('tiskarna')).toEqual(['TISKÁRNA NOVAK']);
+    expect(yield* titles('novacek')).toEqual([]);
+  });
+});
+
 it.effect('Core Search rejects cross-tenant aliases and malformed or oversized temporal evidence', () => {
   const store = makeInMemoryCoreSearchProjectionStore();
   const invalidEvidence = [
