@@ -4,6 +4,8 @@ import { SecureRandom } from 'effect/crypto';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
+import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
@@ -73,10 +75,10 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
 interface FixtureConstructors {
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
-  ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase>;
+  ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext>;
   readonly makeCoreSearchStructuredStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
-  ) => Layer.Layer<CoreSearchStructuredStore, never, CoreDatabase>;
+  ) => Layer.Layer<CoreSearchStructuredStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext>;
   readonly makeInMemoryCoreSearchProjectionStore: typeof makeInMemoryCoreSearchProjectionStore;
   readonly makeInMemoryCoreSearchStructuredSearch: typeof makeInMemoryCoreSearchStructuredSearch;
   readonly makeTestDatabaseFromClient: typeof makeTestDatabaseFromClient;
@@ -158,7 +160,11 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
   };
   const registrations = [registration];
   const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
-  const database = Layer.succeed(CoreDatabase, { executor });
+  // The stores grant and check through the enrolled database identities, as each runtime host provides them.
+  const database = Layer.merge(
+    Layer.succeed(CoreDatabase, { executor }),
+    Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+  );
   const stores = Layer.merge(
     makeCoreSearchProjectionStoreLive(registrations),
     makeCoreSearchStructuredStoreLive(registrations),
