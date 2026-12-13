@@ -7,7 +7,11 @@ import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
-import { OntosSearchResponseSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  OntosSearchRequestSchema,
+  OntosSearchResponseSchema,
+  ResourceRefSchema,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
 import type { OntosSearchResponse } from '../../../apps/shell-super-app/shared/browser-api.ts';
 import {
   StorefrontProductSearchResponseSchema,
@@ -26,15 +30,12 @@ import type { CapacityClients, CapacityTarget, StaffSession } from './targets.mt
  * than a synthetic population. seed.mts adds the run-unique worst cases (1,000 Variants, deep Category chains, long
  * multilocale texts) on top; this manifest names them unmeasured until a seeding is merged in.
  *
- * - Staff: the owner and each restricted caller ask a fixed list of probe prefixes; every unit the owner finds is
- *   sampled (seeded, `--per-unit` records), each record asked by its title (full search) and its first word (typeahead).
- *   A restricted caller must find the records of its own units and must never be answered a record of a unit it found
- *   nothing of in any probe.
+ * - Staff: sample the owner's seed and grant evidence, not the answers under test. Each record names the exact
+ *   callers allowed or denied in the selected company and its indexed terms (not necessarily its display title).
+ *   Only operator opens use discovery probes.
  * - Storefront: Products the probes find are asked by name (listing, full search) and by the start of their name
  *   (suggestions), their Categories browsed, and the Categories and Content units Full Search serves asked by name.
- * - Every question is asked once at rest before it is written: its oracle is the answer the deployment gives one caller
- *   alone, and the capacity run requires the same answer at 50 in flight. A question the deployment fails at rest is not
- *   written; the manifest names how many as unmeasured, so a broken unit is visible instead of averaged in.
+ * - At-rest failures stay in the run; an invalid staff question stops generation.
  *
  * Secrets: passwords come from the accounts file, the storefront client's key from its file; neither is printed.
  */
@@ -99,6 +100,7 @@ interface LiveOptions {
   readonly products: number;
   readonly restrictedEmails: string;
   readonly seed: number;
+  readonly staffProofPath: string;
   readonly storefrontClientPath: string;
 }
 
@@ -216,6 +218,9 @@ const keptAtRest = (
   Effect.gen(function* atRest() {
     const decoded = yield* decodeCapacityQuestion(question).pipe(Effect.option);
     if (Option.isNone(decoded)) {
+      if (question.class === STAFF_FULL || question.class === STAFF_SUGGESTIONS) {
+        return yield* new CapacityTargetError({ reason: `invalid staff question ${question.id}` });
+      }
       yield* Ref.update(dropped, (counts) => counts.set('undecodable', (counts.get('undecodable') ?? 0) + 1));
       return Option.none<CapacityQuestionJson>();
     }
@@ -237,82 +242,115 @@ const keptAtRest = (
 interface StaffCaller {
   readonly account: StaffAccount;
   readonly session: StaffSession;
-  /** Units this caller found at least one record of in any probe. */
-  readonly units: ReadonlySet<string>;
 }
+
+// Supplied by the fixture owner from creation receipts and verified grants, never from search responses.
+// A missing decision is unknown, not a denial. Set typed to null only for exact-only values (search-everything.mts).
+const term = OntosSearchRequestSchema.fields.query.check(Schema.isMinLength(3), Schema.isTrimmed());
+const StaffProofSchema = Schema.Struct({
+  legalEntityId: Schema.String.check(Schema.isUUID(), Schema.isLowercased()).pipe(
+    Schema.brand('CapacityLegalEntityId'),
+  ),
+  records: Schema.NonEmptyArray(
+    Schema.Struct({
+      ref: ResourceRefSchema,
+      terms: Schema.NonEmptyArray(Schema.Struct({ query: term, typed: Schema.OptionFromNullOr(term) })),
+      visibility: Schema.Record(Schema.String, Schema.Literals(['allow', 'deny'])),
+    }),
+  ),
+});
+type StaffProof = typeof StaffProofSchema.Type;
+export const decodeStaffProof = Schema.decodeUnknownEffect(StaffProofSchema);
+
+export const staffOracle = (proof: StaffProof, accounts: readonly StaffAccount[], seed: number, perUnit: number) =>
+  Effect.gen(function* oracle() {
+    if (perUnit < 1) {
+      return yield* new CapacityTargetError({ reason: 'staff sampling requires a positive per-unit count' });
+    }
+    const seen = new Set<string>();
+    for (const { ref, visibility } of proof.records) {
+      const key = refKey(ref);
+      if (seen.has(key)) {
+        return yield* new CapacityTargetError({ reason: `duplicate staff proof for ${key}` });
+      }
+      seen.add(key);
+      for (const account of accounts) {
+        if (
+          account.legalEntityId !== proof.legalEntityId ||
+          visibility[account.email] === undefined ||
+          (account.key === 'owner' && visibility[account.email] !== 'allow')
+        ) {
+          return yield* new CapacityTargetError({
+            reason: `missing or inconsistent staff proof for ${account.key}: ${key}`,
+          });
+        }
+      }
+    }
+    const byUnit = Map.groupBy(proof.records, ({ ref }) => unitOf(ref));
+    const questions: CapacityQuestionJson[] = [];
+    // A unit can contain both assigned and unassigned records. Keep each visibility pattern in the sample.
+    const strata = Map.groupBy(proof.records, ({ ref, visibility }) =>
+      [unitOf(ref), ...accounts.map(({ email }) => visibility[email])].join(':'),
+    );
+    for (const records of strata.values()) {
+      for (const { ref, terms, visibility } of sample(records, seed, perUnit, (record) => record.ref.resourceId)) {
+        for (const account of accounts) {
+          const allowed = visibility[account.email] === 'allow';
+          const expect = allowed ? { requiredRefs: [bareRef(ref)] } : { forbiddenRefs: [bareRef(ref)] };
+          for (const [index, { query, typed }] of terms.entries()) {
+            const cohort = account.key === 'owner' ? cohortOfText(query) : RESTRICTED;
+            const parts = [account.key, refKey(ref), String(index)];
+            questions.push({
+              account: account.key,
+              class: STAFF_FULL,
+              cohort,
+              expect,
+              id: questionIdOf(STAFF_FULL, ...parts),
+              request: { query },
+            });
+            if (Option.isSome(typed)) {
+              questions.push({
+                account: account.key,
+                class: STAFF_SUGGESTIONS,
+                cohort: account.key === 'owner' ? ORDINARY : RESTRICTED,
+                expect: { ...expect, returned: { atLeast: allowed ? 1 : 0 } },
+                id: questionIdOf(STAFF_SUGGESTIONS, ...parts),
+                request: { query: typed.value },
+              });
+            }
+          }
+        }
+      }
+    }
+    if (
+      accounts.length > 1 &&
+      !questions.some((question) => question.class === STAFF_FULL && question.expect.forbiddenRefs !== undefined)
+    ) {
+      return yield* new CapacityTargetError({ reason: 'staff proof contains no restricted denial' });
+    }
+    return { questions, staffUnits: byUnit.size, units: [...byUnit.keys()].toSorted() };
+  });
 
 const staffQuestions = (
   options: LiveOptions,
   target: CapacityTarget,
   owner: StaffCaller,
   restricted: readonly StaffCaller[],
+  proof: StaffProof,
 ) =>
   Effect.gen(function* staff() {
+    const oracle = yield* staffOracle(
+      proof,
+      [owner.account, ...restricted.map(({ account }) => account)],
+      options.seed,
+      options.perUnit,
+    );
+    const ownerKey = owner.account.key;
     const titled = new Map<string, Hit & { readonly title: string }>();
     for (const probe of PROBES) {
       for (const hit of yield* staffHits(target, owner.session, probe)) {
         if (hit.title !== undefined && hit.title.trim().length >= 3) {
           titled.set(refKey(hit.ref), { ...hit, title: hit.title });
-        }
-      }
-    }
-    const byUnit = Map.groupBy(titled.values(), ({ ref }) => unitOf(ref));
-    const chosen = [...byUnit.values()].flatMap((hits) =>
-      sample(hits, options.seed, options.perUnit, ({ ref }) => ref.resourceId),
-    );
-    const questions: CapacityQuestionJson[] = [];
-    const ownerKey = owner.account.key;
-    for (const [index, hit] of chosen.entries()) {
-      const ref = bareRef(hit.ref);
-      const query = clip(hit.title);
-      const unit = unitOf(ref).replaceAll('/', '-');
-      questions.push(
-        {
-          account: ownerKey,
-          class: STAFF_FULL,
-          cohort: cohortOfText(hit.title),
-          expect: { requiredRefs: [ref] },
-          id: questionIdOf(STAFF_FULL, ownerKey, unit, String(index)),
-          request: { query },
-        },
-        {
-          account: ownerKey,
-          class: STAFF_SUGGESTIONS,
-          cohort: ORDINARY,
-          expect: { returned: { atLeast: 1 } },
-          id: questionIdOf(STAFF_SUGGESTIONS, ownerKey, unit, String(index)),
-          request: { query: firstWord(hit.title) },
-        },
-      );
-      // What the owner is answered for this title and the caller may not see: records of units it never found.
-      const ownerAnswer = yield* staffHits(target, owner.session, query);
-      for (const caller of restricted) {
-        const callerKey = caller.account.key;
-        const forbiddenRefs = ownerAnswer
-          .filter((answered) => !caller.units.has(unitOf(answered.ref)))
-          .slice(0, 24)
-          .map(({ ref: hidden }) => bareRef(hidden));
-        const visible = caller.units.has(unitOf(ref));
-        if (visible || forbiddenRefs.length > 0) {
-          const requiredRefs = visible ? [ref] : [];
-          questions.push(
-            {
-              account: callerKey,
-              class: STAFF_FULL,
-              cohort: RESTRICTED,
-              expect: { forbiddenRefs, requiredRefs },
-              id: questionIdOf(STAFF_FULL, callerKey, unit, String(index)),
-              request: { query },
-            },
-            {
-              account: callerKey,
-              class: STAFF_SUGGESTIONS,
-              cohort: RESTRICTED,
-              expect: { forbiddenRefs, returned: { atLeast: requiredRefs.length } },
-              id: questionIdOf(STAFF_SUGGESTIONS, callerKey, unit, String(index)),
-              request: { query: firstWord(hit.title) },
-            },
-          );
         }
       }
     }
@@ -344,22 +382,9 @@ const staffQuestions = (
       },
     ];
     return {
-      questions: [...questions, ...opened, ...searchOperator],
-      staffUnits: byUnit.size,
-      units: [...byUnit.keys()].toSorted(),
+      ...oracle,
+      questions: [...oracle.questions, ...opened, ...searchOperator],
     };
-  });
-
-/** The units a caller finds anything of over every probe. */
-const probedUnits = (target: CapacityTarget, session: StaffSession) =>
-  Effect.gen(function* units() {
-    const seen = new Set<string>();
-    for (const probe of PROBES) {
-      for (const hit of yield* staffHits(target, session, probe)) {
-        seen.add(unitOf(hit.ref));
-      }
-    }
-    return seen;
   });
 
 /** A probe question of the storefront: a locale and a query text. */
@@ -522,9 +547,14 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       ? Effect.fail(new CapacityTargetError({ reason: `the accounts file has no password for ${account.key}` }))
       : signInStaff(target, account, password);
   };
+  const proof = yield* fs.readFileString(options.staffProofPath).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(StaffProofSchema))),
+    Effect.mapError(() => new CapacityTargetError({ reason: 'invalid staff proof file' })),
+  );
   const ownerAccount: StaffAccount = {
     email: options.ownerEmail,
     key: 'owner',
+    legalEntityId: proof.legalEntityId,
     purpose: 'owner: every unit of the tenant',
   };
   const ownerSession = yield* signIn(ownerAccount);
@@ -535,18 +565,17 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       .filter((email) => email.length > 0),
     (email) =>
       Effect.gen(function* restrictedCaller() {
-        const session = yield* signIn({ email, key: accountKeyOf(email), purpose: `restricted: ${email}'s own role` });
-        const units = yield* probedUnits(target, session);
         const account: StaffAccount = {
           email,
           key: accountKeyOf(email),
-          purpose: `restricted: the role of ${accountKeyOf(email)}, ${String(units.size)} units`,
+          legalEntityId: proof.legalEntityId,
+          purpose: `restricted: ${accountKeyOf(email)}`,
         };
-        return { account, session: { ...session, account }, units } satisfies StaffCaller;
+        return { account, session: yield* signIn(account) } satisfies StaffCaller;
       }),
   );
-  const owner: StaffCaller = { account: ownerAccount, session: ownerSession, units: new Set() };
-  const staff = yield* staffQuestions(options, target, owner, restricted);
+  const owner: StaffCaller = { account: ownerAccount, session: ownerSession };
+  const staff = yield* staffQuestions(options, target, owner, restricted, proof);
   const credentials = { clientId: client.clientId, legalEntityId: client.legalEntityId, secret: client.secret };
   const token = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const http = yield* HttpClient.HttpClient;
@@ -589,11 +618,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       reason: 'One caller alone already gets this answer; the questions stay in the run and fail it until fixed.',
     })),
   ];
-  const accounts = [ownerAccount, ...restricted.map(({ account }) => account)].map((account) => ({
-    email: account.email,
-    key: account.key,
-    purpose: account.purpose,
-  }));
+  const accounts = [ownerAccount, ...restricted.map(({ account }) => account)];
   const storefrontPins = {
     legalEntityId: client.legalEntityId,
     storefrontAppId: client.storefrontAppId,
@@ -619,12 +644,12 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
   yield* fs.writeFileString(options.manifestPath, text);
   const byClass = Map.groupBy(kept, ({ class: asked }) => asked);
   const classCounts = [...byClass].map(([asked, list]) => [asked, String(list.length)].join(' '));
-  const restrictedUnits = restricted.map(({ account, units }) => [account.key, String(units.size)].join(' '));
+  const restrictedAccounts = restricted.map(({ account }) => account.key);
   yield* Console.log(
     [
       `manifest ${manifest.fixtureId}: ${String(kept.length)} of ${String(candidates.length)} questions written`,
       `classes: ${classCounts.join(', ')}`,
-      `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')}); restricted ${restrictedUnits.join(', ')}`,
+      `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')}); restricted ${restrictedAccounts.join(', ')}`,
       `storefront: ${String(storefront.products)} Products, ${String(storefront.categories)} Categories, ${String(storefront.contents)} Content units seen`,
       ...droppedCounts.map(([reason, count]) => `fails at rest: ${reason} ×${String(count)}`),
     ].join('\n'),
@@ -640,7 +665,10 @@ const cli = Command.make(
     manifestPath: Flag.String('out').pipe(Flag.withDescription('Where the manifest is written')),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
     ownerEmail: Flag.String('owner-email').pipe(Flag.withDefault('demo-owner@ontos.web-revolution.cz')),
-    perUnit: Flag.Int('per-unit').pipe(Flag.withDefault(3)),
+    perUnit: Flag.Int('per-unit').pipe(
+      Flag.withDefault(3),
+      Flag.withDescription('Records per staff unit and visibility pattern'),
+    ),
     products: Flag.Int('products').pipe(Flag.withDefault(24)),
     restrictedEmails: Flag.String('restricted').pipe(
       Flag.withDefault(
@@ -649,6 +677,11 @@ const cli = Command.make(
       Flag.withDescription('Comma-separated staff callers of the same Tenant with restricted roles'),
     ),
     seed: Flag.Int('seed').pipe(Flag.withDefault(1599)),
+    staffProofPath: Flag.String('staff-proof').pipe(
+      Flag.withDescription(
+        'Independent JSON {legalEntityId, records:[{ref, terms:[{query, typed: string | null}], visibility:{email: "allow" | "deny"}}]}',
+      ),
+    ),
     storefrontClientPath: Flag.String('storefront-client').pipe(
       Flag.withDescription('JSON file {clientId, secret, legalEntityId, storefrontAppId, tenantId}; never printed'),
     ),
