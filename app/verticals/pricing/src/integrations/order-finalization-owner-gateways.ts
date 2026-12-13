@@ -33,7 +33,10 @@ const unavailable = (cause: unknown) =>
   );
 
 export const isOrderFinalizationPricingContext = (contextRef: string): boolean =>
-  /^ccc:order-finalization:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(contextRef);
+  // Customer Context names the context by its Purchase Approval Request: `approval-request:<proposal>:<revision>`.
+  /^ccc:order-finalization:approval-request:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9]\d*$/iu.test(
+    contextRef,
+  );
 
 /** The finalized buyer is the subject the owner read acts for; any other buyer is another customer's evidence. */
 export const finalizationBuyerMatchesSubject = (buyerPrincipalId: string, subjectPrincipalId: string): boolean =>
