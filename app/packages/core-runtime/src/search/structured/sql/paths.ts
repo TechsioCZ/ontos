@@ -25,10 +25,10 @@ import {
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
   structuredCallerColumns,
-  structuredDocumentHoldsSql,
+  structuredFullTextTarget,
   structuredIntegerArray,
   structuredMarkerHoldsSql,
-  structuredMemberHoldsSql,
+  structuredMemberTextTarget,
   structuredNumberSummaryKey,
   structuredPopulationSql,
   structuredSqlAll,
@@ -39,9 +39,9 @@ import {
   structuredSqlName,
   structuredScopePredicate,
   structuredTextArray,
-  structuredTextSource,
+  structuredTextProbes,
 } from './candidates.ts';
-import type { StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
+import type { StructuredSqlPlan, StructuredSqlScope, StructuredTextProbes } from './candidates.ts';
 
 /*
  * Entry-first evaluation: the visible entries, their entry-level decisions, the paths that need
@@ -109,6 +109,8 @@ const ENTRY_COLUMNS = sql`e.*`;
 /** The leaf columns of `doc` (`l<i>`) and, on a staff corpus, of an entry's own text before its relations (`o<i>`). */
 const LEAF = 'l';
 const OWN_LEAF = 'o';
+/** A leaf of a related entry (`z<i>`). */
+const RELATED_LEAF = 'z';
 const [SUMMARY_TERMS, SUMMARY_NUMBER, SUMMARY_METRIC] = STRUCTURED_SUMMARY_KINDS;
 const [SUMMARY_UNIFORM] = STRUCTURED_SUMMARY_STATES;
 
@@ -643,13 +645,18 @@ const markersQuery = (ids: readonly number[]): TsQueryNode => ({
  * when the facet marker of the full vector says the product or some member carries a selected
  * value, else none; an absent facet passes no path.
  */
-const termDecisionSql = (plan: StructuredSqlPlan, state: SQL, facet: string, ids: readonly number[]): SQL => {
+const termDecisionSql = (
+  plan: StructuredSqlPlan,
+  fullText: StructuredTextProbes,
+  term: { readonly facet: string; readonly ids: readonly number[]; readonly state: SQL },
+): SQL => {
+  const { facet, ids, state } = term;
   if (ids.length === 0) {
     return SQL_ZERO;
   }
   const uniform = termsHeldSql(plan.scope, uniformValues(POPULATION), facet, ids);
   const product = termsHeldSql(plan.scope, productValues(POPULATION), facet, ids);
-  const marker = structuredMarkerHoldsSql(plan.scope, POPULATION, markersQuery(ids));
+  const marker = structuredMarkerHoldsSql(fullText, markersQuery(ids));
   return sql`(case ${state} when 2 then (case when ${uniform} then 2 else 0 end) when 1 then (case when ${product} then 2 when ${marker} then 1 else 0 end) else 0 end)`;
 };
 
@@ -689,12 +696,18 @@ const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly
 const relatedLeavesSql = (scope: StructuredSqlScope, count: number, decided: SQL): SQL => {
   // The related entry's own key, or an alias key of its record (one probe of the alias index).
   const named = sql`(t.unit_key || chr(31) || t.record_key = any(b.related_refs) or exists (select 1 from ${searchStructuredStaffAliases} a where ${structuredScopePredicate(scope, 'a')} and a.unit_id = t.unit_id and a.record_key = t.record_key and t.unit_key || chr(31) || a.alias_key = any(b.related_refs)))`;
-  const leaves = Array.from({ length: count }, (_, index) => {
-    const own = sql`b.${structuredSqlName(OWN_LEAF, index)}`;
-    const target = sql`t.${structuredSqlName(OWN_LEAF, index)}`;
-    return sql`(${own} or (b.related_refs is not null and exists (select 1 from base t where ${target} and t.unit_key is not null and ${named}))) as ${structuredSqlName(LEAF, index)}`;
-  });
-  return sql`with base as (${decided}) select b.*, ${structuredSqlList(leaves)} from base b`;
+  const indexes = Array.from({ length: count }, (_, index) => index);
+  const own = indexes.map((index) => sql`t.${structuredSqlName(OWN_LEAF, index)}`);
+  const anyLeaf = own.map((leaf, index) => sql`bool_or(${leaf}) as ${structuredSqlName(RELATED_LEAF, index)}`);
+  const held = indexes.map((index) => sql`b.${structuredSqlName(OWN_LEAF, index)}`);
+  // One pass over the related entries that hold some leaf, for every leaf at once; none where the
+  // entry's own text already holds every leaf.
+  const related = sql`select ${structuredSqlList(anyLeaf)} from base t where b.related_refs is not null and not ${structuredSqlAll(held)} and t.unit_key is not null and ${structuredSqlAny(own)} and ${named}`;
+  const leaves = held.map(
+    (leaf, index) =>
+      sql`(${leaf} or coalesce(z.${structuredSqlName(RELATED_LEAF, index)}, false)) as ${structuredSqlName(LEAF, index)}`,
+  );
+  return sql`with base as (${decided}) select b.*, ${structuredSqlList(leaves)} from base b cross join lateral (${related}) z`;
 };
 
 /**
@@ -719,21 +732,21 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
   // A staff entry's leaves also hold when they hold on an admitted related entry of the same population.
   const related = plan.visibility !== undefined && compiled.leaves.length > 0;
   const ownLeaf = related ? OWN_LEAF : LEAF;
+  const fullText = structuredTextProbes(structuredFullTextTarget(scope, POPULATION, caller, 'tf'));
   const leaves = compiled.leaves.map(
-    (leaf, index) =>
-      sql`${structuredDocumentHoldsSql(scope, structuredTextSource(POPULATION, caller), leaf)} as ${structuredSqlName(ownLeaf, index)}`,
+    (leaf, index) => sql`${fullText.holds(leaf)} as ${structuredSqlName(ownLeaf, index)}`,
   );
   const decisions = [
     ...terms(compiled).map(
       ({ filter, index }) =>
-        sql`${termDecisionSql(plan, facetState(keys, POPULATION, filter.facet), filter.facet, termIds(plan, filter.valueKeys))} as ${structuredSqlName('t', index)}`,
+        sql`${termDecisionSql(plan, fullText, { facet: filter.facet, ids: termIds(plan, filter.valueKeys), state: facetState(keys, POPULATION, filter.facet) })} as ${structuredSqlName('t', index)}`,
     ),
     ...ranges(compiled).map(
       ({ filter, index }) => sql`${rangeDecisionSql(plan, keys, filter)} as ${structuredSqlName('r', index)}`,
     ),
     ...selectors(plan).map(
       ({ facet, id, index }) =>
-        sql`${termDecisionSql(plan, facetState(keys, POPULATION, facet), facet, [id])} as ${structuredSqlName('v', index)}`,
+        sql`${termDecisionSql(plan, fullText, { facet, ids: [id], state: facetState(keys, POPULATION, facet) })} as ${structuredSqlName('v', index)}`,
     ),
   ];
   const codes = docCodesSql(plan);
@@ -750,7 +763,7 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
   ]);
   const visibleColumns = structuredSqlList([ENTRY_COLUMNS, population.columns, ...summaryColumns(keys)]);
   const visible = sql`select ${visibleColumns} from ${population.from} where ${population.where}`;
-  const decided = sql`select ${columns} from (${visible}) x${codes.join}`;
+  const decided = sql`select ${columns} from (${visible}) x${fullText.lateral()}${codes.join}`;
   const withLeaves = related ? relatedLeavesSql(scope, compiled.leaves.length, decided) : decided;
   return sql`select ${sql.raw(DOC_ROW)}.*, ${needsMembersSql(plan, keys, DOC_ROW)} as needs_members from (${withLeaves}) ${sql.raw(DOC_ROW)}`;
 };
@@ -845,10 +858,9 @@ const virtualRowsSql = (plan: StructuredSqlPlan): SQL => {
 /** Member paths: every member of the entries that need them (all entries in details mode). */
 const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL => {
   const { compiled } = plan;
-  const caller = structuredCallerColumns(plan, DOC);
+  const memberText = structuredTextProbes(structuredMemberTextTarget('m', structuredCallerColumns(plan, DOC), 'tm'));
   const bits = compiled.leaves.map(
-    (leaf, index) =>
-      sql`(${docBit(index)} or ${structuredMemberHoldsSql(caller, 'm', leaf)}) as ${structuredSqlName('b', index)}`,
+    (leaf, index) => sql`(${docBit(index)} or ${memberText.holds(leaf)}) as ${structuredSqlName('b', index)}`,
   );
   const lateral = bits.length === 0 ? sql.empty() : sql` cross join lateral (select ${structuredSqlList(bits)}) b`;
   const bitArray =
@@ -863,7 +875,7 @@ const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL 
   ]);
   const needed = mode.details ? SQL_TRUE : sql`d.needs_members`;
   // Keep the member lookup parameterized by an eligible entry, even when doc estimates are high.
-  return sql`select ${columns} from doc d cross join lateral (select m.* from ${searchStructuredMembers} m where ${needed} and m.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'm')} offset 0) m${lateral}`;
+  return sql`select ${columns} from doc d cross join lateral (select m.* from ${searchStructuredMembers} m where ${needed} and m.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'm')} offset 0) m${memberText.lateral()}${lateral}`;
 };
 
 /**

@@ -49,6 +49,8 @@ const identityInput = {
   dictionaryVersion: CS_LEXICON_DATA_V1.dataVersion,
 };
 export const price = 'price';
+const titleRole = 'title';
+const variantRole = 'variant-label';
 const profileInput = {
   analyzer: { identity: identityInput, kind: 'morphology' },
   exactTitle: true,
@@ -56,8 +58,8 @@ const profileInput = {
   language: 'cs',
   metrics: [price],
   roles: [
-    { key: 'title', typo: true, weightClass: 'A' },
-    { key: 'variant-label', typo: false, weightClass: 'C' },
+    { key: titleRole, typo: true, weightClass: 'A' },
+    { key: variantRole, typo: false, weightClass: 'C' },
   ],
 } as const;
 const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
@@ -191,7 +193,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     structured: {
       codes: [],
       facets: [],
-      fields: [{ role: 'title', text: title }],
+      fields: [{ role: titleRole, text: title }],
       members: [],
       metrics: [],
       ...structured,
@@ -358,7 +360,7 @@ const member = (key: string, hue: string, fit: string, amount: string | null, wi
       term(stock, available ? inStock : 'sold-out'),
       { facet: length, values: [{ kind: 'number', unit: cm, value: String(width) }] },
     ],
-    fields: [{ role: 'variant-label', text: `${hue} ${fit}` }],
+    fields: [{ role: variantRole, text: `${hue} ${fit}` }],
     key,
     metrics: [priceMetric(amount)],
   }) as const;
@@ -413,6 +415,42 @@ export const seededCorpus = ({ product }: StructuredFixture, seed: number): Docu
     });
   });
 };
+
+/** Words of the segmented product: query words among filler, so a long vector holds them in several segments. */
+const LONG_WORDS = ['polička', 'deska', 'rám', 'noha', 'šroub', 'lak', 'hrana', 'kout', 'lišta', 'police', 'skříň'];
+const LONG_VALUE_WORDS = 1500;
+const LONG_VALUES = 7;
+/** One value of long text: filler, with `inserted` placed at `at` positions. */
+const longValue = (seed: number, inserted: string): string =>
+  Array.from({ length: LONG_VALUE_WORDS }, (_, index) =>
+    index % 400 === 399 ? inserted : (LONG_WORDS[(seed + index * 7) % LONG_WORDS.length] ?? 'deska'),
+  ).join(' ');
+
+/**
+ * A product and a member whose texts exceed one vector: their full, short and member vectors are
+ * stored as segments, and the query words of `seededRequests` occur in several of them.
+ */
+export const segmentedCorpus = ({ product }: StructuredFixture): Documents => [
+  product('seed-long', `${holder} dlouhý`, {
+    fields: [
+      { role: titleRole, text: `${holder} dlouhý` },
+      ...Array.from({ length: LONG_VALUES }, (_, value) => ({
+        role: titleRole,
+        text: longValue(value, value % 2 === 0 ? 'Držák na stěnu' : `${phone} stěna`),
+      })),
+    ],
+    members: [
+      {
+        ...member('seed-long-0', red, medium, '120', 7),
+        fields: Array.from({ length: LONG_VALUES }, (_, value) => ({
+          role: variantRole,
+          text: longValue(value + 3, value % 3 === 0 ? `${red} stěny` : phone),
+        })),
+      },
+      member('seed-long-1', blue, large, '80', 9),
+    ],
+  }),
+];
 
 type Request = CoreSearchStructuredPageRequestInput;
 export const filterTerm = (facet: string, value: string) => ({ facet, kind: 'terms', values: [value] }) as const;

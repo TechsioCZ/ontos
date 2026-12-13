@@ -29,6 +29,7 @@ import {
   priceOrder,
   seededCorpus,
   seededRequests,
+  segmentedCorpus,
   size,
   stock,
   structuredFixture,
@@ -125,7 +126,7 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     Effect.gen(function* differential() {
       const fixture = yield* fixtureEffect();
       const { postgres, requestOf, scope } = fixture;
-      const documents = [...behaviorCorpus(fixture), ...seededCorpus(fixture, 1599)];
+      const documents = [...behaviorCorpus(fixture), ...seededCorpus(fixture, 1599), ...segmentedCorpus(fixture)];
       yield* seedStores(fixture, documents);
       const query = (request: CoreSearchStructuredPageRequestInput) =>
         postgres.structuredStore.queryPage(request, scope);
@@ -147,6 +148,12 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         firstPages.map((request, index) => comparePages(fixture, request, request, documents.length + 1, index)),
       );
       expect(ids(yield* query(expected.crossMember))).not.toContain('coherent-two');
+      // The segmented product is stored as segments and found through them.
+      const [segments] = yield* fixture.admin.unsafe<{ count: number }>(
+        'select count(*)::integer as count from core.search_structured_text_segments where tenant_id = $1::uuid',
+        [fixture.unit.tenantId],
+      );
+      expect(segments?.count).toBeGreaterThan(2);
     }),
   );
   suite.effect('proves prospective counts and metric policies on isolation fixtures', () =>
