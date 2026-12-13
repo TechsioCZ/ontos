@@ -38,7 +38,7 @@ describe('Market backend declaration and full publication', () => {
     }
     const backendWorkers = getVerticalRuntimeOutboxWorkers(backendRegistration);
     const fullWorkers = getVerticalRuntimeOutboxWorkers(registration);
-    expect(backendWorkers).toHaveLength(6);
+    expect(backendWorkers).toHaveLength(0);
     expect(fullWorkers).toHaveLength(backendWorkers.length);
     for (const [index, worker] of backendWorkers.entries()) {
       expect(worker).toBe(fullWorkers[index]);

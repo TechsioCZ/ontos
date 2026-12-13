@@ -29,9 +29,6 @@ export const commerceMarketCatalogMcpContribution = defineOntosMcpContribution({
         en: 'Remove a storefront market association',
       },
     },
-    'request-search-rebuild': {
-      title: { cs: 'Vyžádat obnovu vyhledávacího indexu trhů', en: 'Request a market search index rebuild' },
-    },
     'retire-market': {
       description: {
         cs: 'Vyřadí trh a vrátí MarketLifecycleResult. Při nevyřízeném vypořádání rezervace v zákaznickém kontextu nese odpověď 503 již potvrzený výsledek v committedResult. Nepoužívejte nový idempotency klíč; zopakujte původní klíč nebo použijte čtení Obnova efektu vyřazení obchodního trhu.',

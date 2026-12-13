@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Schema } from 'effect';
-import { getVerticalRuntimeActions, OntosMcpTextSchema } from '@app/core-runtime';
+import { getVerticalRuntimeActions, getVerticalRuntimeOutboxWorkers, OntosMcpTextSchema } from '@app/core-runtime';
 
 import { commerceMarketCatalogMcpContribution } from '../../shared/mcp/contribution.ts';
 import {
@@ -8,7 +8,6 @@ import {
   MarketRetirementSettlementPending,
   mapMarketRetirementSettlementPendingProblem,
 } from '../../shared/market-retirement-admission.ts';
-import { outboxWorkers } from '../../src/workers/index.ts';
 import { manageMarketRetirementAdmissionAction } from '../../src/actions/manage-market-retirement-admission.action.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
 
@@ -92,24 +91,7 @@ describe('Native Market retirement flow', () => {
     ).toBe(true);
   });
 
-  it('projects the main market-retired event into search and registers no producerless retirement worker', () => {
-    const workers = outboxWorkers.map(({ descriptor }) => descriptor);
-    const workerKeys = workers.map(({ workerKey }) => workerKey);
-    expect(workerKeys).toEqual([
-      'commerce.market-catalog.project-market-activated-to-search',
-      'commerce.market-catalog.project-market-created-to-search',
-      'commerce.market-catalog.project-market-definition-revised-to-search',
-      'commerce.market-catalog.project-market-retired-to-search',
-      'commerce.market-catalog.project-market-suspended-to-search',
-      'commerce.market-catalog.rebuild-search',
-    ]);
-    expect(workerKeys).not.toContain('commerce.market-catalog.complete-market-retirement');
-    expect(
-      workers.find(({ workerKey }) => workerKey === 'commerce.market-catalog.project-market-retired-to-search'),
-    ).toMatchObject({
-      consumerModuleKey: 'commerce.market-catalog',
-      producerModuleKey: 'commerce.market-catalog',
-      topic: 'commerce.market-catalog.market-retired.v1',
-    });
+  it('registers no producerless retirement worker: the Market owner runs no Outbox worker', () => {
+    expect(getVerticalRuntimeOutboxWorkers(commerceMarketCatalogBackendRegistration)).toEqual([]);
   });
 });
