@@ -10,11 +10,11 @@
  * - Shell 25 %, 512..1024 → 752 / 1024. Observed RSS 410–480 MB, so its heap is at most that: ≥ 1.5× headroom.
  * - Outbox worker 25 %, 512..1024 → 752 / 1024. Observed RSS 310–350 MB: ≥ 2.1× headroom; its search rebuilds and
  *   refreshes read in pages, and a heap stop here stops the whole container, so it gets the Shell's share.
- * - Owners: no old-space cap. Measured (2026-11-12): 617 MB live after a full collection at idle with all 26 units
- *   (most of it each unit's own bundled module code and its source text), about 785 MB live on stage under storefront
- *   reads, growing to about 1.04 GB before a major collection. A cap near that only makes major collections more
- *   frequent, each as long; Node's own limit (about 1.5 GiB on stage) stays.
- *   Instead the owners get a 64 MiB semi-space (V8 derives at most 16 MiB from the heap limit). Storefront reads
+ * - Owners 1536 MiB, whatever the container. Measured on DEV (2026-12-12/13, 24 units per process, runtime.summary in
+ *   the app log): 0.90-1.0 GB heap at idle after major collections, up to 1.24 GB under storefront load, RSS
+ *   1.6-1.8 GB, flat for hours at idle. 1.5 GiB stays above that peak but bounds each of the two owner processes below
+ *   Node's own 2.2 GiB at 8 GiB, where V8 would defer major collections and let each grow by another 0.7 GB.
+ *   The owners also get a 64 MiB semi-space (V8 derives at most 16 MiB from the heap limit). Storefront reads
  *   allocate about 14 MiB each; with eight overlapping, the default young generation promoted 1.06 MiB per read to old
  *   space, 64 MiB promoted 0.60 MiB (minor collections 102 → 51, GC time 296 → 150 ms per 240 reads). It costs at most
  *   2 × 64 MiB of RSS while busy. 32 MiB measured no different from the default.
@@ -33,7 +33,7 @@ const MIB = 1024 * 1024;
 /** Whole 16 MiB steps: a limit a few bytes off does not change the flag. */
 const STEP_MIB = 16;
 
-export const HeapLimitedRole = Schema.Literals(['outbox', 'search', 'shell']);
+export const HeapLimitedRole = Schema.Literals(['outbox', 'owners', 'search', 'shell']);
 
 interface HeapShare {
   readonly maximumMiB: number;
@@ -43,6 +43,7 @@ interface HeapShare {
 
 export const HEAP_SHARES: Readonly<Record<typeof HeapLimitedRole.Type, HeapShare>> = Object.freeze({
   outbox: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
+  owners: Object.freeze({ maximumMiB: 1536, minimumMiB: 1536, share: 0 }),
   search: Object.freeze({ maximumMiB: 320, minimumMiB: 256, share: 0.04 }),
   shell: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
 });
