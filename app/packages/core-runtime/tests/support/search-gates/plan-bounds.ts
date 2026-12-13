@@ -27,6 +27,8 @@ export interface SearchPlanNode {
   readonly 'Index Name'?: string;
   readonly 'Node Type': string;
   readonly 'Original Hash Batches'?: number;
+  /** `SubPlan` for a correlated subquery the executor runs per outer row, `InitPlan` for a one-time one. */
+  readonly 'Parent Relationship'?: string;
   readonly Plans?: readonly SearchPlanNode[];
   readonly 'Relation Name'?: string;
   readonly 'Rows Removed by Filter'?: number;
@@ -49,6 +51,7 @@ const SearchPlanNodeSchema: Schema.Codec<SearchPlanNode> = Schema.Struct({
   'Index Name': Schema.optionalKey(Schema.String),
   'Node Type': Schema.String,
   'Original Hash Batches': count,
+  'Parent Relationship': Schema.optionalKey(Schema.String),
   Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => SearchPlanNodeSchema))),
   'Relation Name': Schema.optionalKey(Schema.String),
   'Rows Removed by Filter': count,
@@ -108,6 +111,13 @@ const spillOf = (node: SearchPlanNode): string | undefined => {
 };
 
 const nodesOf = (node: SearchPlanNode): readonly SearchPlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+
+/**
+ * The correlated subqueries (`SubPlan`s) of a plan: each is planned on every call and evaluated per
+ * outer row. One-time `InitPlan`s (CTEs among them) are not counted.
+ */
+export const searchPlanSubPlans = (root: SearchPlanNode): number =>
+  nodesOf(root).filter((node) => node['Parent Relationship'] === 'SubPlan').length;
 
 /** Largest scans of a relation that broke its work budget, for the failing plan report. */
 const expensiveScans = (root: SearchPlanNode, relation: string): string =>
