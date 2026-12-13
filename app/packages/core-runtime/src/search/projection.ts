@@ -19,6 +19,7 @@ import { LexicalScopeSchema, LexicalSlotSchema } from './lexical/contracts.ts';
 import type { LexicalScope } from './lexical/contracts.ts';
 import { encodeExactLexicalSurface, prepareExactLexicalSlots } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { normalizeLexicalText } from './lexical/text.ts';
 import {
   CORE_SEARCH_MAX_COVERED_CHANGE_KEYS,
   CoreSearchProjectionInvalid,
@@ -587,7 +588,6 @@ const projectionUnitKey = (
     ]),
   );
 const documentKey = ({ ref }: CoreSearchProjectionDocument): string => ref.resourceId;
-const normalize = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('und');
 
 const hasUniqueKeys = (
   values: readonly {
@@ -1149,11 +1149,12 @@ const toHit = (document: CoreSearchProjectionDocument, titleVisible: boolean): C
 const substringMatcher =
   (needle: string) =>
   (values: readonly string[]): boolean =>
-    values.some((value) => normalize(value).includes(needle));
+    values.some((value) => normalizeLexicalText(value).includes(needle));
 
 const projectionTextMatcher = (query: CoreSearchQuery, slots?: ExactLexicalSlots) => {
   if (slots === undefined) {
-    return substringMatcher(normalize(query.query));
+    // Search folding: letter case and accents never decide a match (`Novak` finds `Novák`, `novák` finds `NOVAK`).
+    return substringMatcher(normalizeLexicalText(query.query));
   }
   return (values: readonly string[]): boolean => {
     const surfaces = values.map(encodeExactLexicalSurface);
