@@ -7263,6 +7263,126 @@
           "type": "string"
         }
       }
+    },
+    "storefront-inquiries.submit": {
+      "method": "POST",
+      "path": "/storefront/v1/inquiries",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.description": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.inquiry": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.inquiry.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.inquiry.kind": {
+          "enum": [
+            "COMPLAINT",
+            "CONTACT",
+            "PRODUCT_QUESTION"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.inquiry.message": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.inquiry.name": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.inquiry.productId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.inquiry.productName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.inquiry.productSlug": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.inquiry.requestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.inquiry.subject": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.title": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.requestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.taskId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
     }
   },
   "version": "1"

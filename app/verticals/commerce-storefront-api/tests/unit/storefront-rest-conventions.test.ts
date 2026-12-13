@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import { StorefrontCounterpartyAccessChangeGrantResponseSchema } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { storefrontProblemCatalogue } from '@app/commerce-storefront-api-contracts/error-catalogue';
@@ -26,10 +27,13 @@ import { channelRoutes } from '../../api/ingress/channel-routes.ts';
  * change are read from its stated error codes (`x-ontos-error-codes`) and the catalogue's statuses for them.
  */
 
-const { endpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+const { endpoints: definedEndpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+// Demo divergence: the demo groups are held by their own tests.
+const endpoints = definedEndpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId));
 const document = storefrontOpenApiDocument(StorefrontApi, '/commerce-storefront-api-api');
 
 const OperationSchema = Schema.Struct({
+  operationId: Schema.optionalKey(Schema.String.pipe(Schema.brand('StorefrontOperationId'))),
   parameters: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -577,9 +581,12 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('states each header inline, with no schema component the document would have to carry', () => {
     const headerSchemas = Object.values(document.paths).flatMap((item) =>
-      Object.values(decodePathItem(item)).flatMap(({ parameters = [] }) =>
-        parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
-      ),
+      Object.values(decodePathItem(item))
+        // Demo divergence: the demo groups are held by their own tests.
+        .filter(({ operationId }) => operationId === undefined || !isDemoStorefrontRoute(operationId))
+        .flatMap(({ parameters = [] }) =>
+          parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
+        ),
     );
     expect(headerSchemas).toHaveLength(242);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);

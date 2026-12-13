@@ -134,6 +134,8 @@ const ownerCapabilityPrefixes = {
   pricing: 'commerce.pricing.',
   privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
+  // Demo divergence: the owners only the demo storefronts reach (`demo-storefront-groups.ts`).
+  'work-tasks': 'work.tasks.',
 } as const;
 
 /**

@@ -20,6 +20,7 @@ import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
+import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 // </generated-governed-http-api-imports>
@@ -76,6 +77,7 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailConsentChangeChannelApi)
   .addHttpApi(SearchChannelApi)
   .addHttpApi(MarketsChannelApi)
+  .addHttpApi(StorefrontInquiriesChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
   // </generated-governed-http-api-additions>
