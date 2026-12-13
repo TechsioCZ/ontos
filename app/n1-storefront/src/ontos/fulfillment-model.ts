@@ -7,7 +7,7 @@ export const FulfillmentSnapshotSchema = Schema.Struct({
   checkout: RecordsResponseSchema.fields.checkout,
   market: StorefrontMarketSchema,
 });
-class FulfillmentUnavailable extends Schema.TaggedError<FulfillmentUnavailable>()(
+export class FulfillmentUnavailable extends Schema.TaggedError<FulfillmentUnavailable>()(
   "FulfillmentUnavailable",
   {},
 ) {}
