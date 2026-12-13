@@ -450,6 +450,8 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
           }
         }
       }).pipe(Effect.scoped),
+    // Nine complete edge runtimes, each over its own signing Shell, outlast the default budget of one wire.
+    { timeout: 15_000 },
   );
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>
