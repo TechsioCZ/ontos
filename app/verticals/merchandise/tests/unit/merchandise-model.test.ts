@@ -22,7 +22,7 @@ import {
   ProductRecordSchema,
   VariantSummarySchema,
   sameSku,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { productResourceDescriptor } from '../../shared/resources/product.ts';
 
 it('owns its primary resource type', () => {

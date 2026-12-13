@@ -22,7 +22,7 @@ import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-cat
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogActionProblem } from '../../shared/apis/manage-catalog-action.ts';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import { CatalogCategoryIdSchema, ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { CatalogCategoryIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CategoryDialog, PriceChangeDialog } from '../../src/routes/[lang]/provoz/produkty/product-forms.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 

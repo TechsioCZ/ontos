@@ -9,7 +9,7 @@ import {
   StorefrontOrderResultSchema,
 } from "@app/merchandise/contracts/apply-command";
 import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-command";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Effect, Match, Predicate, Schema, Struct } from "effect";
 import type { Cause } from "effect";
 import { CartQuoteDiagnosticSchema, CartQuoteRequestSchema, CartQuoteSchema } from "./cart-quote";

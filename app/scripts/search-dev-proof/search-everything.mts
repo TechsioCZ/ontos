@@ -96,11 +96,7 @@ import {
   RecordStockMovementPayloadSchema,
 } from '../../verticals/merchandise/shared/actions/apply-command.ts';
 import { executeRecordStockMovementWithAuthorization as executeRecordStockMovement } from '../../verticals/merchandise/src/api/record-stock-movement-action-client.ts';
-import {
-  OrderIdSchema,
-  PartyIdSchema,
-  ProductIdSchema,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+import { OrderIdSchema, PartyIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { executeManageCatalogWithAuthorization as executeManageCatalog } from '../../verticals/merchandise/src/api/manage-catalog-action-client.ts';
 import { executeApplyCommandWithAuthorization as executeMerchandiseCommand } from '../../verticals/merchandise/src/api/apply-command-action-client.ts';
 import { executeOrderDetailWithAuthorization } from '../../verticals/merchandise/src/api/order-detail-client.ts';

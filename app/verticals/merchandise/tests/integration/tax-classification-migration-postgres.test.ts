@@ -18,7 +18,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
-import { grossUnitPriceMinor } from '../../shared/domain/merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations } from '../../src/database/schema.ts';
 import { loadHead, loadWorkingSet, persistChange, replaceSnapshot } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState, workingSetRequestOf } from '../../src/services/persistence.service.ts';

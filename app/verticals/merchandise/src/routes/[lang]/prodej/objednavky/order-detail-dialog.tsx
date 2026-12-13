@@ -3,7 +3,7 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { DocumentTitle, SidePanel } from '@app/admin-ui';
 import { useState } from 'react';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { CustomerDirectory } from './customers-directory.ts';
 import type { OrderDetailState } from './orders-records.ts';
 import { OrderDetailActions, OrderDetailContent, OrderPendingBody } from './order-detail-content.tsx';

@@ -7,7 +7,7 @@ import { Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { RecordsViewSchema } from '../../shared/apis/records.ts';
-import type { OrderStatus } from '../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations, orders } from '../../src/database/schema.ts';
 import { orderPage } from '../../src/services/merchandise-queries.ts';
 import { whereScope } from '../../src/services/merchandise-store.ts';

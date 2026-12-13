@@ -30,7 +30,7 @@ import { legalEntityOf } from '../../../../runtime/page-data-hooks.ts';
 import { useState } from 'react';
 import type { BulkProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { CategoryTrail, ProductRecord, RecordsResponse } from '../../../../../shared/apis/records.ts';
-import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import csResource from '../../../../../locales/cs/merchandise.json';
 import enResource from '../../../../../locales/en/merchandise.json';
 import { toSubjectIds, useSubjectTagFilter, useSubjectTags } from '../../../../tags/subject-tags.ts';

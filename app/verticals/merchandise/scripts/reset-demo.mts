@@ -15,7 +15,7 @@ import {
 import type { CatalogProduct, PlannedOrder } from '../../../scripts/demo/sales-plan.mts';
 import { MerchandiseStateSchema } from '../shared/apis/records.ts';
 import type { MerchandiseState } from '../shared/apis/records.ts';
-import { OrderLineSchema } from '../shared/domain/merchandise-model.ts';
+import { OrderLineSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ORDER_NUMBER_PREFIX, orderTotals } from '../shared/domain/order-totals.ts';
 import { readCompanySnapshot, writeCompanySnapshot } from './company-snapshot.ts';
 import { refreshObchodOrderPresentation } from './order-presentation.ts';

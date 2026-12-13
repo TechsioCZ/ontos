@@ -24,6 +24,7 @@
     "*.config.ts"
   ],
   "references": [
+    { "path": "../../packages/merchandise-storefront-contracts" },
     {
       "path": "../../packages/shared-contracts"
     },

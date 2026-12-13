@@ -31,8 +31,8 @@ import {
   VariantIdSchema,
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
-} from '../../shared/domain/merchandise-model.ts';
-import type { OrderStatus, ProductRecord, SearchMatch } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderStatus, ProductRecord, SearchMatch } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,
@@ -58,7 +58,7 @@ import { CompanyTaxRatesSchema, heldRateOf, heldRatesOf, sellableRatesOf } from 
 import type { SellableVariantRecord } from './market-pricing.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { toProductRecord } from './stock-levels.ts';
-import { czkBoundsForMarket } from '../../shared/domain/market-offers.ts';
+import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';

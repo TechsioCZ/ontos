@@ -18,7 +18,7 @@ import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-act
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ProductBulkBar } from '../../src/routes/[lang]/provoz/produkty/product-bulk-bar.tsx';
 import { EshopForm } from '../../src/routes/[lang]/provoz/produkty/product-eshop-form.ts';
 import { ArchiveSection } from '../../src/routes/[lang]/provoz/produkty/product-eshop-sections.tsx';

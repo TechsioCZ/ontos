@@ -14,8 +14,13 @@ import {
   RoundingMinorSchema,
   isOfferedInMarket,
   normalizeExchangeRate,
-} from '../../shared/domain/market-offers.ts';
-import type { MarketId, MarketOfferMode, MarketSettings, OrderMarket } from '../../shared/domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
+import type {
+  MarketId,
+  MarketOfferMode,
+  MarketSettings,
+  OrderMarket,
+} from '@app/merchandise-storefront-contracts/market-offers';
 import { marketProductOffers, marketSettings, products } from '../database/schema.ts';
 import { query, storedDocumentUndecodable, whereScope } from './merchandise-store.ts';
 import type { MerchandiseDb, MerchandiseStoreFailure, StoreScope } from './merchandise-store.ts';

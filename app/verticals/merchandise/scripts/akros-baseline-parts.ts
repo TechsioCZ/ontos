@@ -1,6 +1,6 @@
 // Splits the encoded AKROS baseline into insert parts for the in-app demo reset (see generate-akros-baseline.mts).
 import { Effect, Schema } from 'effect';
-import { ProductSchema, StockMovementSchema } from '../shared/domain/merchandise-model.ts';
+import { ProductSchema, StockMovementSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { AkrosEncodedState } from './akros-baseline.ts';
 
 type Movement = AkrosEncodedState['movements'][number];

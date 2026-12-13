@@ -12,8 +12,8 @@ import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-act
 import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
-import { CategoryNodeSchema } from '../../shared/domain/merchandise-model.ts';
-import type { CategoryNode } from '../../shared/domain/merchandise-model.ts';
+import { CategoryNodeSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { CategoryNode } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   categoryDraftErrors,
   categoryPatchOf,

@@ -34,7 +34,7 @@ import {
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import { TaxRuleRevisionIdSchema, VatPercentSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema, VatPercentSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 const TAX_AUDIENCE = 'tax';
 /**

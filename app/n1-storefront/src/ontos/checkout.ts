@@ -4,7 +4,7 @@ import {
   OrderContactSchema,
   OrderStatusSchema,
   ShippingMethodSchema,
-} from "@app/merchandise/domain/merchandise-model";
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { StorefrontOrderLineResultSchema } from "@app/merchandise/contracts/apply-command";
 import { Schema, Struct } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";

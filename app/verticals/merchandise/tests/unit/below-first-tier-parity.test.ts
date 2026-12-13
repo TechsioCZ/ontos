@@ -6,8 +6,8 @@ import { expect, it } from 'effect-rstest';
 
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import type { Product, ProductVariant } from '../../shared/domain/merchandise-model.ts';
-import { firstOrderableQuantity } from '../../shared/domain/order-quantity.ts';
+import type { Product, ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import { baseGrossOf, grossForQuantity, shownGrossOf } from '../../shared/domain/unit-price.ts';
 import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';

@@ -1,8 +1,8 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { OrderLineSchema } from '../../shared/domain/merchandise-model.ts';
-import type { Order } from '../../shared/domain/merchandise-model.ts';
+import { OrderLineSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { Order } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { fullOrderTotals } from '../../shared/domain/order-totals.ts';
 
 it('calculates identical totals from encoded seed lines and decoded owner lines', () => {

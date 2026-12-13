@@ -8,8 +8,8 @@ import { useEffect, useState } from 'react';
 import type { MediaRendition } from '@app/core-runtime/media/image-contract';
 import { executeMedia } from '../../../../api/media-client.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import { mediaAssetIdOf } from '../../../../../shared/domain/product-images.ts';
-import type { ProductId } from '../../../../../shared/domain/merchandise-model.ts';
+import { mediaAssetIdOf } from '@app/merchandise-storefront-contracts/product-images';
+import type { ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { AKROS_STOREFRONT_ORIGIN } from '../../../../../shared/storefront-urls.ts';
 
 export type ImageSource =

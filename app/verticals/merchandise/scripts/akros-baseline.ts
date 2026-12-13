@@ -1,6 +1,6 @@
 // Pure AKROS baseline builder: the seed CLI (akros-catalog.mts) and the in-app admin reset build the same state.
 import { Effect, Option, Schema } from 'effect';
-import type { OrderQuantityMode } from '../shared/domain/merchandise-model.ts';
+import type { OrderQuantityMode } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { MerchandiseStateSchema } from '../shared/apis/records.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import {
@@ -9,7 +9,7 @@ import {
   ProductIdReferenceSchema,
   SourceGroupIdSchema,
   VariantIdReferenceSchema,
-} from '../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { decodeCategoryText, orderCategoryPositions, stripUnbackedDiscount } from './akros-merge.ts';
 import { akrosSampleContacts } from './order-presentation.ts';
 import { AKROS_SEED_STANDARD_RATE, applyDemoPriceTiers } from './akros-price-tiers.ts';

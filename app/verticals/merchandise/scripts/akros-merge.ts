@@ -1,6 +1,6 @@
 import { Option, Predicate, Record as EffectRecord } from 'effect';
 import type { MerchandiseState } from '../shared/apis/records.ts';
-import type { CatalogCategory, Product, ProductVariant } from '../shared/domain/merchandise-model.ts';
+import type { CatalogCategory, Product, ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { normalizeCategoryName } from '../shared/domain/category-search.ts';
 import { applyDemoPriceTiers } from './akros-price-tiers.ts';
 

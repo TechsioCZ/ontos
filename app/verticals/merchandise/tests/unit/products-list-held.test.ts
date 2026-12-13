@@ -20,7 +20,7 @@ import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { createElement, useEffect } from 'react';
 import type { ReactElement } from 'react';
 import { RecordsApi, RecordsForbiddenProblemSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
 import { useCategoryChoices, useProductPage } from '../../src/routes/[lang]/provoz/produkty/product-list-page.ts';
 import type { ProductLoadState } from '../../src/routes/[lang]/provoz/produkty/product-list-page.ts';

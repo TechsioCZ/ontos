@@ -6,8 +6,8 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ProductSchema, grossUnitPriceMinor } from '../../shared/domain/merchandise-model.ts';
-import type { Product } from '../../shared/domain/merchandise-model.ts';
+import { ProductSchema, grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { rollbackVatRateOf } from '../../src/services/merchandise-store.ts';
 import { realVariantsOf, stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';

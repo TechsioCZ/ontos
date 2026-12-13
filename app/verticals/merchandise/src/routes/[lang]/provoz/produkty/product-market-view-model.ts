@@ -1,6 +1,6 @@
 import { formatMoney } from '@app/admin-ui';
-import type { MarketId, ProductMarket } from '../../../../../shared/domain/market-offers.ts';
-import type { ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
+import type { MarketId, ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
+import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductCommand } from './products-api.ts';
 
 /** The texts of the section, one per locale key under `merchandise.pages.products.markets`. */

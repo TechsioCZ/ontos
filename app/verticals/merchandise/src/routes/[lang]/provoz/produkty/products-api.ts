@@ -27,10 +27,10 @@ import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { SymmyStockSave } from './symmy-write-through.ts';
-import { applyStockDelta, stockAlignment } from '../../../../../shared/domain/order-quantity.ts';
+import { applyStockDelta, stockAlignment } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
-import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
-import type { ProductId, ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductId, ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   ProductCategoryCount,
   RecordsRequestEncoded,

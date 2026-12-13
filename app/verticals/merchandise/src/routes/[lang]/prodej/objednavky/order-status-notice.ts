@@ -1,7 +1,7 @@
 import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import type { useToast } from '@techsio/ui-kit/molecules/toast';
 import { pendingProposalMessage } from '../../../../api/action-result.ts';
-import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { statusDoneKey } from './orders-model.ts';
 
 type Translate = UseModernI18nReturn['t'];

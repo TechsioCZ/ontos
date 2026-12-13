@@ -2,7 +2,7 @@ import {
   firstOrderableQuantity,
   isOrderQuantityValid,
   orderQuantityRules,
-} from "@app/merchandise/domain/order-quantity";
+} from "@app/merchandise-storefront-contracts/order-quantity";
 import { describe, it, expect } from "vitest";
 import { purchaseConstraints } from "@/ontos/purchase-constraints";
 import {

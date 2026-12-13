@@ -1,7 +1,7 @@
 import { CZ_VAT_REDUCED } from '@app/shared-contracts/cz-vat-classifications';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { ProductIdSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   parseAmount,
   parseQuantity,

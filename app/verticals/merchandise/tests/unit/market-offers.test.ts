@@ -13,14 +13,14 @@ import {
   isMarketException,
   isOfferedInMarket,
   normalizeExchangeRate,
-} from '../../shared/domain/market-offers.ts';
-import type { MarketPricing, OrderMarket } from '../../shared/domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
+import type { MarketPricing, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   orderCurrency,
   SearchMatchSchema,
   SearchVariantOfferSchema,
   VariantRecordSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { blockedReasonOf } from '../../src/api/agent-review.ts';
 import { isMarketCommand, isStaleProductOffer, planConfigureMarket } from '../../src/services/market-commands.ts';
 import {

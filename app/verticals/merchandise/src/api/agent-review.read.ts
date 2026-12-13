@@ -6,7 +6,7 @@ import { AgentReviewRequestSchema, AgentReviewResponseSchema } from '../../share
 import type { AgentReviewRequest } from '../../shared/apis/agent-review.ts';
 import { ProductRecordSchema } from '../../shared/apis/records.ts';
 import type { RecordsResponse, RecordsView } from '../../shared/apis/records.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRecordsGrants, persistenceService } from '../services/persistence.service.ts';
 import { reviewProductProposal, targetProductId } from './agent-review.ts';
 

@@ -12,7 +12,7 @@ import { loadAkrosBaselineParts } from '../../src/services/akros-baseline.genera
 import { computeProductRecords } from '../../src/services/stock-levels.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { decodeAkrosBaselinePart, keepLinkedPhotos, linkedPhotosOf } from '../../src/services/akros-demo-reset.ts';
-import { shownPhotosOf } from '../../shared/domain/product-images.ts';
+import { shownPhotosOf } from '@app/merchandise-storefront-contracts/product-images';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
 
 // A case that rebuilds the whole AKROS catalogue takes seconds on a shared CI runner.

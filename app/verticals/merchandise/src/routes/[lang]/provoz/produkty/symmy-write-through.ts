@@ -36,7 +36,7 @@ import {
   isStockQuantity,
   QUANTITY_DECIMAL_PLACES,
   stockAlignment,
-} from '../../../../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { newUuid as uuid } from './browser-crypto.ts';
 
 interface VariantEdit {

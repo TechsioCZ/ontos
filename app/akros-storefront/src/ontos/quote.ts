@@ -1,7 +1,7 @@
 import {
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
-} from "@app/merchandise/domain/merchandise-model";
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { cartLineKey } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";

@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { OrderHistoryEntrySchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderHistoryEntrySchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { historyActorLabel } from '../../src/routes/[lang]/prodej/objednavky/order-eshop.ts';
 
 /** Echoes the key and its parameters, so each test can read which message the label asked for. */

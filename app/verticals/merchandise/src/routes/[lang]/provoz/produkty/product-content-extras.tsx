@@ -7,7 +7,7 @@ import { SectionCard } from '@app/admin-ui';
 import { Effect } from 'effect';
 import { useEffect, useState } from 'react';
 import type { CategoryTrail, ProductRecord } from '../../../../../shared/apis/records.ts';
-import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { CategorySearchCombobox } from './category-search-combobox.tsx';
 import {

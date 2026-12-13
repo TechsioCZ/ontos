@@ -1,7 +1,7 @@
 // The rows of a product's price history with variants. A history entry stores only the net price; every row shows
 // the price including VAT at the VAT rate of the price in force now (its stored gross), the in-force row that gross.
 import { DateTime } from 'effect';
-import { grossUnitPriceMinor } from '../../../../../shared/domain/merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 
 export interface PriceHistoryRow {

@@ -40,10 +40,7 @@ import { financeStates } from '../../verticals/finance-billing/src/database/sche
 import { FinanceTaxRates } from '../../verticals/finance-billing/src/integrations/tax-rates.ts';
 import { FinanceReferenceValidators } from '../../verticals/finance-billing/src/services/reference-validation.ts';
 import { MerchandiseCommandPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
-import {
-  TaxRuleRevisionIdSchema,
-  grossUnitPriceMinor,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema, grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordsRead } from '../../verticals/merchandise/src/api/records.read.ts';
 import { merchandiseRelations } from '../../verticals/merchandise/src/database/schema.ts';
 import { TaxRateSource } from '../../verticals/merchandise/src/services/tax-rates.ts';
