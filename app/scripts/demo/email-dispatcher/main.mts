@@ -6,8 +6,8 @@ import { PgClient } from '@effect/sql-pg';
 import { Config, Console, Effect, Exit, Layer, Option, Ref, Schema, Scope } from 'effect';
 import { HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
-import { dispatchEmailBatch } from '@app/email-delivery/dispatcher';
-import { emailTransport } from '@app/email-delivery/transport';
+import { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
+import { emailTransport } from '@app/email-dispatch/transport';
 
 const healthSchema = Schema.Struct({
   ok: Schema.Literal(true),

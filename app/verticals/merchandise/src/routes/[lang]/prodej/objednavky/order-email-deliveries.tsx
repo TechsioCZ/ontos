@@ -1,7 +1,7 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 // E-mails sent to the storefront customer for one order (demo e-mail dispatcher, Shell API).
 import { formatDateTime, SectionCard } from '@app/admin-ui';
-import { listEmailDeliveries } from '@app/email-delivery/receipt-client';
+import { listEmailDeliveries } from '@app/email-dispatch/receipt-client';
 import { DateTime, Effect, Option, Schedule } from 'effect';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { Badge } from '@techsio/ui-kit/atoms/badge';

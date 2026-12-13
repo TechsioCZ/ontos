@@ -3,7 +3,7 @@ import type { Layer } from 'effect';
 import type { Digest } from 'effect/crypto';
 
 import type { EmailProviderView } from './dispatcher/contract.ts';
-import type { EmailDeliveryService } from './server.ts';
+import type { EmailDeliveryService } from '@app/email-delivery/server';
 
 /** Finite deployment settings shared by the dispatcher and its request adapters. */
 export const EmailEnvironmentSchema = Schema.Struct({

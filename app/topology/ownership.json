@@ -181,6 +181,24 @@
       }
     },
     {
+      "id": "email-dispatch",
+      "package": "@app/email-dispatch",
+      "path": "packages/email-dispatch",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/wave2/core-runtime.md",
+        "adrRef": "docs/super-app-rfc-adr/wave2/reference-topology.md#shared-packages",
+        "blastRadius": {
+          "tier": "tier-0-core-infrastructure",
+          "references": [
+            "docs/super-app-rfc-adr/wave2/blast-radius.md#shared-packages"
+          ]
+        }
+      }
+    },
+    {
       "id": "messaging-adapter",
       "package": "@app/messaging-adapter",
       "path": "packages/messaging-adapter",

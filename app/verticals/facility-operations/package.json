@@ -35,6 +35,7 @@
     "@app/admin-ui": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/email-delivery": "workspace:*",
+    "@app/email-dispatch": "workspace:*",
     "@app/finance-billing": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/legal-agreements": "workspace:*",

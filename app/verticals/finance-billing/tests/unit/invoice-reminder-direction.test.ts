@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { EmailReceiptsApi } from '@app/email-delivery/receipt-api';
+import { EmailReceiptsApi } from '@app/email-dispatch/receipt-api';
 import { settle, text, unmountAll } from '@app/admin-ui/testing/module-ui';
 import { browserNetwork, pinTestDocument, serveApi } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';

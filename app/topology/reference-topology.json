@@ -13898,6 +13898,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "email-dispatch",
+      "package": "@app/email-dispatch",
+      "path": "packages/email-dispatch",
+      "description": "The demo's committed-state email dispatcher, its Cloudflare/SMTP transports and delivery receipts over @app/email-delivery."
+    },
+    {
       "id": "messaging-adapter",
       "package": "@app/messaging-adapter",
       "path": "packages/messaging-adapter",

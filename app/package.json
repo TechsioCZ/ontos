@@ -182,6 +182,7 @@
     "@app/crm": "workspace:*",
     "@app/crm-activities": "workspace:*",
     "@app/email-delivery": "workspace:*",
+    "@app/email-dispatch": "workspace:*",
     "@app/facility-operations": "workspace:*",
     "@app/finance-billing": "workspace:*",
     "@app/inventory": "workspace:*",

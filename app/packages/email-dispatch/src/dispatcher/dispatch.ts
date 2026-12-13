@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Redacted } from 'effect';
 import { Digest } from 'effect/crypto';
-import { EmailDeliveryService } from '../server.ts';
+import { EmailDeliveryService } from '@app/email-delivery/server';
 import { emailEnvironment, emailTransport } from '../transport.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';

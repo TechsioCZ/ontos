@@ -17,14 +17,14 @@ import {
 import type { Scope } from 'effect';
 import { Digest } from 'effect/crypto';
 
-import type { EmailDeliveryError, EmailDeliveryMessage, EmailDeliveryReceipt } from './server.ts';
+import type { EmailDeliveryError, EmailDeliveryMessage, EmailDeliveryReceipt } from '@app/email-delivery/server';
 import {
   EmailDeliveryAcceptanceIndeterminate,
   EmailDeliveryInvalidMessage,
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from './server.ts';
+} from '@app/email-delivery/server';
 
 /** Largest integer millisecond delay supported by the Node timer used for SMTP replies. */
 const maximumTimeoutMs = 2_147_483_647;

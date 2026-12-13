@@ -11,8 +11,8 @@ import {
   EmailDeliveryInvalidMessage,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from '../../src/server.ts';
-import type { EmailDeliveryServiceContract } from '../../src/server.ts';
+} from '@app/email-delivery/server';
+import type { EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { submitEmail } from '../../src/dispatcher/dispatch.ts';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { AKROS_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from '../../src/dispatcher/contract.ts';
@@ -133,7 +133,7 @@ it.layer(
 });
 
 class MissingBindingDelivery extends Context.Service<MissingBindingDelivery, EmailDeliveryServiceContract>()(
-  '@app/email-delivery/tests/unit/cloudflare.test/MissingBindingDelivery',
+  '@app/email-dispatch/tests/unit/cloudflare.test/MissingBindingDelivery',
 ) {}
 const missingBindingLayer = Layer.effect(MissingBindingDelivery, EmailDeliveryService).pipe(
   Layer.provide(CloudflareEmailDeliveryLive(undefined, from)),
