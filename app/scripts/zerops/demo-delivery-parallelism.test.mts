@@ -34,7 +34,7 @@ await test('demo pushes deploy to dev and run the gates while stable is dispatch
   deepStrictEqual(Object.keys(stable.on), ['workflow_dispatch']);
 });
 
-await test('all eight build shards can finish and deployment still requires their success', () => {
+await test('all nine build shards can finish and deployment still requires their success', () => {
   const stage = Schema.decodeUnknownSync(
     Schema.Struct({
       jobs: Schema.Struct({
@@ -49,6 +49,6 @@ await test('all eight build shards can finish and deployment still requires thei
     }),
   )(parse(read('zerops-stage.yml')));
   equal(stage.jobs.build.strategy['fail-fast'], false);
-  deepStrictEqual(stage.jobs.build.strategy.matrix.shard, [0, 1, 2, 3, 4, 5, 6, 7]);
+  deepStrictEqual(stage.jobs.build.strategy.matrix.shard, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
   deepStrictEqual(stage.jobs.deliver_app.needs, ['deliver', 'build', 'lint']);
 });
