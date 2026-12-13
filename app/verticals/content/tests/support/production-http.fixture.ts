@@ -32,6 +32,7 @@ import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permiss
 import type { makeContentApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { STOREFRONT_EDGE, STOREFRONT_EDGE_BUILD, publishComposition } from './production-composition.fixture.ts';
+import { provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 
 const ORIGIN = 'http://content.production-http.test';
 const ISSUER = 'https://shell.content-production-http.test';
@@ -119,8 +120,13 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
-  const fixture = yield* newTenant;
   const core = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  /** A new Tenant whose OntOS Search staff corpus Core provisioned, as the Content activation does. */
+  const provisionedTenant = newTenant.pipe(Effect.tap((tenant) => provisionContentStaffCorpus(core, tenant.tenantId)));
+  const fixture = yield* provisionedTenant;
+  // Core's access stores install a tenant scope, which only the enrolled shared runtime login may; admin has no
+  // scope authority.
+  const runtimeCore = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
   const administrator = Context.get(
     yield* Layer.build(
       PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(Layer.provide(Reactivity.layer)),
@@ -211,7 +217,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
       where tenant_id = ${tenantId} and principal_id = ${principalId}`;
       const bindings = Context.get(
         yield* Layer.build(AccessWorkloadBindingStoreLive).pipe(
-          Effect.provideService(CoreDatabase, core),
+          Effect.provideService(CoreDatabase, runtimeCore),
           Effect.provideService(DatabaseIdentityEnrollmentContext, contentDatabaseIdentities),
         ),
         AccessWorkloadBindingStore,
@@ -237,7 +243,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
   );
   return {
     administrator,
-    anotherTenant: newTenant.pipe(Effect.map(withEvidence), Effect.orDie),
+    anotherTenant: provisionedTenant.pipe(Effect.map(withEvidence), Effect.orDie),
     fixture: withEvidence(fixture),
     makeWorkload,
     post,
