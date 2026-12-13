@@ -10,6 +10,7 @@ import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/market
 import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
 import { StorefrontMerchandiseChannelApi } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import { StorefrontOrdersChannelApi } from '@app/commerce-storefront-api-contracts/storefront-orders';
+import { StorefrontLiveChangesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-live-changes';
 import { StorefrontCatalogReadsChannelApi } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
@@ -82,6 +83,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       search: SearchChannelApi,
       'storefront-catalog-reads': StorefrontCatalogReadsChannelApi,
       'storefront-inquiries': StorefrontInquiriesChannelApi,
+      'storefront-live-changes': StorefrontLiveChangesChannelApi,
       'storefront-merchandise': StorefrontMerchandiseChannelApi,
       'storefront-orders': StorefrontOrdersChannelApi,
       // </generated-module-manifest-apis>

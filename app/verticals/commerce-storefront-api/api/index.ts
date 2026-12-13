@@ -62,12 +62,12 @@ import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
 import { storefrontInquiriesChannelIngressLive } from './ingress/storefront-inquiries-ingress.ts';
 import { storefrontMerchandiseChannelIngressLive } from './ingress/storefront-merchandise-ingress.ts';
 import { storefrontOrdersChannelIngressLive } from './ingress/storefront-orders-ingress.ts';
+import { storefrontLiveChangesChannelIngressLive } from './ingress/storefront-live-changes-ingress.ts';
 import { storefrontCatalogReadsChannelIngressLive } from './ingress/storefront-catalog-reads-ingress.ts';
 import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
 import { portalAccountChannelIngressLive } from './ingress/portal-account-ingress.ts';
 import { portalAccountChangesChannelIngressLive } from './ingress/portal-account-changes-ingress.ts';
-import { demoOwnerRequestsChannelIngressLive } from './ingress/demo-owner-requests-ingress.ts';
 
 // </generated-governed-http-handler-imports>
 
@@ -169,6 +169,7 @@ const apiHandlersLive = Layer.mergeAll(
   storefrontInquiriesChannelIngressLive,
   storefrontMerchandiseChannelIngressLive,
   storefrontOrdersChannelIngressLive,
+  storefrontLiveChangesChannelIngressLive,
   storefrontCatalogReadsChannelIngressLive,
   customerEnrollmentsChannelIngressLive,
   customerEnrollmentDetailChannelIngressLive,
@@ -176,7 +177,6 @@ const apiHandlersLive = Layer.mergeAll(
   portalAccountChangesChannelIngressLive,
   // </generated-governed-http-handler-layers>
   // Demo divergence: the demo storefronts' owner relay.
-  demoOwnerRequestsChannelIngressLive,
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
   Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeedContext(channelOutboundTransport)))),

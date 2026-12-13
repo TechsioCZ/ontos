@@ -23,6 +23,7 @@ import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/market
 import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
 import { StorefrontMerchandiseChannelApi } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import { StorefrontOrdersChannelApi } from '@app/commerce-storefront-api-contracts/storefront-orders';
+import { StorefrontLiveChangesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-live-changes';
 import { StorefrontCatalogReadsChannelApi } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
@@ -30,7 +31,6 @@ import { PortalAccountChannelApi } from '@app/commerce-storefront-api-contracts/
 import { PortalAccountChangesChannelApi } from '@app/commerce-storefront-api-contracts/portal-account-changes';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
-import { DemoOwnerRequestsApi } from './demo-owner-requests.ts';
 
 import { identity } from 'effect';
 
@@ -85,6 +85,7 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(StorefrontInquiriesChannelApi)
   .addHttpApi(StorefrontMerchandiseChannelApi)
   .addHttpApi(StorefrontOrdersChannelApi)
+  .addHttpApi(StorefrontLiveChangesChannelApi)
   .addHttpApi(StorefrontCatalogReadsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
@@ -93,8 +94,6 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)
-  // Demo divergence: the demo storefronts' owner relay, outside the Storefront API (`demo-owner-requests.ts`).
-  .addHttpApi(DemoOwnerRequestsApi)
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);
 

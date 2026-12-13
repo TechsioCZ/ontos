@@ -7,7 +7,7 @@ import {
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
 import { Effect, Metric, Option, Schema, Struct } from 'effect';
 
-import { edgeRoute, edgeRouteKeys } from './channel-routes.ts';
+import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -121,7 +121,7 @@ const ChannelRequestRecordSchema = Schema.Struct({
   ownerCapability: omittedWhenUnusable(identifier),
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
-  routeKey: Schema.Literals([...edgeRouteKeys, 'unmatched']),
+  routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),
@@ -143,6 +143,7 @@ const ownerCapabilityPrefixes = {
   'storefront-registry': 'commerce.storefront-registry.',
   // Demo divergence: the owners only the demo storefronts reach (`demo-storefront-groups.ts`).
   merchandise: 'demo.merchandise.',
+  'shell-super-app': 'shell-super-app.',
   'work-tasks': 'work.tasks.',
 } as const;
 
@@ -182,7 +183,7 @@ export const ownerFactsOf = (
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
-    const declared = routeKey === 'unmatched' ? [] : edgeRoute(routeKey).ownerCalls;
+    const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
     const capability = ownerCapabilityOf(declared, trail.failed.owner);
     if (capability !== undefined) {
       facts.ownerCapability = capability;

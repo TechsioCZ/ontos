@@ -86,66 +86,6 @@ export const hasChannelIngress = (sources: ReadonlyMap<string, string>, vertical
 const occurrences = (code: string, pattern: RegExp): number => [...code.matchAll(pattern)].length;
 
 /**
- * Demo-only: the demo storefronts' owner relay (`shared/demo-owner-requests.ts`) lives outside the Storefront API
- * definition, so it is no channel group. The edge is judged without it; the relay itself must mount its one group
- * behind `storefrontChannelBoundaryLive`, as every channel group is.
- */
-const DEMO_OWNER_RELAY = {
-  api: 'DemoOwnerRequestsApi',
-  contract: 'shared/demo-owner-requests.ts',
-  ingress: 'api/ingress/demo-owner-requests-ingress.ts',
-  live: 'demoOwnerRequestsChannelIngressLive',
-} as const;
-const DEMO_OWNER_RELAY_LINES = new Map([
-  [
-    SHARED_API,
-    [`import { ${DEMO_OWNER_RELAY.api} } from './demo-owner-requests.ts';`, `.addHttpApi(${DEMO_OWNER_RELAY.api})`],
-  ],
-  [
-    RUNTIME_ENTRY,
-    [
-      `import { ${DEMO_OWNER_RELAY.live} } from './ingress/demo-owner-requests-ingress.ts';`,
-      `${DEMO_OWNER_RELAY.live},`,
-    ],
-  ],
-]);
-const withoutDemoOwnerRelay = (unit: ChannelUnit) => {
-  if (!unit.files.has(DEMO_OWNER_RELAY.contract) && !unit.files.has(DEMO_OWNER_RELAY.ingress)) {
-    return { unit, violations: [] };
-  }
-  const ingress = condensed(withoutComments(unit.source(DEMO_OWNER_RELAY.ingress)));
-  const violations =
-    unit.files.has(DEMO_OWNER_RELAY.contract) &&
-    occurrences(ingress, /HttpApiBuilder\.group\(/gu) === 1 &&
-    ingress.includes(`Layer.provide(storefrontChannelBoundaryLive(`)
-      ? []
-      : [
-          `${DEMO_OWNER_RELAY.ingress} must mount the demo owner relay's one group behind storefrontChannelBoundaryLive`,
-        ];
-  const files = new Map(
-    [...unit.files].flatMap(([file, source]) => {
-      if (file === DEMO_OWNER_RELAY.contract || file === DEMO_OWNER_RELAY.ingress) {
-        return [];
-      }
-      const relayLines = DEMO_OWNER_RELAY_LINES.get(file);
-      return [
-        [
-          file,
-          relayLines === undefined
-            ? source
-            : source
-                .split('\n')
-                .filter((line) => !relayLines.includes(line.trim()))
-                .join('\n'),
-        ],
-      ];
-    }),
-  );
-  const relayed: ChannelUnit = { ...unit, files, source: (relative) => files.get(relative) ?? '' };
-  return { unit: relayed, violations };
-};
-
-/**
  * The name is the gateway adapter's own export: imported from it unaliased, and appearing nowhere else but in its
  * governed use, so nothing can redeclare, shadow or replace it.
  */
@@ -508,8 +448,7 @@ export const channelIngressViolations = (
   verticalPath: string,
   appId: string,
 ): readonly string[] => {
-  const relay = withoutDemoOwnerRelay(channelUnit(sources, verticalPath, appId));
-  const { unit } = relay;
+  const unit = channelUnit(sources, verticalPath, appId);
   const groups = groupsOf(unit);
   const moduleId = /@ontos-module-id (?<moduleId>[a-z0-9.-]+)/u.exec(unit.source('vertical.manifest.ts'))?.groups?.[
     'moduleId'
@@ -526,7 +465,6 @@ export const channelIngressViolations = (
     'storefrontChannelBoundaryLive',
   ];
   return [
-    ...relay.violations,
     ...(adapterExports.every((name) => new RegExp(String.raw`^export const ${name}\b`, 'mu').test(adapter))
       ? []
       : [`${GATEWAY_ADAPTER} must be the unit's gateway adapter: its handler forms and channel boundary`]),
