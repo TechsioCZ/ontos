@@ -32,8 +32,8 @@ const withSource = (file: (typeof files)[number], change: (source: string) => st
   new Map([...workspace, [file, change(workspace.get(file) ?? '')]]);
 const [relay, documentGateway] = demoGatewayIssuerBindings;
 
-it('classifies exactly the relay and the Shell document gateway batch issuer apart from main’s three', () => {
-  expect(gatewayContextAuthorizationEntrypoints).toHaveLength(3);
+it('classifies exactly the relay and the Shell document gateway batch issuer apart from main’s four', () => {
+  expect(gatewayContextAuthorizationEntrypoints).toHaveLength(4);
   expect(hasClassifiedDemoIssuers(demoCapabilityIssuerEntrypoints)).toBe(true);
   expect(demoCapabilityIssuerEntrypoints.map(({ entrypointKey }) => entrypointKey)).toEqual(
     demoGatewayIssuerBindings.map(({ entrypointKey }) => entrypointKey),
