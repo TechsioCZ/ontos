@@ -28,7 +28,7 @@ interface CartState {
   key: string | null;
   loaded: boolean;
 }
-interface CartContextValue {
+export interface CartContextValue {
   acceptPrice: (entry: CartEntry, price: number) => boolean;
   add: (entry: CartEntry) => boolean;
   clear: () => void;

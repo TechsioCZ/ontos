@@ -213,7 +213,7 @@ export interface QuantityPriceModel {
   readonly priceMinor: number;
 }
 
-interface ProductVariantModel {
+export interface ProductVariantModel {
   readonly attributes: string;
   readonly description: string;
   readonly id: string;
