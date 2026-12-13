@@ -2,7 +2,7 @@
 // @ontos-deployment-app-id promotion
 // @ontos-module-id commerce.promotion
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
-import { defineOntosModuleManifest } from '@app/core-runtime';
+import { defineOntosModuleManifest, shellRecordViewContribution } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { createPromotionDraftAction } from './src/actions/create-promotion-draft.action.ts';
@@ -129,7 +129,18 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(promotionDetailRead, 'commerce.promotion.promotion', {
+          record: 'record',
+          request: { promotionRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(voucherDetailRead, 'commerce.promotion.voucher', {
+          record: 'record',
+          request: { voucherRef: 'ref' },
+          title: 'code',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

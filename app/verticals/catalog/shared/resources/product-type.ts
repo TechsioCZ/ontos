@@ -29,5 +29,4 @@ export const productTypeResourceDescriptor = {
   key: 'commerce.catalog.product-type',
   label: 'Product Type',
   owningModuleId: 'commerce.catalog',
-  recordPage: { none: 'Catalog has no Shell page for a product type yet.' },
 } as const satisfies OntosResourceType;

@@ -18,5 +18,4 @@ export const applicabilityBindingResourceDescriptor = {
   key: 'commerce.assortment.applicability-binding',
   label: 'Applicability Binding',
   owningModuleId: 'commerce.assortment',
-  recordPage: { none: 'Assortment has no Shell page for an applicability binding yet.' },
 } as const satisfies OntosResourceType;

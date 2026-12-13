@@ -7,6 +7,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -49,6 +50,7 @@ import { VerifyMarketEligibilityV1Api } from './shared/apis/verify-market-eligib
 import { verifyMarketEligibilityV1Read } from './src/api/verify-market-eligibility-v1.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
+import { marketHistoryRead } from './src/api/market-history.read.ts';
 // </generated-module-registration-imports>
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -268,7 +270,13 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(marketHistoryRead, 'commerce.market-catalog.market', {
+          record: 'definitions.last',
+          request: { marketRef: 'ref' },
+          title: 'marketCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

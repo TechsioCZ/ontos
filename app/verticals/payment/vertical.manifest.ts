@@ -2,7 +2,11 @@
 // @ontos-deployment-app-id payment
 // @ontos-module-id payment.core
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
-import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
+import {
+  defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
+  shellRecordViewContribution,
+} from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { paymentTermRequirements } from './src/integrations/payment-term-evidence.ts';
 import { processProviderNotificationWorker } from './src/workers/process-provider-notification.worker.ts';
@@ -213,7 +217,12 @@ export const paymentManifest: OntosModuleManifestInput = defineOntosModuleManife
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(currentPaymentRead, 'payment.core.payment', {
+          record: 'payment',
+          request: { paymentId: 'id' },
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>
