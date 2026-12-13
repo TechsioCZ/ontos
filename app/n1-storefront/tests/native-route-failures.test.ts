@@ -7,7 +7,7 @@ import { POST as inquiry } from "../src/app/api/inquiries/route";
 import { GET as image } from "../src/app/obrazky/[product]/[asset]/route";
 import { ownerServer } from "./support/owner-server";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
   storefrontClientEnvironment,
@@ -110,7 +110,7 @@ const backend = (phase: "read" | "mint" | "action", malformed = false) => {
   };
   const relay = HttpRouter.add(
     "POST",
-    RELAY_PATH,
+    OWNER_DOUBLE_PATH,
     Effect.gen(function* relayOwnerRequest() {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
@@ -238,7 +238,7 @@ describe("actual product image route retains the owner status the edge states", 
         tokenRoute,
         HttpRouter.add(
           "POST",
-          RELAY_PATH,
+          OWNER_DOUBLE_PATH,
           Effect.sync(() => {
             reads += 1;
             return HttpServerResponse.text("Not an image response", { headers: ownerHead(status) });

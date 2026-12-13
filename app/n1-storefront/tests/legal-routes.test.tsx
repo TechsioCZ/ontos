@@ -16,7 +16,7 @@ import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 import type { FulfillmentSnapshotSchema } from "../src/ontos/fulfillment-model";
 import { ownerServer } from "./support/owner-server";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
   storefrontClientEnvironment,
@@ -100,7 +100,7 @@ let catalogStatus = 200;
 const Relayed = Schema.Struct({ body: Schema.Unknown, owner: Schema.String, path: Schema.String });
 const owner = HttpRouter.add(
   "POST",
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   Effect.gen(function* answerGatewayRead() {
     const request = yield* HttpServerRequest.HttpServerRequest;
     expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);

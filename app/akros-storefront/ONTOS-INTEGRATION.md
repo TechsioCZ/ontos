@@ -19,9 +19,9 @@ Never use `NEXT_PUBLIC_` for a credential.
 
 OntOS access (ADR-0039): the server takes an access token for its registered Storefront Client at the Shell's
 `/shell-super-app-api/auth/oauth2/token` (client_credentials, one token per process, renewed before it expires) and
-sends every owner request through the Storefront API edge: `POST /commerce-storefront-api-api/storefront-demo/v1/owner-requests`
-(demo-only relay of the allowlisted merchandise, catalog, Market catalog, work-tasks and portal realm requests) with
-`Ontos-Channel: B2C`, the shopper's origin and, for a signed-in shopper, their portal cookies in
+calls governed Storefront API routes only, under `/commerce-storefront-api-api/storefront/v1/` (Merchandise records,
+media, customer orders and orders; Market catalog and Catalog images; inquiries; the portal account routes; live
+changes), with `Ontos-Channel: B2C`, the shopper's origin and, for a signed-in shopper, their portal cookies in
 `Ontos-Customer-Session`. The token never reaches a browser.
 
 Server environment:

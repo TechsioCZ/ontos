@@ -2,11 +2,15 @@ import { Option, Result, Schema } from "effect";
 import { vi } from "vitest";
 
 /**
- * The storefront's OntOS transport as tests see it: the Shell's token endpoint and the Storefront API edge's relay of
- * owner requests (`src/ontos/gateway.ts`).
+ * The storefront's OntOS transport as tests see it: the Shell's token endpoint, the governed Storefront API routes
+ * answered as the edge answers them, and the owner doubles behind them (`src/ontos/gateway.ts`).
  */
 export const TOKEN_PATH = "/shell-super-app-api/auth/oauth2/token";
-export const RELAY_PATH = "/commerce-storefront-api-api/storefront-demo/v1/owner-requests";
+/**
+ * Where the in-process owner doubles take owner requests as relay requests (`{ owner, path, method, body }`). It is no
+ * OntOS route: the edge has no relay; the governed-route doubles translate each route to its owner requests here.
+ */
+export const OWNER_DOUBLE_PATH = "/owner-double/owner-requests";
 export const TEST_ACCESS_TOKEN = "storefront-test-access-token";
 const CUSTOMER_SESSION_HEADER = "ontos-customer-session";
 
@@ -422,7 +426,7 @@ const relayRequestOf = (request: Request, owner: RelayedRequest) => {
   const headers = new Headers(request.headers);
   headers.delete("idempotency-key");
   headers.set("content-type", "application/json");
-  return new Request(new URL(RELAY_PATH, request.url), {
+  return new Request(new URL(OWNER_DOUBLE_PATH, request.url), {
     body: JSON.stringify({
       body: owner.body,
       idempotencyKey: owner.idempotencyKey,
@@ -491,7 +495,7 @@ export const ownerRelay =
         async (owner) => await answer(owner, request),
       );
     }
-    if (pathname !== RELAY_PATH) {
+    if (pathname !== OWNER_DOUBLE_PATH) {
       return new Response(null, { status: 404 });
     }
     return await answer(await relayedRequest(request), request);
@@ -537,7 +541,9 @@ export const relayedCalls = async (
   const fingerprints = await Promise.all(requests.map(fingerprintOf));
   const relayedOf = await Promise.all(
     requests.map(async (request) =>
-      new URL(request.url).pathname === RELAY_PATH ? [await relayedRequest(request.clone())] : [],
+      new URL(request.url).pathname === OWNER_DOUBLE_PATH
+        ? [await relayedRequest(request.clone())]
+        : [],
     ),
   );
   const calls = requests.flatMap((request, index) => {
