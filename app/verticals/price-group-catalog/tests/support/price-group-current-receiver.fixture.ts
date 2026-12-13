@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { makeTestActionAccessLayers } from '@app/core-runtime/testing/actions';
@@ -416,6 +417,7 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const namespace = staffAuthenticationNamespaceRegistryLayer(['price-group-catalog']);
   const composition = makeActiveApplicationCompositionLayer(Effect.succeed(bootstrap.composition));
   const common = Layer.mergeAll(
+    UnrecordedStaffWritersLive,
     persistence,
     ContextAccessLive,
     gate,

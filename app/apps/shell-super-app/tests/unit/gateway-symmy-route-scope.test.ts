@@ -603,7 +603,7 @@ it.effect(
                   entrypointKey: intakeAction,
                   evidence: ['integration.symmy.evidence.qualified-customer-source'],
                   key: requirementKey,
-                  provider: { entrypointKey: privacyRead, moduleId: 'privacy.core', schemaVersion: '1' },
+                  provider: { entrypointKey: privacyRead, moduleId: 'privacy.core', schemaVersion: '2' },
                 },
               ],
               schemaVersion: '1',
@@ -628,7 +628,7 @@ it.effect(
                     role: 'api',
                   }),
                   operationKey: 'eligibility.execute',
-                  schemaVersion: '1',
+                  schemaVersion: '2',
                 },
               ],
             },
@@ -716,7 +716,7 @@ it.effect(
               requestHash: 'b'.repeat(64),
               workloadKey: 'privacy.core.source-processing-check',
             },
-            operations: [{ entrypointKey: privacyRead, schemaVersion: '1' }],
+            operations: [{ entrypointKey: privacyRead, schemaVersion: '2' }],
             routeKey,
           });
           const redeemed = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
