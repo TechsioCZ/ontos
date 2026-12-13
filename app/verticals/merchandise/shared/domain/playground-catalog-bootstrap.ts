@@ -5,7 +5,7 @@ import {
   ProductIdReferenceSchema,
   ProductSchema,
   VariantIdReferenceSchema,
-} from './merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
 /** Task fixture, not a general import API. Remove/generalize only after a separately reviewed main issue. */
 export const PLAYGROUND_TENANT = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';

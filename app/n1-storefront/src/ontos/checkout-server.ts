@@ -17,7 +17,10 @@ import {
   StorefrontOrderResultSchema,
 } from "@app/merchandise/contracts/apply-command";
 import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-command";
-import { OrderContactSchema, OrderSchema } from "@app/merchandise/domain/merchandise-model";
+import {
+  OrderContactSchema,
+  OrderSchema,
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import {
   CheckoutRecoveryRequestSchema,
   CheckoutRequestSchema,

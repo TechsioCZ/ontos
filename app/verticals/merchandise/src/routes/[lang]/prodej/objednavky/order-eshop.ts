@@ -4,8 +4,8 @@ import type {
   OrderHistoryEntry,
   OrderHistoryKind,
   OrderStatus,
-} from '../../../../../shared/domain/merchandise-model.ts';
-import { ShippingMethodSchema, shippingMethods } from '../../../../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import { ShippingMethodSchema, shippingMethods } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Schema } from 'effect';
 import type { CustomerDirectory } from './customers-directory.ts';
 

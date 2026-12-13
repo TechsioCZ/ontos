@@ -8,7 +8,7 @@ import {
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
-import { isOrderQuantityValid, orderQuantityRules } from '../../shared/domain/order-quantity.ts';
+import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import { TEST_RATES, TEST_TAX, testTaxBook } from '../support/tax-fixtures.ts';
 
 const recordOf = (product: Parameters<typeof toProductRecord>[0], movements: Parameters<typeof stockLevelsOf>[0]) =>

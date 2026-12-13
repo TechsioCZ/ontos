@@ -9,7 +9,7 @@ import {
   stripUnbackedDiscount,
 } from '../../scripts/akros-merge.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
-import { OrderSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 
 const at = '2026-10-19T08:00:00.000Z';

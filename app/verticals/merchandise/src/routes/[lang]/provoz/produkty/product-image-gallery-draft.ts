@@ -5,7 +5,7 @@ import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Effect, Fiber } from 'effect';
 import { useEffect, useReducer, useRef, useState } from 'react';
-import type { ProductId } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { pendingProposalMessage } from '../../../../api/action-result.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import {

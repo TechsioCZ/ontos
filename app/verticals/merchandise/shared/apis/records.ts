@@ -28,17 +28,28 @@ import {
   ShippingMethodSchema,
   StorefrontAppIdSchema,
   StorefrontCatalogSettingsSchema,
-} from '../domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   MarketIdSchema,
   MarketSettingsSchema,
   ProductMarketSchema,
   StorefrontMarketSchema,
-} from '../domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-export { OrderSchema, ProductRecordSchema, ProductSchema, StockMovementSchema } from '../domain/merchandise-model.ts';
-export type { Order, OrderLine, Product, ProductRecord, StockMovement } from '../domain/merchandise-model.ts';
+export {
+  OrderSchema,
+  ProductRecordSchema,
+  ProductSchema,
+  StockMovementSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+export type {
+  Order,
+  OrderLine,
+  Product,
+  ProductRecord,
+  StockMovement,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
 /**
  * Storefront catalog page (only with `storefront: true`). Filters combine with AND; `featured` lists the homepage

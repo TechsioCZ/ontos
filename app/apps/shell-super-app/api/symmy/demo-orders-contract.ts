@@ -1,6 +1,6 @@
 import { lineGrossMinor, orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
-import { MarketCurrencySchema } from '@app/merchandise/domain/market-offers';
+import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { Schema, Struct } from 'effect';
 
 import type { DemoOrderExportResponseSchema } from '@app/merchandise/apis/demo-order-export';

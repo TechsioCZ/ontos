@@ -1,4 +1,4 @@
-import { OrderAddressSchema } from "@app/merchandise/domain/merchandise-model";
+import { OrderAddressSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Schema } from "effect";
 import type { Dictionary } from "@/i18n";
 import type { CustomerAddress } from "@/ontos/customer-addresses";

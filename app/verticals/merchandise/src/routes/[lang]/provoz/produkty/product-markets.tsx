@@ -16,9 +16,9 @@ import {
 } from '@app/core-runtime/ui/form';
 import { Effect, Option, Schema } from 'effect';
 import type { ReactNode } from 'react';
-import { MarketIdSchema } from '../../../../../shared/domain/market-offers.ts';
-import type { ProductMarket } from '../../../../../shared/domain/market-offers.ts';
-import type { ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
+import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
+import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   marketOfferCommands,
   marketOffersOf,

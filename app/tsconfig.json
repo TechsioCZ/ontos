@@ -137,6 +137,9 @@
       "path": "packages/assortment-storefront-contracts"
     },
     {
+      "path": "packages/merchandise-storefront-contracts"
+    },
+    {
       "path": "packages/catalog-customer-product-contracts"
     },
     {

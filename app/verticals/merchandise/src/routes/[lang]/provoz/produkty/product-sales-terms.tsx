@@ -19,7 +19,7 @@ import { Atom } from 'effect/reactivity';
 import type { FC } from 'react';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import { grossUnitPriceMinor } from '../../../../../shared/domain/merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import {
   TierDraftSchema,

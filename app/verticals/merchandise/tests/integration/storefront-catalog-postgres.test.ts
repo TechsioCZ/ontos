@@ -23,7 +23,7 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { RecordsViewSchema, StorefrontCatalogQuerySchema } from '../../shared/apis/records.ts';
-import { MarketIdSchema, convertGrossMinor } from '../../shared/domain/market-offers.ts';
+import { MarketIdSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
 
 import {
   categoryTree,

@@ -20,7 +20,7 @@ import {
   ProductIdSchema,
   ProductSchema,
   ProductVariantSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,

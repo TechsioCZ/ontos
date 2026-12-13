@@ -1,4 +1,4 @@
-import { QUANTITY_DECIMAL_PLACES } from '../shared/domain/order-quantity.ts';
+import { QUANTITY_DECIMAL_PLACES } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 
 type Translate = UseModernI18nReturn['t'];

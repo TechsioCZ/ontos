@@ -1,4 +1,8 @@
-import { hasQuantityPrecision, MAX_QUANTITY, QUANTITY_DECIMAL_PLACES } from '../domain/order-quantity.ts';
+import {
+  hasQuantityPrecision,
+  MAX_QUANTITY,
+  QUANTITY_DECIMAL_PLACES,
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
 import { BigDecimal, Option, Schema } from 'effect';
@@ -49,7 +53,7 @@ import {
   ShippingMethodSchema,
   VariantIdSchema,
   WholeBarCountSchema,
-} from '../domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   ExchangeRateSchema,
   MarketCodeSchema,
@@ -58,7 +62,7 @@ import {
   MarketOfferModeSchema,
   RoundingMinorSchema,
   StorefrontMarketSchema,
-} from '../domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
 
 export const ProductPatchSchema = Schema.Struct({
   ...ProductMetadataSchema.fields,

@@ -31,7 +31,7 @@ import {
 } from '../../shared/apis/records.ts';
 import { merchandiseMcpContribution } from '../../shared/mcp/contribution.ts';
 
-import { MinorAmountSchema } from '../../shared/domain/merchandise-model.ts';
+import { MinorAmountSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 type StorefrontCatalogQueryInput = typeof StorefrontCatalogQuerySchema.Encoded;
 

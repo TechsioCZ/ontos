@@ -27,14 +27,14 @@ import type { DateTime } from 'effect';
 import { merchandiseAiCommandSchemas, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseAiOperation } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { formatMarketMoney } from '../../shared/domain/market-offers.ts';
+import { formatMarketMoney } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   OrderSchema,
   StockMovementIdSchema,
   StockMovementSchema,
   orderCurrency,
-} from '../../shared/domain/merchandise-model.ts';
-import type { Order, OrderHistoryEntry, StockMovement } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { Order, OrderHistoryEntry, StockMovement } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   describeAddress,
   describeContact,

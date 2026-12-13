@@ -7,9 +7,9 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { ProductIdSchema, StockMovementSchema } from '../../shared/domain/merchandise-model.ts';
-import type { OrderStatus } from '../../shared/domain/merchandise-model.ts';
-import { exactStockDelta } from '../../shared/domain/order-quantity.ts';
+import { ProductIdSchema, StockMovementSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { exactStockDelta } from '@app/merchandise-storefront-contracts/order-quantity';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
 import { evolveMerchandiseState, percentChangedPriceMinor } from '../../src/services/persistence.service.ts';
 import { computeProductRecords, stockLevelsOf, stockOnHandOf } from '../../src/services/stock-levels.ts';

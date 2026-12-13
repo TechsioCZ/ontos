@@ -1,6 +1,6 @@
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { CatalogCategorySchema, ProductSchema } from '../../shared/domain/merchandise-model.ts';
+import { CatalogCategorySchema, ProductSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   BootstrapBatchSchema,
   PLAYGROUND_COMPANY,
@@ -11,7 +11,11 @@ import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { bootstrapStateForBatch } from '../../src/services/playground-catalog-bootstrap.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
-import { applyStockDelta, normalizeQuantity, stockAlignment } from '../../shared/domain/order-quantity.ts';
+import {
+  applyStockDelta,
+  normalizeQuantity,
+  stockAlignment,
+} from '@app/merchandise-storefront-contracts/order-quantity';
 
 const sourceAt = '2026-10-01T08:00:00.000Z';
 const at = DateTime.makeUnsafe('2026-11-02T10:00:00.000Z');

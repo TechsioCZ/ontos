@@ -26,8 +26,8 @@ import {
   ManageCatalogActionConflictProblemSchema,
   ManageCatalogActionUnavailableProblemSchema,
 } from '../../shared/apis/manage-catalog-action.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
-import type { ProductRecord } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { useProductDetailDraft } from '../../src/routes/[lang]/provoz/produkty/product-detail-save.ts';
 import type { DetailDraft } from '../../src/routes/[lang]/provoz/produkty/product-detail-draft.ts';
 

@@ -7,7 +7,7 @@ import {
   isOrderQuantityValid,
   normalizeQuantity,
   orderQuantityRules,
-} from '../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { formatDelta } from '../../src/routes/[lang]/provoz/produkty/products-format.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';

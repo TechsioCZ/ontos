@@ -1,5 +1,5 @@
 import type { Order } from '../../../../../shared/apis/records.ts';
-import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { orderLineVatMinor } from '../../../../../shared/domain/order-totals.ts';
 import type { OrdersSnapshot } from './orders-records.ts';
 

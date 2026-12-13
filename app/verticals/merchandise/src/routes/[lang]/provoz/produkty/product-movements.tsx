@@ -3,7 +3,7 @@ import {
   MAX_QUANTITY,
   MIN_STOCK_QUANTITY,
   normalizeQuantity,
-} from '../../../../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -57,7 +57,7 @@ import {
   MovementFormReasonSchema,
 } from './product-movement-draft.ts';
 import type { ManualReason, MovementDraft, MovementFormReason } from './product-movement-draft.ts';
-import { VariantIdSchema, WholeBarCountSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import { VariantIdSchema, WholeBarCountSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 type VariantRow = NonNullable<ProductRecord['variantRecords']>[number];
 const NO_VARIANTS: readonly VariantRow[] = [];

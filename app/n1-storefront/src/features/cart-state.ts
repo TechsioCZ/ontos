@@ -1,5 +1,5 @@
 import { Effect, Schema, Struct } from "effect";
-import { firstOrderableQuantity } from "@app/merchandise/domain/order-quantity";
+import { firstOrderableQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
 import { CartQuoteLineSchema, CartScopeSchema } from "@/ontos/cart-quote";
 import type { CartScope } from "@/ontos/cart-quote";
 

@@ -17,6 +17,7 @@
   "dependencies": {
     "@app/commerce-customer-context": "catalog:",
     "@app/merchandise": "workspace:*",
+    "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/shared-contracts": "catalog:",
     "@app/work-tasks": "catalog:",
     "@effect/platform-node": "4.1.4",

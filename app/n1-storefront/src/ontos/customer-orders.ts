@@ -8,8 +8,11 @@ import {
   OrderShippingSchema,
   OrderStatusSchema,
   VariantIdSchema,
-} from "@app/merchandise/domain/merchandise-model";
-import { MarketCurrencySchema, OrderMarketSchema } from "@app/merchandise/domain/market-offers";
+} from "@app/merchandise-storefront-contracts/merchandise-model";
+import {
+  MarketCurrencySchema,
+  OrderMarketSchema,
+} from "@app/merchandise-storefront-contracts/market-offers";
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
 import { OrderedProductPresentationSchema } from "./ordered-product";

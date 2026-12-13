@@ -6,7 +6,7 @@ import { DateTime, Effect, Predicate, Random } from 'effect';
 import { useEffect, useRef, useState } from 'react';
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import { isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import { isRealVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { committedResult, pendingProposalMessage } from '../../../../api/action-result.ts';
 import { executeManageCatalog } from '../../../../api/manage-catalog-action-client.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';

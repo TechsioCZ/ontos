@@ -28,7 +28,7 @@ import {
 import { MerchandiseCommandPayloadSchema, StorefrontOrderResultSchema } from '../../shared/actions/apply-command.ts';
 import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../shared/apis/records.ts';
-import { TaxRuleRevisionIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { merchandiseRelations } from '../../src/database/schema.ts';
 import { persistenceService, prepareCommandTax } from '../../src/services/persistence.service.ts';

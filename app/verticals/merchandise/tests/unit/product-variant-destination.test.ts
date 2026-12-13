@@ -1,8 +1,8 @@
 import { Schema } from 'effect';
 import { expect, test } from 'effect-rstest';
 
-import type { ProductVariant } from '../../shared/domain/merchandise-model.ts';
-import { VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
+import type { ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   productVariantIdFromSearch,
   resolveProductVariantDestination,

@@ -2,7 +2,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { shippingMethodFor } from '../../shared/domain/merchandise-model.ts';
+import { shippingMethodFor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';

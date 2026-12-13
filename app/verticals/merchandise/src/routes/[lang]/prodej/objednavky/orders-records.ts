@@ -29,8 +29,8 @@ import type {
   RecordsRequestEncoded,
   RecordsResponse,
 } from '../../../../../shared/apis/records.ts';
-import type { OrderStatus, ProductId, VariantId } from '../../../../../shared/domain/merchandise-model.ts';
-import { OrderIdSchema, PartyIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus, ProductId, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { OrderIdSchema, PartyIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { executeManageCatalog } from '../../../../api/manage-catalog-action-client.ts';
 import { executeCleanupDemo } from '../../../../api/cleanup-demo-action-client.ts';
 import { executeChangeOrderStatus } from '../../../../api/change-order-status-action-client.ts';
@@ -987,11 +987,8 @@ const warmUpOf = (detailId: string | undefined) => {
  * Nothing of this order shown yet and its warmed entry has aged: the warm copy of the same entry stands in while the
  * detail reads it again. A failed or refused read replaces it at once, as it replaces a held read.
  */
-const withWarmCopy = (
-  held: OrderDetailSnapshot,
-  warm: WarmOrderDetail | undefined,
-  key: string,
-): OrderDetailSnapshot => (held.state === 'pending' && warm?.key === key ? warm.snapshot : held);
+const withWarmCopy = (held: OrderDetailSnapshot, warm: WarmOrderDetail | undefined, key: string): OrderDetailSnapshot =>
+  held.state === 'pending' && warm?.key === key ? warm.snapshot : held;
 
 /**
  * The open order with the product records its detail and edit form need. `version` changes after every change the

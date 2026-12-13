@@ -23,7 +23,7 @@ import {
   CatalogCategoryIdSchema,
   CatalogCategorySchema,
   ProductSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   assignCategory,
   assignCategoryMemberships,

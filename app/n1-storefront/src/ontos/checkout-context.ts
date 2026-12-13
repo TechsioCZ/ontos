@@ -1,7 +1,7 @@
 import { withOwnerOperation } from "./owner-operation";
 import "server-only";
 import { Clock, Effect, Schema } from "effect";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { FulfillmentSnapshotSchema, projectFulfillment } from "./fulfillment-model";
 import { readOwner } from "./gateway";
 import { MarketCatalogSchema, selectMarket } from "./market";

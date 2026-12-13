@@ -22,7 +22,7 @@ import {
   RecordsResponseSchema,
   RecordsUnavailableProblemSchema,
 } from '../../shared/apis/records.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RecordsResponse } from '../../shared/apis/records.ts';
 import {
   detailInput,

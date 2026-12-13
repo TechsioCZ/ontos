@@ -1,10 +1,10 @@
 // The gross price one sellable unit (a product without variants, or a variant) sells at for a quantity. The owner
 // record shows it, the storefront projects it and every checkout and staff line charges it, so a shopper is never
 // shown one price and charged another.
-import { grossUnitPriceMinor } from './merchandise-model.ts';
-import { firstOrderableQuantity } from './order-quantity.ts';
-import type { OrderQuantityUnit } from './order-quantity.ts';
-import type { Product } from './merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
+import type { OrderQuantityUnit } from '@app/merchandise-storefront-contracts/order-quantity';
+import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 type PriceTiers = Product['priceTiers'];
 
