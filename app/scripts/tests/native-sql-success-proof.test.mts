@@ -490,8 +490,8 @@ it("pins Core's reviewed pool configuration without exempting its code from the 
     isReviewedCoreDatabaseModule(
       module(
         source.replace(
-          'const startupParameters: Record<string, string> = {};',
-          "const startupParameters: Record<string, string> = { search_path: 'attacker' };",
+          'Object.entries(serverDeadlines).flatMap(',
+          "[['search_path', 'attacker'], ...Object.entries(serverDeadlines)].flatMap(",
         ),
       ),
       coreDatabaseDirectory,
