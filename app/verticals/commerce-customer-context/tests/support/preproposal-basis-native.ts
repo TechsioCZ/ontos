@@ -1053,6 +1053,10 @@ const orderChainFailureSpans = [
   'ApprovalOwnerGateway.loadProposal',
   'ApprovalOwnerGateway.revalidate',
   'ApprovalOwnerGateway.verifyProof',
+  'ApprovalOwnerGateway.consume',
+  'OrderFinalizationWorker.execute',
+  'OrderFinalizationWorker.load',
+  'OrderFinalizationWorker.complete',
 ];
 /** The Actions the Order chain runs beyond the approved purchase; the buyer is their only human caller. */
 const orderChainActionKeys = [
