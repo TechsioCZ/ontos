@@ -83,7 +83,8 @@ concurrency:
 jobs:
   capacity:
     name: Search capacity (${{ inputs.target }})
-    runs-on: ubuntu-latest
+    # The DEV project VPN (wg-quick) is proven on 24.04; ubuntu-latest denies wg-quick reading its config.
+    runs-on: ubuntu-24.04
     # The DEV account bundle lives in this environment beside the other DEV delivery secrets.
     environment: sales-stable
     timeout-minutes: 180
