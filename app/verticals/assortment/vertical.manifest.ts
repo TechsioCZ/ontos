@@ -7,6 +7,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -162,6 +163,8 @@ const storefrontVisibilityRequirements = [storefrontProductListingRead, storefro
 );
 
 const assortmentModuleId = 'commerce.assortment';
+/** Where every Assortment configuration detail read answers its record. */
+const configurationRecord = 'configuration.value';
 
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
@@ -316,7 +319,26 @@ export const assortmentManifest = defineOntosModuleManifest({
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(applicabilityBindingDetailRead, 'commerce.assortment.applicability-binding', {
+          record: configurationRecord,
+          request: { ref: 'ref' },
+        }),
+        shellRecordViewContribution(
+          closedAssortmentBoundaryDetailRead,
+          'commerce.assortment.closed-assortment-boundary',
+          { record: configurationRecord, request: { ref: 'ref' } },
+        ),
+        shellRecordViewContribution(ruleRevisionDetailRead, 'commerce.assortment.rule-revision', {
+          record: configurationRecord,
+          request: { ref: 'ref' },
+        }),
+        shellRecordViewContribution(stableRuleDetailRead, 'commerce.assortment.stable-rule', {
+          record: configurationRecord,
+          request: { ref: 'ref' },
+          title: 'stableCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

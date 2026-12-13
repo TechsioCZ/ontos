@@ -33,5 +33,4 @@ export const marketResourceDescriptor = {
   key: 'commerce.market-catalog.market',
   label: 'Market',
   owningModuleId: 'commerce.market-catalog',
-  recordPage: { none: 'Market Catalog has no Shell page for a market yet.' },
 } as const satisfies OntosResourceType;
