@@ -1,5 +1,5 @@
 // Storefront projections: the public product shape, search-text folding and the customer-safe order status.
-import type { StorefrontOrderStatus } from '../../shared/apis/records.ts';
+import type { StorefrontOrderStatus } from '@app/merchandise-storefront-contracts/storefront-records';
 import type { Order, OrderStatus, ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export const DEFAULT_STOREFRONT_PAGE_SIZE = 24;

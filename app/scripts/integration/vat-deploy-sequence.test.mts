@@ -115,10 +115,8 @@ import { lineVatIssue, lineVatOf, pragueDayStart } from '../../verticals/finance
 import { ultramodernApiMarker as financeMarker } from '../../verticals/finance-billing/shared/ultramodern-build.ts';
 import { FinanceTaxRates, FinanceTaxRatesLive } from '../../verticals/finance-billing/src/integrations/tax-rates.ts';
 import { financeBillingRegistration } from '../../verticals/finance-billing/vertical.registration.ts';
-import {
-  MerchandiseCommandPayloadSchema,
-  StorefrontOrderResultSchema,
-} from '../../verticals/merchandise/shared/actions/apply-command.ts';
+import { MerchandiseCommandPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
+import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { recordsCarrier } from '../../verticals/merchandise/shared/access-declarations.ts';
 import { RecordsResponseSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../verticals/merchandise/shared/apis/records.ts';
