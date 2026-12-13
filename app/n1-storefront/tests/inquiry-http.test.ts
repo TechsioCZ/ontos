@@ -6,10 +6,9 @@ import { SubmitStorefrontInquiryPayloadSchema } from "@app/work-tasks/contracts/
 import { POST } from "../src/app/api/inquiries/route";
 import { ownerServer } from "./support/owner-server";
 import {
-  RELAY_PATH,
+  STOREFRONT_API_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
-  ownerHead,
   storefrontClientEnvironment,
 } from "./support/owner-relay";
 
@@ -33,35 +32,29 @@ const inquiryOwner = () => {
       return HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
     }),
   );
-  const Relayed = Schema.Struct({
-    body: Schema.Unknown,
-    idempotencyKey: Schema.String,
-    owner: Schema.Literal("work-tasks"),
-    path: Schema.Literal("/work-tasks/actions/submit-storefront-inquiry"),
+  const Routed = Schema.Struct({
+    description: Schema.optionalKey(Schema.String),
+    inquiry: Schema.Unknown,
+    title: Schema.String,
   });
   const action = HttpRouter.add(
     "POST",
-    RELAY_PATH,
-    Effect.gen(function* submitNativeInquiry() {
+    `${STOREFRONT_API_PATH}/inquiries`,
+    Effect.gen(function* submitGovernedInquiry() {
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
-      const payload = yield* Schema.decodeUnknownEffect(SubmitStorefrontInquiryPayloadSchema)(
-        relayed.body,
+      const { inquiry: storefrontInquiry, ...task } = yield* Schema.decodeUnknownEffect(Routed)(
+        yield* request.json,
       );
+      const payload = yield* Schema.decodeUnknownEffect(SubmitStorefrontInquiryPayloadSchema)({
+        ...task,
+        storefrontInquiry,
+      });
       writes.push(payload);
       expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
-      expect(relayed.idempotencyKey).toBe(`n1-inquiry-${inquiry.requestId}`);
+      expect(request.headers["idempotency-key"]).toBe(`n1-inquiry-${inquiry.requestId}`);
       return HttpServerResponse.jsonUnsafe(
-        {
-          requestId: payload.storefrontInquiry.requestId,
-          taskRef: {
-            moduleId: "work.tasks",
-            resourceId: "saved-task",
-            resourceType: "work.tasks.task",
-            tenantId,
-          },
-        },
-        { headers: ownerHead() },
+        { requestId: payload.storefrontInquiry.requestId, taskId: "saved-task" },
+        { status: 201 },
       );
     }).pipe(Effect.orDie),
   );

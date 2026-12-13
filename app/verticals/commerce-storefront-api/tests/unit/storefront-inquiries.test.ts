@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
-import { STOREFRONT_ORIGIN, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
+import { STOREFRONT_ORIGIN, client, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
 import type { Owners, Sent } from './storefront-wire-edge.ts';
 
 /*
@@ -36,7 +36,15 @@ const submit = (headers: Readonly<Record<string, string | null>>): Sent => ({
 
 const owners: Owners = ({ pathname }) =>
   pathname.endsWith(ACTION_PATH)
-    ? json(200, { requestId, taskRef: { moduleId: 'work.tasks', resourceId: taskId, resourceType: 'work.tasks.task' } })
+    ? json(200, {
+        requestId,
+        taskRef: {
+          moduleId: 'work.tasks',
+          resourceId: taskId,
+          resourceType: 'work.tasks.task',
+          tenantId: client.tenantId,
+        },
+      })
     : undefined;
 
 describe('Storefront inquiries (demo)', () => {
@@ -65,6 +73,25 @@ describe('Storefront inquiries (demo)', () => {
       const withoutKey = yield* wire.send(submit({ origin: STOREFRONT_ORIGIN }));
       expect([missing.status, foreign.status, withoutKey.status]).toStrictEqual([401, 403, 428]);
       expect(wire.calls).toStrictEqual([]);
+    }),
+  );
+
+  it.live('never confirms a receipt of another inquiry or another Tenant', () =>
+    Effect.gen(function* foreignReceipt() {
+      for (const receipt of [
+        {
+          requestId: '55555555-5555-4555-8555-555555555555',
+          taskRef: { resourceId: taskId, tenantId: client.tenantId },
+        },
+        { requestId, taskRef: { resourceId: taskId, tenantId: '66666666-6666-4666-8666-666666666666' } },
+      ]) {
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+          pathname.endsWith(ACTION_PATH) ? json(200, receipt) : undefined,
+        );
+        const answer = yield* wire.send(submit({ 'idempotency-key': 'inquiry-4', origin: STOREFRONT_ORIGIN }));
+        expect(answer.status).toBe(503);
+        expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+      }
     }),
   );
 

@@ -354,16 +354,12 @@ describe("N1 contact owner integration", () => {
 });
 
 for (const result of [
-  {},
-  { requestId: customer.requestId },
-  { requestId: customer.requestId, taskRef: { resourceId: "task-1", tenantId: "other-tenant" } },
-  { requestId: "other-request", taskRef: { resourceId: "task-1", tenantId: "n1" } },
-  { requestId: customer.requestId, taskRef: { resourceId: "", tenantId: "n1" } },
-  { taskRef: { resourceId: "task-1", tenantId: "n1" } },
+  { requestId: "other-request", taskId: "task-1" },
+  { requestId: customer.requestId, taskId: "" },
 ]) {
-  it.effect("requires a matching owner receipt", () =>
+  it.effect("requires a matching edge receipt", () =>
     Effect.gen(function* verifiesReceipt() {
-      const failure = yield* Effect.flip(confirmInquiryTask(result, "n1", customer.requestId));
+      const failure = yield* Effect.flip(confirmInquiryTask(result, customer.requestId));
       expect(failure.reason).toBe("unconfirmed");
     }),
   );
@@ -382,8 +378,7 @@ it("requires the same complete origin", () => {
 it.effect("confirms the matching persisted task", () =>
   Effect.gen(function* confirmsSavedTask() {
     const taskId = yield* confirmInquiryTask(
-      { requestId: customer.requestId, taskRef: { resourceId: "saved-task", tenantId: "n1" } },
-      "n1",
+      { requestId: customer.requestId, taskId: "saved-task" },
       customer.requestId,
     );
     expect(taskId).toBe("saved-task");

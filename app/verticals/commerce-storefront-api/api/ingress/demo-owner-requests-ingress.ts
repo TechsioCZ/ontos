@@ -54,7 +54,6 @@ const relayedPaths = {
   'commerce-customer-context': [],
   'commerce-market-catalog': ['POST /reads/current-market-catalog'],
   merchandise: ['POST /reads/records', 'POST /reads/media', 'POST /merchandise/actions/place-storefront-order'],
-  'work-tasks': ['POST /work-tasks/actions/submit-storefront-inquiry'],
 } as const satisfies Record<DemoOwnerRequest['owner'], readonly string[]>;
 
 /** A route of the portal realm's storefront surface, never one outside it. */
