@@ -64,11 +64,12 @@ import { AgreementsReferenceValidatorsLive } from '../src/services/persistence.s
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
 
+// </generated-governed-http-handler-imports>
+
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
   GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
