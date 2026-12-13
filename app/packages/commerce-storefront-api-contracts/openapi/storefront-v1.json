@@ -27689,7 +27689,7 @@
             }
           }
         },
-        "description": "Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task. The storefront never chooses an assignee, a project or a customer.",
+        "description": "Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task; a `requestId` that already holds another inquiry is `ACTION_COMMIT_UNCONFIRMED`, never filed again. The storefront never chooses an assignee, a project or a customer.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -27825,12 +27825,14 @@
           "waitingComponents": []
         },
         "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
           "ACTION_COMMIT_UNCONFIRMED",
           "ACTION_IDEMPOTENCY_CONFLICT",
           "ACTION_IDEMPOTENCY_KEY_REQUIRED",
           "ACTION_INVALID_INPUT",
           "ACTION_PERMISSION_DENIED",
           "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
           "ACTION_SERVICE_UNAVAILABLE",
           "AUTHORIZATION_UNAVAILABLE",
           "INTERNAL_ERROR",
@@ -28989,7 +28991,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -28997,7 +29000,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-SESSION"
+                "RD-91"
               ]
             }
           ]
@@ -29033,7 +29036,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.customer-account"
+          "commerce.customer-context.api.portal-auth.customer-account"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -29313,7 +29316,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -29321,7 +29325,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-ENROLLMENT"
+                "RD-92"
               ]
             }
           ]
@@ -29360,7 +29364,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.enrollment.current"
+          "commerce.customer-context.api.portal-auth.enrollment.current"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -29643,7 +29647,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -29651,7 +29656,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PROFILE"
+                "RD-93"
               ]
             }
           ]
@@ -29689,7 +29694,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.customer-profile.read"
+          "commerce.customer-context.api.portal-auth.customer-profile"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       },
@@ -30015,7 +30020,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -30023,7 +30029,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PROFILE-CHANGE"
+                "ACT-94"
               ]
             }
           ]
@@ -30369,7 +30375,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -30377,7 +30384,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-CONSENT"
+                "RD-94"
               ]
             }
           ]
@@ -30415,7 +30422,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.customer-consent.read"
+          "commerce.customer-context.api.portal-auth.customer-consent"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       },
@@ -30771,7 +30778,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -30779,7 +30787,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-CONSENT-CHANGE"
+                "ACT-95"
               ]
             }
           ]
@@ -31201,7 +31209,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -31209,7 +31218,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-ADDRESSES"
+                "RD-95"
               ]
             }
           ]
@@ -31247,7 +31256,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.customer-address-book.read"
+          "commerce.customer-context.api.portal-auth.customer-address-book"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -31676,7 +31685,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -31684,7 +31694,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PRICES"
+                "RD-96"
               ]
             }
           ]
@@ -31722,7 +31732,7 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.customer-context.portal-auth.catalog-page-prices"
+          "commerce.customer-context.api.portal-auth.catalog-page-prices"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -32071,7 +32081,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -32079,7 +32090,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-SIGN-IN"
+                "ACT-88"
               ]
             }
           ]
@@ -32383,7 +32394,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -32391,7 +32403,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-SIGN-OUT"
+                "ACT-89"
               ]
             }
           ]
@@ -32740,7 +32752,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -32748,7 +32761,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-ENROLLMENT-RESUMPTION"
+                "ACT-92"
               ]
             }
           ]
@@ -33102,7 +33115,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -33110,7 +33124,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-ENROLLMENT-RESTART"
+                "ACT-93"
               ]
             }
           ]
@@ -33461,7 +33475,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -33469,7 +33484,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PASSWORD"
+                "ACT-96"
               ]
             }
           ]
@@ -34000,7 +34015,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -34008,7 +34024,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-ADDRESS-BOOK"
+                "ACT-91"
               ]
             }
           ]
@@ -34353,7 +34369,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -34361,7 +34378,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PASSWORD-RESET-REQUEST"
+                "ACT-90"
               ]
             }
           ]
@@ -34732,7 +34749,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -34740,7 +34758,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-PASSWORD-RESET"
+                "ACT-97"
               ]
             }
           ]
@@ -35082,7 +35100,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -35090,7 +35109,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-EMAIL-VERIFICATION-REQUEST"
+                "ACT-98"
               ]
             }
           ]
@@ -35455,7 +35474,8 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-REFUSED"
+                "ID-03",
+                "RD-08"
               ]
             }
           ],
@@ -35463,7 +35483,7 @@
             {
               "file": "verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts",
               "rows": [
-                "PORTAL-EMAIL-VERIFICATION"
+                "ACT-99"
               ]
             }
           ]

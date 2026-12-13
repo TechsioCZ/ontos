@@ -197,7 +197,7 @@ const read = (entry: {
   publicRead({
     audience: portalShopper,
     errorCodes: entry.errorCodes ?? portalReadCodes,
-    negative: [portalRoutesTest('PORTAL-REFUSED')],
+    negative: [portalRoutesTest('ID-03', 'RD-08')],
     ownerOperations: [entry.operation],
     positive: [portalRoutesTest(entry.row)],
     purpose: `Demo storefronts only. ${entry.purpose} The realm proves the portal session of \`Ontos-Customer-Session\` itself${
@@ -216,37 +216,37 @@ export const PortalAccountChannelApi = HttpApi.make('PortalAccountChannelApi').a
         addresses: read({
           operation: portalOperations.addressBookRead,
           purpose: "The customer's own address book: each saved address and the billing and delivery defaults.",
-          row: 'PORTAL-ADDRESSES',
+          row: 'RD-95',
         }),
         consent: read({
           operation: portalOperations.consentRead,
           purpose: "The customer's own marketing consent and the notice it is given under.",
-          row: 'PORTAL-CONSENT',
+          row: 'RD-94',
         }),
         enrollment: read({
           errorCodes: enrollmentCodes,
           operation: portalOperations.enrollmentCurrent,
           purpose:
             'Where the signed-in account’s own enrollment stands, its state and revision only; `404` CUSTOMER_ENROLLMENT_NOT_FOUND for an account without one.',
-          row: 'PORTAL-ENROLLMENT',
+          row: 'RD-92',
         }),
         prices: read({
           operation: portalOperations.catalogPagePrices,
           purpose:
             'The prices of up to 100 Catalog variants for the signed-in customer: the Price of the customer’s own Price Group where it has one, the no-group Price otherwise. A question: the page is the body of a `POST`, answered `200`.',
-          row: 'PORTAL-PRICES',
+          row: 'RD-96',
         }),
         profile: read({
           operation: portalOperations.profileRead,
           purpose: "The customer's own contact profile.",
-          row: 'PORTAL-PROFILE',
+          row: 'RD-93',
         }),
         session: read({
           errorCodes: portalReadCodes.filter((code) => !code.startsWith('CUSTOMER_SESSION_')),
           operation: portalOperations.customerAccount,
           purpose:
             'The portal account the presented session proves: `anonymous` without a session or with one the realm does not prove, or `authenticated` with the account the realm admits as a customer of the storefront’s Tenant. A session the realm proves for a person it does not admit is `403` PROFILE_ACCESS_DENIED: that person is still enrolling.',
-          row: 'PORTAL-SESSION',
+          row: 'RD-91',
         }),
       }),
     ),
