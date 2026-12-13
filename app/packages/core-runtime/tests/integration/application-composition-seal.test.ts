@@ -165,6 +165,46 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
     }),
   );
 
+  suite.effect('queues only briefly, so an admitted transaction that waits on another one still finishes', () =>
+    Effect.gen(function* sealsAfterNestedOwnerCall() {
+      const { adminDatabase, composition, database } = yield* fixture();
+      const startSeal = yield* Deferred.make<null>();
+      const startOwnerCall = yield* Deferred.make<null>();
+      const ownerAnswered = yield* Deferred.make<null>();
+      const admit = database.transaction((transaction) =>
+        lockApplicationCompositionAuthority(transaction, composition.revision, 'worker'),
+      );
+      const sealing = yield* Deferred.await(startSeal).pipe(
+        Effect.flatMap(() =>
+          adminDatabase.transaction((transaction) =>
+            sealApplicationCompositionAuthority(transaction, composition.revision),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      // The other side of an owner call made inside a transaction: admitted on its own connection, behind the seal.
+      yield* Deferred.await(startOwnerCall).pipe(
+        Effect.andThen(admit),
+        Effect.andThen(Deferred.succeed(ownerAnswered, null)),
+        Effect.forkScoped,
+      );
+      yield* database.transaction(
+        Effect.fn(function* callOwnerInsideTransaction(transaction: CoreTransaction) {
+          yield* lockApplicationCompositionAuthority(transaction, composition.revision, 'worker');
+          const [holder] = yield* transaction.execute<{ readonly pid: number }>(
+            sql`select pg_backend_pid() as pid`,
+            'objects',
+          );
+          yield* Deferred.succeed(startSeal, null);
+          yield* expectPublicationWaiting(transaction, Option.getOrThrow(Option.fromNullishOr(holder)).pid);
+          yield* Deferred.succeed(startOwnerCall, null);
+          yield* Deferred.await(ownerAnswered);
+        }),
+      );
+      yield* Fiber.join(sealing);
+    }),
+  );
+
   suite.effect(
     'closes new durable admission after admitted work commits while existing jobs retain active authority',
     () =>

@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Duration, Effect, Option, Schedule, Schema } from 'effect';
 
+import { findPostgresFailure } from '../database/postgres-failure.ts';
 import {
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
@@ -344,15 +345,37 @@ export const openGovernedTransaction = Effect.fn('ApplicationCompositionAuthorit
   },
 );
 
+const PUBLICATION_LOCK_ATTEMPTS = 10;
+const PUBLICATION_LOCK_PAUSE = Duration.seconds(1);
+const lockNotAvailableSqlState = ['55', 'P03'].join('');
+
+const isLockNotAvailable = <Failure>(failure: Failure) =>
+  Option.isSome(findPostgresFailure(failure, ({ code }) => code === lockNotAvailableSqlState));
+
+/**
+ * While publication queues for the fence, every later shared request queues behind it, so an admitted transaction
+ * that waits on another one, such as an owner call made inside it, could not finish, and PostgreSQL cannot see that
+ * cycle. Each attempt therefore queues only briefly, in a savepoint, and then gives up to let those requests through.
+ */
 export const lockApplicationCompositionPublication = Effect.fn('ApplicationCompositionAuthority.lockPublication')(
   function* lockApplicationCompositionPublicationEffect(transaction: CoreTransaction) {
     yield* requireReadCommitted(transaction);
     return yield* transaction
-      .execute(
-        sql`select pg_advisory_xact_lock(hashtextextended('ontos.application-composition-authority', 0))`,
-        'objects',
+      .transaction(
+        Effect.fn(function* attemptPublicationLock(attempt: CoreTransaction) {
+          yield* attempt.execute(sql`set local lock_timeout = '2s'`, 'objects');
+          yield* attempt.execute(sql`select pg_advisory_xact_lock(${compositionFenceKey})`, 'objects');
+          yield* attempt.execute(sql`set local lock_timeout to default`, 'objects');
+        }),
       )
-      .pipe(Effect.mapError((cause) => unavailable('Application Composition publication is unavailable', cause)));
+      .pipe(
+        Effect.retry({
+          schedule: Schedule.spaced(PUBLICATION_LOCK_PAUSE),
+          times: PUBLICATION_LOCK_ATTEMPTS - 1,
+          while: isLockNotAvailable,
+        }),
+        Effect.mapError((cause) => unavailable('Application Composition publication is unavailable', cause)),
+      );
   },
 );
 
