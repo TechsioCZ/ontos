@@ -14,6 +14,7 @@ const apiNames = [
   'contactPointCounterpartyLink',
   'contactPointOriginalEmail',
   'counterpartiesSearch',
+  'counterpartyCurrent',
   'counterpartyIdentities',
   'counterpartyMigrationCorrelation',
   'counterpartyOrganizationIcoFacts',
@@ -146,7 +147,9 @@ it.layer(NodeFileSystem.layer)('api-integration-contract', (suite) => {
           name !== 'organizationEngagementMutations' &&
           name !== 'partyCommands' &&
           name !== 'partyCommandRecovery' &&
-          name !== 'personEngagementMutations',
+          name !== 'personEngagementMutations' &&
+          // Published with its contract in @app/party-registry-currentness-contracts, not from this module.
+          name !== 'counterpartyCurrent',
       )) {
         const file = client.replaceAll(/[A-Z]/gu, (value) => `-${value.toLowerCase()}`);
         expect(source).toMatch(new RegExp(`\\./${file}-client\\.ts`, 'u'));
