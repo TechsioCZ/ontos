@@ -16,7 +16,7 @@ import { storefrontRuntime } from "@/ontos/runtime";
 import { serveHttp } from "../support/http";
 import {
   ownerAnswer,
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   STOREFRONT_API_PATH,
   relayedRequest,
   stubStorefrontClient,
@@ -279,7 +279,7 @@ const action = async (payload: Schema.JsonObject, idempotencyKey: string) =>
 const relays = () =>
   network.requests.filter(({ url }) => {
     const { pathname } = new URL(url);
-    return pathname === RELAY_PATH || pathname.startsWith(STOREFRONT_API_PATH);
+    return pathname === OWNER_DOUBLE_PATH || pathname.startsWith(STOREFRONT_API_PATH);
   });
 const relayAt = (index: number) => {
   const request = relays()[index];

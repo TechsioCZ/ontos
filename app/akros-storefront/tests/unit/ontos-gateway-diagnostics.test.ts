@@ -14,7 +14,7 @@ import {
   storefrontAction,
   storefrontRead,
 } from "@/ontos/gateway";
-import { RELAY_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
+import { OWNER_DOUBLE_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
 
 const secret = "private-token-apiKey-body-url";
 type Entry = ReturnType<typeof Logger.formatStructured.log>;
@@ -138,7 +138,7 @@ it.each(["read", "action", "owner-request"])(
           "owner-request": "/storefront/v1/email-verifications",
           read: "/storefront/v1/merchandise/records",
         } as const
-      )[kind] ?? RELAY_PATH;
+      )[kind] ?? OWNER_DOUBLE_PATH;
     const dispatch = () => {
       switch (kind) {
         case "read": {

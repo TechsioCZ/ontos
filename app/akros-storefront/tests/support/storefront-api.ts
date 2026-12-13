@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TOKEN_PATH,
   governedAnswer,
   isGovernedRoute,
@@ -108,7 +108,7 @@ export const storefrontApiDouble =
     if (isRouteRequest(request)) {
       return await edgeAnswer(await answer(await routeCallOf(request), request));
     }
-    if (pathname === RELAY_PATH && relay !== undefined) {
+    if (pathname === OWNER_DOUBLE_PATH && relay !== undefined) {
       return await relay(request);
     }
     return new Response(null, { status: 404 });

@@ -16,7 +16,7 @@ import type {
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   relayedAnswer,
   relayedRequest,
@@ -171,7 +171,7 @@ let catalogBody: Pick<typeof catalog, "associations" | "markets">;
 let failure: { _tag?: string; code: string; status: number } | null;
 let beforeOffer: ((marketId: string) => Promise<Response | undefined>) | null;
 const verifyGatewayRequest = (request: Request) => {
-  expect(new URL(request.url).pathname).toBe(RELAY_PATH);
+  expect(new URL(request.url).pathname).toBe(OWNER_DOUBLE_PATH);
   expect(request.method).toBe("POST");
   expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
 };

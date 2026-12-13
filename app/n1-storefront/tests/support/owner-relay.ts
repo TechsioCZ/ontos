@@ -2,11 +2,15 @@ import { Data, Effect, Layer, Option, Predicate, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 /**
- * N1's OntOS transport as tests see it: the Shell's token endpoint and the Storefront API edge's relay of owner
- * requests (`src/ontos/edge.ts`).
+ * N1's OntOS transport as tests see it: the Shell's token endpoint, the governed Storefront API routes answered as
+ * the edge answers them, and the owner doubles behind them (`src/ontos/edge.ts`).
  */
 export const TOKEN_PATH = "/shell-super-app-api/auth/oauth2/token";
-export const RELAY_PATH = "/commerce-storefront-api-api/storefront-demo/v1/owner-requests";
+/**
+ * Where the in-process owner doubles take owner requests as relay requests (`{ owner, path, method, body }`). It is no
+ * OntOS route: the edge has no relay; the governed-route doubles translate each route to its owner requests here.
+ */
+export const OWNER_DOUBLE_PATH = "/owner-double/owner-requests";
 export const TEST_ACCESS_TOKEN = "n1-test-access-token";
 const CUSTOMER_SESSION_HEADER = "ontos-customer-session";
 const CORRELATION_HEADER = "x-correlation-id";
@@ -50,7 +54,7 @@ export interface OwnerCall {
   readonly readName: string | undefined;
 }
 
-export const isRelay = (request: Request) => new URL(request.url).pathname === RELAY_PATH;
+export const isRelay = (request: Request) => new URL(request.url).pathname === OWNER_DOUBLE_PATH;
 
 /** For a read (`/reads/<name>`), its name. */
 const readNameOf = (path: string) =>
@@ -768,7 +772,7 @@ export const relayFetch =
       calls?.push(request.clone());
       return await portalAnswer(routeOf(request), await answer(portal, request));
     }
-    if (pathname !== RELAY_PATH) {
+    if (pathname !== OWNER_DOUBLE_PATH) {
       return new Response(null, { status: 404 });
     }
     // Only owner requests are recorded: the token request is the Shell's.
@@ -856,7 +860,7 @@ export const ownerFetch =
         return Option.getOrThrowWith(edgeRefusalOf(error), () => error);
       }
     }
-    if (pathname !== RELAY_PATH) {
+    if (pathname !== OWNER_DOUBLE_PATH) {
       return new Response(null, { status: 404 });
     }
     try {
@@ -908,7 +912,7 @@ export const ownerReadRoutes = <E, R>(
     ),
     HttpRouter.add(
       "POST",
-      RELAY_PATH,
+      OWNER_DOUBLE_PATH,
       Effect.gen(function* relayedOwnerRead() {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const relayed = yield* Schema.decodeUnknownEffect(RelayedRead)(yield* request.json);
@@ -933,7 +937,7 @@ const ownerAnswerOfRelay = (response: Response): Response => {
   });
 };
 
-/** Asks an in-process double's relay route (`RELAY_PATH`) for one owner call, as the relay was asked. */
+/** Asks an in-process double's relay route (`OWNER_DOUBLE_PATH`) for one owner call, as the relay was asked. */
 const askRelay =
   (origin: string, signal: AbortSignal): Ask =>
   async (owner) => {
@@ -948,7 +952,7 @@ const askRelay =
         headers.set(name, value);
       }
     }
-    const response = await fetch(`${origin}${RELAY_PATH}`, {
+    const response = await fetch(`${origin}${OWNER_DOUBLE_PATH}`, {
       body: JSON.stringify({
         body: owner.query,
         idempotencyKey: owner.idempotencyKey,
@@ -965,7 +969,7 @@ const askRelay =
 
 /**
  * The governed routes for in-process doubles stated by their relay route: each route's owner requests reach the
- * double's `RELAY_PATH` route as relay requests, and the route answers as the edge does.
+ * double's `OWNER_DOUBLE_PATH` route as relay requests, and the route answers as the edge does.
  */
 const isRoutePath = (path: string): path is `/${string}` => path.startsWith("/");
 

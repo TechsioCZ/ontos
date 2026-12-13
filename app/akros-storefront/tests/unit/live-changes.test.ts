@@ -66,7 +66,7 @@ it("follows the stream through the edge with the storefront token and owners, an
     const controller = await stream.promise;
     const opened = network.requests.find((request) => !request.url.endsWith(TOKEN_PATH));
     expect(opened?.url).toBe(
-      `${network.origin}/commerce-storefront-api-api/storefront-demo/v1/live-changes?owners=merchandise%2Ccatalog%2Cpricing%2Cinventory`,
+      `${network.origin}/commerce-storefront-api-api/storefront/v1/live-changes?owners=merchandise%2Ccatalog%2Cpricing%2Cinventory`,
     );
     expect(opened?.method).toBe("GET");
     expect(Object.fromEntries(opened?.headers ?? [])).toMatchObject({
