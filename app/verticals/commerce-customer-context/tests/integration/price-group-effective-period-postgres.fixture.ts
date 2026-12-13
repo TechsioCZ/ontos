@@ -2455,7 +2455,7 @@ export const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapBy
       type: Schema.Literal('BOOTED'),
       version: Schema.Literal('ontos.price-group-current.fixture.v1'),
     });
-    for (const wireByteLength of [524_288, 524_289]) {
+    for (const wireByteLength of [262_144, 262_145]) {
       yield* Effect.scoped(
         Effect.gen(function* checkActualReceiverBoundary() {
           const channel = yield* openPriceGroupTemporalChannel(readySchema);
@@ -2478,11 +2478,11 @@ export const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapBy
             composition,
           });
           const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
-          expect(bootstrapByteLength).toBeLessThan(524_288);
+          expect(bootstrapByteLength).toBeLessThan(262_144);
           // The receiver's per-frame limit includes the newline appended by channel.send.
           const paddedLine = `${' '.repeat(wireByteLength - bootstrapByteLength)}${bootstrapLine}`;
           expect(new TextEncoder().encode(`${paddedLine}\n`).byteLength).toBe(wireByteLength);
-          if (wireByteLength === 524_288) {
+          if (wireByteLength === 262_144) {
             yield* channel.send(paddedLine);
             const ready = yield* channel.next;
             expect(ready.compositionRevision).toBe(native.snapshot.composition.revision);
