@@ -198,7 +198,7 @@ describe("market routing proxy", () => {
     ownerUnavailable = true;
     const response = await run("/sk/kosik");
     expect(rewrite(response)).toBe(`${origin}/kosik`);
-    // The edge declares a market-catalog outage a fresh read (STOREFRONT_CONFIGURATION_UNAVAILABLE): three attempts.
+    // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read: three attempts.
     expect(await relayedCalls(network.requests)).toHaveLength(3);
     expect(forwarded(response, "x-akros-market-locale")).toBe("sk");
   });

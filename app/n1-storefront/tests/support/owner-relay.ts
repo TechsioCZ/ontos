@@ -193,10 +193,7 @@ const orderAnswer = async (response: Response): Promise<Response> => {
 
 /** The edge's answer to an owner's answer of a read: the owner's body, or its refusal as the route states it. */
 const readAnswer =
-  (
-    hidden: { readonly code: string; readonly status: number },
-    unavailable = "PRODUCT_DATA_UNAVAILABLE",
-  ) =>
+  (hidden: { readonly code: string; readonly status: number }) =>
   async (response: Response): Promise<Response> => {
     if (response.ok) {
       return new Response(await response.text(), {
@@ -211,11 +208,11 @@ const readAnswer =
     }
     return response.status === 429
       ? edgeProblem(429, "REQUEST_LIMIT_EXCEEDED")
-      : edgeProblem(503, unavailable);
+      : edgeProblem(503, "PRODUCT_DATA_UNAVAILABLE");
   };
 const notPermitted = { code: "STOREFRONT_NOT_PERMITTED", status: 403 } as const;
 const productHidden = { code: "PRODUCT_NOT_FOUND_OR_VISIBLE", status: 404 } as const;
-const marketCatalogAnswer = readAnswer(notPermitted, "STOREFRONT_CONFIGURATION_UNAVAILABLE");
+const marketCatalogAnswer = readAnswer(notPermitted);
 
 /** One owner request of a governed route, with what travelled beside the route. */
 const governedCall = (

@@ -147,7 +147,6 @@ export const STOREFRONT_TENANT_ID = "00000000-0000-4000-8000-000000000001";
 const readProblem = (
   status: number,
   hidden: { readonly code: string; readonly status: number },
-  unavailable = "PRODUCT_DATA_UNAVAILABLE",
 ) => {
   if (status === 403 || status === 404) {
     return Response.json(hidden, { status: hidden.status });
@@ -158,7 +157,7 @@ const readProblem = (
       { status },
     );
   }
-  return Response.json({ code: unavailable, status: 503 }, { status: 503 });
+  return Response.json({ code: "PRODUCT_DATA_UNAVAILABLE", status: 503 }, { status: 503 });
 };
 
 const notPermitted = { code: "STOREFRONT_NOT_PERMITTED", status: 403 } as const;
@@ -353,7 +352,7 @@ const governedRoutes = new Map<string, GovernedRoute>([
       );
       return response.ok
         ? await readAnswer(response, notPermitted)
-        : readProblem(response.status, notPermitted, "STOREFRONT_CONFIGURATION_UNAVAILABLE");
+        : readProblem(response.status, notPermitted);
     },
   ],
   [

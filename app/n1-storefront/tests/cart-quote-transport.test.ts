@@ -820,7 +820,7 @@ for (const scenario of [
     status: 403,
   },
   {
-    // The edge answers an owner's outage as STOREFRONT_CONFIGURATION_UNAVAILABLE, whose recovery is a fresh read.
+    // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
     calls: 3,
     diagnostic: "context-read-unavailable",
     label: "a context-read outage is read afresh as the edge declares, then unavailable",
