@@ -75,7 +75,6 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "@app/admin-ui": "workspace:*",
-    "@app/email-delivery": "workspace:*",
     "@app/email-dispatch": "workspace:*",
     "@better-auth/cimd": "1.7.23",
     "@better-auth/mcp": "1.7.23",

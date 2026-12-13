@@ -110,9 +110,9 @@ import {
   freshOutboxWorkerCompositionSnapshot,
   makeOutboxWorkerComposition,
 } from '../../../../packages/core-runtime/tests/support/outbox-worker-composition.ts';
-import { dispatchEmailBatchWith } from '../../../../packages/email-delivery/src/dispatcher/dispatch.ts';
-import { SmtpEmailDeliveryLive } from '../../../../packages/email-delivery/src/smtp.ts';
-import type { EmailTransportRuntime } from '../../../../packages/email-delivery/src/transport-runtime.ts';
+import { dispatchEmailBatchWith } from '../../../../packages/email-dispatch/src/dispatcher/dispatch.ts';
+import { SmtpEmailDeliveryLive } from '../../../../packages/email-dispatch/src/smtp.ts';
+import type { EmailTransportRuntime } from '../../../../packages/email-dispatch/src/transport-runtime.ts';
 import { AuthConfig, loadAuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase, BetterAuthNativeAdapterLive, makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { account, user, verification } from '../../api/auth/db/schema.ts';
