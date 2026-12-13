@@ -40,6 +40,8 @@ import {
 import type { PricingPurchaseContextOwnerAuthorityPort } from '../services/pricing-purchase-context-owner-authority.ts';
 
 const contextPrefix = 'ccc:order-finalization:';
+/** The id the submit routine gives a Purchase Approval Request: `approval-request:<proposal>:<revision>`. */
+const APPROVAL_REQUEST_ID = /^approval-request:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9]\d*$/u;
 const MODULE_ID = 'commerce.customer-context' as const;
 const encodeScalarOption = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 /** Values JSON cannot carry (`undefined`, functions, symbols) render as `null`, exactly as before. */
@@ -469,10 +471,7 @@ export const makeOrderFinalizationPricingContextAuthority = Effect.fn('OrderFina
           }
           // Installation is the module-state gate's fact, not a second permission check (O62).
           const requestId = request.purchasingContext.contextRef.slice(contextPrefix.length);
-          if (
-            !request.purchasingContext.contextRef.startsWith(contextPrefix) ||
-            !Schema.is(Schema.String.check(Schema.isUUID()))(requestId)
-          ) {
+          if (!request.purchasingContext.contextRef.startsWith(contextPrefix) || !APPROVAL_REQUEST_ID.test(requestId)) {
             return yield* invalid();
           }
           const [row] = yield* transaction
