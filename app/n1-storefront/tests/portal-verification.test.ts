@@ -106,7 +106,8 @@ for (const [ownerStatus, ownerOutcome, expected] of [
       expect(verification?.url.searchParams.has("callbackURL")).toBe(false);
       expect(verification?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       expect(verification?.headers.get("cookie")).toBeNull();
-      expect(verification?.headers.get("origin")).toBeNull();
+      // The Storefront API admits a change only with the storefront's own origin, which the realm also trusts.
+      expect(verification?.headers.get("origin")).toBe("https://n1.example");
       expect(verification?.method).toBe("GET");
     }),
   );

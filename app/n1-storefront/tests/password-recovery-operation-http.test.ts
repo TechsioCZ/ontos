@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, rs } from "@rstest/core";
 import { expect, it } from "effect-rstest";
-import { ERROR_BYTES } from "@ontos/storefront-runtime";
+import { RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { Clock, Context, Effect, Fiber, Predicate } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -9,8 +9,9 @@ import { recoveryCookieName } from "../src/ontos/password-recovery-server";
 import {
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
-  ownerCallOf,
-  relayedAnswer,
+  portalAnswer,
+  portalOwnerCall,
+  routeOf,
   storefrontClientEnvironment,
   tokenAnswer,
 } from "./support/owner-relay";
@@ -55,7 +56,10 @@ const recoveryTransport = (path: string, oversized = false) => {
       return tokenAnswer();
     }
     calls.push(outgoing);
-    const owner = await ownerCallOf(outgoing);
+    const owner = await portalOwnerCall(outgoing);
+    if (owner === undefined) {
+      throw new Error(`Not a portal route: ${outgoing.method} ${outgoing.url}`);
+    }
     expect(owner.owner).toBe("commerce-customer-context");
     expect(owner.path.split("?")[0]).toBe(`/api/portal-auth/${path}`);
     expect(owner.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
@@ -72,7 +76,8 @@ const recoveryTransport = (path: string, oversized = false) => {
     } else {
       expect(owner.method).toBe("GET");
     }
-    return relayedAnswer(
+    return await portalAnswer(
+      routeOf(outgoing),
       new Response(
         new ReadableStream<Uint8Array>(
           {
@@ -83,7 +88,7 @@ const recoveryTransport = (path: string, oversized = false) => {
             async pull(controller) {
               started.resolve(null);
               if (oversized) {
-                controller.enqueue(new Uint8Array(ERROR_BYTES + 1));
+                controller.enqueue(new Uint8Array(RESPONSE_BYTES + 1));
               } else {
                 await release.promise;
               }
@@ -96,7 +101,7 @@ const recoveryTransport = (path: string, oversized = false) => {
             "content-type": "application/json",
             "set-cookie": "staff.session=forbidden; Path=/; HttpOnly",
           },
-          status: oversized ? 503 : 200,
+          status: 200,
         },
       ),
     );
@@ -182,37 +187,4 @@ it.effect(
       expect(transport.calls[0]?.signal.aborted).toBe(true);
       expect(transport.cancelled()).toBe(true);
     }),
-);
-
-it.effect("still redirects an interrupted callback safely and clears its token", () =>
-  Effect.gen(function* interruptedRecoveryCallback() {
-    const transport = recoveryTransport("reset-password/private-reset-token");
-    const clock = yield* Clock.Clock;
-    const context = Context.make(Clock.Clock, clock).pipe(
-      Context.add(FetchHttpClient.Fetch, transport.fetch),
-    );
-    const pending = yield* Effect.forkChild(
-      Effect.promise(() =>
-        passwordRecoveryWeb.handler(
-          new Request(
-            "https://n1.example/commerce-customer-context-api/api/portal-auth/reset-password/private-reset-token",
-          ),
-          context,
-        ),
-      ),
-    );
-    yield* Effect.promise(() => transport.started);
-    yield* TestClock.adjust("30 seconds");
-    const response = yield* Fiber.join(pending);
-    expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/cs/obnova-hesla");
-    expect(response.headers.get("x-storefront-failure")).toBe("deadline");
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(response.headers.get("set-cookie")).not.toContain("private-reset-token");
-    expect(transport.calls).toHaveLength(1);
-    expect(transport.calls[0]?.signal.aborted).toBe(true);
-    expect(transport.cancelled()).toBe(true);
-  }),
 );

@@ -288,7 +288,7 @@ const decodeProblemCode = Schema.decodeUnknownOption(
 export interface StorefrontRouteRequest {
   readonly body?: Schema.Json;
   readonly idempotencyKey?: string;
-  readonly method: "GET" | "POST";
+  readonly method: "DELETE" | "GET" | "POST" | "PUT";
   readonly path: string;
   readonly shopper?: Shopper;
 }

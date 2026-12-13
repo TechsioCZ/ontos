@@ -9,6 +9,7 @@ import {
   readPortalIdentityWithConfiguration,
 } from "./portal-server";
 import type { PortalRequestContext } from "./portal-server";
+import type { StorefrontRouteRefusal } from "./storefront-route-refusal";
 import { CustomerProfileSchema, CustomerProfileUpdateSchema } from "./customer-profile";
 import type { CustomerProfilePageState, CustomerProfileUpdate } from "./customer-profile";
 import { storefrontRuntime } from "./runtime";
@@ -30,13 +31,33 @@ const configuration = () =>
   readConfiguration(process.env).pipe(
     Effect.mapError(() => new CustomerProfileFailure({ state: "unavailable" })),
   );
+/** The customer's state an edge refusal of a profile route means; anything else keeps `otherwise`. */
+const profileRefusalState = (
+  { code }: StorefrontRouteRefusal,
+  otherwise: "unavailable" | "unconfirmed",
+) =>
+  Match.value(code ?? "").pipe(
+    Match.when(
+      (value) => value === "CUSTOMER_SESSION_INVALID" || value === "CUSTOMER_SESSION_EXPIRED",
+      () => "anonymous" as const,
+    ),
+    Match.when(
+      (value) => value === "PROFILE_ACCESS_DENIED" || value === "PORTAL_ACCOUNT_DISABLED",
+      () => "forbidden" as const,
+    ),
+    Match.when("ACTION_REVISION_CONFLICT", () => "conflict" as const),
+    Match.when("ACTION_INVALID_INPUT", () => "invalid" as const),
+    Match.orElse(() => otherwise),
+  );
+
 const admission = (config: StorefrontConfiguration, request: PortalRequestContext) =>
   readPortalIdentityWithConfiguration(config, request).pipe(
     Effect.mapError((problem) =>
       Match.value(problem).pipe(
         Match.tag(
-          "CommercePortalAuthSessionForbiddenProblem",
-          () => new CustomerProfileFailure({ state: "forbidden" }),
+          "StorefrontRouteRefusal",
+          (refusal) =>
+            new CustomerProfileFailure({ state: profileRefusalState(refusal, "unavailable") }),
         ),
         Match.tag(
           "PortalFailure",
@@ -63,14 +84,10 @@ export const readCustomerProfileWithConfiguration = (
       const native = yield* readPortalOwnProfile(config, request).pipe(
         Effect.catch((error) =>
           Match.value(error).pipe(
-            Match.tag("CustomerOwnProfileAuthenticationProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "anonymous" })),
-            ),
-            Match.tag("CustomerOwnProfileForbiddenProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "forbidden" })),
-            ),
-            Match.tag("CustomerOwnProfileConflictProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "conflict" })),
+            Match.tag("StorefrontRouteRefusal", (refusal) =>
+              Effect.fail(
+                new CustomerProfileFailure({ state: profileRefusalState(refusal, "unavailable") }),
+              ),
             ),
             Match.orElse(() => Effect.fail(new CustomerProfileFailure({ state: "unavailable" }))),
           ),
@@ -111,20 +128,18 @@ export const updateCustomerProfileWithConfiguration = (
       const native = yield* updatePortalOwnProfile(config, payload, request).pipe(
         Effect.catch((error) =>
           Match.value(error).pipe(
-            Match.tag("PortalFailure", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "unavailable" })),
+            // A failed transport or malformed reply may follow a committed update.
+            Match.tag("PortalFailure", ({ reason }) =>
+              Effect.fail(
+                new CustomerProfileFailure({
+                  state: reason === "unconfirmed" ? "unconfirmed" : "unavailable",
+                }),
+              ),
             ),
-            Match.tag("CustomerOwnProfileAuthenticationProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "anonymous" })),
-            ),
-            Match.tag("CustomerOwnProfileForbiddenProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "forbidden" })),
-            ),
-            Match.tag("CustomerOwnProfileInvalidProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "invalid" })),
-            ),
-            Match.tag("CustomerOwnProfileConflictProblem", () =>
-              Effect.fail(new CustomerProfileFailure({ state: "conflict" })),
+            Match.tag("StorefrontRouteRefusal", (refusal) =>
+              Effect.fail(
+                new CustomerProfileFailure({ state: profileRefusalState(refusal, "unconfirmed") }),
+              ),
             ),
             // A failed transport, unavailable owner or malformed reply may follow a committed update.
             Match.orElse(() => Effect.fail(new CustomerProfileFailure({ state: "unconfirmed" }))),

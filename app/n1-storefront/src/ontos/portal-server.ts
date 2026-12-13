@@ -1,25 +1,16 @@
-import { boundOwnerClient, withOwnerOperation } from "./owner-operation";
+import { boundOwnerClient, ResponseHeadObserver, withOwnerOperation } from "./owner-operation";
 import "server-only";
-import { edgeOwnerAccess } from "./edge";
+import { storefrontRoute } from "./edge";
+import type { StorefrontRouteRequest } from "./edge";
 import { createHmac, randomUUID } from "node:crypto";
-import { commerceCustomerContextApi } from "@app/commerce-customer-context/api";
-import { makeEffectBffClientOptions } from "@app/shared-contracts/client-runtime";
-import { makeEffectHttpApiClient } from "@modern-js/bff-effect/effect-client";
-import { Effect, Match, Redacted, Struct } from "effect";
-import { Cookies, HttpClient } from "effect/http";
+import { Effect, Match, Option, Redacted, Schema, Struct } from "effect";
 import type { HttpClientResponse } from "effect/http";
-import { HttpApi } from "effect/http-api";
+import type { OperationError } from "@ontos/storefront-runtime";
 import type { StorefrontConfiguration } from "./config";
 import { readConfiguration } from "./config";
-import type {
-  PortalLogin,
-  PortalMfaResult,
-  PortalMfaVerify,
-  PortalOutcome,
-  PortalRegistration,
-} from "./portal";
+import type { PortalLogin, PortalOutcome, PortalRegistration } from "./portal";
+import type { CustomerAddressCommand } from "./customer-addresses";
 import {
-  completeMfaWithPortalOwner,
   decodePortalAdmission,
   enrollmentBody,
   loginWithPortalOwner,
@@ -32,31 +23,90 @@ import {
   registerWithPortalOwner,
   verifyEmailWithPortalOwner,
 } from "./portal-model";
+import type { StorefrontRouteRefusal } from "./storefront-route-refusal";
 
-/** Public owner API groups, without importing the owner's private handlers or provider implementation. */
-const ownerApi = HttpApi.make("N1PortalOwner")
-  .add(commerceCustomerContextApi.groups.customerOwnProfileRead)
-  .add(commerceCustomerContextApi.groups.customerOwnProfileUpdate)
-  .add(commerceCustomerContextApi.groups.portalAuthSession)
-  .add(commerceCustomerContextApi.groups.portalAuthMfa)
-  .add(commerceCustomerContextApi.groups.portalAuthEnrollment)
-  .add(commerceCustomerContextApi.groups.portalAuthRecovery);
+/*
+ * N1's access to the Commerce Portal realm: the Storefront API's governed demo portal routes (`portal-account` reads,
+ * `portal-account-changes` changes, `customer-enrollments` start), with the storefront's access token, the shopper's
+ * portal cookies and origin. The realm proves the session itself and hands its cookies back in
+ * `Ontos-Portal-Set-Cookies`, which this server keeps for the browser.
+ */
+
 export interface PortalRequestContext {
   cookie: string;
   readonly origin: string;
+  /** The delay the edge stated with its last refusal, if any. */
+  retryAfterSeconds?: number;
   readonly setCookies: string[];
 }
 export const portalRequestContext = (
   origin: string,
   cookie: string | undefined,
 ): PortalRequestContext => ({ cookie: portalCookie(cookie), origin, setCookies: [] });
-/** The storefront's access to the portal realm through the edge, with the shopper's session and origin. */
-const portalAccess = (config: StorefrontConfiguration, request?: PortalRequestContext) =>
-  edgeOwnerAccess(
-    config,
-    "commerce-customer-context",
-    request === undefined ? {} : { cookie: request.cookie, origin: request.origin },
+
+const decodeRealmCookies = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+const decodeRetryAfter = Schema.decodeUnknownOption(Schema.NumberFromString.check(Schema.isInt()));
+
+/** The realm's cookies and the edge's delay of one answer, kept on the shopper's request. */
+const observeAnswer =
+  (request: PortalRequestContext) => (response: HttpClientResponse.HttpClientResponse) =>
+    Effect.sync(() => {
+      // Each bound of the storefront's client observes the same answer; a cookie is kept once.
+      const updates = portalSetCookies(
+        Option.getOrElse(
+          decodeRealmCookies(response.headers["ontos-portal-set-cookies"]),
+          () => [],
+        ),
+      ).filter((cookie) => !request.setCookies.includes(cookie));
+      request.setCookies.push(...updates);
+      request.cookie = mergePortalCookies(request.cookie, updates);
+      const delay = decodeRetryAfter(response.headers["retry-after"]);
+      if (Option.isSome(delay)) {
+        request.retryAfterSeconds = delay.value;
+      }
+    });
+
+/** One portal route: a read, or a change sent once with its own Idempotency-Key. */
+interface PortalRoute {
+  readonly body?: Schema.Json;
+  readonly change: boolean;
+  readonly idempotencyKey?: string;
+  readonly method: StorefrontRouteRequest["method"];
+  readonly path: string;
+}
+
+/** The route as the edge's client sends it: a change with its own Idempotency-Key, with the shopper's session. */
+const routeRequest = (
+  route: PortalRoute,
+  request?: PortalRequestContext,
+): StorefrontRouteRequest => {
+  const sent: StorefrontRouteRequest = {
+    ...Struct.pick(route, ["body", "method", "path"]),
+    shopper: request === undefined ? {} : { cookie: request.cookie, origin: request.origin },
+  };
+  return route.change ? { ...sent, idempotencyKey: route.idempotencyKey ?? randomUUID() } : sent;
+};
+
+/**
+ * One portal route for the shopper: its answer decoded with `answer`, the edge's refusal as `StorefrontRouteRefusal`,
+ * and any transport or decoding failure as `PortalFailure` (`unconfirmed` for a change, which may have been made).
+ */
+const portalRoute = <Answer, Encoded>(
+  config: StorefrontConfiguration,
+  route: PortalRoute,
+  answer: Schema.Codec<Answer, Encoded>,
+  request?: PortalRequestContext,
+) =>
+  storefrontRoute(config, routeRequest(route, request), answer, (client) =>
+    boundOwnerClient(client),
   ).pipe(
+    // The realm's cookies are observed at header receipt, before the body bound: they survive a body it refuses.
+    Effect.updateService(ResponseHeadObserver, (observer) =>
+      request === undefined ? observer : observeAnswer(request),
+    ),
+    // The Shell refused the storefront's own credential: nothing was sent to the realm.
     Effect.catchTag("StorefrontAccessUnavailable", ({ status }) => {
       const refused = status === 401 || status === 403;
       return Effect.logWarning("N1 Portal request refused").pipe(
@@ -73,59 +123,56 @@ const portalAccess = (config: StorefrontConfiguration, request?: PortalRequestCo
         ),
       );
     }),
+    // Any other failure of the transport or of the answer: a change may have been made.
+    Effect.mapError((failure) =>
+      Match.value(failure).pipe(
+        Match.tag(
+          "StorefrontRouteRefusal",
+          (refusal): PortalFailure | StorefrontRouteRefusal => refusal,
+        ),
+        Match.tag("PortalFailure", (portal): PortalFailure | StorefrontRouteRefusal => portal),
+        Match.orElse(
+          (): PortalFailure | StorefrontRouteRefusal =>
+            new PortalFailure({ reason: route.change ? "unconfirmed" : "unavailable" }),
+        ),
+      ),
+    ),
   );
-const capturePortalCookies =
-  (request: PortalRequestContext) => (response: HttpClientResponse.HttpClientResponse) =>
-    Effect.sync(() => {
-      const updates = portalSetCookies(Cookies.toSetCookieHeaders(response.cookies));
-      request.setCookies.push(...updates);
-      request.cookie = mergePortalCookies(request.cookie, updates);
-    });
-const makeOwnerClient = (
-  config: StorefrontConfiguration,
-  request?: PortalRequestContext,
-  idempotencyKey?: string,
-) =>
-  Effect.gen(function* makePortalOwnerClient() {
-    const access = yield* portalAccess(config, request);
-    const options = yield* makeEffectBffClientOptions({
-      baseUrl: access.baseUrl,
-      defaultApiPrefix: "/commerce-customer-context-api",
-      transportHeaders: {
-        authorization: access.authorization,
-        "idempotency-key": idempotencyKey,
-        "x-correlation-id": randomUUID(),
-      },
-    }).pipe(Effect.mapError(() => new PortalFailure({ reason: "unavailable" })));
-    return yield* makeEffectHttpApiClient(ownerApi, {
-      ...options,
-      // The native factory supplies FetchHttpClient itself, so install the native body
-      // transform here too. Cookie observation must remain underneath that transform; the edge
-      // relay is the transport below both.
-      transformClient: (client) => {
-        const relayed = options.transformClient?.(access.relay(client)) ?? access.relay(client);
-        return boundOwnerClient(
-          request === undefined
-            ? relayed
-            : relayed.pipe(HttpClient.tap(capturePortalCookies(request))),
-        );
-      },
-    });
-  });
+
 const configuration = readConfiguration(process.env).pipe(
   Effect.mapError(() => new PortalFailure({ reason: "unavailable" })),
 );
-/** Recovery uses only the native public operations; neither staff nor Portal cookies are relayed. */
+
+const RecoveryStartedSchema = Schema.Struct({
+  outcome: Schema.Literal("ACCOUNT_RECOVERY_STARTED"),
+});
+const RecoveredSchema = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT") }),
+  Schema.Struct({
+    conflictClass: Schema.String,
+    outcome: Schema.Literal("ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED"),
+  }),
+]);
+const VerifiedSchema = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT") }),
+  Schema.Struct({
+    conflictClass: Schema.String,
+    outcome: Schema.Literal("ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED"),
+  }),
+]);
+
+/** Recovery carries no browser session: neither staff nor Portal cookies travel. */
 export const requestPasswordResetWithOwner = (
   config: StorefrontConfiguration,
   email: string,
   origin: string,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, portalRequestContext(origin, "")).pipe(
-      Effect.flatMap((client) =>
-        client.portalAuthRecovery.requestPasswordReset({ payload: { email } }),
-      ),
+    portalRoute(
+      config,
+      { body: { email }, change: true, method: "POST", path: "/password-reset-requests" },
+      RecoveryStartedSchema,
+      portalRequestContext(origin, ""),
     ),
   );
 export const resetPasswordWithOwner = (
@@ -135,44 +182,91 @@ export const resetPasswordWithOwner = (
   origin: string,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, portalRequestContext(origin, "")).pipe(
-      Effect.flatMap((client) =>
-        client.portalAuthRecovery.resetPassword({
-          payload: {
-            newPassword,
-            token,
-          },
-        }),
-      ),
+    portalRoute(
+      config,
+      {
+        body: { newPassword: Redacted.value(newPassword), token: Redacted.value(token) },
+        change: true,
+        method: "POST",
+        path: "/password-resets",
+      },
+      RecoveredSchema,
+      portalRequestContext(origin, ""),
     ),
   );
-export const readPasswordResetCallbackWithOwner = (
-  config: StorefrontConfiguration,
-  token: Redacted.Redacted,
-  callbackURL?: string,
-) =>
-  withOwnerOperation(
-    makeOwnerClient(config).pipe(
-      Effect.flatMap((client) =>
-        client.portalAuthRecovery.resetPasswordCallback({
-          params: { token: Redacted.value(token) },
-          query: callbackURL === undefined ? {} : { callbackURL },
-        }),
-      ),
-    ),
-  );
-/** Provider mail links target this public path. The token is the only browser authority;
- * do not relay cookies, callback URLs or an Origin, and never retry this consuming GET. */
-export const verifyPortalEmailServer = (token: string) =>
+/** Provider mail links target this public path. The token is the only browser authority; it is consumed once. */
+export const verifyPortalEmailServer = (token: string, origin: string) =>
   withOwnerOperation(
     verifyEmailWithPortalOwner(
       Effect.gen(function* verifyPortalEmailProgram() {
         const config = yield* configuration;
-        const client = yield* makeOwnerClient(config);
-        return yield* client.portalAuthRecovery.verifyEmail({ query: { token } });
+        return yield* portalRoute(
+          config,
+          { body: { token }, change: true, method: "POST", path: "/email-verifications" },
+          VerifiedSchema,
+          portalRequestContext(origin, ""),
+        );
       }),
     ),
   );
+
+const nonempty = Schema.String.check(Schema.isMinLength(1));
+const ProfileSchema = Schema.Struct({
+  contactEmail: Schema.String,
+  displayName: Schema.String,
+  phone: Schema.String,
+  version: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
+export type PortalOwnProfile = typeof ProfileSchema.Type;
+const PostalAddressSchema = Schema.Struct({
+  addressLine1: Schema.String,
+  addressLine2: Schema.optionalKey(Schema.String),
+  city: Schema.String,
+  countryCode: Schema.String,
+  postalCode: Schema.String,
+  region: Schema.optionalKey(Schema.String),
+});
+const AddressBookSchema = Schema.Struct({
+  addresses: Schema.Array(
+    Schema.Struct({
+      addressId: nonempty,
+      label: Schema.optionalKey(Schema.String),
+      postalAddress: Schema.optionalKey(PostalAddressSchema),
+      purposes: Schema.Array(Schema.Literals(["BILLING", "DELIVERY"])),
+      revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      source: Schema.Literals(["PARTY", "STOREFRONT"]),
+    }),
+  ),
+  defaults: Schema.Struct({
+    billing: Schema.optionalKey(nonempty),
+    delivery: Schema.optionalKey(nonempty),
+    revision: Schema.Int,
+  }),
+});
+export type PortalOwnAddressBook = typeof AddressBookSchema.Type;
+const AddressSavedSchema = Schema.Struct({ outcome: Schema.Literal("SAVED") });
+const EnrollmentSchema = Schema.Struct({
+  revision: Schema.Int,
+  state: Schema.Literals([
+    "IN_PROGRESS",
+    "VERIFICATION_REQUIRED",
+    "COMPLETE",
+    "RECONCILIATION_REQUIRED",
+    "TERMINATED",
+  ]),
+});
+const SignedInSchema = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("SESSION_CREATED") }),
+  Schema.Struct({
+    methods: Schema.Array(Schema.Literals(["otp", "totp"])),
+    outcome: Schema.Literal("MFA_REQUIRED"),
+  }),
+]);
+const EnrollmentStartedSchema = Schema.Struct({
+  outcome: Schema.Literals(["CREATED", "EXISTING"]),
+  state: EnrollmentSchema.fields.state,
+});
+
 interface PortalAccountIdentity {
   readonly email: string;
   readonly id: string;
@@ -190,8 +284,12 @@ export const readPortalIdentityWithConfiguration = (
   request: PortalRequestContext,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, request).pipe(
-      Effect.flatMap((client) => client.portalAuthSession.getCustomerAccount()),
+    portalRoute(
+      config,
+      { change: false, method: "GET", path: "/portal-account" },
+      Schema.Unknown,
+      request,
+    ).pipe(
       Effect.flatMap(decodePortalAdmission),
       Effect.flatMap((observation): Effect.Effect<PortalServerIdentity, PortalFailure> => {
         if (observation.state === "anonymous") {
@@ -202,9 +300,6 @@ export const readPortalIdentityWithConfiguration = (
         }
         return Effect.succeed({ account: observation.account, state: "admitted" });
       }),
-      Effect.catchTag("CommercePortalAuthSessionAuthenticationProblem", () =>
-        Effect.succeed<PortalServerIdentity>({ state: "anonymous" }),
-      ),
     ),
   );
 const readAdmission = (config: StorefrontConfiguration, request: PortalRequestContext) =>
@@ -236,89 +331,96 @@ export const readPortalOwnProfile = (
   request: PortalRequestContext,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, request).pipe(
-      Effect.flatMap((client) => client.customerOwnProfileRead.execute()),
+    portalRoute(
+      config,
+      { change: false, method: "GET", path: "/portal-account/profile" },
+      ProfileSchema,
+      request,
     ),
   );
-type PortalOwnerClient = Effect.Success<ReturnType<typeof makeOwnerClient>>;
-/** The native owner derives the address-book subject from the live Portal session. */
+export const updatePortalOwnProfile = (
+  config: StorefrontConfiguration,
+  payload: PortalOwnProfile,
+  request: PortalRequestContext,
+) =>
+  withOwnerOperation(
+    portalRoute(
+      config,
+      { body: { ...payload }, change: true, method: "PUT", path: "/portal-account/profile" },
+      ProfileSchema,
+      request,
+    ),
+  );
+/** The realm derives the address-book subject from the live Portal session. */
 export const readPortalOwnAddressBook = (
   config: StorefrontConfiguration,
   request: PortalRequestContext,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, request).pipe(
-      Effect.flatMap((client) => client.portalAuthSession.getCustomerAddressBook()),
+    portalRoute(
+      config,
+      { change: false, method: "GET", path: "/portal-account/addresses" },
+      AddressBookSchema,
+      request,
     ),
   );
-type OwnAddressCommand = Parameters<
-  PortalOwnerClient["portalAuthSession"]["changeCustomerAddressBook"]
->[0]["payload"];
 export const changePortalOwnAddressBook = (
   config: StorefrontConfiguration,
-  payload: OwnAddressCommand,
+  payload: CustomerAddressCommand,
   request: PortalRequestContext,
 ) =>
   withOwnerOperation(
-    makeOwnerClient(config, request).pipe(
-      Effect.flatMap((client) => client.portalAuthSession.changeCustomerAddressBook({ payload })),
+    portalRoute(
+      config,
+      {
+        body: { ...payload },
+        change: true,
+        method: "POST",
+        path: "/portal-account/address-book/commands",
+      },
+      AddressSavedSchema,
+      request,
     ),
   );
 
-type PortalEnrollmentCallFailure = Effect.Error<
-  | ReturnType<PortalOwnerClient["portalAuthEnrollment"]["startEnrollment"]>
-  | ReturnType<PortalOwnerClient["portalAuthEnrollment"]["resumeCurrentEnrollment"]>
->;
-/** Only closed owner codes enter logs; the error and its private cause remain unobserved. */
-const logPortalEnrollmentFailure = (
-  operation: "enrollment-start" | "enrollment-resume",
-  error: PortalEnrollmentCallFailure,
+/** Only the edge's finite public refusal code enters logs; the error and any cause remain unobserved. */
+const logEnrollmentFailure = (
+  operation: "enrollment-resume" | "enrollment-start",
+  error: PortalFailure | StorefrontRouteRefusal,
 ) =>
-  Effect.logWarning("N1 Portal enrollment failed").pipe(
-    Effect.annotateLogs({
-      operation,
-      reason: Match.value(error).pipe(
-        Match.tag("CommercePortalAuthEnrollmentForbiddenProblem", (problem) => problem.code),
-        Match.tag(
-          "CommercePortalAuthEnrollmentJourneyUnavailableProblem",
-          () => "journey_unavailable",
-        ),
-        Match.orElse(() => "other"),
+  Match.value(error).pipe(
+    Match.tag("PortalFailure", () => Effect.void),
+    Match.tag("StorefrontRouteRefusal", ({ code }) =>
+      Effect.logWarning("N1 Portal enrollment failed").pipe(
+        Effect.annotateLogs({ operation, reason: code ?? "other" }),
       ),
-    }),
-  );
-type OwnProfileUpdate = Parameters<
-  PortalOwnerClient["customerOwnProfileUpdate"]["execute"]
->[0]["payload"];
-export const updatePortalOwnProfile = (
-  config: StorefrontConfiguration,
-  payload: OwnProfileUpdate,
-  request: PortalRequestContext,
-) =>
-  withOwnerOperation(
-    makeOwnerClient(config, request).pipe(
-      Effect.flatMap((client) => client.customerOwnProfileUpdate.execute({ payload })),
     ),
+    Match.exhaustive,
   );
+
 const readEnrollment = (
   config: StorefrontConfiguration,
   request: PortalRequestContext,
   resume: boolean,
 ) =>
-  Effect.gen(function* readPortalEnrollmentProgram() {
-    const client = yield* makeOwnerClient(config, request);
-    const attempt = yield* resume
-      ? client.portalAuthEnrollment
-          .resumeCurrentEnrollment({ payload: {} })
-          .pipe(Effect.tapError((error) => logPortalEnrollmentFailure("enrollment-resume", error)))
-      : client.portalAuthEnrollment.readCurrentEnrollment();
-    return portalEnrollmentProgress(attempt.state);
-  });
+  portalRoute(
+    config,
+    resume
+      ? { body: {}, change: true, method: "POST", path: "/portal-account/enrollment/resumptions" }
+      : { change: false, method: "GET", path: "/portal-account/enrollment" },
+    EnrollmentSchema,
+    request,
+  ).pipe(
+    Effect.tapError((failure) =>
+      resume ? logEnrollmentFailure("enrollment-resume", failure) : Effect.void,
+    ),
+    Effect.map((attempt) => portalEnrollmentProgress(attempt.state)),
+  );
+
 export const loginPortalServer = (input: PortalLogin, request: PortalRequestContext) =>
   withOwnerOperation(
     Effect.gen(function* loginPortalProgram() {
       const config = yield* configuration;
-      const client = yield* makeOwnerClient(config, request);
       return yield* loginWithPortalOwner({
         complete: Effect.gen(function* completePortalLogin() {
           const admitted = yield* readAdmission(config, request);
@@ -326,13 +428,21 @@ export const loginPortalServer = (input: PortalLogin, request: PortalRequestCont
             ? admitted
             : yield* readEnrollment(config, request, false);
         }),
-        signIn: client.portalAuthSession.signIn({
-          payload: {
-            email: input.email.toLowerCase(),
-            password: Redacted.make(input.password),
-            rememberMe: input.rememberMe,
+        signIn: portalRoute(
+          config,
+          {
+            body: {
+              email: input.email.toLowerCase(),
+              password: input.password,
+              rememberMe: input.rememberMe,
+            },
+            change: true,
+            method: "POST",
+            path: "/portal-sessions",
           },
-        }),
+          SignedInSchema,
+          request,
+        ),
       });
     }),
   );
@@ -340,18 +450,31 @@ export const registerPortalServer = (input: PortalRegistration, request: PortalR
   withOwnerOperation(
     Effect.gen(function* registerPortalProgram() {
       const config = yield* configuration;
-      const client = yield* makeOwnerClient(
-        config,
-        request,
-        portalEnrollmentIdempotencyKey(input.requestId),
-      );
       return yield* registerWithPortalOwner({
         admit: readAdmission(config, request),
-        start: client.portalAuthEnrollment
-          .startEnrollment({ payload: enrollmentBody(input, config.legalEntityId) })
-          .pipe(Effect.tapError((error) => logPortalEnrollmentFailure("enrollment-start", error))),
+        start: portalRoute(
+          config,
+          {
+            body: enrollmentBody(input),
+            change: true,
+            idempotencyKey: portalEnrollmentIdempotencyKey(input.requestId),
+            method: "POST",
+            path: "/customer-enrollments",
+          },
+          EnrollmentStartedSchema,
+          request,
+        ).pipe(
+          Effect.tapError((error) => logEnrollmentFailure("enrollment-start", error)),
+          Effect.map(({ state }) => ({ attempt: { state } })),
+        ),
       });
     }),
+  );
+/** Whether the edge refused the route with one of these public codes. */
+const isRouteCode = (error: PortalFailure | StorefrontRouteRefusal, ...codes: readonly string[]) =>
+  Match.value(error).pipe(
+    Match.tag("StorefrontRouteRefusal", ({ code }) => codes.includes(code ?? "")),
+    Match.orElse(() => false),
   );
 export const currentPortalServer = (request: PortalRequestContext, resume = false) =>
   withOwnerOperation(
@@ -366,12 +489,16 @@ export const currentPortalServer = (request: PortalRequestContext, resume = fals
         return admitted;
       }
       const progress = yield* readEnrollment(config, request, resume).pipe(
-        Effect.catchTags({
-          CommercePortalAuthEnrollmentAuthenticationProblem: () =>
-            Effect.succeed<PortalOutcome>({ state: "anonymous" }),
-          CommercePortalAuthEnrollmentNotFoundProblem: () =>
-            Effect.succeed<PortalOutcome>({ state: "anonymous" }),
-        }),
+        Effect.catchIf(
+          (error) =>
+            isRouteCode(
+              error,
+              "CUSTOMER_SESSION_INVALID",
+              "CUSTOMER_SESSION_EXPIRED",
+              "CUSTOMER_ENROLLMENT_NOT_FOUND",
+            ),
+          () => Effect.succeed<PortalOutcome>({ state: "anonymous" }),
+        ),
       );
       if (resume && progress.state === "registration-progress" && progress.phase === "COMPLETE") {
         const admission = yield* readAdmission(config, request).pipe(
@@ -386,129 +513,77 @@ export const logoutPortalServer = (request: PortalRequestContext) =>
   withOwnerOperation(
     Effect.gen(function* logoutPortalProgram() {
       const config = yield* configuration;
-      const client = yield* makeOwnerClient(config, request);
-      yield* client.portalAuthSession.signOut({ payload: {} });
+      yield* portalRoute(
+        config,
+        { change: true, method: "DELETE", path: "/portal-sessions/current" },
+        Schema.Unknown,
+        request,
+      );
       return { state: "anonymous" as const };
     }),
   );
 
-/** Public declared owner problems are safe state transitions; all unknown write outcomes stay unconfirmed. */
-type PortalOwnerFailure = Effect.Error<
-  | ReturnType<typeof loginPortalServer>
-  | ReturnType<typeof registerPortalServer>
-  | ReturnType<typeof currentPortalServer>
-  | ReturnType<typeof logoutPortalServer>
->;
-/** A refused session names its remedy: confirm the e-mail, or sign out on another device. */
-const sessionForbiddenState = (code: string) => {
-  if (code === "verification_required") {
-    return "verification-required" as const;
-  }
-  if (code === "session_limit_reached") {
-    return "session-limit" as const;
-  }
-  return "refused" as const;
-};
-export const portalFailureOutcome = (error: PortalOwnerFailure): PortalOutcome =>
-  Match.value(error).pipe(
-    Match.tags({
-      CommercePortalAuthEnrollmentAuthenticationProblem: () => ({ state: "credentials" as const }),
-      CommercePortalAuthEnrollmentForbiddenProblem: (problem) => ({
-        diagnostic:
-          problem.code === "origin_not_trusted"
-            ? ("owner-origin-not-trusted" as const)
-            : ("owner-enrollment-rejected" as const),
-        state: "refused" as const,
-      }),
-      CommercePortalAuthEnrollmentInvalidProblem: () => ({ state: "invalid" as const }),
-      CommercePortalAuthEnrollmentJourneyUnavailableProblem: () => ({
-        diagnostic: "owner-journey-unavailable" as const,
-        state: "refused" as const,
-      }),
-      CommercePortalAuthEnrollmentRateLimitedProblem: (problem) => ({
-        retryAfterSeconds: problem.retryAfterSeconds,
-        state: "rate-limited" as const,
-      }),
-      CommercePortalAuthSessionAuthenticationProblem: () => ({ state: "credentials" as const }),
-      CommercePortalAuthSessionForbiddenProblem: (problem) => ({
-        state: sessionForbiddenState(problem.code),
-      }),
-      CommercePortalAuthSessionInvalidProblem: () => ({ state: "invalid" as const }),
-      CommercePortalAuthSessionRateLimitedProblem: (problem) => ({
-        retryAfterSeconds: problem.retryAfterSeconds,
-        state: "rate-limited" as const,
-      }),
-      PortalFailure: (failure) =>
-        failure.reason === "refused"
-          ? { ...Struct.pick(failure, ["diagnostic"]), state: "refused" as const }
-          : { state: failure.reason },
-    }),
-    Match.orElse(() => ({ state: "unconfirmed" as const })),
+/** The edge's declared refusal of a portal route as the shopper's outcome; anything else stays unconfirmed. */
+const refusalOutcome = (
+  { code, status }: StorefrontRouteRefusal,
+  retryAfterSeconds: number | undefined,
+): PortalOutcome =>
+  Match.value(code ?? "").pipe(
+    Match.withReturnType<PortalOutcome>(),
+    Match.when(
+      (value) =>
+        [
+          "PORTAL_CREDENTIALS_INVALID",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_EXPIRED",
+        ].includes(value),
+      () => ({ state: "credentials" }),
+    ),
+    Match.when("PORTAL_EMAIL_UNVERIFIED", () => ({ state: "verification-required" })),
+    Match.when("PORTAL_SESSION_LIMIT_REACHED", () => ({ state: "session-limit" })),
+    Match.when("ACTION_PERMISSION_DENIED", () => ({
+      diagnostic: "owner-enrollment-rejected",
+      state: "refused",
+    })),
+    Match.when("ORIGIN_NOT_ALLOWED", () => ({
+      diagnostic: "owner-origin-not-trusted",
+      state: "refused",
+    })),
+    Match.when(
+      (value) => value.startsWith("STOREFRONT_"),
+      () => ({ diagnostic: "gateway-context-forbidden", state: "refused" }),
+    ),
+    Match.when("PORTAL_ACCOUNT_DISABLED", () => ({ state: "refused" })),
+    // The realm offers no such enrollment journey for the seller: a refusal, not the shopper's input.
+    Match.when(
+      (value) => value === "ACTION_INVALID_INPUT" && status === 422,
+      () => ({ diagnostic: "owner-journey-unavailable", state: "refused" }),
+    ),
+    Match.when(
+      (value) => value === "ACTION_INVALID_INPUT" || value === "REQUEST_INVALID",
+      () => ({ state: "invalid" }),
+    ),
+    Match.when(
+      (value) => value === "ACTION_RATE_LIMITED" || value === "REQUEST_LIMIT_EXCEEDED",
+      () => ({ retryAfterSeconds: retryAfterSeconds ?? 0, state: "rate-limited" }),
+    ),
+    Match.orElse(() => ({ state: "unconfirmed" })),
   );
 
-/** Complete only the challenge already bound to the realm's HttpOnly cookie. */
-export const verifyPortalMfaServer = (input: PortalMfaVerify, request: PortalRequestContext) =>
-  withOwnerOperation(
-    Effect.gen(function* verifyPortalMfaProgram() {
-      const config = yield* configuration;
-      const client = yield* makeOwnerClient(config, request);
-      const payload = { code: input.code, trustDevice: false };
-      return yield* completeMfaWithPortalOwner({
-        admit: readAdmission(config, request),
-        verify:
-          input.method === "totp"
-            ? client.portalAuthMfa.verifyTotp({ payload })
-            : client.portalAuthMfa.verifyOtp({ payload }),
-      });
-    }),
-  );
-export const requestPortalMfaOtpServer = (request: PortalRequestContext) =>
-  withOwnerOperation(
-    Effect.gen(function* requestPortalMfaOtpProgram() {
-      const config = yield* configuration;
-      const client = yield* makeOwnerClient(config, request);
-      const result = yield* client.portalAuthMfa.sendOtp({ payload: { trustDevice: false } });
-      return result.status
-        ? { state: "otp-sent" as const }
-        : { reason: "unconfirmed" as const, state: "mfa-error" as const };
-    }),
-  );
-type PortalMfaOwnerFailure = Effect.Error<
-  ReturnType<typeof verifyPortalMfaServer> | ReturnType<typeof requestPortalMfaOtpServer>
->;
-export const portalMfaFailureOutcome = (error: PortalMfaOwnerFailure): PortalMfaResult =>
+/** Declared refusals are safe state transitions; every unknown write outcome stays unconfirmed. */
+export const portalFailureOutcome = (
+  error: PortalFailure | StorefrontRouteRefusal | OperationError | Schema.SchemaError,
+  request?: PortalRequestContext,
+): PortalOutcome =>
   Match.value(error).pipe(
-    Match.tags({
-      CommercePortalAuthMfaAuthenticationProblem: (problem) => ({
-        reason: (
-          {
-            mfa_authentication_not_fresh: "authentication-required",
-            mfa_challenge_expired: "expired",
-            mfa_rejected: "rejected",
-          } as const
-        )[problem.code],
-        state: "mfa-error" as const,
-      }),
-      CommercePortalAuthMfaForbiddenProblem: () => ({
-        reason: "refused" as const,
-        state: "mfa-error" as const,
-      }),
-      CommercePortalAuthMfaInvalidProblem: () => ({
-        reason: "invalid" as const,
-        state: "mfa-error" as const,
-      }),
-      CommercePortalAuthMfaRateLimitedProblem: () => ({
-        reason: "throttled" as const,
-        state: "mfa-error" as const,
-      }),
-      CommercePortalAuthMfaUnavailableProblem: () => ({
-        reason: "unavailable" as const,
-        state: "mfa-error" as const,
-      }),
-      PortalFailure: (failure) => ({
-        reason: failure.reason === "credentials" ? ("expired" as const) : failure.reason,
-        state: "mfa-error" as const,
-      }),
-    }),
-    Match.orElse(() => ({ reason: "unconfirmed" as const, state: "mfa-error" as const })),
+    Match.withReturnType<PortalOutcome>(),
+    Match.tag("StorefrontRouteRefusal", (refusal) =>
+      refusalOutcome(refusal, request?.retryAfterSeconds),
+    ),
+    Match.tag("PortalFailure", (failure) =>
+      failure.reason === "refused"
+        ? { ...Struct.pick(failure, ["diagnostic"]), state: "refused" }
+        : { state: failure.reason },
+    ),
+    Match.orElse(() => ({ state: "unconfirmed" })),
   );

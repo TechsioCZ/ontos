@@ -7,8 +7,7 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Link } from "@/features/plain-link";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
-import { useToast } from "@techsio/ui-kit/molecules/toast";
-import { FormInput, FormInputRaw } from "./form-controls";
+import { FormInputRaw } from "./form-controls";
 import { Effect, Exit, Fiber, Struct } from "effect";
 import type { HttpClient } from "effect/http";
 import {
@@ -22,24 +21,17 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
-import { decodePortalLogin, decodePortalMfaVerify, decodePortalRegistration } from "@/ontos/portal";
+import { decodePortalLogin, decodePortalRegistration } from "@/ontos/portal";
 import type { PortalOutcome } from "@/ontos/portal";
 import {
   loginPortal,
   logoutPortal,
   portalRuntime,
   readPortalCurrent,
-  requestPortalMfaOtp,
-  verifyPortalMfa,
   registerPortal,
   resumePortalEnrollment,
 } from "@/ontos/portal-client";
-import {
-  canResumePortalEnrollment,
-  portalMfaTransition,
-  portalRefreshOutcome,
-  portalVerificationOutcome,
-} from "@/ontos/portal-model";
+import { canResumePortalEnrollment, portalVerificationOutcome } from "@/ontos/portal-model";
 import { subscribePortalSessionRefresh } from "./portal-session-events";
 import { createAccountReads } from "./account-reads";
 import { sameCheckoutCustomer } from "./checkout-session-observation";
@@ -405,12 +397,6 @@ const outcomeText = (outcome: PortalOutcome, d: Dictionary, mode: AuthMode) => {
     credentials: d.auth.credentials,
     "email-verified": d.auth.emailVerified,
     invalid: d.auth.invalid,
-    mfa:
-      outcome.state === "mfa" && outcome.feedback !== undefined && outcome.feedback !== "otp-sent"
-        ? d.auth.mfa[outcome.feedback]
-        : d.auth.mfaRequired,
-    "mfa-authentication-required": d.auth.mfa.authenticationRequired,
-    "mfa-expired": d.auth.mfa.expired,
     "rate-limited": d.auth.rateLimited,
     refused: mode === "register" ? d.auth.registrationRefused : d.auth.refused,
     [registrationProgress]:
@@ -433,7 +419,6 @@ const usePortalSession = (enabled = true) => {
   const [loaded, setLoaded] = useState(false);
   const active = useRef<Fiber.Fiber<PortalOutcome> | null>(null);
   const activeIsRefresh = useRef(false);
-  const activeIsMfa = useRef(false);
   const currentOutcome = useRef(outcome);
   const resetAccountReads = () => {
     accountReads.clear();
@@ -470,7 +455,6 @@ const usePortalSession = (enabled = true) => {
     }
     setPendingOperation(isRefresh ? "read" : "action");
     activeIsRefresh.current = isRefresh;
-    activeIsMfa.current = expected?.state === "mfa";
     const fiber = portalRuntime.runFork(program);
     active.current = fiber;
     fiber.addObserver((exit) => {
@@ -478,30 +462,23 @@ const usePortalSession = (enabled = true) => {
         return;
       }
       active.current = null;
-      const wasMfa = activeIsMfa.current;
       activeIsRefresh.current = false;
-      activeIsMfa.current = false;
       if (expected !== undefined && currentOutcome.current !== expected) {
         setPendingOperation(null);
         setLoaded(true);
         return;
       }
       const observed: PortalOutcome = Exit.isSuccess(exit) ? exit.value : { state: "unconfirmed" };
-      // An external session change fences this response. Re-read, never replay MFA consumption;
-      // an uncertain write must not revive its former challenge when the read is anonymous.
-      if ((isRefresh || wasMfa) && refreshAfterRead.current) {
+      // An external session change fences this response: read the session again.
+      if (isRefresh && refreshAfterRead.current) {
         refreshAfterRead.current = false;
-        if (wasMfa) {
-          publishOutcome(observed.state === "admitted" ? { state: "unconfirmed" } : observed);
-        }
         start(readPortalCurrent(), true, undefined, onComplete);
         return;
       }
       setPendingOperation(null);
       setLoaded(true);
-      const next = isRefresh ? portalRefreshOutcome(currentOutcome.current, observed) : observed;
-      publishOutcome(next);
-      onComplete?.(next);
+      publishOutcome(observed);
+      onComplete?.(observed);
     });
   };
   const run = (
@@ -513,7 +490,7 @@ const usePortalSession = (enabled = true) => {
     start(readPortalCurrent(), true, undefined, onComplete);
   const restoreSession = useEffectEvent(() => {
     if (active.current !== null) {
-      if (activeIsRefresh.current || activeIsMfa.current) {
+      if (activeIsRefresh.current) {
         refreshAfterRead.current = true;
       }
       return;
@@ -530,7 +507,6 @@ const usePortalSession = (enabled = true) => {
       const fiber = active.current;
       active.current = null;
       activeIsRefresh.current = false;
-      activeIsMfa.current = false;
       refreshAfterRead.current = false;
       if (fiber !== null) {
         portalRuntime.runFork(Fiber.interrupt(fiber));
@@ -541,11 +517,6 @@ const usePortalSession = (enabled = true) => {
     const { current } = currentOutcome;
     if (current.state === "credentials" || current.state === "refused") {
       publishOutcome({ state: "anonymous" });
-    } else if (
-      current.state === "mfa" &&
-      (current.feedback === "invalid" || current.feedback === "rejected")
-    ) {
-      publishOutcome(Struct.omit(current, ["feedback"]));
     }
   };
   return {
@@ -609,11 +580,6 @@ export const usePortalAuth = ({
   return { accountReads, edit, loaded, outcome, pending, refresh, run, submit, submitting };
 };
 
-const mfaCodeError = (outcome: PortalOutcome, d: Dictionary) =>
-  outcome.state === "mfa" && (outcome.feedback === "invalid" || outcome.feedback === "rejected")
-    ? d.auth.mfa[outcome.feedback]
-    : undefined;
-
 const isEmailVerificationFeedback = (outcome: PortalOutcome, verification?: string) =>
   outcome.state === "email-verified" || (verification === "invalid" && outcome.state === "invalid");
 
@@ -621,14 +587,9 @@ const authFeedbackText = (
   outcome: PortalOutcome,
   d: Dictionary,
   mode: AuthMode,
-  codeFieldVisible: boolean,
   verification?: string,
 ) => {
-  if (
-    outcome.state === "anonymous" ||
-    (mode === "login" && outcome.state === "credentials") ||
-    (codeFieldVisible && mfaCodeError(outcome, d) !== undefined)
-  ) {
+  if (outcome.state === "anonymous" || (mode === "login" && outcome.state === "credentials")) {
     return "";
   }
   if (verification !== undefined && outcome.state === "unconfirmed") {
@@ -643,13 +604,11 @@ const authFeedbackText = (
 };
 
 const AuthFeedback = ({
-  codeFieldVisible,
   dictionary: d,
   mode,
   outcome,
   verification,
 }: {
-  codeFieldVisible: boolean;
   dictionary: Dictionary;
   mode: AuthMode;
   outcome: PortalOutcome;
@@ -658,7 +617,7 @@ const AuthFeedback = ({
   const verifiedAndAdmitted = verification === "verified" && outcome.state === "admitted";
   const text = verifiedAndAdmitted
     ? d.auth.emailVerifiedAdmitted
-    : authFeedbackText(outcome, d, mode, codeFieldVisible, verification);
+    : authFeedbackText(outcome, d, mode, verification);
   if (text === "") {
     return null;
   }
@@ -703,148 +662,18 @@ export const AuthContent = ({
   const enrollmentNeedsSupport =
     outcome.state === registrationProgress &&
     ["FAILED", "RECONCILIATION_REQUIRED", "TERMINATED"].includes(outcome.phase);
-  const toaster = useToast();
-  const codeError = mfaCodeError(outcome, d);
-  const mfaId = useId();
-  const mfaForm = useRef<HTMLFormElement>(null);
-  const [selection, setSelection] = useState<{
-    method: "totp" | "otp";
-    methods: readonly ("totp" | "otp")[];
-  } | null>(null);
-  const selectedMethod =
-    outcome.state === "mfa" && selection?.methods === outcome.methods ? selection.method : null;
-  const verifyMfa = (fields: FormData) => {
-    if (outcome.state !== "mfa" || selectedMethod === null) {
-      return;
-    }
-    run(
-      decodePortalMfaVerify({ code: fields.get("code"), method: selectedMethod }).pipe(
-        Effect.matchEffect({
-          onFailure: () =>
-            Effect.succeed(
-              portalMfaTransition(outcome, outcome, { reason: "invalid", state: "mfa-error" }),
-            ),
-          onSuccess: (input) =>
-            verifyPortalMfa(input).pipe(
-              Effect.map((result) => portalMfaTransition(outcome, outcome, result)),
-            ),
-        }),
-      ),
-      outcome,
-    );
-    mfaForm.current?.reset();
-  };
-  const requestOtp = () => {
-    if (outcome.state !== "mfa" || !outcome.methods.includes("otp")) {
-      return;
-    }
-    mfaForm.current?.reset();
-    run(
-      requestPortalMfaOtp().pipe(
-        Effect.map((result) => portalMfaTransition(outcome, outcome, result)),
-      ),
-      outcome,
-      (accepted) => {
-        if (accepted.state === "mfa" && accepted.feedback === "otp-sent") {
-          toaster.create({ title: d.auth.mfa.otpSent, type: "success" });
-        }
-      },
-    );
-  };
   const terminal = [
     "admitted",
     "unconfirmed",
-    "mfa",
     registrationProgress,
     "verification-required",
   ].includes(outcome.state);
   const feedback = (
-    <AuthFeedback
-      codeFieldVisible={selectedMethod !== null}
-      dictionary={d}
-      mode={mode}
-      outcome={outcome}
-      verification={verification}
-    />
+    <AuthFeedback dictionary={d} mode={mode} outcome={outcome} verification={verification} />
   );
   return (
     <>
       {terminal && <div className="not-empty:mb-2">{feedback}</div>}
-      {outcome.state === "mfa" && (
-        <div className="flex flex-col gap-1">
-          <fieldset className="flex flex-wrap gap-1">
-            <legend>{d.auth.mfa.methodLabel}</legend>
-            {outcome.methods.map((available) => (
-              <Button
-                appearance="solid"
-                aria-pressed={selectedMethod === available}
-                disabled={pending}
-                key={available}
-                onClick={() => {
-                  setSelection({ method: available, methods: outcome.methods });
-                  mfaForm.current?.reset();
-                  edit();
-                }}
-                severity="secondary"
-                size="sm"
-                type="button"
-              >
-                {d.auth.mfa.methods[available]}
-              </Button>
-            ))}
-          </fieldset>
-          {selectedMethod !== null && (
-            <form
-              action="/api/account/mfa/verify"
-              aria-busy={pending}
-              className="flex flex-col gap-1"
-              method="post"
-              onSubmit={(event) => {
-                event.preventDefault();
-                verifyMfa(new FormData(event.currentTarget));
-              }}
-              ref={mfaForm}
-            >
-              {selectedMethod === "otp" && (
-                <Button
-                  appearance="solid"
-                  disabled={pending}
-                  onClick={requestOtp}
-                  severity="secondary"
-                  size="sm"
-                  type="button"
-                >
-                  {d.auth.mfa.sendOtp}
-                </Button>
-              )}
-              <FormInput
-                autoComplete="one-time-code"
-                disabled={pending}
-                helpText={codeError}
-                id={`${mfaId}-code`}
-                label={d.auth.mfa.code}
-                maxLength={32}
-                minLength={1}
-                name="code"
-                onChange={edit}
-                required
-                type="text"
-                validateStatus={codeError === undefined ? "default" : "error"}
-              />
-              <Button
-                appearance="solid"
-                block
-                disabled={pending}
-                severity="primary"
-                size="sm"
-                type="submit"
-              >
-                {d.auth.mfa.verify}
-              </Button>
-            </form>
-          )}
-        </div>
-      )}
       {outcome.state === "admitted" &&
         (verification === "verified" ? (
           <LinkButton

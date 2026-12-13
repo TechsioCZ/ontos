@@ -21,7 +21,7 @@ import {
   PasswordRecoveryUnavailableProblem,
 } from "./password-recovery";
 import {
-  acceptPasswordRecovery,
+  acceptPasswordRecoveryToken,
   recoveryCookieName,
   requestPasswordRecovery,
   resetPasswordRecovery,
@@ -151,8 +151,8 @@ const handlers = HttpApiBuilder.group(PasswordRecoveryApi, "passwordRecovery", (
         }),
       ),
     )
-    .handle("callback", ({ params, query, request }) =>
-      acceptPasswordRecovery(params.token, query.callbackURL).pipe(
+    .handle("callback", ({ params, request }) =>
+      acceptPasswordRecoveryToken(params.token).pipe(
         Effect.matchEffect({
           onFailure: () => callbackRedirect(request.originalUrl),
           onSuccess: (secret) => callbackRedirect(request.originalUrl, secret),

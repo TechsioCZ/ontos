@@ -27,6 +27,14 @@ export const CurrentOperation = Context.Reference<Operation | undefined>("n1/Own
   defaultValue: constUndefined,
 });
 /** Media denial/not-found is determined by headers, not by an optional problem body. */
+/**
+ * What a caller observes of each owner answer's head, before its body is read: what an answer states ahead of its body
+ * (the Commerce Portal realm's cookies) survives a body the bound refuses or a deadline cuts.
+ */
+export const ResponseHeadObserver = Context.Reference<
+  (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<void>
+>("n1/ResponseHeadObserver", { defaultValue: () => () => Effect.void });
+
 export const MissingMediaIsTerminal = Context.Reference<boolean>("n1/MissingMediaIsTerminal", {
   defaultValue: constFalse,
 });
@@ -197,6 +205,7 @@ export const boundOwnerClient = (
           }
           yield* onDispatch;
           const response = yield* HttpClient.withScope(client).postprocess(Effect.succeed(request));
+          yield* (yield* ResponseHeadObserver)(response);
           const missingMedia =
             (yield* MissingMediaIsTerminal) && (response.status === 403 || response.status === 404);
           // withScope closes the unread upstream response on exit, without retaining its error body.

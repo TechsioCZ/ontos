@@ -6,8 +6,9 @@ import { FetchHttpClient } from "effect/http";
 import { customerOrdersWeb } from "../src/ontos/customer-orders-http";
 import {
   TOKEN_PATH,
-  ownerCallOf,
-  relayedAnswer,
+  portalAnswer,
+  portalOwnerCall,
+  routeOf,
   storefrontClientEnvironment,
   tokenAnswer,
 } from "./support/owner-relay";
@@ -60,10 +61,11 @@ describe("private own-orders HTTP boundary", () => {
             return tokenAnswer();
           }
           calls.push(outgoing);
-          const owner = await ownerCallOf(outgoing);
-          expect(owner.path).toBe("/api/portal-auth/customer-account");
-          expect(owner.cookie).toBe("commerce-portal.session=customer-session");
-          return relayedAnswer(
+          const owner = await portalOwnerCall(outgoing);
+          expect(owner?.path).toBe("/api/portal-auth/customer-account");
+          expect(owner?.cookie).toBe("commerce-portal.session=customer-session");
+          return await portalAnswer(
+            routeOf(outgoing),
             new Response(
               new ReadableStream<Uint8Array>(
                 {

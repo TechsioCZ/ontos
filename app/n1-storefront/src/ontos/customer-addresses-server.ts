@@ -1,7 +1,5 @@
 import "server-only";
-import { CustomerOwnAddressBookSchema } from "@app/commerce-customer-context/api";
-import type { CustomerOwnAddressBook } from "@app/commerce-customer-context/api";
-import { Effect, Match, Schema } from "effect";
+import { Effect, Match } from "effect";
 import type {
   CustomerAddressCommand,
   CustomerAddressViewer,
@@ -15,41 +13,23 @@ import {
   readPortalOwnAddressBook,
   readPortalIdentityWithConfiguration,
 } from "./portal-server";
-import type { PortalRequestContext } from "./portal-server";
+import type { PortalOwnAddressBook, PortalRequestContext } from "./portal-server";
+import type { StorefrontRouteRefusal } from "./storefront-route-refusal";
 
 const unavailable = () => new CustomerProfileFailure({ state: "unavailable" });
 
-/** Native refs remain server-side. Missing Party-backed postal projections stay explicitly unresolved. */
+/** The realm's references stay with the edge. Party-backed addresses without postal text stay explicitly unresolved. */
 export const projectCustomerAddresses = Effect.fn("N1.projectCustomerAddresses")(function* project(
-  input: CustomerOwnAddressBook,
+  book: PortalOwnAddressBook,
   viewer: CustomerAddressViewer,
 ) {
-  const native = yield* Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)(input).pipe(
-    Effect.mapError(unavailable),
-  );
-  const { profile } = native.defaults;
-  if (
-    profile.kind !== "RETAIL" ||
-    profile.profileRef.tenantId !== viewer.tenantId ||
-    native.addresses.some(
-      (address) =>
-        address.profile.kind !== "RETAIL" ||
-        address.profile.profileRef.tenantId !== viewer.tenantId ||
-        address.profile.profileRef.resourceId !== profile.profileRef.resourceId ||
-        (address.origin.kind === "PARTY_BACKED" &&
-          address.origin.partyRef.resourceId !== viewer.partyId),
-    )
-  ) {
-    return yield* Effect.fail(unavailable());
-  }
   for (const purpose of ["billing", "delivery"] as const) {
-    const ref = native.defaults[purpose];
+    const id = book.defaults[purpose];
     if (
-      ref !== undefined &&
-      native.addresses.filter(
+      id !== undefined &&
+      book.addresses.filter(
         (address) =>
-          address.savedAddressRef.resourceId === ref.resourceId &&
-          address.savedAddressRef.tenantId === ref.tenantId &&
+          address.addressId === id &&
           address.purposes.includes(purpose === "billing" ? "BILLING" : "DELIVERY"),
       ).length !== 1
     ) {
@@ -57,16 +37,15 @@ export const projectCustomerAddresses = Effect.fn("N1.projectCustomerAddresses")
     }
   }
   return {
-    addresses: native.addresses.map((address) => ({
-      id: address.savedAddressRef.resourceId,
-      isBillingDefault: native.defaults.billing?.resourceId === address.savedAddressRef.resourceId,
-      isDeliveryDefault:
-        native.defaults.delivery?.resourceId === address.savedAddressRef.resourceId,
+    addresses: book.addresses.map((address) => ({
+      id: address.addressId,
+      isBillingDefault: book.defaults.billing === address.addressId,
+      isDeliveryDefault: book.defaults.delivery === address.addressId,
       label: address.label,
       location:
-        address.origin.kind === "COMMERCE_ONLY" && address.origin.postalAddress !== undefined
-          ? { address: address.origin.postalAddress, state: "available" as const }
-          : { state: "unresolved" as const },
+        address.postalAddress === undefined
+          ? { state: "unresolved" as const }
+          : { address: address.postalAddress, state: "available" as const },
       purposes: address.purposes,
       revision: address.revision,
     })),
@@ -75,15 +54,30 @@ export const projectCustomerAddresses = Effect.fn("N1.projectCustomerAddresses")
   };
 });
 
+/** The customer's state an edge refusal of an address-book route means. */
+const refusalState = ({ code }: StorefrontRouteRefusal, change: boolean) =>
+  Match.value(code ?? "").pipe(
+    Match.when(
+      (value) => value === "CUSTOMER_SESSION_INVALID" || value === "CUSTOMER_SESSION_EXPIRED",
+      () => "anonymous" as const,
+    ),
+    Match.when(
+      (value) => value === "PROFILE_ACCESS_DENIED" || value === "PORTAL_ACCOUNT_DISABLED",
+      () => "forbidden" as const,
+    ),
+    Match.when("ACTION_REVISION_CONFLICT", () => "conflict" as const),
+    Match.when(
+      (value) => value === "ACTION_INVALID_INPUT" || value === "REQUEST_INVALID",
+      () => "invalid" as const,
+    ),
+    Match.orElse(() => (change ? ("unconfirmed" as const) : ("unavailable" as const))),
+  );
+
 const readFailure = (error: Effect.Error<ReturnType<typeof readPortalOwnAddressBook>>) =>
   Match.value(error).pipe(
     Match.tag(
-      "CommercePortalAuthSessionAuthenticationProblem",
-      () => new CustomerProfileFailure({ state: "anonymous" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthSessionForbiddenProblem",
-      () => new CustomerProfileFailure({ state: "forbidden" }),
+      "StorefrontRouteRefusal",
+      (refusal) => new CustomerProfileFailure({ state: refusalState(refusal, false) }),
     ),
     Match.tag(
       "PortalFailure",
@@ -138,20 +132,8 @@ export const readCustomerAddresses = (request: PortalRequestContext) =>
 const changeFailure = (error: Effect.Error<ReturnType<typeof changePortalOwnAddressBook>>) =>
   Match.value(error).pipe(
     Match.tag(
-      "CommercePortalAuthSessionInvalidProblem",
-      () => new CustomerProfileFailure({ state: "invalid" }),
-    ),
-    Match.tag(
-      "CustomerOwnAddressBookConflictProblem",
-      () => new CustomerProfileFailure({ state: "conflict" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthSessionAuthenticationProblem",
-      () => new CustomerProfileFailure({ state: "anonymous" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthSessionForbiddenProblem",
-      () => new CustomerProfileFailure({ state: "forbidden" }),
+      "StorefrontRouteRefusal",
+      (refusal) => new CustomerProfileFailure({ state: refusalState(refusal, true) }),
     ),
     Match.tag(
       "PortalFailure",

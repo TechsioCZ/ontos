@@ -207,24 +207,27 @@ describe("native own customer profile", () => {
         expect(posts[0]?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       }),
   );
-  it.effect("preserves a native profile read conflict instead of reporting an outage", () =>
-    Effect.gen(function* profileReadConflict() {
-      const owner = backend({ profileStatus: 409 });
-      const failure = yield* readCustomerProfileWithConfiguration(
-        config,
-        portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-      ).pipe(
-        Effect.flip,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
-      expect(failure.state).toBe("conflict");
-      expect(
-        owner.calls.filter((request) =>
-          new URL(request.url).pathname.endsWith("/customer-profile"),
-        ),
-      ).toHaveLength(1);
-    }),
+  it.effect(
+    "answers a profile read the realm reports in conflict as unavailable, never as data",
+    () =>
+      Effect.gen(function* profileReadConflict() {
+        const owner = backend({ profileStatus: 409 });
+        const failure = yield* readCustomerProfileWithConfiguration(
+          config,
+          portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
+        ).pipe(
+          Effect.flip,
+          Effect.provide(FetchHttpClient.layer),
+          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+        );
+        // A read has no revision to conflict on; the Storefront API answers it CUSTOMER_DATA_UNAVAILABLE.
+        expect(failure.state).toBe("unavailable");
+        expect(
+          owner.calls.filter((request) =>
+            new URL(request.url).pathname.endsWith("/customer-profile"),
+          ),
+        ).toHaveLength(1);
+      }),
   );
   it.effect("does not overwrite a concurrent edit or automatically retry a conflict", () =>
     Effect.gen(function* profileCasConflict() {
