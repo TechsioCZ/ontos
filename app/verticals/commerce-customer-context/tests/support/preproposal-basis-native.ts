@@ -3208,6 +3208,8 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
             credentials,
             // Empty open-selection population: the exact token the Catalog reads back from the Cart owner.
             impactBasis: `cart:v1:${core.tenantId}:${initializedPopulation.generation}:${createHash('sha256').update('[]').digest('hex')}`,
+            // Commerce Order refuses a configured selection (Tax cannot represent one yet): an Order sells plain Products.
+            plain: world.ordered,
             protocol: catalogProducerProtocol,
             runKey: randomUUID(),
             tenantId: core.tenantId,
