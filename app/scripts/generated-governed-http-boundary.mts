@@ -4137,7 +4137,7 @@ export const readSdkFormViolations = (input: ReadSdkFormInput): readonly string[
   const [questions] = accessQuestions;
   if (questions !== undefined) {
     if (form === 'bare') {
-      violations.push('accessQuestions stand only beside { load }, { run } or a staged read');
+      violations.push('accessQuestions stand only beside { load } or { run }');
     }
     violations.push(...accessQuestionViolations(questions.value, initializers, imports));
   }
