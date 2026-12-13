@@ -72,7 +72,7 @@ const decide = (appId: string | undefined, keys: readonly string[]) =>
     }),
     check: { checkBulk: () => Effect.die('Storefront client subjects must not request human grants') },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
     workloadBindings: {
       readActiveWorkloadKeys: (query) =>

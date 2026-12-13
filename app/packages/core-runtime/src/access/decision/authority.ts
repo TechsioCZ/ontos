@@ -71,6 +71,11 @@ export interface ResolvedAccessScope {
    * only bounds the agent's paths instead of being read as the other holder's (D6, M2).
    */
   readonly holderDeadlines: readonly HolderMembershipDeadlines[];
+  /**
+   * The engine token of the tenant's last committed projection write, read in the same snapshot as the scope: every
+   * engine check of the decision asks at least as fresh as it. Absent before the tenant's first projection write.
+   */
+  readonly projectionToken?: string;
   readonly scope: AccessScope;
   readonly scopeId: AccessScopeId;
   readonly tenantId: TenantId;
@@ -161,12 +166,6 @@ export interface DecisionAuthorityPort {
   readonly readConnection: (
     query: ConnectionQuery,
   ) => Effect.Effect<Option.Option<ResolvedAgentConnection>, AccessDecisionUnavailable>;
-  /**
-   * The engine token of the tenant's last committed projection write: the engine is asked at least as
-   * fresh as it, so a decision sees every committed access write while the engine may answer from its
-   * caches. None (no write yet) or an absent port (a scripted double) checks fully consistent.
-   */
-  readonly readProjectionToken?: Effect.Effect<Option.Option<string>, AccessDecisionUnavailable>;
   readonly readScope: (
     query: ScopeQuery,
   ) => Effect.Effect<Option.Option<ResolvedAccessScope>, AccessDecisionUnavailable>;

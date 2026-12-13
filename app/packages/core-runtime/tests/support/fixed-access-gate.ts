@@ -31,7 +31,7 @@ export const bindFixedAccessGate = (input: {
     readActiveWorkloadKeys: ({ principalId }) => Effect.succeed(new Set(input.workloads?.[principalId])),
   };
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: input.check,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: input.authorityFor },

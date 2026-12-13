@@ -139,7 +139,7 @@ const harness = (options: {
         return Effect.void;
       },
     },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: kinds,
     privacyDispatchLiveness: { read: () => Effect.succeed(false) },
     workloadBindings,
@@ -235,7 +235,7 @@ it.effect('is unavailable, not allowed, when the workload registry cannot be rea
       authorityFor: () => authority.port,
       check: makeCheck({ authority: { cells: [] } }).port,
       decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-      legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+      legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
       principalKinds: { readKind: () => Effect.succeed(Option.some('system' as const)) },
       privacyDispatchLiveness: { read: () => Effect.succeed(false) },
       workloadBindings: { readActiveWorkloadKeys: () => Effect.fail(accessDecisionUnavailable('registry down')) },
