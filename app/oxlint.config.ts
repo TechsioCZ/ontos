@@ -271,7 +271,7 @@ const uiKitRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']> = {
   'effect-native/ui-kit-class-in-kit-stylesheet': ['error', { stylesheet: uiSurfaceStylesheet }],
   'effect-native/ui-kit-import-through-surface': ['error', { bypass: uiSurfaceBypass, surface: uiSurface }],
   // E-mail HTML is rendered on the server and read in mail clients, where the kit stylesheet cannot load.
-  'effect-native/ui-kit-no-colour-literal': ['error', { excludePaths: ['packages/email-delivery/**'] }],
+  'effect-native/ui-kit-no-colour-literal': ['error', { excludePaths: ['packages/email-dispatch/**'] }],
   'effect-native/ui-kit-no-inline-style': 'error',
   'effect-native/ui-kit-no-intrinsic-control': 'error',
   'effect-native/ui-kit-no-module-stylesheet': 'error',

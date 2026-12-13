@@ -1,13 +1,13 @@
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 // @rstest-environment node
 import { ContextAccess, LegalEntityContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import type { EmailDeliveryView } from '@app/email-delivery/contract';
+import type { EmailDeliveryView } from '@app/email-dispatch/contract';
 import {
   EmailReceiptsAuthenticationProblemSchema,
   EmailReceiptsForbiddenProblemSchema,
   EmailReceiptsInvalidProblemSchema,
   EmailReceiptsUnavailableProblemSchema,
-} from '@app/email-delivery/receipt-api';
+} from '@app/email-dispatch/receipt-api';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';

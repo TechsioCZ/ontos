@@ -154,6 +154,7 @@
               "**/packages/customer-market-retirement-contracts/tests/**/*",
               "**/packages/customer-payment-term-contracts/tests/**/*",
               "**/packages/email-delivery/tests/**/*",
+              "**/packages/email-dispatch/tests/**/*",
               "**/packages/gateway-principal-verifier/tests/**/*",
               "**/packages/messaging-adapter/tests/**/*",
               "**/packages/payment-term-catalog-contracts/tests/**/*",

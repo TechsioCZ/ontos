@@ -1,4 +1,4 @@
-import type { EmailDeliveryReceiptSchema, EmailDeliveryStatusSchema } from '@app/email-delivery/receipt-api';
+import type { EmailDeliveryReceiptSchema, EmailDeliveryStatusSchema } from '@app/email-dispatch/receipt-api';
 
 export type EmailDeliveryStatus = typeof EmailDeliveryStatusSchema.Type;
 export type EmailDeliveryView = typeof EmailDeliveryReceiptSchema.Encoded;

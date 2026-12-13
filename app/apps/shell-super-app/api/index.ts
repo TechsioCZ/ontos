@@ -268,8 +268,8 @@ import { LiveScopeResolver, SHELL_APP } from './live-changes/live-scope.ts';
 import type { LiveScope } from './live-changes/live-scope.ts';
 import { LiveScopeUnavailable } from './live-changes/live-scope-unavailable.ts';
 import { LiveChangesRouteLive } from './live-changes/transport.ts';
-import { dispatchEmailBatch } from '@app/email-delivery/dispatcher';
-import { listDeliveries } from '@app/email-delivery/deliveries';
+import { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
+import { listDeliveries } from '@app/email-dispatch/deliveries';
 
 import { EmailRequestDatabaseLive } from './email/request-database.ts';
 import { EmailDeliveryRequests, ShellEmailReceiptHandlersLive } from './email/transport.ts';

@@ -77,6 +77,9 @@
       "path": "../../packages/email-delivery"
     },
     {
+      "path": "../../packages/email-dispatch"
+    },
+    {
       "path": "../../packages/commerce-order-contracts"
     },
     {

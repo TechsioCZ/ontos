@@ -7,13 +7,13 @@ import {
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from './server.ts';
+} from '@app/email-delivery/server';
 import type {
   EmailDeliveryError,
   EmailDeliveryMessage,
   EmailDeliveryReceipt,
   EmailDeliveryServiceContract,
-} from './server.ts';
+} from '@app/email-delivery/server';
 
 /** Cloudflare Email Service REST API. The account id is part of the path; the API token is the bearer credential. */
 const CLOUDFLARE_API_ORIGIN = 'https://api.cloudflare.com/client/v4';

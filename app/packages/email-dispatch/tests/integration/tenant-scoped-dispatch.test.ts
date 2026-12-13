@@ -7,7 +7,7 @@ import { Config, ConfigProvider, Context, Effect, FileSystem, Layer, Path, Redac
 import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
-import { EmailDeliveryService } from '../../src/server.ts';
+import { EmailDeliveryService } from '@app/email-delivery/server';
 import { RentReminderInputSchema } from '../../src/dispatcher/contract.ts';
 import { dispatchEmailBatchWith } from '../../src/dispatcher/dispatch.ts';
 import { listDeliveries } from '../../src/dispatcher/ledger.ts';
@@ -77,7 +77,7 @@ class DeliveryTestFixture extends Context.Service<
     readonly scopeA2: DeliveryScope;
     readonly scopeB: DeliveryScope;
   }
->()('@app/email-delivery/tests/integration/tenant-scoped-dispatch.test/DeliveryTestFixture') {}
+>()('@app/email-dispatch/tests/integration/tenant-scoped-dispatch.test/DeliveryTestFixture') {}
 
 const sent: { readonly recipient: string; readonly subject: string; readonly text: string }[] = [];
 const transport: EmailTransportRuntime = {

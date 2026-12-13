@@ -3,7 +3,7 @@ import { Digest } from 'effect/crypto';
 import { describe, expect, it, test } from 'effect-rstest';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { deliveryIdempotencyKey, scheduleScopes, submitEmail } from '../../src/dispatcher/dispatch.ts';
-import { EmailDeliveryService } from '../../src/server.ts';
+import { EmailDeliveryService } from '@app/email-delivery/server';
 import { isUndeliverableRecipient, undeliverableDomainsFor } from '../../src/dispatcher/recipients.ts';
 import { parseDeliveryId } from '../../src/dispatcher/sources.ts';
 import type { PendingDelivery } from '../../src/dispatcher/sources.ts';
