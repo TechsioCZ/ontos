@@ -18,7 +18,6 @@ export {
   EngagementProfileConflict,
   EngagementProfilePersistenceUnavailable,
   PartyRegistryReferenceUnavailable,
-  EngagementIsoTimestampSchema,
   OrganizationEngagementProfileSchema,
   PersonEngagementProfileSchema,
   AttachOrganizationEngagementPayloadSchema,
