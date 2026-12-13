@@ -87,7 +87,7 @@ for (const state of ['Ready', 'Changing', 'missing'] as const) {
         const gate = yield* makePersistedActionTestAccessGate({
           database: { enrollment: defineDatabaseIdentityEnrollment([]), executor },
           ports: {
-            candidates: { listCandidateIds: () => Effect.succeed([]) },
+            candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
             check: {
               checkBulk: (items) =>
                 Effect.gen(function* remoteCheck() {

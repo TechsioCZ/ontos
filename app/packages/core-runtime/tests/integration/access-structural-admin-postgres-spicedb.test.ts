@@ -33,6 +33,7 @@ import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { newSpiceDbGrpcClient, openSpiceDbGrpcRpc } from '../../src/permissions/spicedb-grpc-rpc.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
 /*
  * O81's structural branch on real intent: PostgreSQL holds the memberships, owners and delegations,
@@ -136,6 +137,7 @@ const applyMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration.split('--> statement-breakpoint'),
+      ...(yield* projectionTokenTableStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',
       'grant execute on all functions in schema core to ontos_runtime',

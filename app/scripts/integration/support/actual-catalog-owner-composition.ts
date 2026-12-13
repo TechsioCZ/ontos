@@ -1,4 +1,5 @@
-import { Effect } from 'effect';
+import type { PgClient } from '@effect/sql-pg';
+import { Array as EffectArray, Effect, FileSystem, Order } from 'effect';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime';
 
 import type { RegisteredActionOwnerV2 } from '../../../packages/core-runtime/src/access/approvals/registered-action-source-v2.ts';
@@ -38,3 +39,39 @@ export const publishActualCatalogOwnerComposition = Effect.fn('IntegrationFixtur
     return { owner, owners, snapshot };
   },
 );
+
+const catalogMigrationsDirectory = new URL('../../../verticals/catalog/drizzle/', import.meta.url);
+
+/** The committed catalog schema, so the real `createBrand` handler has its own tables to write. */
+export const applyCatalogMigrations = (admin: PgClient.PgClient) =>
+  Effect.gen(function* applyCatalogMigrationsEffect() {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const directories = EffectArray.sort(
+      yield* fileSystem.readDirectory(catalogMigrationsDirectory.pathname),
+      Order.String,
+    );
+    const statements: string[] = [];
+    for (const directory of directories) {
+      const path = `${catalogMigrationsDirectory.pathname}${directory}/migration.sql`;
+      if (!(yield* fileSystem.exists(path))) {
+        continue;
+      }
+      for (const statement of (yield* fileSystem.readFileString(path)).split('--> statement-breakpoint')) {
+        if (statement.trim().length > 0) {
+          statements.push(statement);
+        }
+      }
+    }
+    statements.push(
+      'grant usage on schema catalog to ontos_runtime',
+      'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime',
+      'grant usage, select on all sequences in schema catalog to ontos_runtime',
+      'grant execute on all functions in schema catalog to ontos_runtime',
+    );
+    // The inventory and discovery fences lock tables until their backfills and triggers are in place.
+    yield* admin
+      .withTransaction(
+        Effect.forEach(statements, (statement) => admin.unsafe(statement), { concurrency: 1, discard: true }),
+      )
+      .pipe(Effect.orDie);
+  });

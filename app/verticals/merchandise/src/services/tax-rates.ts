@@ -108,8 +108,8 @@ export const NO_HELD_RATES: HeldProductRates = {};
 
 /**
  * What Merchandise keeps of Tax per company (`catalog_heads.tax_rates`): the book of its last sync (or the migrated
- * one), so storefront reads resolve the rate at any instant locally and never call Tax. Stored prices are never derived
- * from it again: a rate entered with a price stays in that price.
+ * one), so catalog reads resolve the rate at any instant locally between syncs. Stored prices are never derived from it
+ * again: a rate entered with a price stays in that price.
  */
 export const CompanyTaxRatesSchema = Schema.Struct({
   book: TaxRateBookSchema,
@@ -822,12 +822,13 @@ const awaitRefresh = (scope: OperationalScope, explicit = false) =>
   );
 
 /**
- * Tax's answer for a staff read. A fresh one is used as it is; while the last attempt's wait runs, the stored rates
- * serve. Otherwise the read asks Tax now and waits at most {@link TAX_REFRESH_TIMEOUT}, so the read that finds the
- * company's rates stale is the one that takes Tax's answer over: a sync never depends on a later read reaching the
- * same process. Without an answer in time the read serves the stored rates; the refresh still lands for the next one.
+ * Tax's answer for a records read, staff or storefront. A fresh one is used as it is; while the last attempt's wait
+ * runs, the stored rates serve. Otherwise the read asks Tax now and waits at most {@link TAX_REFRESH_TIMEOUT}, so the
+ * read that finds the company's rates stale (or none stored) is the one that takes Tax's answer over: a sync never
+ * depends on a staff read or a later read reaching the same process. Without an answer in time the read serves the
+ * stored rates; the refresh still lands for the next one.
  */
-export const staffTaxRateBook = Effect.fn('Merchandise.staffTaxRateBook')(function* staffTaxRateBook(
+export const readTaxRateBook = Effect.fn('Merchandise.readTaxRateBook')(function* readTaxRateBook(
   scope: OperationalScope,
 ) {
   const answer = yield* known(scope);

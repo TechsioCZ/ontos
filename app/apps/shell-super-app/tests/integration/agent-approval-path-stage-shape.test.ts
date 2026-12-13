@@ -1327,6 +1327,16 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
       }),
     );
   }
+  // Every step's transactions and statement groups go to the log before the fences, so a moved count is traceable to
+  // the step and the statements that moved it.
+  yield* Effect.logInfo('Stage-shape steps', {
+    steps: [...queue, ...decide, ...approve].map(({ label, statementGroups, statements, transactions }) => ({
+      label,
+      statementGroups: statementGroups.map(({ count, key }) => `${count}x ${key}`),
+      statements,
+      transactions,
+    })),
+  });
   // The counts are written first, so a run that breaks a bound still leaves its numbers.
   // Count the actual role queries, not transactions: one transaction may install scope more than once.
   // After removing only those queries, every route must still meet its original cost fence.

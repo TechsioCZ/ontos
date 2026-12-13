@@ -478,7 +478,7 @@ describe('Validate Price Group Compatibility for the Storefront client', () => {
       authorityFor: () => makeAuthority(authority).port,
       check: makeCheck({ authority }).port,
       decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-      legalEntities: { listCandidateIds: () => Effect.succeed([company]) },
+      legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [company] }) },
       principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
       workloadBindings: {
         readWorkloadAuthority: () =>

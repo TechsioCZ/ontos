@@ -219,7 +219,7 @@ const persistedBulkGate = (
     const gate = yield* makePersistedActionTestAccessGate({
       database: { enrollment: defineDatabaseIdentityEnrollment([]), executor },
       ports: {
-        candidates: { listCandidateIds: () => Effect.succeed([companyId]) },
+        candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [companyId] }) },
         check: {
           checkBulk: (items) =>
             Effect.sync(() => {

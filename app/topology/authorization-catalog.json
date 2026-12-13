@@ -17534,6 +17534,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17761,6 +17762,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17854,6 +17856,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -23851,6 +23854,38 @@
             "moduleKey": "party.registry",
             "role": "page",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.counterparty-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-current",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.counterparty-current",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "identity"
           }
         },
         {

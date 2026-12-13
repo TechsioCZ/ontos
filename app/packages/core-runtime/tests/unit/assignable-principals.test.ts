@@ -190,7 +190,7 @@ const fixture = (
   const scopes: OperationalScope[] = [];
   const entries: AccessDecisionLogEntry[] = [];
   const ports: AccessEnforcementPorts = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: check.port,
     decisionLog: {
       record: (entry) =>

@@ -26,6 +26,7 @@ import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
 /*
  * The decision intent reader is the seam between Core's intent rows and the engine's ports
@@ -235,6 +236,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration.split('--> statement-breakpoint'),
+      ...(yield* projectionTokenTableStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
       'grant execute on all functions in schema core to ontos_runtime',

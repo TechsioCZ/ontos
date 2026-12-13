@@ -13952,6 +13952,12 @@
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
     },
     {
+      "id": "party-registry-currentness-contracts",
+      "package": "@app/party-registry-currentness-contracts",
+      "path": "packages/party-registry-currentness-contracts",
+      "description": "Party Registry-owned published Counterparty currentness read contract and generated client."
+    },
+    {
       "id": "party-registry-identity-contracts",
       "package": "@app/party-registry-identity-contracts",
       "path": "packages/party-registry-identity-contracts",

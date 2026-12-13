@@ -244,7 +244,7 @@ export const makeTestActionAccessPorts = (
   });
 
   return Object.freeze({
-    candidates: Object.freeze({ listCandidateIds: () => Effect.succeed(companies) }),
+    candidates: Object.freeze({ listCandidateIds: () => Effect.succeed({ legalEntityIds: companies }) }),
     check,
     decisionLog: Object.freeze({ record: () => Effect.void, recordAll: () => Effect.void }),
     intent: Object.freeze({

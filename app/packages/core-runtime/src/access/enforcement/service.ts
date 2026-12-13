@@ -21,7 +21,7 @@ import type { ActorContextInput, DecisionAuthorityPort } from '../decision/autho
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
-  checkAsOfProjection,
+  checkAsOf,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -1584,7 +1584,9 @@ export const makeAccessDecisionService = (
       if (Option.isNone(companies)) {
         return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
       }
-      return companies.value.filter((legalEntityId) => authority.value.activeCompanyIds.has(legalEntityId));
+      return companies.value.legalEntityIds.filter((legalEntityId) =>
+        authority.value.activeCompanyIds.has(legalEntityId),
+      );
     },
   );
 
@@ -1667,15 +1669,16 @@ export const makeAccessDecisionService = (
       if (Option.isNone(candidates)) {
         return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
       }
-      if (candidates.value.length === 0) {
-        return candidates.value;
+      const { legalEntityIds, projectionToken } = candidates.value;
+      if (legalEntityIds.length === 0) {
+        return legalEntityIds;
       }
       // An agent whose connection ended, lapsed or was consented again selects nothing on it, and one that still
       // holds answers only for the company its consent names.
       const asked =
         actor.agentConnection === undefined
-          ? candidates.value
-          : yield* agentConnectionCompanies(input, actor, actor.agentConnection, candidates.value);
+          ? legalEntityIds
+          : yield* agentConnectionCompanies(input, actor, actor.agentConnection, legalEntityIds);
       if (asked.length === 0) {
         return [];
       }
@@ -1683,7 +1686,7 @@ export const makeAccessDecisionService = (
       // its connection names may act: the engine decides an agent on both sides, so neither stands in for the other.
       const subjects = memberHoldersOf(actor).map(holderSubjectOf);
       const answers = yield* Effect.option(
-        checkAsOfProjection(ports.authorityFor(input.scope), ports.check).checkBulk(
+        checkAsOf(ports.check, projectionToken).checkBulk(
           asked.flatMap((legalEntityId) =>
             subjects.map((subject) => ({
               permission: SELECT_PERMISSION,

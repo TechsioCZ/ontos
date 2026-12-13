@@ -490,15 +490,58 @@ const prepareSend = (
     }),
   );
 
+/** Error texts of a connection the server or a proxy closed mid-exchange: counted as resets, apart from other faults. */
+const RESET = /ECONNRESET|EPIPE|UND_ERR_SOCKET|other side closed|socket hang up|connection reset/iu;
+
+/** One link of an error's cause chain: what tells a reset apart, and where the chain goes on. */
+const CauseLinkSchema = Schema.Struct({
+  cause: Schema.optionalKey(Schema.Unknown),
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.Unknown),
+});
+const decodeCauseLink = Schema.decodeUnknownOption(CauseLinkSchema);
+
+/** The messages and codes along a failure's cause chain (at most six links deep). */
+const causeText = (error: HttpClientError.HttpClientError): string => {
+  const parts: string[] = [];
+  let links = [decodeCauseLink(error)];
+  for (let depth = 0; depth < 6; depth += 1) {
+    const present = links.flatMap((link) => Option.toArray(link));
+    parts.push(...present.flatMap(({ code = '', message = '' }) => [message, code]));
+    links = present.flatMap(({ cause, reason }) => [decodeCauseLink(cause), decodeCauseLink(reason)]);
+  }
+  return parts.join(' ');
+};
+
+export const transportOutcome = (error: HttpClientError.HttpClientError): AttemptOutcome =>
+  RESET.test(causeText(error)) ? { kind: 'reset', reason: error._tag } : { kind: 'transport', reason: error._tag };
+
 const finishedOutcome = (
   attempt: ScheduledAttempt,
   result: Result.Result<Option.Option<Exchange>, HttpClientError.HttpClientError>,
 ): AttemptOutcome => {
   if (Result.isFailure(result)) {
-    return { kind: 'transport', reason: result.failure._tag };
+    return transportOutcome(result.failure);
   }
   return Option.isSome(result.success) ? outcomeOf(attempt, result.success.value) : { kind: 'timeout' };
 };
+
+/** The public route an attempt asks, as the report groups it. */
+export const routeOf = (question: ScheduledAttempt['question']): string =>
+  Match.value(question).pipe(
+    Match.discriminatorsExhaustive('class')({
+      operator: ({ operation }) =>
+        operation.kind === 'open-hit'
+          ? `${shellApi}/shell/resource`
+          : `commerce-search /reads/search-${operation.kind}`,
+      'staff.full': () => `${shellApi}/shell/search`,
+      'staff.suggestions': () => `${shellApi}/shell/search-suggestions`,
+      'storefront.full': () => `${storefrontApi}${storefrontRoutes['storefront.full']}`,
+      'storefront.listing': () => `${storefrontApi}${storefrontRoutes['storefront.listing']}`,
+      'storefront.suggestions': () => `${storefrontApi}${storefrontRoutes['storefront.suggestions']}`,
+    }),
+  );
 
 /**
  * Runs one scheduled attempt exactly once. The clock covers sending the request and reading the last byte of the
@@ -513,7 +556,9 @@ export const runAttempt = (target: CapacityTarget, clients: CapacityClients, att
       cohort: attempt.cohort,
       elapsedMs,
       outcome: finishedOutcome(attempt, result),
+      phase: attempt.phase,
       questionId: attempt.question.id,
+      route: routeOf(attempt.question),
       sequence: attempt.sequence,
       window: attempt.window,
     } satisfies AttemptRecord;

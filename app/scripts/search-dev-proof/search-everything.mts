@@ -17,8 +17,9 @@
  * word (search page) and its prefix (suggestions): an account with the record's read finds it in both, every other
  * account gets no hit and no count. `brand` also renames the Brand and searches the new and the old word at once.
  * `assortment` creates a VISIBILITY Rule for a run Product and a SHARED B2C Binding that starts tomorrow, and proves
- * the owner's refusals: a Rule for a Product Catalog does not hold as ACTIVE, and a Closed Boundary, are refused with
- * their reason. `property` creates a Property, its Unit and Asset, a lease of the Unit, a Contract and its Document
+ * the owner's refusals: a Rule for a Product Catalog does not hold as ACTIVE, and a Closed Boundary for a Counterparty
+ * the company does not have, are refused with their reason. It creates a Closed Boundary for a Current Counterparty of
+ * the company and searches it by its Counterparty id. `property` creates a Property, its Unit and Asset, a lease of the Unit, a Contract and its Document
  * through Property Portfolio, Property Leasing and Legal Agreements, and searches each by its run word and by the first
  * letters of its code or id. `existing` judges one record already on DEV; `discover` lists what demo-owner finds for a query.
  * Credentials are read inside the run (`config.mts`) and never printed.
@@ -124,7 +125,7 @@ const CATALOG_MODULE = 'commerce.catalog';
 const SEED = 'seed';
 const PARTY_AUDIENCE = 'party-registry';
 const PRODUCT_NOT_ACTIVE = 'deny.owner.product_not_active';
-const BOUNDARY_UNPROVABLE = 'deny.owner.boundary_subject_currentness_unpublished';
+const NOT_COUNTERPARTY = 'deny.owner.boundary_counterparty_not_found';
 
 export type Signed = Readonly<Partial<Record<ProofAccountKey, StaffBrowser>>>;
 export type HitMatch = (title: string, resourceId: string) => boolean;
@@ -427,7 +428,9 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     const bindingId = binding.applicabilityBindingRef.resourceId;
     yield* record(check(SEED, `create binding effective ${tomorrow}`, 'PASS', { fields: { bindingId } }));
 
-    // A Closed Boundary for a fixture customer of the demo company is refused at once, with its reason.
+    // A Closed Boundary for a Current Counterparty of the demo company is created: Party Registry proves the
+    // Counterparty Current, Catalog the admitted Product. A Counterparty the company does not have is refused, with its
+    // reason. A Boundary cannot be ended yet, so each run takes the first Counterparty and purpose still free of one.
     const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', PARTY_AUDIENCE);
     const counterpartyQuery = yield* Config.String('SEARCH_EVERYTHING_COUNTERPARTY').pipe(
       Config.withDefault('adrp3p99m5'),
@@ -438,32 +441,68 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
       yield* newId,
       { baseUrl: partyContext.baseUrl, compositionRevision: partyContext.compositionRevision },
     ).pipe(Effect.orDie);
-    const [counterparty] = counterparties;
-    if (counterparty === undefined) {
-      yield* record(check(SEED, 'a Closed Boundary is refused', 'BLOCKED', { expected: 'a fixture Counterparty' }));
-    } else {
-      const boundary = yield* Effect.flip(
-        governedAction({
-          audience: 'assortment',
-          candidate: {
-            ...provenance,
-            admissionSet: { entries: [{ kind: 'PRODUCT', productRef }] },
-            commercialScope,
-            decisionPurpose: 'PURCHASE',
-            effectiveFrom: tomorrow,
-            subject: { counterpartyRef: counterparty.ref, kind: 'COUNTERPARTY' },
-          },
-          context: ownerCallContext(session, SEED, 'boundary', 'assortment'),
-          execute: executeCreateClosedAssortmentBoundaryWithAuthorization,
-          idempotencyKey: `search-everything-${ruleWord}-boundary`,
-          phase: SEED,
-          schema: CreateClosedAssortmentBoundaryPayloadSchema,
-          session,
-          step: 'create boundary',
-        }),
-      );
-      yield* refusalCheck('a Closed Boundary is refused', boundary, BOUNDARY_UNPROVABLE);
-    }
+    const boundaryScope = {
+      channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2B'),
+      sellingLegalEntityRef: commercialScope.sellingLegalEntityRef,
+    };
+    const createBoundary = (
+      counterpartyRef: { readonly resourceId: string },
+      purpose: 'PURCHASE' | 'VISIBILITY',
+      key: string,
+    ) =>
+      governedAction({
+        audience: 'assortment',
+        candidate: {
+          ...provenance,
+          admissionSet: { entries: [{ kind: 'PRODUCT', productRef }] },
+          commercialScope: boundaryScope,
+          decisionPurpose: purpose,
+          effectiveFrom: tomorrow,
+          subject: { counterpartyRef, kind: 'COUNTERPARTY' },
+        },
+        context: ownerCallContext(session, SEED, 'boundary', 'assortment'),
+        execute: executeCreateClosedAssortmentBoundaryWithAuthorization,
+        idempotencyKey: `search-everything-${ruleWord}-${key}`,
+        phase: SEED,
+        schema: CreateClosedAssortmentBoundaryPayloadSchema,
+        session,
+        step: 'create boundary',
+      });
+    const unknown = tenantRef(session, 'party.registry', 'party.registry.counterparty', yield* newId);
+    const foreign = yield* Effect.flip(createBoundary(unknown, 'PURCHASE', 'boundary-unknown'));
+    yield* refusalCheck(
+      'a Boundary for a Counterparty the company does not have is refused',
+      foreign,
+      NOT_COUNTERPARTY,
+    );
+    const candidates = counterparties.flatMap((counterparty) =>
+      (['PURCHASE', 'VISIBILITY'] as const).map((purpose) => ({ counterparty, purpose })),
+    );
+    const createdBoundary = yield* Effect.reduce(
+      candidates,
+      () => Option.none<{ readonly boundaryId: string; readonly counterpartyId: string }>(),
+      (found, { counterparty, purpose }) =>
+        Option.isSome(found)
+          ? Effect.succeed(found)
+          : createBoundary(counterparty.ref, purpose, `boundary-${counterparty.ref.resourceId}-${purpose}`).pipe(
+              Effect.map((boundary) =>
+                Option.some({
+                  boundaryId: boundary.boundaryRef.resourceId,
+                  counterpartyId: counterparty.ref.resourceId,
+                }),
+              ),
+              Effect.orElseSucceed(() => found),
+            ),
+    );
+    yield* record(
+      Option.match(createdBoundary, {
+        onNone: () =>
+          check(SEED, 'create a Closed Boundary', 'FAIL', {
+            expected: `a free Counterparty for "${counterpartyQuery}"`,
+          }),
+        onSome: (created) => check(SEED, 'create a Closed Boundary', 'PASS', { fields: { ...created } }),
+      }),
+    );
 
     const visibleKeys = yield* Config.String('SEARCH_EVERYTHING_ASSORTMENT_VISIBLE').pipe(Config.withDefault('owner'));
     const visibleTo = accountKeys(visibleKeys);
@@ -473,6 +512,11 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     yield* visibility(signed, fallback, 'Assortment Rule', ruleWord, isRule, visibleTo);
     yield* visibility(signed, fallback, 'Assortment Rule Revision', ruleWord, isRevision, visibleTo);
     yield* visibility(signed, fallback, 'scheduled Assortment Binding', ruleWord, isBinding, visibleTo);
+    if (Option.isSome(createdBoundary)) {
+      const { boundaryId, counterpartyId } = createdBoundary.value;
+      const isBoundary: HitMatch = (_, id) => id === boundaryId;
+      yield* visibility(signed, fallback, 'Closed Assortment Boundary', counterpartyId, isBoundary, visibleTo);
+    }
   });
 
 /** The current revision an owner's records read answers, which its next command must name. */

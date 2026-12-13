@@ -62,9 +62,10 @@ export const sellerVatRegimeAtInstantRead = defineRead(
       reason:
         'Merchandise (and Finance for its clerks) reads the VAT regime of the selling company for the staff member or registered Storefront it already admitted, so a non-payer company never sells with VAT.',
       subject: 'identity',
-      // Only Merchandise acts for a registered Storefront; Finance acts only for its staff.
+      // Only Merchandise acts for a registered Storefront; Finance acts only for its staff. The Storefront is the subject
+      // Merchandise admitted: the registered Storefront client the Storefront API edge relays, or the storefront BFF.
       subjectWorkloadCallers: ['merchandise'],
-      subjectWorkloads: ['demo.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'demo.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.tax.seller-vat-regime.read-at-instant',
