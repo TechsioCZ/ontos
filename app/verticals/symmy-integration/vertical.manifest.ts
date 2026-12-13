@@ -2,7 +2,7 @@
 // @ontos-deployment-app-id symmy-integration
 // @ontos-module-id integration.symmy
 import { symmyOwnerOperationRequirementKey } from './shared/domain/symmy-owner-operation-requirements.ts';
-import { defineOntosModuleManifest } from '@app/core-runtime';
+import { defineOntosModuleManifest, shellRecordViewContribution } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
@@ -289,7 +289,18 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(symmyJobDetailRead, 'integration.symmy.import-job', {
+          record: 'job',
+          request: { jobId: 'id' },
+          title: 'routeKey',
+        }),
+        shellRecordViewContribution(symmySyncAdmissionDetailRead, 'integration.symmy.sync-admission', {
+          record: 'admission',
+          request: { admissionId: 'id' },
+          title: 'routeKey',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

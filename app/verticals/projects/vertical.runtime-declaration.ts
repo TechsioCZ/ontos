@@ -6,7 +6,7 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellResourceDetailContributionSchema,
+  shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -113,15 +113,10 @@ export const projectsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest
         // </generated-module-shell-reports>
       ],
       resourceDetails: [
-        Result.getOrThrow(
-          Schema.decodeUnknownResult(ShellResourceDetailContributionSchema)({
-            accessDeclaration: readProjectRead.descriptor.accessDeclaration,
-            apiKey: 'projects.core.read-project',
-            contributionKey: 'projects.core.detail.project',
-            entrypoint: readProjectRead.descriptor.entrypoint,
-            resourceType: 'projects.project',
-          }),
-        ),
+        shellRecordViewContribution(readProjectRead, 'projects.project', {
+          request: { projectId: 'id' },
+          title: 'name',
+        }),
       ],
       search: [
         // <generated-module-shell-search>

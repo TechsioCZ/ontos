@@ -18,5 +18,4 @@ export const ruleRevisionResourceDescriptor = {
   key: 'commerce.assortment.rule-revision',
   label: 'Rule Revision',
   owningModuleId: 'commerce.assortment',
-  recordPage: { none: 'Assortment has no Shell page for a rule revision yet.' },
 } as const satisfies OntosResourceType;
