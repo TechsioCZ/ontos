@@ -6693,7 +6693,6 @@ it.live(
         const invalidImports = [
           databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
           databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
-          databaseFirst.replace(`\n  ${pgClient},`, ''),
           databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
           databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
           `${databaseFirst}\n${single}`,

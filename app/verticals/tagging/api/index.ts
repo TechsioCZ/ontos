@@ -63,11 +63,12 @@ import { tagDetailReadApiLive } from './tag-detail-read-server.ts';
 import { unassignTagActionApiLive } from './unassign-tag-action-server.ts';
 import { updateTagActionApiLive } from './update-tag-action-server.ts';
 
+// </generated-governed-http-handler-imports>
+
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
   GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
