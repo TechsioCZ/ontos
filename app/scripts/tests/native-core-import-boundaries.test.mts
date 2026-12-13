@@ -27,7 +27,7 @@ const write = (root: string, file: string, source: string) =>
     await writeFile(path.join(root, file), source);
   });
 
-// Only the mounted gateway sources are needed beyond the import fixtures: main's three
+// Only the mounted gateway sources are needed beyond the import fixtures: main's four
 // gateway issuers plus the demo capability issuers (demo exception 6) in their own groups.
 // Keeping those valid lets positive cases finish the actual checker, not merely
 // reach a later expected failure.
@@ -47,12 +47,15 @@ const documentGatewayGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'd
   .handle('issueDocumentGatewayContexts', () => Effect.void));
 const documentContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'documentContext', (handlers) => handlers
   .handle('documentContext', () => Effect.void));
+const storefrontClientTokenGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'storefrontClientToken', (handlers) => handlers
+  .handle('issueStorefrontClientToken', () => Effect.void));
 export const makeShellAuthenticationApiRuntime = () => {
   const apiHandlersLive = Layer.mergeAll(
     gatewayContextGroupLive,
     apiKeyGatewayReadGroupLive,
     documentGatewayGroupLive,
     documentContextGroupLive,
+    storefrontClientTokenGroupLive,
   );
   return assembleEffectBffRuntime({ api: ShellAuthenticationApi, handlers: apiHandlersLive });
 };
@@ -63,13 +66,16 @@ export default apiRuntime;
 import { GatewayContextApiGroup } from '@app/shared-contracts';
 import { ApiKeyGatewayReadApiGroup } from '@app/shared-contracts';
 import { HttpApi } from '@modern-js/bff-effect/effect-client';
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
+import { StorefrontClientTokenBoundary } from '@app/shared-contracts/storefront-client-token';
 import { ShellDocumentContextApiGroup } from './browser-api.ts';
 import { DocumentGatewayApiGroup } from './document-gateway-api.ts';
 export const ShellAuthenticationApi = HttpApi.make('shell')
   .add(GatewayContextApiGroup)
   .add(ApiKeyGatewayReadApiGroup)
   .add(DocumentGatewayApiGroup)
-  .add(ShellDocumentContextApiGroup);
+  .add(ShellDocumentContextApiGroup)
+  .add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));
 `,
   'apps/shell-super-app/shared/browser-api.ts': `
 import { HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
@@ -93,7 +99,13 @@ export const shellGatewayContextContract = {
   issueGatewayContextPath: '/shell-super-app-api/auth/gateway-context',
   issueApiKeyGatewayContextPath: '/shell-super-app-api/auth/api-key/gateway-context',
   issueDelegatedGatewayContextPath: '/shell-super-app-api/auth/delegated/gateway-context',
+  issueStorefrontClientTokenPath: '/shell-super-app-api/auth/oauth2/token',
 };
+`,
+  'packages/shared-contracts/src/storefront-client-token.ts': `
+import { HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+export const StorefrontClientTokenApiGroup = HttpApiGroup.make('storefrontClientToken').add(HttpApiEndpoint.post('issueStorefrontClientToken', '/auth/oauth2/token', {}));
+export const StorefrontClientTokenBoundary = {};
 `,
 };
 
