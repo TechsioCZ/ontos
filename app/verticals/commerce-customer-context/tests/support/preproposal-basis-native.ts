@@ -1026,14 +1026,15 @@ const orderChainOwnerDefinitions: readonly NativeOwnerDefinition[] = [
   },
 ];
 /** Each owner's API base, under the name the deployment gives every caller of that owner (zerops.yaml). */
-const ownerBaseUrlVariables = new Map<string, string>([
-  [cartAudience, 'ONTOS_COMMERCE_CART_API_BASE_URL'],
-  [catalogAudience, 'ONTOS_CATALOG_API_BASE_URL'],
-  [contextAudience, 'ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL'],
-  [orderAudience, 'ONTOS_ORDER_API_BASE_URL'],
-  [paymentTermsAudience, 'ONTOS_PAYMENT_TERM_CATALOG_API_BASE_URL'],
-  [pricingAudience, 'ONTOS_PRICING_API_BASE_URL'],
-  [taxAudience, 'ONTOS_TAX_API_BASE_URL'],
+const ownerBaseUrlVariables = new Map<string, readonly string[]>([
+  [cartAudience, ['ONTOS_COMMERCE_CART_API_BASE_URL']],
+  [catalogAudience, ['ONTOS_CATALOG_API_BASE_URL']],
+  [contextAudience, ['ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL']],
+  // Customer Context names the Order base `ONTOS_COMMERCE_ORDER_API_BASE_URL`, the Order worker its own one.
+  [orderAudience, ['ONTOS_COMMERCE_ORDER_API_BASE_URL', 'ONTOS_ORDER_API_BASE_URL']],
+  [paymentTermsAudience, ['ONTOS_PAYMENT_TERM_CATALOG_API_BASE_URL']],
+  [pricingAudience, ['ONTOS_PRICING_API_BASE_URL']],
+  [taxAudience, ['ONTOS_TAX_API_BASE_URL']],
 ]);
 /** The Order steps and owner gateways whose first failure the Order process reports on its stderr. */
 const orderChainFailureSpans = [
@@ -1088,10 +1089,11 @@ const nativeWorldOf = (orderChain: NativeOrderChainOptions | undefined) =>
 /** Each owner's public base under the variable its callers read, for the owners the deployment names one for. */
 const ownerBaseUrlsOf = (owners: readonly { readonly appId: string; readonly origin: string }[]) =>
   Object.fromEntries(
-    owners.flatMap((owner) => {
-      const variable = ownerBaseUrlVariables.get(owner.appId);
-      return variable === undefined ? [] : [[variable, `${owner.origin}/${owner.appId}-api`] as const];
-    }),
+    owners.flatMap((owner) =>
+      (ownerBaseUrlVariables.get(owner.appId) ?? []).map(
+        (variable) => [variable, `${owner.origin}/${owner.appId}-api`] as const,
+      ),
+    ),
   );
 /** The proposal's Payment Term and totals: the buyer's commercial terms, or none established before an Order. */
 const proposalTermsOf = (
