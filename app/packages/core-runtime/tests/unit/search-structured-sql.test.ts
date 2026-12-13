@@ -244,17 +244,16 @@ describe('candidates and lookups', () => {
   it('reads text candidates through the definer routines with the scope-prefixed query as parameters', () => {
     const query = render(structuredCandidatesSql(planOf(textQuery)) ?? expect.fail('text read has candidates'));
     // The GIN lookup of the entries whose vector fits one row, united with the segment lookups of
-    // the segmented entries: `and` intersects, `or` stays one lookup.
+    // the segmented entries: `and` intersects, `or` stays one lookup. The lookups are one relation
+    // over one tsquery array, however many query parts there are.
     expect(query.sql).toBe(
-      'select c.entry_id from core.search_structured_candidates($1::uuid, $2::bigint, $3::tsquery) c union select x.entry_id from ((select c.entry_id from core.search_structured_segment_candidates($4::uuid, $5::bigint, $6::tsquery) c) intersect (select c.entry_id from core.search_structured_segment_candidates($7::uuid, $8::bigint, $9::tsquery) c)) x',
+      'select c.entry_id from core.search_structured_candidates($1::uuid, $2::bigint, $3::tsquery) c union (with lookup as (select l.ordinal::integer as ordinal, c.entry_id from unnest($4::tsquery[]) with ordinality l(query, ordinal) cross join lateral core.search_structured_segment_candidates($5::uuid, $6::bigint, l.query) c) select x.entry_id from ((select l.entry_id from lookup l where l.ordinal = 1) intersect (select l.entry_id from lookup l where l.ordinal = 2)) x)',
     );
     expect(query.params).toEqual([
       ...SCOPE_PARAMS,
       "'17|t:triko' & ( '17|t:cervene' | '17|m:1a' )",
+      String.raw`{"'17|t:triko'","'17|t:cervene' | '17|m:1a'"}`,
       ...SCOPE_PARAMS,
-      "'17|t:triko'",
-      ...SCOPE_PARAMS,
-      "'17|t:cervene' | '17|m:1a'",
     ]);
   });
 
@@ -263,7 +262,7 @@ describe('candidates and lookups', () => {
     const withCodes = render(
       structuredCandidatesSql(planOf({ ...textQuery, codes })) ?? expect.fail('code read has candidates'),
     );
-    expect(withCodes.sql.endsWith(') x union select k.entry_id from code k')).toBe(true);
+    expect(withCodes.sql.endsWith(') x) union select k.entry_id from code k')).toBe(true);
     const unmatched = planOf(textQuery, { prefilter: { kind: 'false' } });
     expect(render(structuredCandidatesSql(unmatched) ?? expect.fail('text read has candidates'))).toEqual({
       params: [],
@@ -359,16 +358,14 @@ const DETAILS_MODE = { details: true };
 const VISIBLE_CANDIDATES = sql`e.entry_id in (select c.entry_id from cand c)`;
 
 describe('entry-level decisions and member paths', () => {
-  it('evaluates every leaf on the short vector first and on the prefixed full vector on a miss', () => {
+  it('evaluates every leaf on the prefixed full vector in one pass over its row vector or its segments', () => {
     const query = render(structuredDocSql(planOf({ ...textQuery, leaves: [TRIKO] }), VISIBLE_CANDIDATES));
+    expect(query.sql).toContain('(1 = any(tf.held)) as l0');
     expect(query.sql).toContain(
-      '(case when x.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = x.entry_id and s.vector_kind = 1 and s.member_ordinal = 0 and s.lexemes @@ $1::tsquery) else (x.lex_short @@ $2::tsquery or x.lex_full @@ $3::tsquery) end) as l0',
+      `from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null and e.entry_id in (select c.entry_id from cand c)) x cross join lateral (select coalesce(array_agg(p.ordinal), '{}'::integer[]) as held from (select v.stored, v.stored as view, null::tsvector as positionless from (select v.stored || ''::tsvector as stored, v.segment from (select s.lexemes as stored, true as segment from "core"."search_structured_text_segments" s where x.segmented and s.entry_id = x.entry_id and s.vector_kind = 1 and s.member_ordinal = 0 union all select x.lex_full, false where not x.segmented) v offset 0) v offset 0) v cross join lateral (select p.ordinal::integer as ordinal from unnest($3::tsquery[], '{0}'::integer[]) with ordinality p(query, mode, ordinal) where (case p.mode when 0 then v.view @@ p.query when 1 then v.stored @@ p.query else v.positionless @@ p.query end) offset 0) p) tf`,
     );
-    expect(query.sql).toContain(
-      'from "core"."search_structured_entries" e where e.tenant_id = $4::uuid and e.scope_id = $5::bigint and e.unit_id is null and e.entry_id in (select c.entry_id from cand c)',
-    );
-    // Full-vector segments carry the scope prefix like the inline full vector; the short vector does not.
-    expect(query.params).toEqual(["'17|t:triko'", "'t:triko'", "'17|t:triko'", ...SCOPE_PARAMS]);
+    // Full-vector probes carry the scope prefix, on the row vector and on its segments alike.
+    expect(query.params).toEqual([...SCOPE_PARAMS, String.raw`{"'17|t:triko'"}`]);
     const browse = render(structuredDocSql(planOf(browseQuery), sql`true`)).sql;
     expect(browse).not.toMatch(/ as l\d/u);
     expect(browse.startsWith('select r0.*, false as needs_members from (')).toBe(true);
@@ -380,22 +377,18 @@ describe('entry-level decisions and member paths', () => {
     expect(query.sql).toContain(
       'case when (d.l0 and d.l1) then 0 when (d.l0 and (d.l1 or d.l2)) then 1 end as text_tier, false as code_current, false as code_historical, false as code_prefix, 0 as fails from doc d where not d.needs_members union all ',
     );
-    // Every other entry has one path per member: a leaf holds on the document or on that member.
+    // Every other entry has one path per member: a leaf holds on the document or on that member,
+    // every leaf decided in one pass over the member's row vector or its segments.
     expect(query.sql).toContain(
-      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $3::tsquery) else coalesce(m.lexemes @@ $4::tsquery, false) end)) as b0, ',
+      'from (select s.lexemes as stored, true as segment from "core"."search_structured_text_segments" s where m.segmented and s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal union all select m.lexemes, false where not m.segmented) v offset 0) v offset 0) v cross join lateral (select p.ordinal::integer as ordinal from unnest($3::tsquery[], \'{0,0,0}\'::integer[]) with ordinality',
+    );
+    expect(query.sql).toContain(
+      'cross join lateral (select (d.l0 or (1 = any(tm.held))) as b0, (d.l1 or (2 = any(tm.held))) as b1, (d.l2 or (3 = any(tm.held))) as b2) b',
     );
     expect(query.sql).toContain(
       'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, false as code_prefix, 0 as fails from doc d cross join lateral (select m.* from "core"."search_structured_members" m where d.needs_members and m.entry_id = d.entry_id and m.tenant_id = $1::uuid and m.scope_id = $2::bigint offset 0) m cross join lateral',
     );
-    expect(query.params).toEqual([
-      ...SCOPE_PARAMS,
-      "'t:triko'",
-      "'t:triko'",
-      "'t:cervene'",
-      "'t:cervene'",
-      "'m:1a'",
-      "'m:1a'",
-    ]);
+    expect(query.params).toEqual([...SCOPE_PARAMS, String.raw`{"'t:triko'","'t:cervene'","'m:1a'"}`]);
   });
 
   it('sets one failure bit per filter: terms by id overlap, range per (facet, unit) key, metric ranges none', () => {
@@ -473,7 +466,7 @@ describe('entry-level decisions and member paths', () => {
     expect(needs(filteredBrowse)).toBe('(r0.t0 = 1 or r0.r1 = 1 or r0.r3 = 1 or r0.qm0 = 1)');
     // The read of the page rows always evaluates every entry on its member paths.
     const details = render(structuredPathsSql(planOf(textQuery), DETAILS_MODE)).sql;
-    expect(details).not.toContain('union all');
+    expect(details).not.toContain('where not d.needs_members');
     expect(details).not.toContain('d.needs_members');
     expect(details).toContain('array[b.b0, b.b1, b.b2]::boolean[] as bits');
   });
@@ -739,30 +732,35 @@ describe('ordering and keyset', () => {
     expect(ranked.sql).toContain(
       'least(case when not d.hidden_title and d.title_key = $1::text then 1 end, case when r.historical_code then 3 end, case r.text_tier when 0 then 0 when 1 then 2 end) as tier_pos',
     );
-    // The field score reads the short vector, inline or on its segments.
+    // The field score reads the short vector, inline or on its segments, in one pass for every slot,
+    // level and weight class; the class weights are bound once.
     expect(ranked.sql).toContain(
-      '(case r.text_tier when 0 then (case when (case when e.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = e.entry_id and s.vector_kind = 2 and s.member_ordinal = 0 and s.lexemes @@ $2::tsquery) else coalesce(e.lex_short @@ $3::tsquery, false) end) then $4::integer when ',
+      '(case r.text_tier when 0 then (case when (1 = any(ts.held)) then w.a when (2 = any(ts.held)) then w.b when (3 = any(ts.held)) then w.c else w.d end) + ',
     );
     expect(ranked.sql).toContain(
-      'greatest(-1000000, least(1000000, (case when r.s0 then $42::integer else 0 end) + (case when d.resource_id = any($43::text[]) then $44::integer else 0 end))) as adjustment, coalesce(case d.resource_id when $45::text then $46::integer end, 32767) as pin',
+      'cross join (select $9::integer as a, $10::integer as b, $11::integer as c, $12::integer as d) w cross join lateral (select coalesce(array_agg(p.ordinal), \'{}\'::integer[]) as held from (select v.stored, v.stored as view, null::tsvector as positionless from (select v.stored || \'\'::tsvector as stored, v.segment from (select s.lexemes as stored, true as segment from "core"."search_structured_text_segments" s where e.segmented and s.entry_id = e.entry_id and s.vector_kind = 2 and s.member_ordinal = 0 union all select e.lex_short, false where not e.segmented) v offset 0) v offset 0) v',
+    );
+    expect(ranked.sql).toContain(
+      'greatest(-1000000, least(1000000, (case when r.s0 then $2::integer else 0 end) + (case when d.resource_id = any($3::text[]) then $4::integer else 0 end))) as adjustment, coalesce(case d.resource_id when $5::text then $6::integer end, 32767) as pin',
     );
     expect(ranked.sql).toContain(
       '(case when x.current_code then 0 else 1 end) as k1, (case when x.current_code then 32767 else x.pin end) as k2, -(case when x.current_code then x.score else coalesce((5 - x.tier_pos) * 100000, 0) + x.score + x.adjustment end) as k3 from (',
     );
-    expect(ranked.params.slice(0, 11)).toEqual([
+    // One score query per slot, level and weight class, each probed once on the short vector.
+    expect(ranked.params).toEqual([
       'triko cervene',
-      "'t:triko':A",
-      "'t:triko':A",
+      250_000,
+      '{"product-9"}',
+      -40,
+      'product-7',
+      2,
+      ...SCOPE_PARAMS,
       100,
-      "'t:triko':AB",
-      "'t:triko':AB",
       60,
-      "'t:triko':ABC",
-      "'t:triko':ABC",
       30,
       10,
+      String.raw`{"'t:triko':A","'t:triko':AB","'t:triko':ABC","'t:cervene':A","'t:cervene':AB","'t:cervene':ABC","'m:1a':A","'m:1a':AB","'m:1a':ABC"}`,
     ]);
-    expect(ranked.params.slice(41, 46)).toEqual([250_000, '{"product-9"}', -40, 'product-7', 2]);
     // The boosted value is read on matched paths only.
     expect(render(structuredAggSql(planOf(compiled))).sql).toContain(
       'coalesce(bool_or(p.s0) filter (where p.live and p.fails = 0), false) as s0',
@@ -842,9 +840,10 @@ describe('page statement', () => {
       ' as hits, (select count(*) from anchor)::integer as anchored, (select count(*) from result)::integer as total, (select coalesce(jsonb_agg(',
     );
     expect(query.sql.endsWith(' as c0')).toBe(true);
-    // Members, codes and occurrences of the page rows are read by the details statement only.
+    // Members, codes and occurrences of the page rows are read by the details statement only; the
+    // only arrays built are the ordinals of the text probes that hold.
     expect(query.sql).not.toContain('search_structured_occurrences');
-    expect(query.sql).not.toContain('array_agg');
+    expect(query.sql.replaceAll('array_agg(p.ordinal)', '')).not.toContain('array_agg');
     // Page size 24 reads 25 rows.
     expect(query.params).toContain(25);
   });
@@ -874,7 +873,7 @@ describe('page statement', () => {
     const leafIndexes = textQuery.leaves.map((_, index) => index);
     expect(numbered(query.sql, / as b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
     expect(numbered(query.sql, /\bb\.b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
-    expect(numbered(query.sql, /\(d\.l(?<leaf>\d+) or \(case when m\.segmented/gu)).toEqual(leafIndexes);
+    expect(numbered(query.sql, /\(d\.l(?<leaf>\d+) or \(\d+ = any\(tm\.held\)\)\)/gu)).toEqual(leafIndexes);
 
     const details = render(structuredPageDetailsStatement(planOf(textQuery), [anchorRowId]));
     // Only the named page rows, every one on its member paths with the leaf bits of each path.
@@ -1867,15 +1866,18 @@ describe('statement grammar', () => {
     expect(frequency.params).toContain('{"triko"}');
   });
 
-  it('evaluates a phrase on real segment positions without building a vector of the positionless lexemes', () => {
+  it('evaluates a phrase on real segment positions, probing the positionless lexemes of one segment at a time', () => {
     const [, phrase] = plans.find(([name]) => name === 'phrase and exclusion, public') ?? expect.fail('phrase plan');
     const page = render(structuredPageStatement(phrase));
+    // No vector of the positionless lexemes of a whole logical vector is ever assembled.
     expect(page.sql).not.toContain('array_to_tsvector');
     expect(page.sql).not.toContain('|| (select');
-    // The exclusion of a member-level prefix probes the stripped lexemes of the full vector only.
+    // The exclusion of a member-level prefix probes the stripped lexemes of a full-vector segment only.
+    expect(page.sql.split('ts_delete(').length).toBe(2);
     expect(page.sql).toContain(
-      'exists (select 1 from unnest(s.lexemes) u where u.positions is null and (starts_with(u.lexeme, ',
+      `(case when v.segment then ts_delete(v.stored, tsvector_to_array(ts_filter(v.stored, '{a,b,c,d}'::"char"[]))) end) as positionless`,
     );
+    expect(page.sql).toMatch(/unnest\(\$\d+::tsquery\[\], '\{[01,]*2[0-2,]*\}'::integer\[\]\)/u);
   });
 
   it('seeks a name browse on the indexed title prefix and resolves equal prefixes by the complete tuple', () => {
