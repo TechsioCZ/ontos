@@ -135,9 +135,6 @@ for (const scenario of scenarios) {
         const answers: Record<string, TestGateAnswer> = {};
         // Script only the actual registered Market Actions, not a scope-wide or unrelated grant.
         for (const { descriptor } of getVerticalRuntimeActions(commerceMarketCatalogBackendRegistration)) {
-          if (descriptor.actionKey === 'commerce.market-catalog.request-search-rebuild') {
-            continue;
-          }
           const key = descriptor.accessDeclaration?.key;
           assert(key !== undefined);
           answers[key] = { outcome: 'ALLOWED' };

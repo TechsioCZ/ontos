@@ -27,13 +27,10 @@ import {
   CoreDatabasePool,
   DATABASE_POOLS,
   CorePersistenceLive,
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   DatabaseConfigLive,
   ReadRuntime,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
-  CoreSearchQueryRuntime,
   GatewayAssertionRedemptionService,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
@@ -125,10 +122,8 @@ import { guestProjectionMarketTupleReadApiLive } from './guest-projection-market
 import { listMarketsReadApiLive } from './list-markets-read-server.ts';
 import { marketHistoryReadApiLive } from './market-history-read-server.ts';
 import { marketRetirementEffectRecoveryReadApiLive } from './market-retirement-effect-recovery-read-server.ts';
-import { marketsReadApiLive } from './markets-search-server.ts';
 import { pricingCurrentMarketEvidenceReadApiLive } from './pricing-current-market-evidence-read-server.ts';
 import { removeStorefrontAssociationActionApiLive } from './remove-storefront-association-action-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { resolveCommerceMarketReadApiLive } from './resolve-commerce-market-read-server.ts';
 import { retireMarketActionApiLive } from './retire-market-action-server.ts';
 import { reviseMarketDefinitionActionApiLive } from './revise-market-definition-action-server.ts';
@@ -294,13 +289,6 @@ const productionReadRuntimeLive = makeReadRuntimeLive(
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
   Layer.provide(databaseIdentitiesLive),
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
-);
-
-const productionMarketSearchQueryRuntimeLive = CoreSearchQueryRuntimeLive.pipe(
-  Layer.provide(CoreSearchProjectionStoreLive),
-  Layer.provide(corePersistenceLive),
-  Layer.provide(DatabaseConfigLive),
-  Layer.provide(databaseIdentitiesLive),
 );
 
 const MARKET_RUNTIME_AUDIENCE = 'commerce-market-catalog' as const;
@@ -649,7 +637,6 @@ type CommerceMarketCatalogApiRuntimeArguments = readonly [
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
   administrationAuthority: Layer.Layer<AccessDecisionGate, Layer.Error<typeof accessEnforcementLive>>,
-  marketSearchRuntime: Layer.Layer<CoreSearchQueryRuntime, Layer.Error<typeof productionMarketSearchQueryRuntimeLive>>,
   /** The OntOS Search staff writers the Actions write their entries with. */
   staffWriters: Layer.Layer<CoreSearchStaffWriters>,
   /** The first build of the Market staff unit; production runs it, a test of the HTTP assembly need not. */
@@ -664,7 +651,6 @@ export const makeCommerceMarketCatalogApiRuntime = (
     governedActionRuntimeLive,
     gatewayAssertionRedemption,
     administrationAuthority,
-    marketSearchQueryRuntimeLive,
     staffWriters,
     staffFirstBuild,
   ] = args;
@@ -694,13 +680,8 @@ export const makeCommerceMarketCatalogApiRuntime = (
     listMarketsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketRetirementEffectRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    marketsReadApiLive.pipe(
-      GovernedReadLayer.provide(governedReadRuntimeLive),
-      GovernedReadLayer.provide(marketSearchQueryRuntimeLive),
-    ),
     pricingCurrentMarketEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     removeStorefrontAssociationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveCommerceMarketReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retireMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseMarketDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -756,7 +737,6 @@ export const commerceMarketCatalogApiRuntimeFromContext = Effect.gen(
     const ownerApprovals = yield* OwnerActionApprovals;
     const redemption = yield* GatewayAssertionRedemptionService;
     const administrationAuthority = yield* AccessDecisionGate;
-    const searchRuntime = yield* CoreSearchQueryRuntime;
     return makeCommerceMarketCatalogApiRuntime(
       Layer.succeed(ReadRuntime, readRuntime),
       MarketRetirementActionRuntimeLive.pipe(
@@ -770,7 +750,6 @@ export const commerceMarketCatalogApiRuntimeFromContext = Effect.gen(
       ),
       Layer.succeed(GatewayAssertionRedemptionService, redemption),
       Layer.succeed(AccessDecisionGate, administrationAuthority),
-      Layer.succeed(CoreSearchQueryRuntime, searchRuntime),
       Layer.succeed(CoreSearchStaffWriters, yield* CoreSearchStaffWriters),
     );
   },
@@ -781,7 +760,6 @@ const apiRuntime = makeCommerceMarketCatalogApiRuntime(
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
   accessEnforcementLive,
-  productionMarketSearchQueryRuntimeLive,
   marketStaffWritersLive,
   marketStaffFirstBuildLive,
 );

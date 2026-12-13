@@ -16,13 +16,11 @@
     "./storefront-search-read-functions": "./shared/domain/storefront-search-read-functions.ts",
     "./api/verify-market-eligibility-v1": "./shared/apis/verify-market-eligibility-v1.ts",
     "./api/verify-market-eligibility-v1/client": "./src/api/verify-market-eligibility-v1-client.ts",
-    "./outbox-worker-host": "./src/worker-host/entry.ts",
     "./outbox/commerce-market-catalog-market-activated-v1": "./shared/outbox/commerce-market-catalog-market-activated-v1.ts",
     "./outbox/commerce-market-catalog-market-created-v1": "./shared/outbox/commerce-market-catalog-market-created-v1.ts",
     "./outbox/commerce-market-catalog-market-definition-revised-v1": "./shared/outbox/commerce-market-catalog-market-definition-revised-v1.ts",
     "./outbox/commerce-market-catalog-market-retired-v1": "./shared/outbox/commerce-market-catalog-market-retired-v1.ts",
     "./outbox/commerce-market-catalog-market-suspended-v1": "./shared/outbox/commerce-market-catalog-market-suspended-v1.ts",
-    "./outbox/commerce-market-catalog-search-rebuild-requested-v1": "./shared/outbox/commerce-market-catalog-search-rebuild-requested-v1.ts",
     "./outbox/commerce-market-catalog-storefront-associated-v1": "./shared/outbox/commerce-market-catalog-storefront-associated-v1.ts",
     "./outbox/commerce-market-catalog-storefront-association-removed-v1": "./shared/outbox/commerce-market-catalog-storefront-association-removed-v1.ts",
     "./outbox/commerce-market-catalog-storefront-association-revised-v1": "./shared/outbox/commerce-market-catalog-storefront-association-revised-v1.ts",
@@ -44,8 +42,7 @@
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

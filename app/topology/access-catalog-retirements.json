@@ -20,6 +20,24 @@
       "retiredIn": "feat/search-everything-1599 db601cee3d"
     },
     {
+      "key": "commerce.market-catalog.market.search",
+      "moduleKey": "commerce.market-catalog",
+      "reason": "Staff search finds Markets through the OntOS Search staff unit under the Market list read; the legacy Market search provider is removed.",
+      "retiredIn": "demo/sales-crm candidate/gates-d"
+    },
+    {
+      "key": "commerce.market-catalog.markets.read",
+      "moduleKey": "commerce.market-catalog",
+      "reason": "The legacy Shell search contribution for Markets is removed; Markets are found through the OntOS Search staff corpus.",
+      "retiredIn": "demo/sales-crm candidate/gates-d"
+    },
+    {
+      "key": "commerce.market-catalog.search-index.rebuild",
+      "moduleKey": "commerce.market-catalog",
+      "reason": "Markets are written to the OntOS Search staff corpus with each Market write and built by the owner's first build; the legacy Market search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm candidate/gates-d"
+    },
+    {
       "key": "demo.crm.request-search-rebuild.write",
       "moduleKey": "demo.crm",
       "reason": "CRM clients and contacts are found through the OntOS Search staff corpus, written with each CRM write; no legacy search projection is rebuilt any more.",
