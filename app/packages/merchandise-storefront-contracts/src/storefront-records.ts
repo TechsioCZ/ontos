@@ -125,6 +125,15 @@ export type StorefrontRecordsView = typeof StorefrontRecordsViewSchema.Type;
 export const StorefrontRecordsRequestSchema = Schema.Struct({ view: StorefrontRecordsViewSchema });
 export type StorefrontRecordsRequest = typeof StorefrontRecordsRequestSchema.Type;
 
+/**
+ * The views a storefront asks for without naming a customer: a catalog page, the checkout options, a guest order's
+ * receipt or status. A customer's own orders are asked for separately, for the account a portal session proves.
+ */
+export const StorefrontPublicRecordsRequestSchema = Schema.Struct({
+  view: Schema.Union([StorefrontGuestReceiptViewSchema, StorefrontCatalogViewSchema]),
+});
+export type StorefrontPublicRecordsRequest = typeof StorefrontPublicRecordsRequestSchema.Type;
+
 /** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
 export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,

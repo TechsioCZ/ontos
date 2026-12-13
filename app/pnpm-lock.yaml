@@ -1270,6 +1270,9 @@ importers:
 
   packages/commerce-storefront-api-contracts:
     dependencies:
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../merchandise-storefront-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -2846,6 +2849,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/merchandise-storefront-contracts
       '@app/payment-term-catalog-contracts':
         specifier: workspace:*
         version: link:../../packages/payment-term-catalog-contracts

@@ -1,0 +1,119 @@
+import { Effect } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
+import { STOREFRONT_ORIGIN, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
+import type { Owners, Sent } from './storefront-wire-edge.ts';
+
+/*
+ * Demo divergence (demo/sales-crm only): a demo storefront's order through the governed `storefront-orders` route,
+ * placed once with Merchandise's storefront order Action (contract `storefront-orders.ts`).
+ */
+
+const ACTION_PATH = '/merchandise-api/merchandise/actions/place-storefront-order';
+const ACCOUNT_PATH = '/commerce-customer-context-api/api/portal-auth/customer-account';
+const SESSION = 'commerce-portal.session_token=session-secret-value';
+const account = { id: 'customer-account-1', partyId: 'party-1' };
+
+const command = {
+  _tag: 'PlaceStorefrontOrder',
+  clientRequestId: 'sf-order-12345678',
+  lines: [{ expectedUnitPriceMinor: 12_100, productId: 'product-1', quantity: 2 }],
+  shippingMethod: 'PPL',
+} as const;
+const placed = { issues: [], lines: [], orderId: 'order-1', orderNumber: '2026-0001', outcome: 'PLACED' };
+
+const place = (
+  named: { readonly customerAccountId?: string; readonly partyId?: string },
+  headers: Readonly<Record<string, string | null>>,
+): Sent => ({
+  body: { command: { ...command, ...named }, expectedRevision: 3 },
+  channel: 'B2C',
+  headers: { 'idempotency-key': 'order-1', origin: STOREFRONT_ORIGIN, ...headers },
+  method: 'POST',
+  path: '/orders',
+});
+
+const owners: Owners = ({ pathname }) => {
+  if (pathname === ACTION_PATH) {
+    return json(200, { entityIds: ['order-1'], staffOnly: 'never answered', storefrontOrder: placed });
+  }
+  return pathname === ACCOUNT_PATH ? json(200, { account, state: 'authenticated' }) : undefined;
+};
+
+describe('Storefront orders (demo)', () => {
+  it.live('answers an order Merchandise parks for approval as not placed', () =>
+    Effect.gen(function* parkedOrder() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH
+          ? json(202, { _tag: 'ActionProposalAccepted', proposalId: '60000000-0000-4000-8000-000000000001' })
+          : undefined,
+      );
+      const answer = yield* wire.send(place({}, {}));
+      expect(answer.status).toBe(403);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_APPROVAL_REQUIRED' });
+    }),
+  );
+
+  it.live('never confirms a placed order that is not among the records the Action wrote', () =>
+    Effect.gen(function* unprovenOrder() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH ? json(200, { entityIds: ['order-2'], storefrontOrder: placed }) : undefined,
+      );
+      const answer = yield* wire.send(place({}, {}));
+      expect(answer.status).toBe(503);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+    }),
+  );
+
+  it.live('ACT-01 places a guest order once with Merchandise and answers its result', () =>
+    Effect.gen(function* guestOrder() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send(place({}, {}));
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual(placed);
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
+      expect(wire.calls[0]?.headers).toMatchObject({ 'idempotency-key': 'order-1' });
+      expect(wire.calls[0]?.body).toStrictEqual({ command, expectedRevision: 3 });
+    }),
+  );
+
+  it.live('ACT-01 places a signed-in order only for the account and Party the portal session proves', () =>
+    Effect.gen(function* customerOrder() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send(
+        place({ customerAccountId: account.id, partyId: account.partyId }, { 'ontos-customer-session': SESSION }),
+      );
+      expect(answer.status).toBe(200);
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACCOUNT_PATH, ACTION_PATH]);
+    }),
+  );
+
+  it.live(
+    'ID-03 ID-04 RD-08 refuses without a token, from an unlisted origin, without a key or for another customer',
+    () =>
+      Effect.gen(function* refusedOrder() {
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const missing = yield* wire.send(place({}, { authorization: null }));
+        const foreign = yield* wire.send(place({}, { origin: 'https://evil.example' }));
+        const withoutKey = yield* wire.send(place({}, { 'idempotency-key': null }));
+        expect([missing.status, foreign.status, withoutKey.status]).toStrictEqual([401, 403, 428]);
+        expect(wire.calls).toStrictEqual([]);
+
+        const withoutSession = yield* wire.send(
+          place({ customerAccountId: account.id }, { 'ontos-customer-session': null }),
+        );
+        const anotherAccount = yield* wire.send(
+          place({ customerAccountId: 'customer-account-2' }, { 'ontos-customer-session': SESSION }),
+        );
+        const anotherParty = yield* wire.send(
+          place({ customerAccountId: account.id, partyId: 'party-2' }, { 'ontos-customer-session': SESSION }),
+        );
+        expect(decodeJson(withoutSession.text)).toMatchObject({ code: 'CUSTOMER_SESSION_REQUIRED' });
+        for (const refused of [anotherAccount, anotherParty]) {
+          expect(decodeJson(refused.text)).toMatchObject({ code: 'CUSTOMER_SESSION_INVALID' });
+        }
+        expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACCOUNT_PATH, ACCOUNT_PATH]);
+      }),
+  );
+});

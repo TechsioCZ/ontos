@@ -128,6 +128,7 @@ const ownerCapabilityPrefixes = {
   availability: 'commerce.availability.',
   catalog: 'commerce.catalog.',
   'commerce-customer-context': 'commerce.customer-context.',
+  'commerce-market-catalog': 'commerce.market-catalog.',
   'commerce-search': 'commerce.search.',
   content: 'commerce.content.',
   'payment-term-catalog': 'payment.term-catalog.',
@@ -135,6 +136,7 @@ const ownerCapabilityPrefixes = {
   privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
   // Demo divergence: the owners only the demo storefronts reach (`demo-storefront-groups.ts`).
+  merchandise: 'demo.merchandise.',
   'work-tasks': 'work.tasks.',
 } as const;
 

@@ -1,0 +1,70 @@
+import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { Effect, Match, Option, Redacted, Schema } from 'effect';
+import type { HttpServerRequest } from 'effect/http';
+
+import { callStorefrontOwner } from './channel-gateway.ts';
+import { portalCredential } from './customer-session.ts';
+import { ownerJson } from './owner-json.ts';
+import type { OwnerJsonFailure } from './owner-json.ts';
+
+/*
+ * Demo divergence (demo/sales-crm only): the customer account a demo storefront's shopper is signed in as, for the demo
+ * routes that act for a customer the storefront names (Merchandise orders). The portal realm answers it for the
+ * presented portal session; the storefront's own word about the customer is never taken.
+ */
+
+const PORTAL_REALM = 'commerce-customer-context';
+const CUSTOMER_ACCOUNT_PATH = '/api/portal-auth/customer-account';
+
+const sessionRequired = { code: 'CUSTOMER_SESSION_REQUIRED' } as const;
+const sessionInvalid = { code: 'CUSTOMER_SESSION_INVALID' } as const;
+const unavailable = { code: 'AUTHORIZATION_UNAVAILABLE' } as const;
+
+const ShopperAccountAnswerSchema = Schema.Struct({
+  account: Schema.Struct({
+    id: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('CustomerAccountId')),
+    partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
+  }),
+  state: Schema.Literal('authenticated'),
+});
+
+/** The account the portal realm admits for the presented session: its id and its Party. */
+export type ShopperAccount = (typeof ShopperAccountAnswerSchema.Type)['account'];
+
+/** The realm's refusal of the session as the public problem; anything else leaves the account unproven. */
+const accountRefusal = <Failure extends { readonly _tag: string }>(failure: Failure): StorefrontProblemCause =>
+  Match.value<{ readonly _tag: string }>(failure).pipe(
+    Match.tag('OwnerJsonFailure', (owner: OwnerJsonFailure) =>
+      owner.kind === 'invalid' || owner.status === 401 || owner.status === 403 ? sessionInvalid : unavailable,
+    ),
+    Match.orElse(() => unavailable),
+  );
+
+/**
+ * The shopper's customer account: the portal realm's account for the session the storefront presents in
+ * `Ontos-Customer-Session`, with only its portal cookies and the origin the boundary admitted. Refused without a
+ * session (`CUSTOMER_SESSION_REQUIRED`) and for one the realm does not admit (`CUSTOMER_SESSION_INVALID`).
+ */
+export const shopperAccount = Effect.fn('StorefrontShopper.account')(function* shopperAccount(
+  channel: Pick<StorefrontChannelRequestContext, 'correlationId' | 'delegate' | 'refuse'>,
+  request: Pick<HttpServerRequest.HttpServerRequest, 'headers'>,
+) {
+  const presented = request.headers['ontos-customer-session'];
+  const cookie = presented === undefined ? Option.none() : portalCredential(Redacted.make(presented));
+  if (Option.isNone(cookie)) {
+    return yield* channel.refuse(presented === undefined ? sessionRequired : sessionInvalid);
+  }
+  const answer = yield* callStorefrontOwner(
+    channel,
+    ownerJson(channel, {
+      answer: ShopperAccountAnswerSchema,
+      method: 'GET',
+      owner: PORTAL_REALM,
+      path: CUSTOMER_ACCOUNT_PATH,
+      shopper: { cookie: cookie.value, origin: request.headers['origin'] },
+    }),
+    accountRefusal,
+  );
+  return answer.account;
+});
