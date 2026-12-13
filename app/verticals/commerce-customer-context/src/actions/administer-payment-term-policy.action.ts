@@ -17,7 +17,7 @@ import {
   outboxProducerModuleKey as MODULE_KEY,
   outboxTopic as EVENT_TYPE,
 } from '../../shared/outbox/commerce-customer-context-payment-term-policy-changed.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationService } from '../services/customer-commerce-policy-administration.service.ts';
 import { createAdministerPaymentTermPolicyCommerceCustomerContextPaymentTermPolicyChangedOutboxMessage as createOutboxMessage } from './administer-payment-term-policy-commerce-customer-context-payment-term-policy-changed.outbox-message.ts';
 
@@ -147,7 +147,7 @@ export const administerPaymentTermPolicyAction = defineAction(
     schemaVersion: '1',
   },
   handleAdministerPaymentTermPolicy,
-  (transaction, scope) => customerCommercePolicyAdministrationServiceFactory(transaction, scope),
+  (transaction, scope) => customerCommercePolicyAdministrationServiceOver(transaction, scope),
 );
 
 // <generated-outbox-message-exports>

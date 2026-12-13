@@ -519,14 +519,17 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     if (
       callee !== undefined &&
       isIdentifier(callee) &&
-      callee.text === 'assembleEffectBffRuntime' &&
+      (callee.text === 'assembleEffectBffRuntime' || callee.text === 'defineEffectBff') &&
       assembly !== undefined &&
       isObjectLiteralExpression(assembly)
     ) {
       assemblies += 1;
+      // `assembleEffectBffRuntime` takes the handler Layer as `handlers`; `defineEffectBff` takes the whole API Layer,
+      // `HttpApiBuilder.layer(api)` provided with those handlers, as `layer`.
+      const handlersProperty = callee.text === 'assembleEffectBffRuntime' ? 'handlers' : 'layer';
       for (const property of assembly.properties) {
         const layer = assemblyProperty(property);
-        if (layer?.name === 'handlers') {
+        if (layer?.name === handlersProperty) {
           walkHandlers(layer.value, new Map(), new Set());
         } else if (layer?.name === 'transport') {
           checkTransport(layer.value);
@@ -537,7 +540,7 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
   };
   visit(source);
   if (assemblies === 0) {
-    record(source, 'the API root assembles no handler Layer through assembleEffectBffRuntime');
+    record(source, 'the API root assembles no handler Layer through assembleEffectBffRuntime or defineEffectBff');
   }
   return gaps;
 };
