@@ -37,6 +37,7 @@ import {
 import { ProfileExportContentScopes } from '@app/privacy-contracts/source-processing-eligibility';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   grantTestTenantOwnerAccess,
   grantTestTenantRoleAccess,
@@ -836,6 +837,11 @@ it.live(
       const [finalJobs] = yield* admin<{ count: number }>`select count(*)::integer as count
       from symmy_integration.import_jobs where tenant_id=${tenantId}`;
       expect(finalJobs).toEqual({ count: 0 });
-    }).pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
+    }).pipe(
+      Effect.scoped,
+      // The Privacy setup Actions write staff entries; this case proves the export, not a provisioned staff corpus.
+      Effect.provide(UnrecordedStaffWritersLive),
+      Effect.provide(customerFixtureServices),
+    ),
   300_000,
 );
