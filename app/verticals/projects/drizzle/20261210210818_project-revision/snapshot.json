@@ -62,7 +62,7 @@
       "table": "gateway_assertion_redemptions"
     },
     {
-      "type": "uuid",
+      "type": "text",
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
@@ -70,19 +70,6 @@
       "generated": null,
       "identity": null,
       "name": "jti",
-      "entityType": "columns",
-      "schema": "projects",
-      "table": "gateway_assertion_redemptions"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "redeemed_at",
       "entityType": "columns",
       "schema": "projects",
       "table": "gateway_assertion_redemptions"
@@ -247,27 +234,6 @@
       "nameExplicit": true,
       "columns": [
         {
-          "value": "expires_at",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "projects_gateway_redemptions_expiry_idx",
-      "entityType": "indexes",
-      "schema": "projects",
-      "table": "gateway_assertion_redemptions"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
           "value": "tenant_id",
           "isExpression": false,
           "asc": true,
@@ -348,19 +314,6 @@
       "schema": "projects",
       "table": "projects",
       "entityType": "pks"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "issuer",
-        "audience",
-        "jti"
-      ],
-      "nullsNotDistinct": false,
-      "name": "projects_gateway_redemptions_identity_uk",
-      "entityType": "uniques",
-      "schema": "projects",
-      "table": "gateway_assertion_redemptions"
     },
     {
       "nameExplicit": true,
@@ -460,6 +413,39 @@
       "entityType": "policies",
       "schema": "projects",
       "table": "projects"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "projects_redemption_expiry",
+      "entityType": "indexes",
+      "schema": "projects",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nameExplicit": false,
+      "name": "gateway_assertion_redemptions_pkey",
+      "entityType": "pks",
+      "schema": "projects",
+      "table": "gateway_assertion_redemptions"
     }
   ],
   "renames": []
