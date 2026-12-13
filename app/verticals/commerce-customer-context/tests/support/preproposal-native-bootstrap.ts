@@ -65,9 +65,21 @@ export const bootstrapPreproposalNativeSource = Effect.fn('PreproposalNative.boo
   },
 );
 
+/** The native proofs over one disposable source: the basis, its approval, and the Order committed from it. */
+const orderChainCase = 'order-chain';
+const PreproposalNativeCaseSchema = Schema.Literals(['basis', 'approval', orderChainCase]);
+export type PreproposalNativeCase = typeof PreproposalNativeCaseSchema.Type;
+
+const caseFlag = '--case';
+const nativeCaseArguments = {
+  approval: [caseFlag, 'genuine-approval', '--name', 'submits and approves'],
+  basis: [caseFlag, 'genuine-approval', '--name', 'produces an exact preproposal basis'],
+  [orderChainCase]: [caseFlag, orderChainCase],
+} satisfies Record<PreproposalNativeCase, readonly string[]>;
+
 /** A real child environment also reaches Core loaders that intentionally read process env. */
 export const runStandalonePreproposalNativeTest = Effect.fn('PreproposalNative.standaloneTest')(
-  function* runStandalonePreproposalNativeTest(approval: boolean) {
+  function* runStandalonePreproposalNativeTest(nativeCase: PreproposalNativeCase) {
     const permissions = yield* readAllocatedPermissionEnvironment();
     const environment = yield* bootstrapPreproposalNativeSource();
     const inherited = yield* Config.all({
@@ -80,13 +92,7 @@ export const runStandalonePreproposalNativeTest = Effect.fn('PreproposalNative.s
     });
     const child = yield* ChildProcess.make(
       process.execPath,
-      [
-        'scripts/run-approval-native-tests.mts',
-        '--case',
-        'genuine-approval',
-        '--name',
-        approval ? 'submits and approves' : 'produces an exact preproposal basis',
-      ],
+      ['scripts/run-approval-native-tests.mts', ...nativeCaseArguments[nativeCase]],
       {
         cwd: applicationRoot,
         env: {
@@ -94,8 +100,9 @@ export const runStandalonePreproposalNativeTest = Effect.fn('PreproposalNative.s
           ...environment,
           APP_ENV_PATH: '/dev/null',
           ...permissions,
-          ONTOS_APPROVAL_NATIVE: String(approval),
-          ONTOS_PREPROPOSAL_NATIVE: String(!approval),
+          ONTOS_APPROVAL_NATIVE: String(nativeCase === 'approval'),
+          ONTOS_ORDER_CHAIN_NATIVE: String(nativeCase === orderChainCase),
+          ONTOS_PREPROPOSAL_NATIVE: String(nativeCase === 'basis'),
           ONTOS_PREPROPOSAL_STANDALONE: 'false',
         },
         extendEnv: false,
@@ -111,12 +118,12 @@ export const runStandalonePreproposalNativeTest = Effect.fn('PreproposalNative.s
     const receipt = yield* Schema.encodeEffect(
       Schema.fromJsonString(
         Schema.Struct({
-          approval: Schema.Boolean,
+          case: PreproposalNativeCaseSchema,
           exitCode: Schema.Literal(0),
           status: Schema.Literal('ASSERTIONS_COMPLETED'),
         }),
       ),
-    )({ approval, exitCode: 0, status: 'ASSERTIONS_COMPLETED' });
+    )({ case: nativeCase, exitCode: 0, status: 'ASSERTIONS_COMPLETED' });
     yield* fileSystem.writeFileString(
       path.join(environment.ONTOS_PREPROPOSAL_TASK_ROOT, 'native-run-completed.json'),
       receipt,

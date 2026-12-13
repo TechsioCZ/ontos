@@ -77,6 +77,18 @@ const handoff = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
   status: 'READY',
   unitRef: productUnitRef,
 });
+const leased = (observedAt: string, validUntil: string) =>
+  Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
+    ...handoff,
+    completeness: { ...handoff.completeness, nextApplicabilityBoundary: validUntil, observedAt },
+    evidence: {
+      ...handoff.evidence,
+      assessedAt: observedAt,
+      membership: { ...handoff.evidence.membership, observedAt },
+      validUntil,
+    },
+  });
+
 const request = () => ({
   effectiveAt: handoff.evidence.assessedAt,
   handoff,
@@ -169,6 +181,16 @@ describe('Catalog Quantity basis compatibility', () => {
         predicateRef: handoff.completeness.scope.predicateRef,
       },
     });
+    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+  });
+
+  it('keeps the original live Pricing lease across a grid step', () => {
+    const end = '2026-09-27T12:10:00.000Z';
+    const result = assessQuantityBasisCompatibility(
+      { ...request(), handoff: leased(request().effectiveAt, end) },
+      leased('2026-09-27T12:05:01.000Z', '2026-09-27T12:15:00.000Z'),
+    );
+    expect(result).toMatchObject({ currentness: { validUntil: end }, outcome: 'NO_CONVERSION_REQUIRED' });
     expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
   });
 

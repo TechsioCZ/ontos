@@ -119,6 +119,11 @@ const producerInputSchema = Schema.Struct({
     )
     .annotate({ parseOptions: { onExcessProperty: 'error' } }),
   impactBasis: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /**
+   * A plain Product: no Configuration is published and the selection names none. Commerce Order refuses a configured
+   * selection (Tax cannot represent one yet), so an Order proof sells plain Products. Absent, the Product is configured.
+   */
+  plain: Schema.optionalKey(Schema.Boolean),
   protocol: Schema.Literal(producerProtocol),
   runKey: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,64}$/u)).pipe(Schema.brand('PreproposalCatalogRunKey')),
   tenantId: ProductUnitRefSchema.fields.tenantId,
@@ -628,81 +633,84 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
   );
   // Pricing binds later Pricing time only to finite Catalog material. A scheduled Configuration successor bounds the
   // exact selection; it is the owner-defined source of a finite window, never an invented one.
-  const configurationDefinitionId = randomUUID();
-  const configurationChoice = { choiceKey: 'packaging', optionKey: 'standard' } as const;
-  const configurationPayload = (expectedRevision: number, effectiveFrom: Date, optionLabel: string) =>
-    Schema.decodeUnknownSync(PublishProductConfigurationPayloadSchema)({
-      choices: [
-        {
-          choiceKey: configurationChoice.choiceKey,
-          kind: 'SINGLE_CHOICE' as const,
-          label: 'Packaging',
-          meaning: 'Exact packaging of the native proof product',
-          options: [{ label: optionLabel, meaning: optionLabel, optionKey: configurationChoice.optionKey }],
-          required: true,
-        },
-      ],
-      compatibilityRules: [],
-      definitionId: configurationDefinitionId,
-      effectiveFrom,
-      evidenceRefs: ['native-preproposal-configuration-evidence'],
-      expectedRevision,
-      measuredRules: [],
-      optionAllowances: [
-        {
-          allowed: true,
-          choiceKey: configurationChoice.choiceKey,
-          evidenceRefs: ['native-preproposal-configuration-evidence'],
-          optionKey: configurationChoice.optionKey,
-        },
-      ],
-      productId: selection.productRef.resourceId,
-      reason,
-    });
-  const nowMillis = yield* Clock.currentTimeMillis;
-  const configurationCurrent = yield* record(
-    'publishConfigurationCurrent',
-    PublishProductConfigurationResultSchema,
-    executePublishProductConfigurationWithAuthorization(
-      configurationPayload(0, new Date(nowMillis - 60_000), 'Standard packaging'),
-      credential('publishConfigurationCurrent'),
-      correlation('publishConfigurationCurrent'),
-      actionOptions('publishConfigurationCurrent'),
-    ),
-    true,
-  );
-  yield* record(
-    'publishConfigurationSuccessor',
-    PublishProductConfigurationResultSchema,
-    executePublishProductConfigurationWithAuthorization(
-      configurationPayload(
-        configurationCurrent.revision,
-        new Date(nowMillis + 86_400_000),
-        'Revised standard packaging',
+  const configure = Effect.gen(function* publishProductConfiguration() {
+    const configurationDefinitionId = randomUUID();
+    const configurationChoice = { choiceKey: 'packaging', optionKey: 'standard' } as const;
+    const configurationPayload = (expectedRevision: number, effectiveFrom: Date, optionLabel: string) =>
+      Schema.decodeUnknownSync(PublishProductConfigurationPayloadSchema)({
+        choices: [
+          {
+            choiceKey: configurationChoice.choiceKey,
+            kind: 'SINGLE_CHOICE' as const,
+            label: 'Packaging',
+            meaning: 'Exact packaging of the native proof product',
+            options: [{ label: optionLabel, meaning: optionLabel, optionKey: configurationChoice.optionKey }],
+            required: true,
+          },
+        ],
+        compatibilityRules: [],
+        definitionId: configurationDefinitionId,
+        effectiveFrom,
+        evidenceRefs: ['native-preproposal-configuration-evidence'],
+        expectedRevision,
+        measuredRules: [],
+        optionAllowances: [
+          {
+            allowed: true,
+            choiceKey: configurationChoice.choiceKey,
+            evidenceRefs: ['native-preproposal-configuration-evidence'],
+            optionKey: configurationChoice.optionKey,
+          },
+        ],
+        productId: selection.productRef.resourceId,
+        reason,
+      });
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const configurationCurrent = yield* record(
+      'publishConfigurationCurrent',
+      PublishProductConfigurationResultSchema,
+      executePublishProductConfigurationWithAuthorization(
+        configurationPayload(0, new Date(nowMillis - 60_000), 'Standard packaging'),
+        credential('publishConfigurationCurrent'),
+        correlation('publishConfigurationCurrent'),
+        actionOptions('publishConfigurationCurrent'),
       ),
-      credential('publishConfigurationSuccessor'),
-      correlation('publishConfigurationSuccessor'),
-      actionOptions('publishConfigurationSuccessor'),
-    ),
-    true,
-  );
-  const configuredSelection = {
-    ...selection,
-    configuration: Schema.decodeUnknownSync(ProductConfigurationSelectionSchema)({
-      choices: [{ choiceKey: configurationChoice.choiceKey, value: configurationChoice.optionKey }],
-      definition: {
-        resourceRef: {
-          moduleId: catalogModule,
-          resourceId: configurationDefinitionId,
-          resourceType: 'commerce.catalog.configuration-definition',
-          tenantId: input.tenantId,
+      true,
+    );
+    yield* record(
+      'publishConfigurationSuccessor',
+      PublishProductConfigurationResultSchema,
+      executePublishProductConfigurationWithAuthorization(
+        configurationPayload(
+          configurationCurrent.revision,
+          new Date(nowMillis + 86_400_000),
+          'Revised standard packaging',
+        ),
+        credential('publishConfigurationSuccessor'),
+        correlation('publishConfigurationSuccessor'),
+        actionOptions('publishConfigurationSuccessor'),
+      ),
+      true,
+    );
+    return {
+      ...selection,
+      configuration: Schema.decodeUnknownSync(ProductConfigurationSelectionSchema)({
+        choices: [{ choiceKey: configurationChoice.choiceKey, value: configurationChoice.optionKey }],
+        definition: {
+          resourceRef: {
+            moduleId: catalogModule,
+            resourceId: configurationDefinitionId,
+            resourceType: 'commerce.catalog.configuration-definition',
+            tenantId: input.tenantId,
+          },
+          revision: configurationCurrent.revision,
         },
-        revision: configurationCurrent.revision,
-      },
-      productRef: selection.productRef,
-      variantRef: selection.variantRef,
-    }),
-  };
+        productRef: selection.productRef,
+        variantRef: selection.variantRef,
+      }),
+    };
+  });
+  const configuredSelection = input.plain === true ? selection : yield* configure;
   // CCC prepares Catalog lines for PRICING, whose genuine owner basis also requires CATEGORY.
   const pricingQuantity = yield* record(
     'pricingQuantityPreparation',

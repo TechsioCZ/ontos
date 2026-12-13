@@ -3,7 +3,7 @@ import type { ReadLoadContext } from '@app/core-runtime';
 import { ReadHandlerNotFound, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Duration, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -21,6 +21,7 @@ import {
   PricingPurposeEquivalenceRequestSchema,
   PricingPurposeEquivalenceResponseSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { pricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { catalogQuantityHandoffForScope } from '../persistence/catalog-quantity-handoff.ts';
 
 const pricingPurposeEquivalenceEntrypoint = defineTenantModuleEntrypoint({
@@ -114,9 +115,6 @@ const assessmentFor = (target: PreparedTarget): CatalogPricingPurposeEquivalence
   target.role === 'ANCHOR'
     ? { handoff: target.handoff, role: 'ANCHOR' }
     : { handoff: target.handoff, occurrenceId: target.occurrenceId, role: 'MEMBER' };
-
-/** The grid step of the lease Catalog states for a meaning with no scheduled end; a lease lasts 5 to 10 minutes. */
-const displayPriceLeaseMillis = Duration.toMillis(Duration.minutes(5));
 
 const boundaryFor = (handoff: CatalogQuantityHandoffReady): string | undefined =>
   handoff.evidence.validUntil ?? handoff.completeness.nextApplicabilityBoundary;
@@ -331,16 +329,7 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
   // A selection with no scheduled successor has no boundary of its own; Pricing is told a short lease, so that it never
   // holds a decision longer than Catalog stood behind the meaning (display price, ADR-0036). The lease ends on a fixed
   // grid, so that two reads of the same meaning state the same end and are not mistaken for a changed one.
-  const lease =
-    observedAtCandidate === undefined
-      ? undefined
-      : DateTime.formatIso(
-          DateTime.makeUnsafe(
-            (Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAtCandidate)) / displayPriceLeaseMillis) +
-              2) *
-              displayPriceLeaseMillis,
-          ),
-        );
+  const lease = observedAtCandidate === undefined ? undefined : pricingLeaseEnd(observedAtCandidate);
   const boundaries = targets.map(({ handoff }) => boundaryFor(handoff) ?? lease);
   const validThroughCandidate = boundaries.every((boundary): boundary is string => boundary !== undefined)
     ? boundaries.toSorted().at(0)

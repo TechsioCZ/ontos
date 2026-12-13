@@ -79,6 +79,12 @@ export interface CurrentPricingDecisionWholeAttempt {
 }
 
 export interface CurrentPricingDecisionTrustedScope {
+  /**
+   * The candidate identity of the evaluation when the caller has already proven it: the final Cart candidate a
+   * Quotation for an Order is bound to (Order, Cart and Pricing's own confirmation read that id). Absent, the
+   * identity is derived from the request's Purchase Context (`currentPricingDecisionCandidateRef`).
+   */
+  readonly candidateRef?: string | undefined;
   readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
   readonly sellingLegalEntityId: string;
   readonly tenantId: string;
