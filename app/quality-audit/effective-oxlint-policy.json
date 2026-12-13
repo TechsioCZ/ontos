@@ -2020,7 +2020,7 @@
         "deny",
         {
           "excludePaths": [
-            "packages/email-delivery/**"
+            "packages/email-dispatch/**"
           ]
         }
       ],
