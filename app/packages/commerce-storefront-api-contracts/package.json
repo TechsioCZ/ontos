@@ -47,7 +47,9 @@
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./search": "./src/search.ts"
+    "./search": "./src/search.ts",
+    "./storefront-inquiries": "./src/storefront-inquiries.ts",
+    "./demo-storefront-groups": "./src/demo-storefront-groups.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

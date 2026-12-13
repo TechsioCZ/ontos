@@ -37,6 +37,7 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'retail-product-price': () => import('./api/ingress/retail-product-price-ingress.ts'),
       'retail-profile': () => import('./api/ingress/retail-profile-ingress.ts'),
       search: () => import('./api/ingress/search-ingress.ts'),
+      'storefront-inquiries': () => import('./api/ingress/storefront-inquiries-ingress.ts'),
       // </generated-module-registration-apis>
     },
     components: {

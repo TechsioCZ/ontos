@@ -4153,6 +4153,84 @@
           }
         }
       ]
+    },
+    "storefront-inquiries.submit": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/inquiries",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "description": "Dotaz z e-shopu",
+              "inquiry": {
+                "email": "jana@example.cz",
+                "kind": "PRODUCT_QUESTION",
+                "message": "Je šroub M8 nerezový?",
+                "name": "Jana Nováková",
+                "productId": "product-1",
+                "productName": "Šroub M8",
+                "productSlug": "sroub-m8",
+                "requestId": "33333333-3333-4333-8333-333333333333",
+                "subject": "Dotaz k produktu"
+              },
+              "title": "Dotaz: Šroub M8"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "requestId": "33333333-3333-4333-8333-333333333333",
+              "taskId": "44444444-4444-4444-8444-444444444444"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/inquiries",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "description": "Dotaz z e-shopu",
+              "inquiry": {
+                "email": "jana@example.cz",
+                "kind": "PRODUCT_QUESTION",
+                "message": "Je šroub M8 nerezový?",
+                "name": "Jana Nováková",
+                "productId": "product-1",
+                "productName": "Šroub M8",
+                "productSlug": "sroub-m8",
+                "requestId": "33333333-3333-4333-8333-333333333333",
+                "subject": "Dotaz k produktu"
+              },
+              "title": "Dotaz: Šroub M8"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K provedení této změny nemáte oprávnění.",
+              "status": 403,
+              "title": "action permission denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-permission-denied",
+              "code": "ACTION_PERMISSION_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.permissionDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

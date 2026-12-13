@@ -207,6 +207,7 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'search.full': declared('search.full'),
       'search.list': declared('search.list'),
       'search.suggestions': declared('search.suggestions'),
+      'storefront-inquiries.submit': declared('storefront-inquiries.submit'),
     },
     () => undefinedEndpoints.length === 0,
   ),
