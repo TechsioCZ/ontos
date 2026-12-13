@@ -15,7 +15,6 @@
     "./storefront-visibility": "./src/domain/storefront-visibility.ts"
   },
   "scripts": {
-    "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
@@ -24,9 +23,7 @@
     "effect": "4.1.4"
   },
   "devDependencies": {
-    "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.6.6",
-    "effect-rstest": "1.0.0"
+    "@types/node": "^26.6.6"
   },
   "ontosContractOwner": {
     "appId": "merchandise",
