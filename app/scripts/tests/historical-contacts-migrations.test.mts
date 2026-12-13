@@ -20,7 +20,7 @@ it.layer(NodeServices.layer)('historical Contacts replay', (suite) => {
       expect(selected.map(({ name, sql }) => ({ name, sql }))).toEqual(
         planned.migrations.map(({ name, sql }) => ({ name, sql })),
       );
-      expect(selected).toHaveLength(7);
+      expect(selected).toHaveLength(9);
       expect(selected.map(({ name }) => name)).not.toContain('20261024090301_contacts-gateway-scope-rls');
       const routineCreations = selected
         .flatMap(({ sql }) => sql)
