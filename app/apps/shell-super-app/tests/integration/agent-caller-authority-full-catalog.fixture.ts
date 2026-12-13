@@ -635,6 +635,8 @@ export const reportPath = Config.option(Config.String('CALLER_AUTHORITY_REPORT')
 /**
  * Bounds of a stage tenant's caller authority load: one engine snapshot each for the carriers, the LISTs and the
  * Actions, with one kind and scope read for all LISTs. Asking every composed module took 86 transactions; one LIST
- * call at a time, 36 and 6 snapshots; one call with a preamble per LIST, 30.
+ * call at a time, 36 and 6 snapshots; one call with a preamble per LIST, 30. Each engine snapshot also reads the
+ * tenant's projection token (`core.access_projection_tokens`, one read per snapshot) so the engine answers at least
+ * as fresh as the last committed access write instead of fully consistent: 3 transactions more than the 20 before.
  */
-export const CALLER_INSTALLED_BOUNDS = { checkBulk: 3, transactions: 20 };
+export const CALLER_INSTALLED_BOUNDS = { checkBulk: 3, transactions: 23 };
