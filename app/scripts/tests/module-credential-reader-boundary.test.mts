@@ -172,7 +172,6 @@ const TopologySchema = Schema.Struct({
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
 });
 const { verticals } = Schema.decodeUnknownSync(TopologySchema)(JSON.parse(read('topology/reference-topology.json')));
-const byName = (left: string | undefined, right: string | undefined) => String(left).localeCompare(String(right));
 
 it("makes every module call the gateway as its own topology app id, never as another module's", () => {
   const calls = production
@@ -185,8 +184,8 @@ it("makes every module call the gateway as its own topology app id, never as ano
   // A value is a string literal or a same-file constant equal to the owning vertical's topology id; the Shell and
   // anything outside a vertical never names a calling module.
   expect(misnamed).toEqual([]);
-  // Every module that calls has a platform-issued key, and every module issued a key calls.
-  expect([...new Set(calls.map(({ value }) => value))].toSorted(byName)).toEqual(
-    MODULE_CREDENTIAL_CALLERS.toSorted(byName),
-  );
+  // Every module that calls by hand has a platform-issued key. A key is issued from what carriers declare
+  // (module-credentials.test.mts), so a module calling only through the Core SDK's declared calls holds one too.
+  const callers = new Set(MODULE_CREDENTIAL_CALLERS);
+  expect(calls.filter(({ value }) => value === undefined || !callers.has(value))).toEqual([]);
 });
