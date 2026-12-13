@@ -207,7 +207,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         );
         const search = (query: string) =>
           runPeopleSearch({ ...request, input: { query } }).pipe(Effect.provideContext(environment));
-        for (const query of ['Žofie', 'Nováková Žofie']) {
+        for (const query of ['Žofie', 'Novakova Zofie']) {
           expect(yield* search(query)).toEqual([]);
         }
         // A current matching name cannot invent a candidate absent from the name-only projection.
@@ -215,14 +215,14 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         expect(yield* search('Božena')).toEqual([]);
         expect(harness.snapshot().ownerQueries).toHaveLength(beforeUndiscoveredQuery);
         const expected = [{ ref: hit.ref, selectedLegalEntityId: companyId, title: currentName }];
-        expect(yield* search('Nováková')).toEqual(expected);
+        expect(yield* search('Novakova')).toEqual(expected);
         yield* projectName(currentName, '2');
-        for (const query of ['Božena Nováková', 'božena nováková', 'BOŽENA NOVÁKOVÁ']) {
+        for (const query of ['Božena Nováková', 'bozena novakova', 'BOZENA NOVAKOVA', 'Novakova']) {
           expect(yield* search(query)).toEqual(expected);
         }
         const beforeRename = harness.snapshot().ownerQueries.length;
         currentName = 'Anežka Dvořáková';
-        expect(yield* search('božena nováková')).toEqual([]);
+        expect(yield* search('bozena novakova')).toEqual([]);
         expect(harness.snapshot().ownerQueries).toHaveLength(beforeRename + 1);
       }),
   );
