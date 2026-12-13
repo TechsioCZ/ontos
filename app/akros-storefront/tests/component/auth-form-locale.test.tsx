@@ -10,7 +10,8 @@ import { dictionaryFor } from "@/i18n";
 import { MarketProvider } from "@/ontos/market-context";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { browserAt, serveHttp } from "../support/http";
-import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { stubStorefrontClient } from "../support/owner-relay";
+import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 
 const locales = ["cs", "sk", "en"] as const;
 const originalPath = window.location.href;
@@ -51,12 +52,8 @@ interface OwnerRefusal {
 
 let ownerBody: OwnerRefusal;
 
-/** The portal realm as the edge relays it: every request answers the test's status and body. */
-const portalRealm = ownerDouble((owner) =>
-  owner.path.startsWith("/api/portal-auth/")
-    ? Response.json(ownerBody, { status: ownerStatus })
-    : Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 }),
-);
+/** The Storefront API's portal routes as the edge answers them: every request answers the test's status and body. */
+const portalRealm = storefrontApiDouble(() => Response.json(ownerBody, { status: ownerStatus }));
 
 beforeEach(async () => {
   navigations.length = 0;
@@ -107,8 +104,7 @@ const submit = (id: string) => {
 const browserRequests = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/account");
 
-const ownerRequests = async () =>
-  await relayedCalls(network.requests, (owner) => owner.path.startsWith("/api/portal-auth/"));
+const ownerRequests = async () => await routeCalls(network.requests);
 
 const requestAt = (requests: Request[], index: number) => {
   const request = requests.at(index);
@@ -158,13 +154,13 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
     expect(await requestBody(request)).toMatchObject({ email, operation });
     const owners = await ownerRequests();
     expect(owners).toHaveLength(1);
-    expect(owners[0]).toMatchObject({ method: "POST", path: `/api/portal-auth${ownerPath}` });
+    expect(owners[0]).toMatchObject({ method: "POST", path: ownerPath });
     expect(navigations).toEqual([]);
   };
 
   it("shows the route's localized credential refusal without replaying the password", async () => {
     ownerStatus = 401;
-    ownerBody = { code: "invalid_credentials" };
+    ownerBody = { code: "PORTAL_CREDENTIALS_INVALID" };
     mount(LoginForm);
     fill("login-email", email);
     fill("login-password", password);
@@ -172,7 +168,7 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(copy.server.account.wrongCredentials);
-    await expectSingleRequest("login", "/sign-in/email");
+    await expectSingleRequest("login", "/portal-sessions");
     expect(await requestBody(requestAt(browserRequests(), 0))).toMatchObject({ password });
   });
 
@@ -197,7 +193,7 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(copy.server.account.unavailable);
-    await expectSingleRequest("register", "/enrollment/start");
+    await expectSingleRequest("register", "/customer-enrollments");
     const initialBody = await requestAt(browserRequests(), 0).clone().text();
     const [first] = await ownerRequests();
     const firstKey = first?.idempotencyKey;
@@ -230,12 +226,12 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(copy.server.account.tooManyAttempts);
-    await expectSingleRequest("resend-verification", "/send-verification-email");
+    await expectSingleRequest("resend-verification", "/email-verification-requests");
     expect(await requestBody(requestAt(browserRequests(), 0))).toEqual({
       email,
       operation: "resend-verification",
     });
     const [sent] = await ownerRequests();
-    expect(sent?.query).toEqual({ email });
+    expect(sent?.body).toEqual({ email });
   });
 });

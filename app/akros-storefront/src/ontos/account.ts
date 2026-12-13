@@ -2,9 +2,8 @@ import "server-only";
 import { Effect, Option, Schema } from "effect";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { ownerRequest } from "./gateway";
+import { storefrontRoute } from "./gateway";
 import type { OperationOptions } from "@ontos/storefront-runtime";
-import { getConfig } from "./config";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { RequestError } from "./http";
@@ -36,8 +35,37 @@ const decodeAccount = Schema.decodeUnknownOption(
   ]),
 );
 
-const owner = "commerce-customer-context";
-const base = "/api/portal-auth";
+/**
+ * The Storefront API routes this storefront reaches the Commerce Portal realm through (demo `portal-account*` groups,
+ * and the enrollment start of `customer-enrollments`), by what the shopper does. A change sends an Idempotency-Key.
+ */
+const portalRoutes = {
+  account: { change: false, method: "GET", path: "/portal-account" },
+  consent: { change: false, method: "GET", path: "/portal-account/consent" },
+  consentChange: { change: true, method: "PUT", path: "/portal-account/consent" },
+  enrollment: { change: false, method: "GET", path: "/portal-account/enrollment" },
+  enrollmentRestart: { change: true, method: "POST", path: "/portal-account/enrollment/restarts" },
+  enrollmentResume: {
+    change: true,
+    method: "POST",
+    path: "/portal-account/enrollment/resumptions",
+  },
+  enrollmentStart: { change: true, method: "POST", path: "/customer-enrollments" },
+  passwordChange: { change: true, method: "PUT", path: "/portal-account/password" },
+  passwordReset: { change: true, method: "POST", path: "/password-resets" },
+  passwordResetRequest: { change: true, method: "POST", path: "/password-reset-requests" },
+  prices: { change: false, method: "POST", path: "/portal-account/catalog-page-prices" },
+  profile: { change: false, method: "GET", path: "/portal-account/profile" },
+  profileChange: { change: true, method: "PUT", path: "/portal-account/profile" },
+  signIn: { change: true, method: "POST", path: "/portal-sessions" },
+  signOut: { change: true, method: "DELETE", path: "/portal-sessions/current" },
+  verification: { change: true, method: "POST", path: "/email-verifications" },
+  verificationRequest: { change: true, method: "POST", path: "/email-verification-requests" },
+} as const satisfies Record<
+  string,
+  { change: boolean; method: "DELETE" | "GET" | "POST" | "PUT"; path: `/${string}` }
+>;
+export type PortalRoute = keyof typeof portalRoutes;
 
 /** Forward only this realm's host-only cookies, never the staff realm or arbitrary client headers. */
 export const portalCookie = (cookie: string | null): string =>
@@ -70,17 +98,19 @@ export const appendPortalCookies = (responseHeaders: Headers, cookies: readonly 
   }
 };
 
-const publicPortalPath = (path: string) =>
-  /^\/(?:request-password-reset|reset-password|verify-email|send-verification-email)(?:[/?]|$)/u.test(
-    path,
-  );
-const createsPortalSession = (path: string) =>
-  path === "/sign-in/email" || path === "/enrollment/start";
+/** Recovery and verification carry no browser session: their answers never set one. */
+const publicPortalRoute = (route: PortalRoute) =>
+  route === "passwordReset" ||
+  route === "passwordResetRequest" ||
+  route === "verification" ||
+  route === "verificationRequest";
+const createsPortalSession = (route: PortalRoute) =>
+  route === "signIn" || route === "enrollmentStart";
 const revokesPortalCookie = (cookie: string) =>
   /^[^=]+=\s*(?:;|$)/u.test(cookie) || /;\s*max-age=0(?:;|$)/iu.test(cookie);
 
 export const portalRequest = async (
-  path: string,
+  route: PortalRoute,
   origin: string,
   cookie: string | null,
   body?: Schema.JsonObject,
@@ -88,18 +118,21 @@ export const portalRequest = async (
   options: PortalRequestOptions = {},
 ): Promise<Response> => {
   const forwarded = portalCookie(cookie);
+  const { change, method, path } = portalRoutes[route];
   const request = {
     body: body ?? null,
     cookie: forwarded === "" ? null : forwarded,
-    idempotencyKey: idempotencyKey ?? null,
+    idempotencyKey: change ? (idempotencyKey ?? crypto.randomUUID()) : null,
+    method,
     origin,
+    path,
   };
-  return await ownerRequest(owner, `${base}${path}`, request, {
+  return await storefrontRoute(request, {
     ...options,
     onResponse: (response) =>
       Effect.sync(() => {
         const { responseHeaders } = options;
-        if (responseHeaders === undefined || publicPortalPath(path)) {
+        if (responseHeaders === undefined || publicPortalRoute(route)) {
           return;
         }
         const updates = portalSetCookies(response.headers.getSetCookie());
@@ -107,7 +140,7 @@ export const portalRequest = async (
         // Revocations, and rotations by existing-session operations, survive body failures.
         appendPortalCookies(
           responseHeaders,
-          createsPortalSession(path) ? updates.filter(revokesPortalCookie) : updates,
+          createsPortalSession(route) ? updates.filter(revokesPortalCookie) : updates,
         );
       }),
   });
@@ -138,10 +171,10 @@ export const passwordResetToken = (cookie: string | null): string | null => {
 /** The account message for an owner status, in the request's language (`t`: `requestDictionary`). */
 export const accountMessage = (t: Dictionary, status: number, code?: string): string => {
   const messages = t.server.account;
-  if (code === "verification_required") {
+  if (code === "PORTAL_EMAIL_UNVERIFIED") {
     return messages.verificationRequired;
   }
-  if (code === "session_limit_reached") {
+  if (code === "PORTAL_SESSION_LIMIT_REACHED") {
     return messages.sessionLimit;
   }
   if (status === 401) {
@@ -169,11 +202,11 @@ const registrationSchema = Schema.Struct({
   termsAccepted: Schema.Literal(true),
 });
 const decodeRegistration = Schema.decodeUnknownOption(registrationSchema);
+/** The Storefront API's enrollment start; the seller is the one the storefront's access token names. */
 type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "password"> & {
   displayName: string;
   journey: "RETAIL_SELF_ENROLLMENT";
   phone?: string;
-  sellingLegalEntityId: string;
 };
 
 /** Passwords are never included in an idempotency key, digest, log or browser storage. */
@@ -199,7 +232,6 @@ export const registrationInput = (
     email: registration.email.trim().toLowerCase(),
     journey: "RETAIL_SELF_ENROLLMENT",
     password: registration.password,
-    sellingLegalEntityId: getConfig().legalEntityId,
   };
   const phone = registration.phone?.trim();
   if (phone !== undefined && phone !== "") {
@@ -223,17 +255,7 @@ export const readAccountState = async (
   cookie: string | null,
   options: PortalRequestOptions = {},
 ): Promise<AccountState> => {
-  const response = await portalRequest(
-    "/customer-account",
-    origin,
-    cookie,
-    undefined,
-    undefined,
-    options,
-  );
-  if (response.status === 401) {
-    return { account: null, state: "anonymous" };
-  }
+  const response = await portalRequest("account", origin, cookie, undefined, undefined, options);
   if (response.status === 403) {
     return { account: null, state: "enrollment" };
   }

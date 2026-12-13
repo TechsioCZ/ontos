@@ -12,7 +12,7 @@ import {
   readAccountState,
   registrationInput,
 } from "@/ontos/account";
-import type { AccountSubmissionResponse, PortalRequestOptions } from "@/ontos/account";
+import type { AccountSubmissionResponse, PortalRequestOptions, PortalRoute } from "@/ontos/account";
 import type { Dictionary } from "@/i18n";
 import {
   guard,
@@ -31,10 +31,10 @@ const replySchema = Schema.Struct({
 const decodeReply = Schema.decodeUnknownResult(replySchema);
 const isEnrollmentRefusalCode = Schema.is(
   Schema.Literals([
-    "enrollment_rejected",
-    "attempt_not_found",
-    "origin_not_trusted",
-    "enrollment_unavailable",
+    "ACTION_PERMISSION_DENIED",
+    "CUSTOMER_ENROLLMENT_NOT_FOUND",
+    "ORIGIN_NOT_ALLOWED",
+    "ACTION_SERVICE_UNAVAILABLE",
   ]),
 );
 const decodeEnrollment = Schema.decodeUnknownResult(
@@ -73,7 +73,7 @@ const passwordResetSubmission = async (
 ): Promise<Response> => {
   if (data.operation === "request-password-reset") {
     const response = await portalRequest(
-      "/request-password-reset",
+      "passwordResetRequest",
       origin,
       null,
       emailInput(data, t),
@@ -86,7 +86,10 @@ const passwordResetSubmission = async (
         { headers: noStore, status: response.status },
       );
     }
-    const result = Result.getOrThrow(decodeReply(await response.json()));
+    // A sign-out answers no body.
+    const result = Result.getOrThrow(
+      decodeReply(response.status === 204 ? {} : await response.json()),
+    );
     if (result.outcome !== "ACCOUNT_RECOVERY_STARTED") {
       throw new Error("Password reset request was not acknowledged");
     }
@@ -114,7 +117,7 @@ const passwordResetSubmission = async (
     );
   }
   const response = await portalRequest(
-    "/reset-password",
+    "passwordReset",
     origin,
     null,
     { newPassword, token },
@@ -153,14 +156,7 @@ const wakeVerifiedEnrollment = async (
   const cookie = portalSetCookies(setCookies)
     .map((value) => value.split(";")[0])
     .join("; ");
-  const current = await portalRequest(
-    "/enrollment/current",
-    origin,
-    cookie,
-    undefined,
-    undefined,
-    options,
-  );
+  const current = await portalRequest("enrollment", origin, cookie, undefined, undefined, options);
   // 404: an account without a registration of its own here.
   if (current.status === 404) {
     return;
@@ -172,14 +168,7 @@ const wakeVerifiedEnrollment = async (
   if (state !== "VERIFICATION_REQUIRED") {
     return;
   }
-  const resumed = await portalRequest(
-    "/enrollment/current/resume",
-    origin,
-    cookie,
-    {},
-    undefined,
-    options,
-  );
+  const resumed = await portalRequest("enrollmentResume", origin, cookie, {}, undefined, options);
   if (!resumed.ok) {
     throw new Error(`enrollment resume HTTP ${resumed.status}`);
   }
@@ -198,7 +187,7 @@ export const GET = async (request: Request) => {
     }
     // Signed in, not (yet) a customer: the registration's real state, so the shop can offer to finish it.
     const progress = await portalRequest(
-      "/enrollment/current",
+      "enrollment",
       origin,
       cookie,
       undefined,
@@ -227,9 +216,9 @@ export const GET = async (request: Request) => {
 };
 
 interface AccountWrite {
-  body: Schema.JsonObject;
+  body?: Schema.JsonObject;
   idempotencyKey?: string;
-  path: string;
+  route: PortalRoute;
 }
 
 const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
@@ -244,7 +233,7 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
     return {
       body,
       idempotencyKey: `storefront-enrollment:${data.requestId}`,
-      path: "/enrollment/start",
+      route: "enrollmentStart",
     };
   } else if (data.operation === "login") {
     if (!isString(data.email) || !isString(data.password) || data.password.length > 128) {
@@ -256,14 +245,22 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
         password: data.password,
         rememberMe: data.rememberMe === true,
       },
-      path: "/sign-in/email",
+      route: "signIn",
     };
   } else if (data.operation === resendVerification) {
-    return { body: emailInput(data, t), path: "/send-verification-email" };
+    return { body: emailInput(data, t), route: "verificationRequest" };
   } else if (data.operation === "logout") {
-    return { body: {}, path: "/sign-out" };
+    return { route: "signOut" };
   }
   throw new RequestError(400, t.server.request.unknown);
+};
+
+/** What the browser learns of a write that succeeded: a registration started, a session revoked, or the outcome. */
+const accountOutcome = (data: Schema.JsonObject, result: typeof replySchema.Type) => {
+  if (data.operation === "register") {
+    return "ENROLLMENT_STARTED";
+  }
+  return data.operation === "logout" ? "SESSION_REVOKED" : result.outcome;
 };
 
 const submissionRefusal = (
@@ -286,12 +283,13 @@ const submissionRefusal = (
     }
     const offerAccountRecovery =
       registrationRefused &&
-      (result.code === "enrollment_rejected" || result.code === "attempt_not_found");
+      (result.code === "ACTION_PERMISSION_DENIED" ||
+        result.code === "CUSTOMER_ENROLLMENT_NOT_FOUND");
     const message = offerAccountRecovery
       ? t.server.account.registrationRefused
       : accountMessage(t, response.status, result.code);
     const rejection: AccountSubmissionResponse =
-      data.operation === "login" && result.code === "verification_required"
+      data.operation === "login" && result.code === "PORTAL_EMAIL_UNVERIFIED"
         ? { code: "verification_required", message }
         : { message };
     return Response.json(rejection, { headers: responseHeaders, status: response.status });
@@ -350,16 +348,19 @@ export const POST = async (request: Request) => {
         responseHeaders,
       });
     }
-    const { body, idempotencyKey, path } = accountWrite(data, t);
+    const { body, idempotencyKey, route } = accountWrite(data, t);
     const response = await portalRequest(
-      path,
+      route,
       origin,
       data.operation === resendVerification ? null : request.headers.get("cookie"),
       body,
       idempotencyKey,
       { operation: lifetime, responseHeaders },
     );
-    const result = Result.getOrThrow(decodeReply(await response.json()));
+    // A sign-out answers no body.
+    const result = Result.getOrThrow(
+      decodeReply(response.status === 204 ? {} : await response.json()),
+    );
     const refusal = submissionRefusal(data, result, response, t, responseHeaders);
     if (refusal !== null) {
       return refusal;
@@ -383,7 +384,7 @@ export const POST = async (request: Request) => {
     return Response.json(
       {
         // The remaining governed owner transitions continue durably; this is not customer completion.
-        outcome: data.operation === "register" ? "ENROLLMENT_STARTED" : result.outcome,
+        outcome: accountOutcome(data, result),
       },
       { headers: responseHeaders },
     );

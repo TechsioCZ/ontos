@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords, storefrontAccessToken } from "@/ontos/gateway";
+import { callAction, readRecords, storefrontAccessToken, storefrontRoute } from "@/ontos/gateway";
 import { RELAY_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
 
 const secret = "private-token-apiKey-body-url";
@@ -126,17 +126,22 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
 it.each(["read", "action", "owner-request"])(
   "records native socket failure of a relayed %s, replays only a read once, without changing the API error",
   async (kind: string) => {
-    failAt = RELAY_PATH;
+    failAt = kind === "owner-request" ? "/email-verifications" : RELAY_PATH;
     const dispatch = () => {
       switch (kind) {
         case "read": {
           return readRecords("merchandise", "records", { secret }, { operation });
         }
         case "owner-request": {
-          return ownerRequest(
-            "commerce-customer-context",
-            "/api/portal-auth/verify-email",
-            { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
+          return storefrontRoute(
+            {
+              body: { token: "once" },
+              cookie: null,
+              idempotencyKey: "verification-once",
+              method: "POST",
+              origin: "https://akros.test",
+              path: "/email-verifications",
+            },
             { operation },
           );
         }

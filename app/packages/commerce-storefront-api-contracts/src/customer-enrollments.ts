@@ -34,6 +34,8 @@ export const StorefrontCustomerEnrollmentStartRequestSchema = Schema.Union([
     journey: Schema.optionalKey(Schema.Literal('RETAIL_SELF_ENROLLMENT')),
     /** A secret from decode to the realm request, never answered or logged. */
     password: Schema.Redacted(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+    /** Demo divergence: the visitor's phone; Party validates the number before any write. */
+    phone: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(100))),
   }),
   Schema.Struct({ email, journey: Schema.Literal('EXISTING_ACCOUNT') }),
 ]);

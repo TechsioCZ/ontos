@@ -3,17 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { customerConsentInput, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import { GET, POST } from "@/app/api/ontos/account/consent/route";
 import { serveHttp } from "../support/http";
-import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { stubStorefrontClient } from "../support/owner-relay";
+import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import { nextRequest } from "../support/next-request";
 
 const routePath = "/api/ontos/account/consent";
-const consentPath = "/api/portal-auth/customer-consent";
+const consentPath = "/portal-account/consent";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let ownerResponse: () => Response;
 
-/** The portal realm as the edge relays it. */
-const portalRealm = ownerDouble((owner) =>
-  owner.path === consentPath ? ownerResponse() : new Response("Not found", { status: 404 }),
+/** The Storefront API's consent routes, as the edge answers them. */
+const portalRealm = storefrontApiDouble((call) =>
+  call.path === consentPath ? ownerResponse() : new Response("Not found", { status: 404 }),
 );
 
 beforeEach(async () => {
@@ -49,7 +50,7 @@ afterEach(async () => {
 });
 
 const ownerRequests = async () =>
-  await relayedCalls(network.requests, (owner) => owner.path === consentPath);
+  await routeCalls(network.requests, (call) => call.path === consentPath);
 
 const input = {
   decision: "GRANTED",
@@ -171,8 +172,8 @@ describe("customer newsletter consent boundary", () => {
     await network.idle();
     const owners = await ownerRequests();
     expect(owners.map((owner) => [owner.path, owner.method])).toEqual([
-      ["/api/portal-auth/customer-consent", "GET"],
-      ["/api/portal-auth/customer-consent", "GET"],
+      ["/portal-account/consent", "GET"],
+      ["/portal-account/consent", "GET"],
     ]);
   });
 
@@ -187,6 +188,6 @@ describe("customer newsletter consent boundary", () => {
     await network.idle();
     const owners = await ownerRequests();
     expect(owners).toHaveLength(1);
-    expect(owners[0]?.query).toEqual(input);
+    expect(owners[0]?.body).toEqual(input);
   });
 });

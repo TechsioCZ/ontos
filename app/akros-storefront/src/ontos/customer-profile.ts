@@ -38,14 +38,7 @@ export const readCustomerProfile = async (
   }
   return {
     profile: await profileResponse(
-      await portalRequest(
-        "/customer-profile",
-        requestOrigin,
-        requestCookie,
-        undefined,
-        undefined,
-        options,
-      ),
+      await portalRequest("profile", requestOrigin, requestCookie, undefined, undefined, options),
     ),
   };
 };
@@ -57,5 +50,5 @@ export const saveCustomerProfile = async (
   options: PortalRequestOptions = {},
 ) =>
   await profileResponse(
-    await portalRequest("/customer-profile", origin, cookie, input, undefined, options),
+    await portalRequest("profileChange", origin, cookie, input, undefined, options),
   );

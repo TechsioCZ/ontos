@@ -24,6 +24,9 @@ const declarationOf = (operationId: string) => {
   return channelRoutes[declaredKey ?? 'context.read'];
 };
 
+/** Demo divergence: the demo storefronts' Commerce Portal realm routes (`portal-realm.ts` of the contracts). */
+const isPortalRoute = (operationId: string) => operationId.startsWith('portal-account');
+
 describe('Commerce Storefront API definition', () => {
   it('mounts every Storefront API endpoint fully stated and declared by the edge, once each', () => {
     expect(gaps).toStrictEqual([]);
@@ -36,7 +39,7 @@ describe('Commerce Storefront API definition', () => {
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
     expect(annotations.audience.actors).toStrictEqual(
       route.form === 'publicRead' || route.form === 'publicAction'
-        ? ['guest']
+        ? [isPortalRoute(operationId) ? 'portal' : 'guest']
         : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
     );
   });
@@ -52,8 +55,9 @@ describe('Commerce Storefront API definition', () => {
         'OWNER_SERVICE_TIMEOUT',
         'CUSTOMER_DATA_UNAVAILABLE',
       ]);
-      // A public read ignores any customer session it is sent, so it never answers one.
-      if (form === 'publicRead') {
+      // A public read ignores any customer session it is sent, so it never answers one; a demo portal read hands it to
+      // the Commerce Portal realm, which answers for it.
+      if (form === 'publicRead' && !isPortalRoute(operationId)) {
         expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
       }
       if (form === 'customerAction' || form === 'publicAction') {

@@ -13,7 +13,7 @@ import {
   REQUEST_LIMIT,
   OWNER_WORK_LIMIT,
 } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
+import { callAction, readRecords, storefrontRoute } from "@/ontos/gateway";
 import { stubStorefrontClient, TOKEN_PATH } from "../support/owner-relay";
 
 let network: Awaited<ReturnType<typeof serveGateway>>;
@@ -165,11 +165,20 @@ it("never replays a mutation or one-time verification GET", async () => {
   ).rejects.toMatchObject({ status: 503 });
   expect(credentials).toBe(1);
   expect(writes).toBe(1);
-  const response = await ownerRequest(
-    "commerce-customer-context",
-    "/api/portal-auth/verify-email?token=once",
-    { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
-  );
+  // The edge answers a Storefront API route itself: an unavailable realm is its own retryable 503.
+  respond = (_, response) => {
+    credentials += 1;
+    writes += 1;
+    json(response, 503, JSON.stringify({ code: "ACTION_SERVICE_UNAVAILABLE", retryable: true }));
+  };
+  const response = await storefrontRoute({
+    body: { token: "once" },
+    cookie: null,
+    idempotencyKey: "verification-once",
+    method: "POST",
+    origin: "https://akros.test",
+    path: "/email-verifications",
+  });
   expect(response.status).toBe(503);
   expect(credentials).toBe(2);
   expect(writes).toBe(2);

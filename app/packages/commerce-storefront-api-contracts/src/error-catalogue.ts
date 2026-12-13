@@ -314,6 +314,54 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [504],
   }),
+  /** Demo divergence: the Commerce Portal realm disabled the account (`portal-account-changes`). */
+  PORTAL_ACCOUNT_DISABLED: proposed({
+    csCZ: 'Tento účet je zablokovaný. Kontaktujte prosím podporu.',
+    messageKey: 'storefront.portal.accountDisabled',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
+  /** Demo divergence: the Commerce Portal realm knows no account with this e-mail and password. */
+  PORTAL_CREDENTIALS_INVALID: proposed({
+    csCZ: 'E-mail nebo heslo není správné.',
+    messageKey: 'storefront.portal.credentialsInvalid',
+    recovery: 'CORRECT_REQUEST',
+    retry: 'no',
+    statuses: [401],
+  }),
+  /** Demo divergence: the current password of a password change is wrong. */
+  PORTAL_CURRENT_PASSWORD_INVALID: proposed({
+    csCZ: 'Současné heslo není správné.',
+    messageKey: 'storefront.portal.currentPasswordInvalid',
+    recovery: 'CORRECT_REQUEST',
+    retry: 'no',
+    statuses: [400],
+  }),
+  /** Demo divergence: the account's e-mail address is not verified yet, so the realm creates no session. */
+  PORTAL_EMAIL_UNVERIFIED: proposed({
+    csCZ: 'E-mailová adresa ještě není ověřená. Otevřete prosím odkaz z ověřovacího e-mailu.',
+    messageKey: 'storefront.portal.emailUnverified',
+    recovery: 'FOLLOW_OWNER_RECOVERY',
+    retry: 'no',
+    statuses: [403],
+  }),
+  /** Demo divergence: the one-time credential of a recovery or verification e-mail is used, expired or unknown. */
+  PORTAL_LINK_INVALID: proposed({
+    csCZ: 'Odkaz je neplatný nebo už vypršel. Vyžádejte si prosím nový.',
+    messageKey: 'storefront.portal.linkInvalid',
+    recovery: 'FOLLOW_OWNER_RECOVERY',
+    retry: 'no',
+    statuses: [400],
+  }),
+  /** Demo divergence: the account holds as many sessions as the realm allows; waiting does not clear it. */
+  PORTAL_SESSION_LIMIT_REACHED: proposed({
+    csCZ: 'Účet je přihlášený na příliš mnoha zařízeních. Odhlaste se prosím na některém z nich.',
+    messageKey: 'storefront.portal.sessionLimitReached',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
   PRODUCT_DATA_UNAVAILABLE: problem({
     csCZ: 'Informace o produktu se teď nepodařilo načíst. Zkuste to prosím znovu.',
     messageKey: 'storefront.product.dataUnavailable',

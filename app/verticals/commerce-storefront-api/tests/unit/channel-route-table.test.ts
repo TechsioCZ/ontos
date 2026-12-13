@@ -37,7 +37,7 @@ const keysOfForm = (form: string) =>
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(54);
+    expect(endpoints).toHaveLength(72);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -60,6 +60,12 @@ describe('the route table the edge reads from the definition', () => {
       'context.read',
       'customer-enrollment-detail.read',
       'markets.list',
+      'portal-account.addresses',
+      'portal-account.consent',
+      'portal-account.enrollment',
+      'portal-account.prices',
+      'portal-account.profile',
+      'portal-account.session',
       'products.availability',
       'products.detail',
       'products.list',
@@ -75,7 +81,21 @@ describe('the route table the edge reads from the definition', () => {
       );
       expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
-    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
+    expect(keysOfForm('publicAction')).toStrictEqual([
+      'customer-enrollments.start',
+      'portal-account-changes.address-book',
+      'portal-account-changes.consent',
+      'portal-account-changes.email-verification',
+      'portal-account-changes.email-verification-request',
+      'portal-account-changes.enrollment-restart',
+      'portal-account-changes.enrollment-resumption',
+      'portal-account-changes.password',
+      'portal-account-changes.password-reset',
+      'portal-account-changes.password-reset-request',
+      'portal-account-changes.profile',
+      'portal-account-changes.sign-in',
+      'portal-account-changes.sign-out',
+    ]);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);
   });

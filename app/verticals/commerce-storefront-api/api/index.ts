@@ -61,6 +61,8 @@ import { searchChannelIngressLive } from './ingress/search-ingress.ts';
 import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
 import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
+import { portalAccountChannelIngressLive } from './ingress/portal-account-ingress.ts';
+import { portalAccountChangesChannelIngressLive } from './ingress/portal-account-changes-ingress.ts';
 import { demoOwnerRequestsChannelIngressLive } from './ingress/demo-owner-requests-ingress.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -161,6 +163,8 @@ const apiHandlersLive = Layer.mergeAll(
   marketsChannelIngressLive,
   customerEnrollmentsChannelIngressLive,
   customerEnrollmentDetailChannelIngressLive,
+  portalAccountChannelIngressLive,
+  portalAccountChangesChannelIngressLive,
   // </generated-governed-http-handler-layers>
   // Demo divergence: the demo storefronts' owner relay.
   demoOwnerRequestsChannelIngressLive,
