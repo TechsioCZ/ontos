@@ -1,15 +1,18 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import type { OperationalScope } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Effect, Layer, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
+import type { PaymentTermRetirementAuthority } from '../../src/actions/retire-payment-term.action.ts';
+import { PaymentTermRetirementReservationRejected } from '../../shared/domain/payment-term-errors.ts';
 import { PaymentTermCatalogPersistenceUnavailable } from '../../src/persistence/persistence-unavailable.ts';
 import type { PaymentTermCatalogPersistence } from '../../src/persistence/payment-term-catalog-persistence.ts';
 import type { PaymentTermDefinition } from '../../shared/domain/payment-term.ts';
 import {
   PaymentTermRetirementAttempts,
+  reserveFencedRetirement,
   settlePaymentTermRetirementAttempt,
 } from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
 import type { PaymentTermRetirementAttempt } from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
@@ -256,3 +259,83 @@ for (const outcome of outcomes) {
     }),
   );
 }
+
+/**
+ * The owner refuses the first `refusals` RESERVE calls, and by the time it is asked again it holds no live
+ * reservation: the attempt that made the blocking one released it in between.
+ */
+const reserveAgainstReleasedBlocker = (options: { readonly claimHeld: boolean; readonly refusals: number }) =>
+  Effect.gen(function* reserveAfterRelease() {
+    const reserveKeys = yield* Ref.make<readonly string[]>([]);
+    const recorded = yield* Ref.make(Option.none<PaymentTermRetirementAttempt>());
+    const authority: PaymentTermRetirementAuthority = {
+      commitRetirement: unused,
+      lookupRetirement: () => Effect.succeedNone,
+      releaseRetirement: unused,
+      reserveRetirement: ({ actionInvocationId }) =>
+        Ref.updateAndGet(reserveKeys, (keys) => [...keys, actionInvocationId]).pipe(
+          Effect.flatMap((keys) =>
+            keys.length <= options.refusals
+              ? Effect.fail(
+                  new PaymentTermRetirementReservationRejected({
+                    code: 'payment_term_retirement_reservation_rejected',
+                    reason: 'A live reservation exists',
+                  }),
+                )
+              : Effect.succeed({
+                  creationKey: actionInvocationId,
+                  effectiveAt,
+                  lifecycle: 'RESERVED' as const,
+                  paymentTermResourceIds: [termId],
+                  reservationRef,
+                }),
+          ),
+        ),
+    };
+    const outcome = yield* reserveFencedRetirement({
+      attempts: {
+        get: () => Ref.get(recorded),
+        inCatalog: unused,
+        put: (_scope, attempt) => Ref.set(recorded, Option.some(attempt)),
+        remove: () => Effect.void,
+      },
+      authority,
+      claimHeld: Effect.succeed(options.claimHeld),
+      claimKey: 'invocation-1:attempt:second',
+      nonce: Effect.succeed('nonce'),
+      request,
+      scope,
+      termRetired: false,
+    }).pipe(Effect.result);
+    return {
+      held: (yield* Ref.get(recorded)).pipe(Option.flatMap(({ reservation }) => reservation)),
+      outcome,
+      reserveKeys: yield* Ref.get(reserveKeys),
+    };
+  });
+
+it.effect('a reservation released between the refusal and the lookup is reserved again, under a new key', () =>
+  Effect.gen(function* releasedInBetween() {
+    const { held, outcome, reserveKeys } = yield* reserveAgainstReleasedBlocker({ claimHeld: true, refusals: 1 });
+    expect(Result.isSuccess(outcome)).toBe(true);
+    expect(held).toStrictEqual(Option.some({ owned: true, paymentTermResourceIds: [termId], reservationRef }));
+    expect(new Set(reserveKeys).size).toBe(2);
+  }),
+);
+
+it.effect('an attempt that lost the claim does not reserve again', () =>
+  Effect.gen(function* claimLost() {
+    const { held, outcome, reserveKeys } = yield* reserveAgainstReleasedBlocker({ claimHeld: false, refusals: 1 });
+    expect(Result.isFailure(outcome)).toBe(true);
+    expect(held).toStrictEqual(Option.none());
+    expect(reserveKeys).toHaveLength(1);
+  }),
+);
+
+it.effect('an owner that keeps refusing without a live reservation is asked a bounded number of times', () =>
+  Effect.gen(function* keepsRefusing() {
+    const { outcome, reserveKeys } = yield* reserveAgainstReleasedBlocker({ claimHeld: true, refusals: 100 });
+    expect(Result.isFailure(outcome)).toBe(true);
+    expect(reserveKeys).toHaveLength(4);
+  }),
+);
