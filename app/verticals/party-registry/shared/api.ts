@@ -13,6 +13,7 @@ import { AresLookupApi } from './apis/ares-lookup.ts';
 import { ContactPointCounterpartyLinkApi } from './apis/contact-point-counterparty-link.ts';
 import { ContactPointOriginalEmailApi } from './apis/contact-point-original-email.ts';
 import { CounterpartiesSearchApi } from './apis/counterparties-search.ts';
+import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { CounterpartyMigrationCorrelationApi } from './apis/counterparty-migration-correlation.ts';
 import { CounterpartyOrganizationIcoFactsApi } from './apis/counterparty-organization-ico-facts.ts';
 import { CounterpartyReadApi } from './apis/counterparty-read.ts';
@@ -119,6 +120,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(ContactPointCounterpartyLinkApi)
   .addHttpApi(ContactPointOriginalEmailApi)
   .addHttpApi(CounterpartiesSearchApi)
+  .addHttpApi(CounterpartyCurrentApi)
   .addHttpApi(CounterpartyMigrationCorrelationApi)
   .addHttpApi(CounterpartyOrganizationIcoFactsApi)
   .addHttpApi(CounterpartyReadApi)
@@ -261,6 +263,8 @@ export * from './apis/counterparty-migration-correlation.ts';
 export * from './apis/legacy-ico-inventory.ts';
 
 export * from './apis/fence-legacy-ico-authority-action.ts';
+// Both proposal-capable Actions re-export Core's accepted-proposal schema; the module API names Core's one directly.
+export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 export * from './apis/source-person-admission.ts';
 

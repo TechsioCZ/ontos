@@ -221,6 +221,7 @@ it('derives EMPTY distinctly and canonicalizes admission evidence', () => {
   expect(createBoundaryCurrentnessTarget(payload, scope)).toStrictEqual({
     kind: 'assortment_boundary',
     mode: 'create',
+    proposal: payload,
   });
   const foreignLegalEntityPayload = Schema.decodeUnknownSync(CreateClosedAssortmentBoundaryPayloadSchema)({
     admissionSet: payload.admissionSet,
@@ -253,6 +254,7 @@ it('derives EMPTY distinctly and canonicalizes admission evidence', () => {
   expect(createBoundaryCurrentnessTarget(allPayload, scope)).toStrictEqual({
     kind: 'assortment_boundary',
     mode: 'create',
+    proposal: allPayload,
   });
   const productRef = ref('commerce.catalog', 'commerce.catalog.product', 'product-a');
   const categoryRef = ref('commerce.catalog', 'commerce.catalog.product-category', 'category-c');
@@ -269,6 +271,7 @@ it('derives EMPTY distinctly and canonicalizes admission evidence', () => {
   expect(createBoundaryCurrentnessTarget(exactPayload, scope)).toStrictEqual({
     kind: 'assortment_boundary',
     mode: 'create',
+    proposal: exactPayload,
   });
   const foreignCatalogPayload = Schema.decodeUnknownSync(CreateClosedAssortmentBoundaryPayloadSchema)({
     ...payload,
