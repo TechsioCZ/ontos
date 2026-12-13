@@ -245,7 +245,7 @@ it.effect(
           }),
           check: { checkBulk: () => Effect.succeed([]) },
           decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-          legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+          legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
           principalKinds: { readKind: () => Effect.succeed(Option.some('service')) },
           workloadBindings: {
             readWorkloadAuthority: () =>

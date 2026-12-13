@@ -89,7 +89,7 @@ const canonicalGate = (allowed = true) => {
   const spec = { cells: allowed ? [cell({ capability: capabilityKey })] : [] };
   const intent = { authorityFor: () => makeAuthority(spec).port };
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: makeCheck({ authority: spec }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent,

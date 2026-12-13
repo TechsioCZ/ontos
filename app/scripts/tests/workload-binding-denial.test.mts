@@ -146,7 +146,7 @@ const ports: AccessDecisionPorts = {
   }),
   check: { checkBulk: () => Effect.succeed([]) },
   decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-  legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+  legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
   principalKinds: { readKind: (query) => Effect.succeed(kindOf(query.principalId)) },
   workloadBindings: {
     readWorkloadAuthority: (query) =>

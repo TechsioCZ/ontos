@@ -279,7 +279,8 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
       check: { checkBulk: () => Effect.die('A workload subject never asks the engine') },
       decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       legalEntities: {
-        listCandidateIds: () => Effect.succeed(companies.map((company) => LegalEntityIdSchema.make(company))),
+        listCandidateIds: () =>
+          Effect.succeed({ legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)) }),
       },
       principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
       workloadBindings: {

@@ -75,7 +75,7 @@ const gateFor = (kind: 'service' | 'human', bound = true) =>
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([legalEntityId]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [legalEntityId] }) },
   });
 const candidate = {
   businessName: 'Owner-attested CRM client',

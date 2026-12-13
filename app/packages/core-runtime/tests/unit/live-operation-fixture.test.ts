@@ -594,7 +594,9 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           for (const failure of failures) {
             expect(Predicate.isTagged(failure, 'AccessDecisionUnavailable')).toBe(true);
           }
-          expect(yield* Context.get(context, LegalEntityCandidates).listCandidateIds(gateScope)).toEqual([]);
+          expect(yield* Context.get(context, LegalEntityCandidates).listCandidateIds(gateScope)).toEqual({
+            legalEntityIds: [],
+          });
           expect(
             (yield* Context.get(context, AccessDecisionGate).decide({
               carrier: gateCarrier,

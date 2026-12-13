@@ -64,7 +64,9 @@ const gateFor = (kind: 'human' | 'service', bound: boolean) =>
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]) },
+    legalEntities: {
+      listCandidateIds: () => Effect.succeed({ legalEntityIds: [LegalEntityIdSchema.make(companyId)] }),
+    },
     principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
     workloadBindings: {
       readWorkloadAuthority: () =>
