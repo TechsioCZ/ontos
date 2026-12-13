@@ -1,7 +1,8 @@
 import { randomInt } from 'node:crypto';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Config, Effect, Layer } from 'effect';
+import { Cause, Config, Effect, Layer, Option } from 'effect';
+import type { Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -9,6 +10,7 @@ import {
   OrderChainFailure,
   commitApprovedOrder,
   prepareOrderTerms,
+  probePricingContext,
   serveStaffUnits,
   staffSearch,
 } from './support/order-chain-native.spec.mts';
@@ -57,11 +59,21 @@ const businessBuyerOrderChain = Effect.gen(function* businessBuyerOrderChain() {
   // The deployed Commerce Order worker delivers the preparation, proof and consumption work of the chain.
   yield* world.startOrderWorker();
 
-  const { committed } = yield* commitApprovedOrder(world, {
-    cartRef: fixture.cart.revised.cart.cartRef,
-    cartRevision: fixture.cart.revised.cart.revisionRef.revision,
-    requestRef: approval.submitted.request.requestRef,
-  });
+  const probe = (pricing: Schema.Json) =>
+    probePricingContext(
+      fixture.transport.authorize('pricing-module', 'commerce-customer-context', Option.none()),
+      world.buyerPrincipalId,
+      pricing,
+    ).pipe(Effect.catchCause((cause) => Effect.succeed(`probe failed: ${Cause.pretty(cause).slice(0, 2000)}`)));
+  const { committed } = yield* commitApprovedOrder(
+    world,
+    {
+      cartRef: fixture.cart.revised.cart.cartRef,
+      cartRevision: fixture.cart.revised.cart.revisionRef.revision,
+      requestRef: approval.submitted.request.requestRef,
+    },
+    probe,
+  );
   expect(committed.attempt.status).toBe('COMMITTED');
   const order = yield* present(committed.order ?? undefined, 'committed-order');
   expect(order.orderRef.resourceType).toBe('commerce.order.order');

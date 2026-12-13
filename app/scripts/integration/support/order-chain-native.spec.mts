@@ -21,6 +21,7 @@ import type { CoreSearchStructuredPageRequestInput } from '../../../packages/cor
 import { makePostgresCoreSearchStaffCorpus } from '../../../packages/core-runtime/src/search/structured/live.ts';
 import { CoreSearchStaffWritersLive } from '../../../packages/core-runtime/src/search/structured/persistence-write.ts';
 import { FinalCartCandidateSchema } from '../../../packages/commerce-cart-finalization-contracts/src/apis/final-cart-candidate.ts';
+import { CurrentPricingDecisionRequestSchema } from '../../../packages/pricing-contracts/src/apis/current-pricing-decision.ts';
 import { ManageQuotationResultSchema } from '../../../packages/pricing-contracts/src/actions/manage-quotation.ts';
 import { PrepareOrderCommitmentPayloadSchema } from '../../../verticals/commerce-order/shared/actions/prepare-order-commitment.ts';
 import {
@@ -28,6 +29,8 @@ import {
   OrderPreparationProgressSchema,
   OrderProofProgressSchema,
 } from '../../../verticals/commerce-order/shared/domain/order-commitment.ts';
+import { executePricingPurchaseContextVerificationWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/pricing-purchase-context-verification-client.ts';
+import { PricingPurchaseContextVerificationRequestSchema } from '../../../verticals/commerce-customer-context/shared/apis/pricing-purchase-context-verification.ts';
 import { CreatePaymentTermResultSchema } from '../../../verticals/payment-term-catalog/shared/actions/create-payment-term.ts';
 import { orderStaffIndexUnit } from '../../../verticals/commerce-order/src/search/order.staff-index.ts';
 import { OrderStaffFirstBuildLive } from '../../../verticals/commerce-order/src/services/order-staff-index.service.ts';
@@ -331,6 +334,8 @@ const awaitOwner = <Value,>(
 export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* commitApprovedOrder(
   world: OrderChainWorld,
   approved: ApprovedPurchase,
+  /** Customer Context's own answer about the final candidate's Pricing context, named when Pricing refuses it. */
+  probeContext: (pricing: Schema.Json) => Effect.Effect<string>,
 ) {
   const finalized = yield* ownerCall(world, {
     appId: 'commerce-cart',
@@ -355,7 +360,15 @@ export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* comm
     path: '/pricing/actions/manage-quotation',
     result: ManageQuotationResultSchema,
     stage: 'final-quotation',
-  });
+  }).pipe(
+    Effect.catchTag('OrderChainFailure', (refused) =>
+      probeContext(candidateJson.pricing).pipe(
+        Effect.flatMap((answer) =>
+          Effect.fail(failure(refused.stage, `${refused.detail} | Customer Context answers: ${answer}`)),
+        ),
+      ),
+    ),
+  );
   const { quotation } = quoted.value;
   const pricingResultRef = { pricingResultId: quotation.quotationRef, revision: 1 };
   const purchase = {
@@ -508,6 +521,40 @@ export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* comm
     stage: 'commit',
   });
   return { committed: committed.value, preparation, quotation };
+});
+
+/** The verification Pricing asks Customer Context for, as the Pricing module, about a decision's Pricing context. */
+export const probePricingContext = Effect.fn('OrderChain.probePricingContext')(function* probePricingContext(
+  authorize: Effect.Effect<
+    {
+      readonly authorization: Redacted.Redacted;
+      readonly options: { readonly baseUrl: URL; readonly compositionRevision: string };
+    },
+    unknown
+  >,
+  buyerPrincipalId: string,
+  pricing: Schema.Json,
+) {
+  const { decision, subject } = yield* Schema.decodeUnknownEffect(CurrentPricingDecisionRequestSchema)(pricing);
+  const payload = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationRequestSchema)({
+    actor: { kind: 'AUTHENTICATED_CUSTOMER', principalId: buyerPrincipalId },
+    operationTime: DateTime.formatIso(yield* DateTime.now),
+    purchasingContext: {
+      ...decision.commercialScope,
+      contextRef: decision.purchasingContext.contextRef,
+      contextRevision: decision.purchasingContext.contextRevision,
+    },
+    subject,
+    tenantId: decision.tenantId,
+  });
+  const credential = yield* authorize;
+  const answer = yield* executePricingPurchaseContextVerificationWithAuthorization(
+    payload,
+    Redacted.value(credential.authorization),
+    'order-chain:probe-pricing-context',
+    credential.options,
+  );
+  return describe(yield* Schema.encodeUnknownEffect(Schema.Json)(answer));
 });
 
 /** Serving state of one staff unit of the Tenant: whether its first build has flipped it to serve. */
