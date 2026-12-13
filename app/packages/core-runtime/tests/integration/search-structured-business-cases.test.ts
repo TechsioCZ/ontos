@@ -304,7 +304,7 @@ const assertCase = (
     const codes =
       test.codes === undefined
         ? undefined
-        : { codes: { compatibility: test.codes.compatibility, probes: [test.codes.probe] as const } };
+        : { codes: { compatibility: test.codes.compatibility, prefix: false, probes: [test.codes.probe] as const } };
     const request = Object.assign(baseRequest, codes, lexical === undefined ? undefined : { lexical });
     const expected = evaluateBusinessCase(facts, { ...test, matchedMembers: request.include.matchedMembers });
     const collect = (

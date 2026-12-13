@@ -123,6 +123,7 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
       attemptNumber: 1,
       claimId,
       compositionRevision: 'a'.repeat(64),
+      consumerModuleKey: 'party.registry',
       deliveryId,
       domainEventId: eventId,
       messageId,
