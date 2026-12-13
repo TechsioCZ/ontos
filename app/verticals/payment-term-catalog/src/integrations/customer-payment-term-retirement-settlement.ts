@@ -137,7 +137,7 @@ const retryTransient = <Value>(operation: Effect.Effect<Value, ReservationFailur
 
 /** Only a retirement attempt reserves under a key of this form, and only after it claimed the term. */
 const ATTEMPT_KEY_MARKER = ':attempt:';
-const MAX_STALE_RESERVATIONS = 3;
+const MAX_RESERVE_REPEATS = 3;
 
 const sameInstant = (left: string, right: string) =>
   DateTime.toEpochMillis(DateTime.makeUnsafe(left)) === DateTime.toEpochMillis(DateTime.makeUnsafe(right));
@@ -248,11 +248,11 @@ type FenceRequest = Readonly<{
   termRetired: boolean;
 }>;
 
-const takeFence: (fence: FenceRequest, staleAllowance: number) => Effect.Effect<void, ReservationFailure> = Effect.fn(
+const takeFence: (fence: FenceRequest, repeatsLeft: number) => Effect.Effect<void, ReservationFailure> = Effect.fn(
   'PaymentTermRetirement.takeFence',
-)(function* take(fence: FenceRequest, staleAllowance: number) {
+)(function* take(fence: FenceRequest, repeatsLeft: number) {
   const { attempts, authority, claimHeld, claimKey, nonce, request, scope, termRetired } = fence;
-  const reserveKey = `${claimKey}:${staleAllowance}`;
+  const reserveKey = `${claimKey}:${repeatsLeft}`;
   const intent: PaymentTermRetirementAttempt = {
     claimKey,
     failure: Option.none(),
@@ -283,7 +283,11 @@ const takeFence: (fence: FenceRequest, staleAllowance: number) => Effect.Effect<
   );
   const live = yield* lookupLive(authority, request, yield* nonce);
   if (Option.isNone(live)) {
-    return yield* refused;
+    // Released between the refusal and the lookup, as an attempt that lost the claim does with its own.
+    if (repeatsLeft === 0 || !(yield* claimHeld)) {
+      return yield* refused;
+    }
+    return yield* takeFence(fence, repeatsLeft - 1);
   }
   // The term is already retired at this instant: the reservation is the fence of that retirement.
   if (termRetired) {
@@ -292,20 +296,20 @@ const takeFence: (fence: FenceRequest, staleAllowance: number) => Effect.Effect<
   const stale = live.value.lifecycle === 'RESERVED' && live.value.creationKey?.includes(ATTEMPT_KEY_MARKER) === true;
   // Asked after the lookup: while this attempt still holds the claim, whoever made that reservation claimed earlier
   // and can no longer retire the term.
-  if (!stale || staleAllowance === 0 || !(yield* claimHeld)) {
+  if (!stale || repeatsLeft === 0 || !(yield* claimHeld)) {
     return yield* refused;
   }
   yield* release(authority, request, live.value, yield* nonce);
-  return yield* takeFence(fence, staleAllowance - 1);
+  return yield* takeFence(fence, repeatsLeft - 1);
 });
 
 /**
  * RESERVE for one attempt that has claimed its term. The key is generated for the attempt, never taken from the
  * caller, so the owner creates a new reservation or refuses; a refusal means a live reservation exists. A stale one
- * is released and RESERVE repeated, the fence of a term already retired at this instant is kept, and any other stops
- * the attempt. A lost reply is retried under the same key, which replays what the owner created.
+ * is released and RESERVE repeated, as it is when the reservation is gone by the lookup; the fence of a term already
+ * retired at this instant is kept, and any other stops the attempt. A lost reply is retried under the same key, which replays what the owner created.
  */
-export const reserveFencedRetirement = (fence: FenceRequest) => takeFence(fence, MAX_STALE_RESERVATIONS);
+export const reserveFencedRetirement = (fence: FenceRequest) => takeFence(fence, MAX_RESERVE_REPEATS);
 
 /**
  * A committed retirement whose reservation this attempt does not hold: a replay, a restart or another replica. The
