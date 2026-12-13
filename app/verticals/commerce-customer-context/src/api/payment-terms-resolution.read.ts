@@ -26,7 +26,7 @@ import type {
   PaymentTermsResolutionSnapshot,
   PaymentTermsResolutionSnapshotReader,
 } from '../persistence/payment-term-persistence.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 import type { PaymentTermsResolutionRequest } from '../../shared/apis/payment-terms-resolution.ts';
 import { paymentTermsSubjectOwnerFacts } from './read-owner-facts.ts';
 
@@ -147,7 +147,7 @@ const paymentTermsResolutionServicesForTransaction = (
       }),
     );
   }
-  return customerCommercePolicyAdministrationServiceFactory(transaction, scope).pipe(
+  return customerCommercePolicyAdministrationServiceOver(transaction, scope).pipe(
     Effect.map((policyService): PaymentTermsResolutionServices => ({
       readSnapshot: paymentTermsResolutionSnapshotReader(
         { invoker: transaction, scope: { ...scope, legalEntityId } },

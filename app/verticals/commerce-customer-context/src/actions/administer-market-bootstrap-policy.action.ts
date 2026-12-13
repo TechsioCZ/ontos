@@ -17,7 +17,7 @@ import {
   outboxProducerModuleKey as MODULE_KEY,
   outboxTopic as EVENT_TYPE,
 } from '../../shared/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationService } from '../services/customer-commerce-policy-administration.service.ts';
 import { createAdministerMarketBootstrapPolicyCommerceCustomerContextMarketBootstrapPolicyChangedOutboxMessage as createOutboxMessage } from './administer-market-bootstrap-policy-commerce-customer-context-market-bootstrap-policy-changed.outbox-message.ts';
 
@@ -151,7 +151,7 @@ export const administerMarketBootstrapPolicyAction = defineAction(
     schemaVersion: '1',
   },
   handleAdministerMarketBootstrapPolicy,
-  (transaction, scope) => customerCommercePolicyAdministrationServiceFactory(transaction, scope),
+  (transaction, scope) => customerCommercePolicyAdministrationServiceOver(transaction, scope),
 );
 
 // <generated-outbox-message-exports>
