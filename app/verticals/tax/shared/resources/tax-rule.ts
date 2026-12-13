@@ -33,5 +33,5 @@ export const taxRuleResourceDescriptor = {
   key: 'commerce.tax.tax-rule',
   label: 'Tax Rule',
   owningModuleId: 'commerce.tax',
-  recordPage: { none: 'Tax has no Shell page for a tax rule yet.' },
+  recordPage: { none: 'Tax has no detail read for one tax rule, only the list.' },
 } as const satisfies OntosResourceType;

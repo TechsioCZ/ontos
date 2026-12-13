@@ -15,7 +15,11 @@ import { EnsureRetailCustomerProfileActionApi } from './shared/apis/ensure-retai
 import { ChangeCustomerProfileIcoActionApi } from './shared/apis/change-customer-profile-ico-action.ts';
 import { UpdateCustomerGroupActionApi } from './shared/apis/update-customer-group-action.ts';
 import { CreateCustomerGroupActionApi } from './shared/apis/create-customer-group-action.ts';
-import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
+import {
+  defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
+  shellRecordViewContribution,
+} from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 // <generated-module-manifest-imports>
@@ -912,7 +916,13 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(customerGroupDetailRead, 'commerce.customer-context.customer-group', {
+          record: 'group',
+          request: { groupRef: 'ref' },
+          title: 'businessCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

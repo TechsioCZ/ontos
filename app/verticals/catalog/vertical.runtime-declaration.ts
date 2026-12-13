@@ -7,6 +7,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -293,6 +294,7 @@ import { updateProductRecoveryRead } from './src/api/update-product-recovery.rea
 import { VariantDetailApi } from './shared/apis/variant-detail.ts';
 import { variantDetailRead } from './src/api/variant-detail.read.ts';
 import { VariantHistoryApi } from './shared/apis/variant-history.ts';
+import { brandCurrentRead } from './src/api/brand-current.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 
@@ -845,7 +847,46 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(productDetailRead, 'commerce.catalog.product', {
+          request: { locale: { value: 'cs' }, productRef: 'ref' },
+          title: 'product.name',
+        }),
+        shellRecordViewContribution(brandCurrentRead, 'commerce.catalog.brand', {
+          request: { brandRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(packageDefinitionDetailRead, 'commerce.catalog.package-definition', {
+          record: 'record',
+          request: { packageDefinitionRef: 'ref' },
+          title: 'names.0.name',
+        }),
+        shellRecordViewContribution(attributeDefinitionDetailRead, 'commerce.catalog.attribute-definition', {
+          record: 'record',
+          request: { attributeDefinitionRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(controlledAttributeValueDetailRead, 'commerce.catalog.controlled-attribute-value', {
+          record: 'record',
+          request: { controlledAttributeValueRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(variantDetailRead, 'commerce.catalog.variant', {
+          record: 'record',
+          request: { variantRef: 'ref' },
+          title: 'names.0.name',
+        }),
+        shellRecordViewContribution(productUnitDetailRead, 'commerce.catalog.product-unit', {
+          record: 'record',
+          request: { productUnitRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(productTypeDetailRead, 'commerce.catalog.product-type', {
+          record: 'record',
+          request: { productTypeRef: 'ref' },
+          title: 'name',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

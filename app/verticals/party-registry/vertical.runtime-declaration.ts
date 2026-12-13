@@ -7,6 +7,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
@@ -386,7 +387,13 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(partyDetailRead, 'party.registry.party', {
+          record: 'party',
+          request: { partyRef: 'ref' },
+          title: 'displayName',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         searchContribution({

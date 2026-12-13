@@ -294,6 +294,9 @@ export const makeNativeExecutionSnapshot = Effect.fn('SymmyNativeFixture.composi
     ...snapshot.composition,
     modules: snapshot.composition.modules.map((module) => ({
       ...module,
+      allowedContributions: Object.values(owner.shellContributions).flatMap((items) =>
+        items.map(({ contributionKey }) => contributionKey),
+      ),
       contract: { ...module.contract, sha256 },
       contractDocument,
       moduleId: owner.moduleId,

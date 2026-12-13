@@ -5,6 +5,7 @@ import {
   defineOntosModuleManifest,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -91,6 +92,8 @@ import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-e
 import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
+import { inventoryReservationDetailRead } from './src/api/inventory-reservation-detail.read.ts';
+import { inventorySourceConflictDetailRead } from './src/api/inventory-source-conflict-detail.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -329,7 +332,21 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(inventoryReservationDetailRead, 'commerce.inventory.inventory-reservation', {
+          record: 'reservation',
+          request: { reservationRef: 'ref' },
+        }),
+        shellRecordViewContribution(stockLocationDetailRead, 'commerce.inventory.stock-location', {
+          record: 'stockLocation',
+          request: { stockLocationRef: 'ref' },
+          title: 'displayName',
+        }),
+        shellRecordViewContribution(inventorySourceConflictDetailRead, 'commerce.inventory.inventory-source-conflict', {
+          record: 'conflict',
+          request: { conflictRef: 'ref' },
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

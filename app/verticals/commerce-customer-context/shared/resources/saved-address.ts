@@ -29,5 +29,7 @@ export const savedAddressResourceDescriptor = {
   key: 'commerce.customer-context.saved-address',
   label: 'Saved Address',
   owningModuleId: 'commerce.customer-context',
-  recordPage: { none: 'Customer Context has no Shell page for a saved address yet.' },
+  recordPage: {
+    none: 'Customer Context reads a saved address only within its address book profile, never by the address alone.',
+  },
 } as const satisfies OntosResourceType;

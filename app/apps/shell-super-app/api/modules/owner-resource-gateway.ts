@@ -1,45 +1,42 @@
 import type { ActiveApplicationCompositionServiceContract } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
-import { coreSearchDisplayTitle } from '@app/core-runtime/search/structured/contracts';
-import { Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { recordViewRequest } from '@app/core-runtime';
+import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpClientRequest, HttpClientResponse } from 'effect/http';
 
-import { ResourceIdSchema } from '../../shared/browser-api.ts';
-import { hasSearchDestination, projectDetailDestination } from '../../shared/search-destinations.ts';
 import { MODULE_API_REVISION_HEADER } from '../../src/module-api/admission.ts';
 import { dispatchApprovedModuleApiRequest } from '../../src/module-api/transport.ts';
-import { ShellProviderUnavailableError } from './shell-resources.ts';
+import { ShellProviderUnavailableError, ShellRecordRefusedError } from './shell-resources.ts';
 import type { ShellResourceGateways } from './shell-resources.ts';
 
-const ProjectDetailFields = Schema.Struct({
-  lifecycleState: Schema.String,
-  name: Schema.String,
-  prefix: Schema.String,
-  shortText: Schema.OptionFromNullOr(Schema.String),
-});
-
 const unavailable = (cause?: unknown) => new ShellProviderUnavailableError(cause === undefined ? {} : { cause });
-const ProjectDetailRequest = Schema.fromJsonString(Schema.Struct({ projectId: ResourceIdSchema }));
 const shellMount = '/shell-super-app-api';
+const encodeJsonText = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
-/** Relay only the supported typed owner detail operation, at the exact release the issuer admitted. */
+/**
+ * Asks the owner's detail read for one record through the owner's governed BFF, at the exact release the issuer
+ * admitted, as the caller: the read decides its own access and withholds the fields the caller may not read. The
+ * read is the module's API `<module>.<api>`, served at `/reads/<api>`.
+ */
 const makeOwnerResourceGateway = (
   authority: ActiveApplicationCompositionServiceContract,
 ): ShellResourceGateways['resource'] => ({
   detail: Effect.fn('ShellResourceDetail.ownerRead')(function* ownerRead(input) {
+    const apiPrefix = `${input.ref.moduleId}.`;
+    const api = input.operationKey.slice(apiPrefix.length);
     if (
-      !hasSearchDestination(input.ref) ||
-      input.operationKey !== projectDetailDestination.apiKey ||
-      input.appId !== projectDetailDestination.appId ||
-      !input.apiBaseUrl.startsWith(`${shellMount}/module-api/projects/`)
+      !input.operationKey.startsWith(apiPrefix) ||
+      !/^[a-z][a-z0-9-]*$/u.test(api) ||
+      !input.apiBaseUrl.startsWith(`${shellMount}/module-api/${input.appId}/`)
     ) {
       return yield* unavailable();
     }
-    const body = yield* Schema.encodeEffect(ProjectDetailRequest)({ projectId: input.ref.resourceId }).pipe(
-      Effect.mapError(unavailable),
-    );
+    const now = yield* DateTime.now;
+    const body = yield* encodeJsonText(
+      recordViewRequest(input.view, { ...input.ref, tenantId: input.tenantId }, now),
+    ).pipe(Effect.mapError(unavailable));
     const request = new Request(
-      `https://shell-resource.invalid${input.apiBaseUrl.slice(shellMount.length)}/reads/read-project`,
+      `https://shell-resource.invalid${input.apiBaseUrl.slice(shellMount.length)}/reads/${api}`,
       {
         body,
         headers: {
@@ -52,22 +49,17 @@ const makeOwnerResourceGateway = (
       },
     );
     const response = yield* dispatchApprovedModuleApiRequest(request, authority).pipe(Effect.mapError(unavailable));
+    if (response.status === 403 || response.status === 404) {
+      return yield* new ShellRecordRefusedError({ outcome: response.status === 403 ? 'forbidden' : 'not_found' });
+    }
     if (!response.ok) {
       return yield* unavailable();
     }
     const ownerResponse = HttpClientResponse.fromWeb(HttpClientRequest.post(request.url), response);
-    const project = yield* HttpClientResponse.schemaBodyJson(ProjectDetailFields)(ownerResponse).pipe(
+    return yield* HttpClientResponse.schemaBodyJson(Schema.Json)(ownerResponse).pipe(
       Effect.mapError(unavailable),
       Effect.timeoutOrElse({ duration: '30 seconds', orElse: () => Effect.fail(unavailable()) }),
     );
-    return {
-      fields: [
-        { label: 'Prefix', value: project.prefix },
-        { label: 'Lifecycle', value: project.lifecycleState },
-        ...Option.match(project.shortText, { onNone: () => [], onSome: (value) => [{ label: 'Description', value }] }),
-      ],
-      title: coreSearchDisplayTitle(project.name),
-    };
   }),
   timeline: () => Effect.fail(unavailable()),
 });
