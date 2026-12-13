@@ -1,4 +1,5 @@
 import { Schema } from 'effect';
+import { pricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
 
 import type {
   CatalogQuantityBasis,
@@ -136,7 +137,24 @@ export const assessQuantityBasisCompatibility = (
   if (request.tier !== undefined) {
     Object.assign(endpoints, { tier: request.tier });
   }
-  return { ...evidence(request, current), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
+  // Revalidation may cross a grid step. Confirm the original live lease, never extend it.
+  let confirmed = current;
+  const end = request.handoff.evidence.validUntil;
+  if (
+    current.evidence.purpose === 'PRICING' &&
+    end !== undefined &&
+    end === pricingLeaseEnd(request.effectiveAt) &&
+    current.evidence.assessedAt < end &&
+    current.evidence.validUntil !== undefined &&
+    end < current.evidence.validUntil
+  ) {
+    confirmed = {
+      ...current,
+      completeness: { ...current.completeness, nextApplicabilityBoundary: end },
+      evidence: { ...current.evidence, validUntil: end },
+    };
+  }
+  return { ...evidence(request, confirmed), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
 };
 
 export const quantityBasisUnavailable = (
