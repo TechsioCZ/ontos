@@ -246,8 +246,8 @@ const seedRealm = Effect.fn('TaxMerchandiseDelegation.seedRealm')(function* seed
   // Activation provisions the tenant's OntOS Search staff corpus, and Tax Rule Actions write their entries into it;
   // these module states are seeded directly, so the corpus is provisioned as an activation leaves it.
   yield* provisionFixtureStaffSearch({
-    adminConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).admin.connectionString),
     principalId: realm.author.principalId,
+    runtimeConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).runtime.connectionString),
     snapshot,
     tenantId,
   });

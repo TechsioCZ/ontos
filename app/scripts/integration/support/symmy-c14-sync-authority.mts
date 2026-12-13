@@ -64,8 +64,8 @@ export const prepareInternalSyncAuthority = Effect.fn('InternalC14Sync.prepareAu
   }
   // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
   yield* provisionFixtureStaffSearch({
-    adminConnectionString: Redacted.make(ownedDatabase.connections.admin.connectionString),
     principalId: systemPrincipalId,
+    runtimeConnectionString: Redacted.make(ownedDatabase.connections.runtime.connectionString),
     snapshot,
     tenantId,
   });

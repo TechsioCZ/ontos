@@ -165,8 +165,8 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     }
     // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
     yield* provisionFixtureStaffSearch({
-      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       principalId: systemId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
       snapshot,
       tenantId,
     });
