@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
-import { ApplyCommandResultSchema } from "@app/merchandise/contracts/apply-command";
+import { StorefrontOrderResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import {
   CartQuoteDiagnosticSchema,
   CartQuoteRequestSchema,
@@ -141,21 +141,17 @@ describe("cart quote wire and owner verdict", () => {
   it.effect("preserves REJECTED issues without inventing missing goods totals", () =>
     Effect.gen(function* rejectedWithoutTotals() {
       const validatedScope = yield* Schema.decodeUnknownEffect(CartScopeSchema)(scope);
-      const verdict = yield* Schema.decodeUnknownEffect(ApplyCommandResultSchema)({
-        entityIds: [],
-        revision: 7,
-        storefrontOrder: {
-          issues: [
-            {
-              code: "PRICE_CHANGED",
-              currentUnitPriceMinor: 1300,
-              message: "Changed",
-              productId: line.productId,
-            },
-          ],
-          lines: [],
-          outcome: "REJECTED",
-        },
+      const verdict = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)({
+        issues: [
+          {
+            code: "PRICE_CHANGED",
+            currentUnitPriceMinor: 1300,
+            message: "Changed",
+            productId: line.productId,
+          },
+        ],
+        lines: [],
+        outcome: "REJECTED",
       });
       const quote = yield* confirmCartQuote(validatedScope, verdict);
       expect(quote).toMatchObject({
@@ -183,11 +179,7 @@ describe("cart quote wire and owner verdict", () => {
                   totalMinor: 2420,
                   totalVatMinor: 420,
                 };
-          const verdict = yield* Schema.decodeUnknownEffect(ApplyCommandResultSchema)({
-            entityIds: [],
-            revision: 7,
-            storefrontOrder: order,
-          });
+          const verdict = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(order);
           const error = yield* Effect.flip(confirmCartQuote(validatedScope, verdict));
           expect(error.state).toBe("unavailable");
         }),
@@ -197,17 +189,13 @@ describe("cart quote wire and owner verdict", () => {
     it.effect(`refuses ${outcome} as evidence of a non-saving quote`, () =>
       Effect.gen(function* refusesSavedOrderVerdict() {
         const validatedScope = yield* Schema.decodeUnknownEffect(CartScopeSchema)(scope);
-        const verdict = yield* Schema.decodeUnknownEffect(ApplyCommandResultSchema)({
-          entityIds: [],
-          revision: 7,
-          storefrontOrder: {
-            issues: [],
-            lines: [],
-            outcome,
-            shippingPriceMinor: 0,
-            totalMinor: 2420,
-            totalVatMinor: 420,
-          },
+        const verdict = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)({
+          issues: [],
+          lines: [],
+          outcome,
+          shippingPriceMinor: 0,
+          totalMinor: 2420,
+          totalVatMinor: 420,
         });
         const error = yield* Effect.flip(confirmCartQuote(validatedScope, verdict));
         expect(error.state).toBe("unavailable");

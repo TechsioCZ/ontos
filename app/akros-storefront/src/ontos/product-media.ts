@@ -4,7 +4,7 @@ import { Option } from "effect";
 import { decodeMediaResponse } from "./media-response";
 // Product photos uploaded in OntOS are Core Media Assets. The storefront serves them from its own origin through the
 // governed media read; OntOS records every read (the storefront's service principal, the asset and its content hash).
-import { OntosError, readRecords } from "./gateway";
+import { OntosError, storefrontRead } from "./gateway";
 
 import { ASSET_ID, PRODUCT_ID } from "./media-path";
 
@@ -26,9 +26,8 @@ export const readProductImage = async (
     return undefined;
   }
   try {
-    const raw = await readRecords(
-      "merchandise",
-      "media",
+    const raw = await storefrontRead(
+      "/merchandise/media",
       {
         image: `media:${assetId}`,
         productId,

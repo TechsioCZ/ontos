@@ -1,6 +1,12 @@
 import { Option, Schema } from "effect";
 
-import { RELAY_PATH, TOKEN_PATH, tokenAnswer } from "./owner-relay";
+import {
+  RELAY_PATH,
+  TOKEN_PATH,
+  governedAnswer,
+  isGovernedRoute,
+  tokenAnswer,
+} from "./owner-relay";
 
 /**
  * The Storefront API edge's own routes as tests see them (`src/ontos/gateway.ts` `storefrontRoute`): the demo portal
@@ -80,6 +86,24 @@ export const storefrontApiDouble =
     const { pathname } = new URL(request.url);
     if (pathname === TOKEN_PATH) {
       return tokenAnswer();
+    }
+    // The Merchandise, order and catalog routes are answered from their owners, by `relay`; the account the edge
+    // proves for them is the portal account route's answer.
+    if (relay !== undefined && isGovernedRoute(request)) {
+      return await governedAnswer(
+        request,
+        async (route) => {
+          const accountRoute = new Request(
+            `${new URL(route.url).origin}${STOREFRONT_API_PREFIX}/portal-account`,
+            {
+              headers: route.headers,
+              method: "GET",
+            },
+          );
+          return await answer(await routeCallOf(accountRoute), accountRoute);
+        },
+        relay,
+      );
     }
     if (isRouteRequest(request)) {
       return await edgeAnswer(await answer(await routeCallOf(request), request));

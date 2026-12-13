@@ -19,8 +19,6 @@ import { catch as catchEffect } from "effect/Effect";
 
 export { createOperation, OperationError } from "@ontos/storefront-runtime";
 export type { Operation, OperationOptions } from "@ontos/storefront-runtime";
-/** The Storefront API edge's relay of this storefront's demo owner requests (`storefront-demo/v1/owner-requests`). */
-const OWNER_REQUESTS_PATH = "/commerce-storefront-api-api/storefront-demo/v1/owner-requests";
 const TOKEN_PATH = "/shell-super-app-api/auth/oauth2/token";
 const admission = createAdmission();
 const workPool = createWorkPool();
@@ -174,12 +172,6 @@ const failure = (response: Response, body: Schema.Json | undefined, path: string
     body,
   );
 };
-const segment = (value: string): string => {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value)) {
-    throw new Error(`Invalid path segment ${value}`);
-  }
-  return encodeURIComponent(value);
-};
 const retryRead = <A, E>(
   operation: Operation,
   attempt: Effect.Effect<A, E>,
@@ -288,15 +280,6 @@ export const forgetToken = (token: string) => {
   }
 };
 
-/** One owner request as the storefront would send it to the owner; the edge relays it. */
-interface OwnerRelayRequest {
-  /** JSON by its callers' types (`GatewayRequest`, `Schema.JsonObject`); the owner decodes it. */
-  readonly body: unknown;
-  readonly idempotencyKey: string | null;
-  readonly method: "GET" | "POST";
-  readonly owner: string;
-  readonly path: string;
-}
 /** What travels with a shopper's request: their portal cookies and the storefront origin they are on. */
 export interface Shopper {
   readonly cookie: string | null;
@@ -311,51 +294,7 @@ const noShopper: Shopper = { cookie: null, origin: null };
 export interface ShopperOptions extends OperationOptions {
   readonly shopper?: Shopper;
 }
-const OwnerStatusSchema = Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 200 }));
-/**
- * The edge answers a relayed owner request `200` with the owner's own body and states the owner's answer ahead of it
- * (`ontos-owner-*`): its status, its portal cookies, its `Location` and `Retry-After`.
- */
-const OwnerHeadSchema = Schema.Struct({
-  "ontos-owner-location": Schema.optionalKey(Schema.String),
-  "ontos-owner-retry-after": Schema.optionalKey(Schema.String),
-  "ontos-owner-set-cookies": Schema.fromJsonString(Schema.Array(Schema.String)),
-  "ontos-owner-status": Schema.NumberFromString.pipe(Schema.decodeTo(OwnerStatusSchema)),
-});
-type OwnerHead = typeof OwnerHeadSchema.Type;
-/** The owner's answer: its status and its JSON body, absent when it sent none. */
-interface OwnerAnswer {
-  readonly body: Schema.Json | undefined;
-  readonly status: number;
-}
-
-/** The owner's status, cookies, location and delay as the head of the Response the owner sent. */
-const ownerHeaders = (head: OwnerHead) => {
-  const headers = new Headers();
-  for (const cookie of head["ontos-owner-set-cookies"]) {
-    headers.append("set-cookie", cookie);
-  }
-  if (head["ontos-owner-location"] !== undefined) {
-    headers.set("location", head["ontos-owner-location"]);
-  }
-  if (head["ontos-owner-retry-after"] !== undefined) {
-    headers.set("retry-after", head["ontos-owner-retry-after"]);
-  }
-  return headers;
-};
-
 const noBodyStatus = (status: number) => [204, 205, 304].includes(status);
-
-/** The owner's answer as the Response the owner would have sent. */
-const toResponse = (head: OwnerHead, bytes: Uint8Array<ArrayBuffer> | null): Response => {
-  const headers = ownerHeaders(head);
-  const status = head["ontos-owner-status"];
-  const body = bytes === null || bytes.byteLength === 0 || noBodyStatus(status) ? null : bytes;
-  if (body !== null) {
-    headers.set("content-type", "application/json");
-  }
-  return new Response(body, { headers, status });
-};
 
 const relayHeaders = (token: string, shopper: Shopper) => {
   const headers = new Headers({
@@ -371,77 +310,6 @@ const relayHeaders = (token: string, shopper: Shopper) => {
   }
   return headers;
 };
-
-const malformed = () =>
-  new OntosError("OntOS relay answer is malformed", 502, "gateway_context_malformed");
-
-/** One relayed owner request: the edge's own refusal fails, the owner's answer (any status) succeeds. */
-const relayOwner = Effect.fn("akros.relayOwner")(function* relayOwner(
-  request: OwnerRelayRequest,
-  shopper: Shopper,
-  operation: Operation,
-  onResponse?: (response: Response) => Effect.Effect<void>,
-) {
-  const send = (token: string) =>
-    reach(
-      `${getConfig().shellUrl}${OWNER_REQUESTS_PATH}`,
-      {
-        // An absent body or key is left out: the edge reads only what is stated.
-        body: JSON.stringify(
-          Object.fromEntries(Object.entries(request).filter(([, value]) => value !== null)),
-        ),
-        cache: "no-store",
-        headers: relayHeaders(token, shopper),
-        method: "POST",
-        redirect: "manual",
-      },
-      operation,
-      OWNER_REQUEST,
-    );
-  const token = yield* accessToken(operation);
-  let response = yield* send(token);
-  if (response.status === 401) {
-    yield* readBytes(response, { maxBytes: ERROR_BYTES, operation }).pipe(Effect.ignore);
-    forgetToken(token);
-    response = yield* send(yield* accessToken(operation));
-  }
-  const head = response.ok
-    ? yield* Schema.decodeUnknownEffect(OwnerHeadSchema)(Object.fromEntries(response.headers)).pipe(
-        Effect.mapError(malformed),
-      )
-    : undefined;
-  // Cookies the owner set survive a body this storefront cannot read: they are observed before it is.
-  if (head !== undefined && onResponse !== undefined) {
-    yield* onResponse(toResponse(head, null));
-  }
-  const ownerStatus = head?.["ontos-owner-status"];
-  // An owner's refusal is held to the refusal bound, as when the storefront read the owner itself.
-  const bytes = yield* readBytes(response, {
-    maxBytes: ownerStatus !== undefined && ownerStatus < 400 ? RESPONSE_BYTES : ERROR_BYTES,
-    operation,
-  });
-  if (head === undefined || ownerStatus === undefined) {
-    const body = yield* parseJson(bytes).pipe(Effect.option);
-    return yield* Effect.fail(failure(response, Option.getOrUndefined(body), request.path));
-  }
-  // A successful owner answer must be JSON; a refusal's body is read where it is.
-  const parsed = parseJson(bytes);
-  let body: Schema.Json | undefined;
-  if (bytes.byteLength > 0) {
-    body = ownerStatus < 300 ? yield* parsed : Option.getOrUndefined(yield* Effect.option(parsed));
-  }
-  const answer: OwnerAnswer = { body, status: ownerStatus };
-  return { answer, response: toResponse(head, bytes) };
-});
-
-/** The owner's answer of a read or Action: its JSON body, or its refusal. */
-const ownerBody = (
-  { answer, response }: { answer: OwnerAnswer; response: Response },
-  path: string,
-) =>
-  answer.status >= 200 && answer.status < 300
-    ? Effect.succeed(answer.body ?? null)
-    : Effect.fail(failure(response, answer.body, path));
 
 /** The Storefront API's own routes: this storefront's governed requests to OntOS (`/storefront/v1/...`). */
 const STOREFRONT_API_PATH = "/commerce-storefront-api-api/storefront/v1";
@@ -526,29 +394,6 @@ export const storefrontRead = async <Query>(
         shopper,
         operation,
       ),
-    ),
-  );
-
-/** Every attempt is a fresh relay; arbitrary denials/contracts never authorize replay. */
-export const readRecords = async <Query>(
-  vertical: string,
-  readName: string,
-  query: Query & GatewayRequest<Query>,
-  { shopper = noShopper, ...options }: ShopperOptions = {},
-): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
-    retryRead(
-      operation,
-      Effect.gen(function* readAttempt() {
-        const name = yield* Effect.try({ catch: (cause) => cause, try: () => segment(readName) });
-        const path = `/reads/${name}`;
-        const relayed = yield* relayOwner(
-          { body: query, idempotencyKey: null, method: "POST", owner: vertical, path },
-          shopper,
-          operation,
-        );
-        return yield* ownerBody(relayed, path);
-      }),
     ),
   );
 
@@ -694,26 +539,3 @@ export const portalRoute = async (
     return read ? retryRead(operation, attempt) : attempt;
   });
 };
-
-/** Mutations, including consuming GETs, are sent once. The caller owns its idempotency key. */
-export const callAction = async <Payload>(
-  vertical: string,
-  actionSlug: string,
-  payload: Payload & GatewayRequest<Payload>,
-  idempotencyKey: string,
-  { shopper = noShopper, ...options }: ShopperOptions = {},
-): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
-    Effect.gen(function* actionAttempt() {
-      const path = yield* Effect.try({
-        catch: (cause) => cause,
-        try: () => `/${segment(vertical)}/actions/${segment(actionSlug)}`,
-      });
-      const relayed = yield* relayOwner(
-        { body: payload, idempotencyKey, method: "POST", owner: vertical, path },
-        shopper,
-        operation,
-      );
-      return yield* ownerBody(relayed, path);
-    }),
-  );

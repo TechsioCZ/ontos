@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import { vi } from "vitest";
 
 /**
@@ -8,6 +8,7 @@ import { vi } from "vitest";
 export const TOKEN_PATH = "/shell-super-app-api/auth/oauth2/token";
 export const RELAY_PATH = "/commerce-storefront-api-api/storefront-demo/v1/owner-requests";
 export const TEST_ACCESS_TOKEN = "storefront-test-access-token";
+const CUSTOMER_SESSION_HEADER = "ontos-customer-session";
 
 /** The client credentials the storefront exchanges for its access token. */
 export const stubStorefrontClient = (clientId = "storefront-test-client") => {
@@ -51,7 +52,7 @@ export const relayedRequest = async (request: Request): Promise<RelayedRequest> 
   return {
     authorization: request.headers.get("authorization"),
     body: relayed.body,
-    cookie: request.headers.get("ontos-customer-session"),
+    cookie: request.headers.get(CUSTOMER_SESSION_HEADER),
     idempotencyKey: relayed.idempotencyKey,
     method: relayed.method,
     origin: request.headers.get("origin"),
@@ -89,6 +90,9 @@ const ownerResponse = (response: Response): Response => {
 /** The Storefront API's own routes (`/storefront/v1/...`), as the storefront calls them. */
 export const STOREFRONT_API_PATH = "/commerce-storefront-api-api/storefront/v1";
 
+/** The portal realm's account read the edge makes to prove a governed route's shopper. */
+export const PORTAL_ACCOUNT_PATH = "/api/portal-auth/customer-account";
+
 /** The edge's public problem of a change its owner refused, as `owner-outcome-mapping.ts` states it. */
 const changeProblem = (status: number) =>
   status === 403
@@ -105,59 +109,372 @@ const InquiryReceiptSchema = Schema.Struct({
   taskRef: Schema.Struct({ resourceId: Schema.String }),
 });
 
-/**
- * The governed routes the storefront calls, each translated to the one owner request the edge sends and its answer
- * back, as the edge does: tests keep stating the owners' own behaviour.
- */
-const governedRoutes = new Map<
-  string,
-  {
-    readonly fromOwner: (response: Response) => Promise<Response>;
-    readonly toOwner: (request: Request) => Promise<RelayedRequest>;
+/** One owner request as the edge sends it for a governed route, with what travelled beside it on the route. */
+const ownerCallOf = (
+  request: Request,
+  call: Pick<RelayedRequest, "method" | "owner" | "path"> & {
+    readonly body?: Schema.Json;
+    readonly idempotent?: boolean;
+  },
+): RelayedRequest => ({
+  authorization: request.headers.get("authorization"),
+  body: call.body,
+  cookie: request.headers.get(CUSTOMER_SESSION_HEADER),
+  idempotencyKey:
+    call.idempotent === true ? (request.headers.get("idempotency-key") ?? undefined) : undefined,
+  method: call.method,
+  origin: request.headers.get("origin"),
+  owner: call.owner,
+  path: call.path,
+  readName: readNameOf(call.path),
+});
+
+type Ask = (owner: RelayedRequest) => Promise<Response>;
+type GovernedRoute = (request: Request, ask: Ask) => Promise<Response>;
+
+/** The owner requests each governed route request was answered with, by the request, so recorded requests can say. */
+const governedOwnerCalls = new Map<string, RelayedRequest[][]>();
+const fingerprintOf = async (request: Request) =>
+  `${request.method} ${request.url} ${await request.clone().text()}`;
+
+const CatalogMediaRouteSchema = Schema.Struct({
+  assetId: Schema.String,
+  productId: Schema.String,
+  rendition: Schema.String,
+});
+
+/** The Tenant the edge reads a Catalog image in: the storefront's own, from its registration. */
+export const STOREFRONT_TENANT_ID = "00000000-0000-4000-8000-000000000001";
+
+/** The edge's public problem of a read its owner refused (`owner-json.ts` `ownerReadCause`). */
+const readProblem = (
+  status: number,
+  hidden: { readonly code: string; readonly status: number },
+) => {
+  if (status === 403 || status === 404) {
+    return Response.json(hidden, { status: hidden.status });
   }
->([
+  if (status === 400 || status === 429) {
+    return Response.json(
+      { code: status === 400 ? "REQUEST_INVALID" : "REQUEST_LIMIT_EXCEEDED", status },
+      { status },
+    );
+  }
+  return Response.json({ code: "PRODUCT_DATA_UNAVAILABLE", status: 503 }, { status: 503 });
+};
+
+const notPermitted = { code: "STOREFRONT_NOT_PERMITTED", status: 403 } as const;
+const productHidden = { code: "PRODUCT_NOT_FOUND_OR_VISIBLE", status: 404 } as const;
+
+/** A read answered as its owner answered it, or as the edge's problem of the owner's refusal. */
+const readAnswer = async (response: Response, hidden: typeof notPermitted | typeof productHidden) =>
+  response.ok
+    ? new Response(await response.text(), { headers: { "content-type": "application/json" } })
+    : readProblem(response.status, hidden);
+
+const jsonOf = async (request: Request): Promise<Schema.Json> =>
+  Schema.decodeUnknownSync(Schema.Json)(await request.clone().json());
+
+const AccountSchema = Schema.Struct({
+  account: Schema.Struct({ id: Schema.String, partyId: Schema.String }),
+});
+
+/** The account the portal realm admits for the session presented on the route, as the edge asks for it. */
+const shopperAccount = async (request: Request, ask: Ask) => {
+  if (request.headers.get(CUSTOMER_SESSION_HEADER) === null) {
+    return Result.fail(
+      Response.json({ code: "CUSTOMER_SESSION_REQUIRED", status: 401 }, { status: 401 }),
+    );
+  }
+  const answer = await ask(
+    ownerCallOf(request, {
+      method: "GET",
+      owner: "commerce-customer-context",
+      path: PORTAL_ACCOUNT_PATH,
+    }),
+  );
+  const account = answer.ok
+    ? Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.fromJsonString(AccountSchema))(await answer.text()),
+      )
+    : undefined;
+  return account === undefined
+    ? Result.fail(Response.json({ code: "CUSTOMER_SESSION_INVALID", status: 401 }, { status: 401 }))
+    : Result.succeed(account.account);
+};
+
+const OrderCommandSchema = Schema.Struct({
+  command: Schema.Struct({
+    customerAccountId: Schema.optionalKey(Schema.String),
+    partyId: Schema.optionalKey(Schema.String),
+  }),
+});
+const PlacedSchema = Schema.Struct({ storefrontOrder: Schema.Json });
+
+/**
+ * The governed routes the storefront calls, each translated to the owner requests the edge sends and its answer back,
+ * as the edge does: tests keep stating the owners' own behaviour.
+ */
+const governedRoutes = new Map<string, GovernedRoute>([
   [
     `${STOREFRONT_API_PATH}/inquiries`,
-    {
-      fromOwner: async (response) => {
-        if (!response.ok) {
-          return changeProblem(response.status);
-        }
-        const receipt = Option.getOrUndefined(
-          Schema.decodeUnknownOption(Schema.fromJsonString(InquiryReceiptSchema))(
-            await response.text(),
-          ),
-        );
-        return receipt === undefined
-          ? changeProblem(503)
-          : Response.json(
-              { requestId: receipt.requestId, taskId: receipt.taskRef.resourceId },
-              { status: 201 },
-            );
-      },
-      toOwner: async (request) => {
-        const { inquiry, ...task } = Schema.decodeUnknownSync(InquiryRouteSchema, {
-          onExcessProperty: "error",
-        })(await request.clone().json());
-        return {
-          authorization: request.headers.get("authorization"),
+    async (request, ask) => {
+      const { inquiry, ...task } = Schema.decodeUnknownSync(InquiryRouteSchema, {
+        onExcessProperty: "error",
+      })(await request.clone().json());
+      const response = await ask(
+        ownerCallOf(request, {
           body: { ...task, storefrontInquiry: inquiry },
-          cookie: request.headers.get("ontos-customer-session"),
-          idempotencyKey: request.headers.get("idempotency-key") ?? undefined,
+          idempotent: true,
           method: "POST",
-          origin: request.headers.get("origin"),
           owner: "work-tasks",
           path: "/work-tasks/actions/submit-storefront-inquiry",
-          readName: readNameOf("/work-tasks/actions/submit-storefront-inquiry"),
-        };
-      },
+        }),
+      );
+      if (!response.ok) {
+        return changeProblem(response.status);
+      }
+      const receipt = Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.fromJsonString(InquiryReceiptSchema))(
+          await response.text(),
+        ),
+      );
+      return receipt === undefined
+        ? changeProblem(503)
+        : Response.json(
+            { requestId: receipt.requestId, taskId: receipt.taskRef.resourceId },
+            { status: 201 },
+          );
+    },
+  ],
+  [
+    `${STOREFRONT_API_PATH}/merchandise/records`,
+    async (request, ask) =>
+      await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: await jsonOf(request),
+            method: "POST",
+            owner: "merchandise",
+            path: "/reads/records",
+          }),
+        ),
+        notPermitted,
+      ),
+  ],
+  [
+    `${STOREFRONT_API_PATH}/merchandise/media`,
+    async (request, ask) =>
+      await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: await jsonOf(request),
+            method: "POST",
+            owner: "merchandise",
+            path: "/reads/media",
+          }),
+        ),
+        productHidden,
+      ),
+  ],
+  [
+    `${STOREFRONT_API_PATH}/merchandise/customer-orders`,
+    async (request, ask) => {
+      const shopper = await shopperAccount(request, ask);
+      if (Result.isFailure(shopper)) {
+        return shopper.failure;
+      }
+      const { searchParams } = new URL(request.url);
+      const orderId = searchParams.get("orderId");
+      const named = {
+        customerAccountId: shopper.success.id,
+        offset: Number(searchParams.get("offset") ?? "0"),
+      };
+      const lookup = orderId === null ? named : { ...named, orderId };
+      return await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: { view: { storefront: true, storefrontCustomerOrders: lookup } },
+            method: "POST",
+            owner: "merchandise",
+            path: "/reads/records",
+          }),
+        ),
+        notPermitted,
+      );
+    },
+  ],
+  [
+    `${STOREFRONT_API_PATH}/orders`,
+    async (request, ask) => {
+      const body = await jsonOf(request);
+      const { command } = Option.getOrElse(
+        Schema.decodeUnknownOption(OrderCommandSchema)(body),
+        (): typeof OrderCommandSchema.Type => ({ command: {} }),
+      );
+      if (command.customerAccountId !== undefined || command.partyId !== undefined) {
+        const shopper = await shopperAccount(request, ask);
+        if (Result.isFailure(shopper)) {
+          return shopper.failure;
+        }
+        if (
+          command.customerAccountId !== shopper.success.id ||
+          (command.partyId !== undefined && command.partyId !== shopper.success.partyId)
+        ) {
+          return Response.json({ code: "CUSTOMER_SESSION_INVALID", status: 401 }, { status: 401 });
+        }
+      }
+      const response = await ask(
+        ownerCallOf(request, {
+          body,
+          idempotent: true,
+          method: "POST",
+          owner: "merchandise",
+          path: "/merchandise/actions/place-storefront-order",
+        }),
+      );
+      if (!response.ok) {
+        return changeProblem(response.status);
+      }
+      const placed = Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.fromJsonString(PlacedSchema))(await response.text()),
+      );
+      return placed === undefined ? changeProblem(503) : Response.json(placed.storefrontOrder);
+    },
+  ],
+  [
+    `${STOREFRONT_API_PATH}/catalog-reads/market-catalog`,
+    async (request, ask) => {
+      const response = await ask(
+        ownerCallOf(request, {
+          body: await jsonOf(request),
+          method: "POST",
+          owner: "commerce-market-catalog",
+          path: "/reads/current-market-catalog",
+        }),
+      );
+      return response.ok
+        ? await readAnswer(response, notPermitted)
+        : readProblem(response.status, notPermitted);
+    },
+  ],
+  [
+    `${STOREFRONT_API_PATH}/catalog-reads/media`,
+    async (request, ask) => {
+      const { assetId, productId, rendition } = Schema.decodeUnknownSync(CatalogMediaRouteSchema)(
+        await jsonOf(request),
+      );
+      return await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: {
+              assetId,
+              productRef: {
+                moduleId: "commerce.catalog",
+                resourceId: productId,
+                resourceType: "commerce.catalog.product",
+                tenantId: STOREFRONT_TENANT_ID,
+              },
+              rendition,
+            },
+            method: "POST",
+            owner: "catalog",
+            path: "/reads/catalog-media-content",
+          }),
+        ),
+        productHidden,
+      );
     },
   ],
 ]);
 
+/** Whether a request is one of the governed routes the owner doubles answer as the edge does (`ownerRelay`). */
+export const isGovernedRoute = (request: Request) =>
+  governedRoutes.has(new URL(request.url).pathname);
+
 /**
- * A Shell double: the token endpoint answers a token, every relayed owner request goes to `answer`, anything else is
- * a 404.
+ * A governed route as the edge answers it: its owner requests go to `send`. An owner's answer comes in the relay's
+ * form (`ontos-owner-status`); a refusal without it is the edge's own (its boundary refused the route) and is the
+ * route's answer as it is.
+ */
+const throughGoverned = async (
+  request: Request,
+  governed: GovernedRoute,
+  send: (owner: RelayedRequest) => Promise<Response>,
+) => {
+  const refusals: Response[] = [];
+  const sent: RelayedRequest[] = [];
+  const key = await fingerprintOf(request);
+  governedOwnerCalls.set(key, [...(governedOwnerCalls.get(key) ?? []), sent]);
+  const answered = await governed(request, async (owner) => {
+    sent.push(owner);
+    const response = await send(owner);
+    if (!response.ok && !response.headers.has("ontos-owner-status")) {
+      refusals.push(response);
+    }
+    return ownerResponse(response);
+  });
+  return refusals[0] ?? answered;
+};
+
+/** The owner request of a governed route as a relay request, for doubles that state owners by relay requests. */
+const relayRequestOf = (request: Request, owner: RelayedRequest) => {
+  const headers = new Headers(request.headers);
+  headers.delete("idempotency-key");
+  headers.set("content-type", "application/json");
+  return new Request(new URL(RELAY_PATH, request.url), {
+    body: JSON.stringify({
+      body: owner.body,
+      idempotencyKey: owner.idempotencyKey,
+      method: owner.method,
+      owner: owner.owner,
+      path: owner.path,
+    }),
+    headers,
+    method: "POST",
+  });
+};
+
+/**
+ * A governed route answered as the edge answers it, with its owner requests answered by `ask`: the portal realm's
+ * account read as the caller states it, every other owner request as a relay request to `relay`.
+ */
+export const governedAnswer = async (
+  request: Request,
+  account: (request: Request) => Promise<Response>,
+  relay: (request: Request) => Response | Promise<Response>,
+): Promise<Response> => {
+  const governed = governedRoutes.get(new URL(request.url).pathname);
+  if (governed === undefined) {
+    return new Response(null, { status: 404 });
+  }
+  return await throughGoverned(request, governed, async (owner) =>
+    owner.path === PORTAL_ACCOUNT_PATH
+      ? await account(request)
+      : await relay(relayRequestOf(request, owner)),
+  );
+};
+
+/**
+ * A Shell double stated by relay requests (`relayedRequest`) that also answers the governed routes: each route's owner
+ * requests reach `handler` as relay requests, and its answer goes back as the edge answers the route.
+ */
+export const viaGovernedRoutes =
+  (handler: (request: Request) => Response | Promise<Response>) =>
+  async (request: Request): Promise<Response> => {
+    const governed = governedRoutes.get(new URL(request.url).pathname);
+    return governed === undefined
+      ? await handler(request)
+      : await throughGoverned(
+          request,
+          governed,
+          async (owner) => await handler(relayRequestOf(request, owner)),
+        );
+  };
+
+/**
+ * A Shell double: the token endpoint answers a token, every owner request (relayed or behind a governed route) goes to
+ * `answer`, anything else is a 404.
  */
 export const ownerRelay =
   (answer: (relayed: RelayedRequest, request: Request) => Response | Promise<Response>) =>
@@ -168,8 +485,11 @@ export const ownerRelay =
     }
     const governed = governedRoutes.get(pathname);
     if (governed !== undefined) {
-      const owner = await governed.toOwner(request);
-      return await governed.fromOwner(ownerResponse(await answer(owner, request)));
+      return await throughGoverned(
+        request,
+        governed,
+        async (owner) => await answer(owner, request),
+      );
     }
     if (pathname !== RELAY_PATH) {
       return new Response(null, { status: 404 });
@@ -208,24 +528,37 @@ export const ownerDouble = (
       await relayedAnswer(await answer({ ...relayed, query: relayed.body }, request)),
   );
 
-/** The owner calls among recorded Shell requests, in order; the token requests are left out. */
+/** The owner calls among recorded Shell requests, in order, also behind governed routes; token requests are left out. */
 export const relayedCalls = async (
   requests: readonly Request[],
   which: (owner: OwnerCall) => boolean = () => true,
 ): Promise<OwnerCall[]> => {
-  const calls = await Promise.all(
-    requests
-      .filter((request) => new URL(request.url).pathname === RELAY_PATH)
-      .map(async (request) => {
-        const relayed = await relayedRequest(request.clone());
-        return { ...relayed, query: relayed.body };
-      }),
+  const seen = new Map<string, number>();
+  const fingerprints = await Promise.all(requests.map(fingerprintOf));
+  const relayedOf = await Promise.all(
+    requests.map(async (request) =>
+      new URL(request.url).pathname === RELAY_PATH ? [await relayedRequest(request.clone())] : [],
+    ),
   );
-  return calls.filter(which);
+  const calls = requests.flatMap((request, index) => {
+    if (!governedRoutes.has(new URL(request.url).pathname)) {
+      return relayedOf[index] ?? [];
+    }
+    const key = fingerprints[index] ?? "";
+    const occurrence = seen.get(key) ?? 0;
+    seen.set(key, occurrence + 1);
+    return governedOwnerCalls.get(key)?.[occurrence] ?? [];
+  });
+  return calls.map((relayed) => ({ ...relayed, query: relayed.body })).filter(which);
 };
 
-/** A Shell double that answers the token endpoint itself and every other request as `answer` does. */
+/**
+ * A Shell double that answers the token endpoint itself and every other request as `answer` does; a governed route's
+ * owner requests reach `answer` as relay requests (`viaGovernedRoutes`).
+ */
 export const withAccessToken =
   (answer: (request: Request) => Response | Promise<Response>) =>
   async (request: Request): Promise<Response> =>
-    new URL(request.url).pathname === TOKEN_PATH ? tokenAnswer() : await answer(request);
+    new URL(request.url).pathname === TOKEN_PATH
+      ? tokenAnswer()
+      : await viaGovernedRoutes(answer)(request);

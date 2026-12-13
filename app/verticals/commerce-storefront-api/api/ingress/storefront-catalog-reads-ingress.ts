@@ -33,11 +33,8 @@ const unavailable = { code: 'PRODUCT_DATA_UNAVAILABLE' } as const;
 /** An image Catalog does not serve stays hidden; any other refusal leaves it unavailable. */
 const mediaCause = ownerReadCause({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' }, unavailable);
 
-/** A market catalog the owner does not grant is not permitted; any other refusal leaves the configuration unavailable. */
-const marketCatalogCause = ownerReadCause(
-  { code: 'STOREFRONT_NOT_PERMITTED' },
-  { code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' },
-);
+/** A market catalog the owner does not grant is not permitted; an owner outage is read again (`RETRY_READ`). */
+const marketCatalogCause = ownerReadCause({ code: 'STOREFRONT_NOT_PERMITTED' }, unavailable);
 
 const marketCatalog = (
   { payload }: { readonly payload: StorefrontMarketCatalogQuestion },

@@ -5,7 +5,7 @@ import "server-only";
 import type { MarketReadOperation } from "./market";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
-import { readRecords } from "./gateway";
+import { storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 
 const CheckoutOptions = Schema.Struct({
@@ -65,7 +65,7 @@ export const readCheckoutOptions = async (
                   };
             const body = Option.getOrUndefined(
               decodeCheckoutOptions(
-                await readRecords("merchandise", "records", { view }, { operation }),
+                await storefrontRead("/merchandise/records", { view }, { operation }),
               ),
             );
             if (body === undefined || body.market?.marketId !== marketId) {

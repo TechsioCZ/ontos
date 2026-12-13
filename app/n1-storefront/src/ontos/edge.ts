@@ -287,11 +287,48 @@ const decodeProblemCode = Schema.decodeUnknownOption(
 /** One governed route: its path below `/storefront/v1`, its JSON body and, for a change, its Idempotency-Key. */
 export interface StorefrontRouteRequest {
   readonly body?: Schema.Json;
+  /** The request's correlation id, when the caller logs it; a fresh one otherwise. */
+  readonly correlationId?: string;
   readonly idempotencyKey?: string;
   readonly method: "DELETE" | "GET" | "POST" | "PUT";
   readonly path: string;
   readonly shopper?: Shopper;
 }
+
+/**
+ * A Storefront API request with the storefront's access token and what travels beside it: the Channel, a signed-in
+ * shopper's portal session and origin, a fresh correlation id and, for a change, its Idempotency-Key.
+ */
+export const storefrontRequest = (
+  config: StorefrontConfiguration,
+  token: string,
+  request: StorefrontRouteRequest,
+  correlationId: string = request.correlationId ?? crypto.randomUUID(),
+) => {
+  const shopper = request.shopper ?? {};
+  const base = HttpClientRequest.make(request.method)(
+    `${config.shellUrl}${STOREFRONT_API_PATH}${request.path}`,
+  ).pipe(
+    HttpClientRequest.setHeaders(
+      Record.getSomes({
+        authorization: Option.some(`Bearer ${token}`),
+        "idempotency-key": Option.fromNullishOr(request.idempotencyKey),
+        "ontos-channel": Option.some("B2C"),
+        "ontos-customer-session": Option.fromNullishOr(shopper.cookie).pipe(
+          Option.filter((value) => value !== ""),
+        ),
+        origin: Option.fromNullishOr(shopper.origin),
+        "x-correlation-id": Option.some(correlationId),
+      }),
+    ),
+  );
+  return request.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, request.body);
+};
+
+/** The held token the edge refused is renewed on the next request. */
+export const refusedToken = (config: StorefrontConfiguration, token: string) => {
+  forgetToken(config, token);
+};
 
 /**
  * One Storefront API request with the storefront's access token: the answer decoded with `answer`, or the edge's
@@ -308,25 +345,7 @@ export const storefrontRoute = Effect.fn("n1.edge.storefrontRoute")(function* st
   client: (client: HttpClient.HttpClient) => HttpClient.HttpClient = (same) => same,
 ) {
   const token = yield* storefrontAccessToken(config);
-  const shopper = request.shopper ?? {};
-  const base = HttpClientRequest.make(request.method)(
-    `${config.shellUrl}${STOREFRONT_API_PATH}${request.path}`,
-  ).pipe(
-    HttpClientRequest.setHeaders(
-      Record.getSomes({
-        authorization: Option.some(`Bearer ${token}`),
-        "idempotency-key": Option.fromNullishOr(request.idempotencyKey),
-        "ontos-channel": Option.some("B2C"),
-        "ontos-customer-session": Option.fromNullishOr(shopper.cookie).pipe(
-          Option.filter((value) => value !== ""),
-        ),
-        origin: Option.fromNullishOr(shopper.origin),
-        "x-correlation-id": Option.some(crypto.randomUUID()),
-      }),
-    ),
-  );
-  const sent =
-    request.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, request.body);
+  const sent = storefrontRequest(config, token, request);
   const response = yield* client(yield* HttpClient.HttpClient).execute(sent);
   if (response.status < 200 || response.status >= 300) {
     if (response.status === 401) {

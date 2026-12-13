@@ -4,13 +4,20 @@ import { spawn } from "node:child_process";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { callAction, createOperation, OntosError, readRecords, portalRoute } from "@/ontos/gateway";
+import {
+  createOperation,
+  OntosError,
+  portalRoute,
+  storefrontAction,
+  storefrontRead,
+} from "@/ontos/gateway";
 import type { OperationOptions } from "@/ontos/gateway";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { serveHttp } from "../support/http";
 import {
   ownerAnswer,
   RELAY_PATH,
+  STOREFRONT_API_PATH,
   relayedRequest,
   stubStorefrontClient,
   TEST_ACCESS_TOKEN,
@@ -59,7 +66,7 @@ const render = async (
         import { randomUUID } from 'node:crypto';
         import { renderToReadableStream } from 'next/dist/compiled/react-server-dom-webpack/server.node';
         import { nextRequest } from './tests/support/next-request';
-        const read = (query = {}) => gateway.readRecords('merchandise', 'records', query);
+        const read = (query = {}) => gateway.storefrontRead('/merchandise/records', query);
         const cached = React.cache(randomUUID);
         const checkpoint = (value) => new Promise(resolve => {
           process.once('message', resolve);
@@ -184,6 +191,58 @@ let always: (() => Response) | null;
 let blockedTree: ReturnType<typeof deferred> | null;
 let pendingRenders: ReturnType<typeof deferred> | null;
 
+/** A scripted owner answer (relay form) is the governed route's answer: its body with the owner's status. */
+const routeAnswer = (response: Response) => {
+  const status = response.headers.get("ontos-owner-status");
+  return status === null
+    ? response
+    : new Response(response.body, {
+        headers: { "content-type": "application/json" },
+        status: Number(status),
+      });
+};
+
+/** The owner request behind a relay request or a governed route: its body and, for the records read, its name. */
+const ownerOf = async (request: Request) => {
+  const { pathname } = new URL(request.url);
+  if (!pathname.startsWith(STOREFRONT_API_PATH)) {
+    return await relayedRequest(request);
+  }
+  const text = await request.text();
+  return {
+    body:
+      text === "" ? undefined : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(text),
+    readName: pathname.endsWith("/merchandise/records") ? "records" : undefined,
+  };
+};
+
+/** The edge as the storefront meets it: a relay request (portal) or a governed route, answered as scripted. */
+const edge = async (request: Request): Promise<Response> => {
+  if (always !== null) {
+    return always();
+  }
+  const queued = responses.shift();
+  if (queued !== undefined) {
+    return queued;
+  }
+  const owner = await ownerOf(request);
+  relayed += 1;
+  if (owner.readName !== undefined) {
+    if (relayed === 2) {
+      pendingRenders?.resolve(null);
+    }
+    await pendingRenders?.promise;
+    if (Schema.is(Schema.Struct({ tree: Schema.Literal(true) }))(owner.body)) {
+      await blockedTree?.promise;
+    }
+    return ownerAnswer({ n: relayed, query: owner.body ?? null });
+  }
+  if (actionFailure !== null) {
+    return actionFailure;
+  }
+  return ownerAnswer({ n: relayed, query: owner.body ?? null });
+};
+
 beforeEach(async () => {
   relayed = 0;
   responses = [];
@@ -192,32 +251,13 @@ beforeEach(async () => {
   blockedTree = null;
   pendingRenders = null;
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname === TOKEN_PATH) {
+    const { pathname } = new URL(request.url);
+    if (pathname === TOKEN_PATH) {
       return tokenAnswer();
     }
-    if (always !== null) {
-      return always();
-    }
-    const queued = responses.shift();
-    if (queued !== undefined) {
-      return queued;
-    }
-    const owner = await relayedRequest(request);
-    relayed += 1;
-    if (owner.readName !== undefined) {
-      if (relayed === 2) {
-        pendingRenders?.resolve(null);
-      }
-      await pendingRenders?.promise;
-      if (Schema.is(Schema.Struct({ tree: Schema.Literal(true) }))(owner.body)) {
-        await blockedTree?.promise;
-      }
-      return ownerAnswer({ n: relayed, query: owner.body ?? null });
-    }
-    if (actionFailure !== null) {
-      return actionFailure;
-    }
-    return ownerAnswer({ n: relayed, query: owner.body ?? null });
+    return pathname.startsWith(STOREFRONT_API_PATH)
+      ? routeAnswer(await edge(request))
+      : await edge(request);
   });
   stubStorefrontClient();
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
@@ -232,16 +272,15 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 const read = (query: Schema.JsonObject = {}, options: OperationOptions = {}) =>
-  context.run(() => readRecords("merchandise", "records", query, options));
-const action = async (
-  vertical: string,
-  actionSlug: string,
-  payload: Schema.JsonObject,
-  idempotencyKey: string,
-) => await context.run(() => callAction(vertical, actionSlug, payload, idempotencyKey));
+  context.run(() => storefrontRead("/merchandise/records", query, options));
+const action = async (payload: Schema.JsonObject, idempotencyKey: string) =>
+  await context.run(() => storefrontAction("/orders", payload, idempotencyKey));
 /** The requests that reached the edge relay; the token request is the Shell's, not an owner's. */
 const relays = () =>
-  network.requests.filter((request) => new URL(request.url).pathname === RELAY_PATH);
+  network.requests.filter(({ url }) => {
+    const { pathname } = new URL(url);
+    return pathname === RELAY_PATH || pathname.startsWith(STOREFRONT_API_PATH);
+  });
 const relayAt = (index: number) => {
   const request = relays()[index];
   if (request === undefined) {
@@ -274,16 +313,14 @@ describe("OntOS owner requests through the Storefront API edge", () => {
   it("keeps JSON.stringify omission and array-null behavior in the relayed body", async () => {
     const optional: OptionalValue = {};
     await context.run(() =>
-      readRecords("merchandise", "records", {
+      storefrontRead("/merchandise/records", {
         items: [optional.value, { omitted: optional.value }],
         nested: { omitted: optional.value, retained: "yes" },
         optional: optional.value,
       }),
     );
     await network.idle();
-    expect(await relayAt(0).text()).toBe(
-      '{"body":{"items":[null,{}],"nested":{"retained":"yes"}},"method":"POST","owner":"merchandise","path":"/reads/records"}',
-    );
+    expect(await relayAt(0).text()).toBe('{"items":[null,{}],"nested":{"retained":"yes"}}');
   });
   it.each([null, true, 0, "opaque", [], { extra: [1, null, true] }])(
     "returns the owner's JSON answer %j unchanged",
@@ -291,7 +328,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       responses.push(ownerAnswer(body));
       expect(await read()).toEqual(body);
       actionFailure = ownerAnswer(body);
-      expect(await action("merchandise", "order", {}, "opaque-action")).toEqual(body);
+      expect(await action({}, "opaque-action")).toEqual(body);
     },
   );
   it("keeps a malformed successful owner answer as SyntaxError", async () => {
@@ -301,10 +338,6 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       }),
     );
     await expect(read()).rejects.toBeInstanceOf(SyntaxError);
-  });
-  it("refuses an edge answer that is not a relayed owner answer", async () => {
-    always = () => Response.json({ stale: "must not be returned" });
-    await expect(read()).rejects.toMatchObject({ code: "gateway_context_malformed", status: 502 });
   });
   it("keeps malformed edge refusals as terminal OntosError with their status", async () => {
     responses.push(new Response("{", { status: 503 }));
@@ -327,7 +360,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     });
     await network.idle();
     const request = relayAt(0);
-    expect(request.url).toBe(`${network.origin}${RELAY_PATH}`);
+    expect(request.url).toBe(`${network.origin}${STOREFRONT_API_PATH}/merchandise/records`);
     expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
     expect(request.headers.get("ontos-channel")).toBe("B2C");
     expect(request.headers.get("x-api-key")).toBeNull();
@@ -336,7 +369,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
   it("takes the access token once and keeps it for later requests", async () => {
     await read({ product: "one" });
     await read({ product: "two" });
-    await action("merchandise", "order", {}, "one");
+    await action({}, "one");
     await network.idle();
     expect(relays()).toHaveLength(3);
     expect(
@@ -391,17 +424,15 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     expect(renders.renderKeys[0]).not.toBe(renders.renderKeys[1]);
   });
   it("relays an Action once with its idempotency key", async () => {
-    await action("merchandise", "place-storefront-order", { command: {} }, "one");
+    await action({ command: {} }, "one");
     await network.idle();
-    expect(await relayAt(0).json()).toEqual({
-      body: { command: {} },
-      idempotencyKey: "one",
-      method: "POST",
-      owner: "merchandise",
-      path: "/merchandise/actions/place-storefront-order",
-    });
+    const request = relayAt(0);
+    expect(request.url).toBe(`${network.origin}${STOREFRONT_API_PATH}/orders`);
+    expect(request.headers.get("idempotency-key")).toBe("one");
+    expect(await request.json()).toEqual({ command: {} });
   });
-  it.each([400, 401, 409])(
+  // A 401 on a governed route is the edge refusing the access token, which is taken afresh once.
+  it.each([400, 403, 409])(
     "does not replay an owner refusal of a read (HTTP %s)",
     async (status: number) => {
       responses.push(ownerAnswer({ code: "assertion_rejected" }, { status }));
@@ -462,9 +493,9 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     }
   });
   it("never retries an Action after a refusal", async () => {
-    actionFailure = ownerAnswer({ code: "assertion_rejected" }, { status: 401 });
-    await expect(action("merchandise", "apply-command", {}, "once")).rejects.toMatchObject({
-      status: 401,
+    actionFailure = ownerAnswer({ code: "assertion_rejected" }, { status: 403 });
+    await expect(action({}, "once")).rejects.toMatchObject({
+      status: 403,
     });
     await network.idle();
     expect(relays()).toHaveLength(1);
@@ -495,12 +526,5 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     expect(request?.headers.get("ontos-customer-session")).toBe("commerce-portal.session=old");
     expect(request?.headers.get("origin")).toBe("https://akros.test");
     expect(request?.headers.get("idempotency-key")).toBeNull();
-  });
-  it("rejects path traversal before sending anything", async () => {
-    await expect(
-      context.run(() => readRecords("merchandise", "../actions/order", {})),
-    ).rejects.toThrow("Invalid path segment");
-    await network.idle();
-    expect(relays()).toHaveLength(0);
   });
 });

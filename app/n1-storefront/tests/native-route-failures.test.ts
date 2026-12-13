@@ -8,7 +8,6 @@ import { GET as image } from "../src/app/obrazky/[product]/[asset]/route";
 import { ownerServer } from "./support/owner-server";
 import {
   RELAY_PATH,
-  STOREFRONT_API_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
   storefrontClientEnvironment,
@@ -128,22 +127,9 @@ const backend = (phase: "read" | "mint" | "action", malformed = false) => {
       return failure(ownerHead(503));
     }).pipe(Effect.orDie),
   );
-  // The governed inquiry route (`POST /storefront/v1/inquiries`): the edge either refuses it before Work Tasks is
-  // called (`mint`) or answers Work Tasks' failure (`action`); both answers are its own 503, beyond the error bound.
-  const inquiries = HttpRouter.add(
-    "POST",
-    `${STOREFRONT_API_PATH}/inquiries`,
-    Effect.sync(() => {
-      mints += 1;
-      if (phase !== "mint") {
-        actions += 1;
-      }
-      return failure();
-    }),
-  );
   return {
     actions: () => actions,
-    layer: ownerServer(Layer.mergeAll(tokenRoute, relay, inquiries), environment),
+    layer: ownerServer(Layer.mergeAll(tokenRoute, relay), environment),
     mints: () => mints,
     reads: () => reads,
   };
@@ -272,7 +258,8 @@ describe("actual product image route retains the owner status the edge states", 
           status === 403 || status === 404 ? null : "5",
         );
         expect(response.headers.get("cache-control")).toBe("no-store");
-        expect(reads).toBe(1);
+        // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
+        expect(reads).toBe(status === 503 ? 3 : 1);
       }).pipe(Effect.provide(ownerServer(owner, environment)));
     });
   }
