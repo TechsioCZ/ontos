@@ -247,7 +247,12 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         operationKey: 'symmyJobPrivacyExecution.execute',
         registration: symmyJobPrivacyExecutionRead,
       },
-      { apiKey: 'symmy-job-status', operationKey: 'symmyJobStatus.execute', registration: symmyJobStatusRead },
+      {
+        apiKey: 'symmy-job-status',
+        integrationWorkloads: ['integration.symmy-poll'],
+        operationKey: 'symmyJobStatus.execute',
+        registration: symmyJobStatusRead,
+      },
       {
         apiKey: 'symmy-route-context',
         integrationWorkloads: [symmyCustomerExportOriginalWorkload],

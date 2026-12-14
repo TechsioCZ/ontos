@@ -12,12 +12,9 @@ import { identity } from 'effect';
 // <generated-governed-http-api-imports>
 import { AgentReviewApi } from './apis/agent-review.ts';
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { ClientsSearchApi } from './apis/clients-search.ts';
-import { ContactsSearchApi } from './apis/contacts-search.ts';
 import { IntakeClientPartyActionApi } from './apis/intake-client-party-action.ts';
 import { PendingClientIntakeApi } from './apis/pending-client-intake.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 // </generated-governed-http-api-imports>
 
 export type CrmReadiness = MicroVerticalReadiness;
@@ -45,12 +42,9 @@ export const crmApi = HttpApi.make('CrmApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(AgentReviewApi)
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(ClientsSearchApi)
-  .addHttpApi(ContactsSearchApi)
   .addHttpApi(IntakeClientPartyActionApi)
   .addHttpApi(PendingClientIntakeApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

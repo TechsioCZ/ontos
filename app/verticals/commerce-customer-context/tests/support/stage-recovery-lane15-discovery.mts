@@ -1,9 +1,9 @@
 import {
-  CoreDatabasePool,
   CorePersistenceLive,
-  DATABASE_POOLS,
   DatabaseConfig,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';

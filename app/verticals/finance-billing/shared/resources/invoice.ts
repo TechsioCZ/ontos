@@ -29,4 +29,5 @@ export const invoiceResourceDescriptor = {
   key: 'finance.billing.invoice',
   label: 'Invoice',
   owningModuleId: 'finance.billing',
+  recordPage: { page: 'finance.billing.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

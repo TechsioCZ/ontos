@@ -53,13 +53,16 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { LeasingStaffFirstBuildLive } from '../src/services/leasing-staff-index.service.ts';
+import { propertyLeasingStaffSearchDeployment } from '../src/staff-search.registrations.ts';
+
 // <generated-governed-http-handler-imports>
+import { occupancyDetailReadApiLive } from './occupancy-detail-read-server.ts';
 import { OccupancyReferenceValidatorsLive } from '../src/services/persistence.service.ts';
 import { agentReviewReadApiLive } from './agent-review-read-server.ts';
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { leasesReadApiLive } from './leases-search-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -147,6 +150,20 @@ const governedActionRuntimeLive = makeActionRuntimeLive(
   ),
 );
 
+/**
+ * Property Leasing's OntOS Search staff writers: its command writes the Occupancies entries it changed in its own transaction,
+ * and the first builds fill the units Core provisioned, each as Property Leasing's own writer only.
+ */
+const staffWritersLive = CoreSearchStaffWritersLive({
+  registrations: propertyLeasingStaffSearchDeployment,
+  writerModuleKey: 'property.leasing',
+});
+
+/** The first builds of the staff units for every Tenant Core provisioned them in; they serve no route. */
+const staffFirstBuildLive = GovernedReadLayer.mergeAll(...LeasingStaffFirstBuildLive).pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, staffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(propertyLeasingApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -159,9 +176,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
   agentReviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  leasesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  occupancyDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -176,6 +192,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(staffWritersLive),
+  GovernedReadLayer.provide(staffFirstBuildLive),
   // apply-command builds its contract, party and unit reference validators per request from that request's scope.
   GovernedReadLayer.provide(OccupancyReferenceValidatorsLive),
   GovernedReadLayer.provide(GovernedReadLayer.mergeAll(ActionPermissionLive)),

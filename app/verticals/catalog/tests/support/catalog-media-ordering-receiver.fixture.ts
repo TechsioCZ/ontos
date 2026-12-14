@@ -391,8 +391,8 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
   });
   const database = Layer.succeed(DatabaseConfig, pair.runtime);
   const persistence = CorePersistenceLive.pipe(
-    Layer.provide(database),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(database),
   );
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),

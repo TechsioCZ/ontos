@@ -52,8 +52,8 @@ import { marketSearchIngestionRegistrations } from '../../src/worker-host/search
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
 
-const unexpectedProjectionPage = () =>
-  Effect.die('This candidate-search fixture must not run a registered projection page');
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const companyId = '22222222-2222-4222-8222-222222222222';
@@ -389,7 +389,7 @@ describe('Market search projection', () => {
             expect(operationScope).toEqual(scope);
             return Effect.succeed(hits);
           },
-          searchPage: unexpectedProjectionPage,
+          searchPage: noSearchPage,
         },
         scope,
         { query: 'AKROS' },
@@ -416,7 +416,7 @@ describe('Market search projection', () => {
         metadata: [],
       });
       expect(
-        yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: unexpectedProjectionPage }, scope, {
+        yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: noSearchPage }, scope, {
           query: 'AKROS',
         }),
       ).toEqual([wire]);
@@ -447,12 +447,10 @@ describe('Market search projection', () => {
         expect(Schema.is(MarketsProviderResponseSchema)([{ ...wire, relevance }])).toBe(false);
         const malformed = Object.defineProperty({ ...hit }, 'relevance', { value: relevance });
         expect(
-          yield* loadMarkets(
-            { search: () => Effect.succeed([hit, malformed]), searchPage: unexpectedProjectionPage },
-            scope,
-            { query: 'AKROS' },
-          ),
-        ).toEqual([wire, wire]);
+          yield* loadMarkets({ search: () => Effect.succeed([hit, malformed]), searchPage: noSearchPage }, scope, {
+            query: 'AKROS',
+          }).pipe(Effect.flip),
+        ).toBeInstanceOf(ReadHandlerUnavailable);
       }
     }),
   );
@@ -477,7 +475,7 @@ describe('Market search projection', () => {
           ...patch,
         });
         expect(
-          yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: unexpectedProjectionPage }, scope, {
+          yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: noSearchPage }, scope, {
             query: 'AKROS',
           }).pipe(Effect.flip),
         ).toBeInstanceOf(ReadHandlerUnavailable);
@@ -821,7 +819,7 @@ it.effect('registers every lifecycle consumer and rejects denied company context
     Effect.provide(NodeCrypto.layer),
     Effect.provideService(CoreSearchQueryRuntime, {
       search: () => Effect.die('Denied context must not query search'),
-      searchPage: unexpectedProjectionPage,
+      searchPage: noSearchPage,
     }),
   ),
 );

@@ -29,4 +29,5 @@ export const documentResourceDescriptor = {
   key: 'finance.billing.document',
   label: 'Document',
   owningModuleId: 'finance.billing',
+  recordPage: { page: 'finance.billing.page.records', parameter: { in: 'query', name: 'documentId' } },
 } as const satisfies OntosResourceType;

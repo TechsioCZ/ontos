@@ -58,6 +58,7 @@ import { corePrincipals } from '../database/core-principals-view.ts';
 import { workStates } from '../database/schema.ts';
 import { changedAssignmentTarget } from './assignment-policy.ts';
 import { taskLookupAccess } from './task-lookup-access.ts';
+import { writeTaskStaffEntries } from './task-staff-index.service.ts';
 import { withHistory } from './work-history.ts';
 
 const workModuleId = 'work.tasks' as const;
@@ -880,7 +881,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
         state: row.state,
       } satisfies LoadedWorkRecords;
     }, Effect.mapError(unavailable));
-    const save = Effect.fn('Work.save')(function* save(expectedRevision: number, state: WorkState) {
+    const saveRow = Effect.fn('Work.saveRow')(function* saveRow(expectedRevision: number, state: WorkState) {
       const encoded = yield* Schema.encodeEffect(WorkStateSchema)(state).pipe(Effect.mapError(unavailable));
       const updatedAt = yield* DateTime.now;
       if (expectedRevision === 0) {
@@ -914,6 +915,12 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
       }
       return expectedRevision + 1;
     });
+    /** Saves the company's Work row and, in the same transaction, the staff entries of the Tasks it changed. */
+    const save = Effect.fn('Work.save')(function* save(expectedRevision: number, before: WorkState, state: WorkState) {
+      const revision = yield* saveRow(expectedRevision, state);
+      yield* writeTaskStaffEntries(transaction, scope, { after: state, before, revision });
+      return revision;
+    });
     const applyBulk = Effect.fn('Work.applyBulk')(function* applyBulk(
       command: BulkWorkCommand,
       expectedRevision: number,
@@ -935,6 +942,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
       }
       const revision = yield* save(
         expectedRevision,
+        snapshot.state,
         withHistory(snapshot.state, change.state, actor, now, yield* actorDisplayName()),
       );
       return { results: change.results, revision };
@@ -969,7 +977,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
         comments: [...(task.comments ?? []), comment],
         updatedAt: now,
       };
-      const revision = yield* save(expectedRevision, {
+      const revision = yield* save(expectedRevision, snapshot.state, {
         ...snapshot.state,
         tasks: snapshot.state.tasks.map((item) => (item.ref.resourceId === task.ref.resourceId ? updated : item)),
       });
@@ -1034,7 +1042,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
         now,
         yield* actorDisplayName(),
       );
-      const revision = yield* save(expectedRevision, recorded);
+      const revision = yield* save(expectedRevision, snapshot.state, recorded);
       return { project: recorded.projects?.find((item) => item.id === project.id) ?? project, revision };
     });
     const applyPlanning = Effect.fn('Work.applyPlanning')(function* applyPlanning(
@@ -1107,7 +1115,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
         tenantId: scope.tenantId,
       });
       const recorded = withHistory(snapshot.state, change.state, actor, now, yield* actorDisplayName());
-      const revision = yield* save(expectedRevision, recorded);
+      const revision = yield* save(expectedRevision, snapshot.state, recorded);
       return {
         revision,
         task: recorded.tasks.find((item) => item.ref.resourceId === change.task.ref.resourceId) ?? change.task,

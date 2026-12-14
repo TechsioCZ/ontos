@@ -29,4 +29,5 @@ export const opportunityResourceDescriptor = {
   key: 'demo.sales-pipeline.opportunity',
   label: 'Opportunity',
   owningModuleId: 'demo.sales-pipeline',
+  recordPage: { page: 'demo.sales-pipeline.page.records', parameter: { in: 'query', name: 'opportunityId' } },
 } as const satisfies OntosResourceType;

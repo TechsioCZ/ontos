@@ -10,6 +10,10 @@ export const facilityOperationsRegistration = defineVerticalRuntimeRegistration(
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'asset-detail': () => import('./src/api/asset-detail-client.ts'),
+      'device-detail': () => import('./src/api/device-detail-client.ts'),
+      'document-detail': () => import('./src/api/document-detail-client.ts'),
+      'meter-detail': () => import('./src/api/meter-detail-client.ts'),
       overview: () => import('./src/api/overview-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
@@ -37,10 +41,6 @@ export const facilityOperationsRegistration = defineVerticalRuntimeRegistration(
     },
     search: {
       // <generated-module-registration-search>
-      assets: () => import('./src/api/assets-search-client.ts'),
-      devices: () => import('./src/api/devices-search-client.ts'),
-      documents: () => import('./src/api/documents-search-client.ts'),
-      meters: () => import('./src/api/meters-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

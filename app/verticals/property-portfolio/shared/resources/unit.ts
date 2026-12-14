@@ -27,4 +27,5 @@ export const unitResourceDescriptor = {
   key: 'property.portfolio.unit',
   label: 'Unit',
   owningModuleId: 'property.portfolio',
+  recordPage: { page: 'property.portfolio.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

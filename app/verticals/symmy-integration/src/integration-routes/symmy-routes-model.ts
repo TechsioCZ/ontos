@@ -121,11 +121,16 @@ const isExecutorRefusal = ({ code, workloads }: Refusal) =>
 
 /**
  * What the panel would write before repeating a refused route change, in order: the Symmy executor's enrollment when
- * the Tenant has none, then the integration workloads missing in the company (the first of each refusal's
+ * the Tenant has none (which also resolves the owner workloads it is then granted), then the integration workloads missing in the company (the first of each refusal's
  * alternatives). `null` when any refusal is something else, which is the administrator's to fix.
  */
 export const symmyMissingPrerequisites = (refusals: readonly Refusal[]): SymmyPrerequisites | null => {
-  const executor = refusals.filter(isExecutorRefusal);
+  // Without the Symmy executor every owner workload the route needs of it is missing too; the repeated change grants
+  // them to the enrolled executor, so its enrollment resolves those refusals as well.
+  const executorMissing = refusals.some(isExecutorRefusal);
+  const executor = refusals.filter(
+    (refusal) => isExecutorRefusal(refusal) || (executorMissing && refusal.code === 'executor_binding_missing'),
+  );
   const bindings = refusals.filter(({ code }) => bindingRefusals.has(code));
   if (executor.length + bindings.length !== refusals.length) {
     return null;

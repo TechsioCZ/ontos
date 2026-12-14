@@ -16,27 +16,19 @@ import { CORE_SEARCH_FORMAT_VERSION } from '../../packages/core-runtime/src/sear
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
+/** The owners of legacy search projections. Work Tasks, Workforce and Facility Operations are found through OntOS
+ * staff search since their search workers were removed (dd64e4a08e..5481a5ac2f); they have no projection here.
+ */
 export const searchStageOwners = [
   'party.registry',
-  'demo.crm',
-  'demo.sales-pipeline',
-  'demo.merchandise',
-  'work.tasks',
-  'finance.billing',
-  'legal.agreements',
-  'property.portfolio',
-  'property.leasing',
-  'facility.operations',
   'commerce.market-catalog',
   'core.identity',
-  'demo.workforce',
   'projects.core',
 ] as const;
 
 type SearchStageOwner = (typeof searchStageOwners)[number];
 const rebuildTopicWorker = ['search-rebuild-requested', 'rebuild-search'] as const;
 const refreshTopicWorkers = [['search-refresh-requested', 'refresh-search'], rebuildTopicWorker] as const;
-const changedTopicWorkers = [['search-changed', 'project-search'], rebuildTopicWorker] as const;
 
 /** Read-only mirror of owner-local worker registrations, never imports their private implementations.
  * Empty entries are delivery gaps, not hypothetical producers or proof of an empty source.
@@ -54,13 +46,6 @@ const searchStageTopicWorkers = {
     ['people-search-rebuild-requested', 'rebuild-people-search'],
     ['principal-lifecycle-changed', 'project-people-lifecycle-search'],
   ],
-  'demo.crm': changedTopicWorkers,
-  'demo.merchandise': refreshTopicWorkers,
-  'demo.sales-pipeline': refreshTopicWorkers,
-  'demo.workforce': refreshTopicWorkers,
-  'facility.operations': refreshTopicWorkers,
-  'finance.billing': changedTopicWorkers,
-  'legal.agreements': changedTopicWorkers,
   'party.registry': [
     rebuildTopicWorker,
     ['party-created', 'project-party-created-to-search'],
@@ -79,9 +64,6 @@ const searchStageTopicWorkers = {
     ['official-identifier-ended', 'project-official-identifier-ended-to-search'],
   ],
   'projects.core': refreshTopicWorkers,
-  'property.leasing': refreshTopicWorkers,
-  'property.portfolio': refreshTopicWorkers,
-  'work.tasks': refreshTopicWorkers,
 } as const satisfies Record<SearchStageOwner, readonly (readonly [string, string])[]>;
 
 export const searchStageSubscriptions = searchStageOwners.flatMap((owner) =>
@@ -141,10 +123,10 @@ export const summarizeSearchStageInventory = (observations: readonly DerivedObse
       if (registeredWorkers.length === 0) {
         return 'producer_missing';
       }
-      // Workforce and Projects have registered workers; registration alone does not prove
+      // Projects has registered workers; registration alone does not prove
       // implemented handlers, committed producer emission or a deployed/settled projection.
       // Parent must re-admit these owners after their delivery slice, not infer readiness from stamps.
-      if (owner === 'demo.workforce' || owner === 'projects.core') {
+      if (owner === 'projects.core') {
         return 'producer_unverified';
       }
       if (liveCount === null || liveCount === 0) {

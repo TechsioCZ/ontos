@@ -17,8 +17,8 @@ import {
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
-const unexpectedProjectionPage = () =>
-  Effect.die('This candidate-search fixture must not run a registered projection page');
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
 
 /*
  * The gate questions the legacy rows moved to, asked through the very function each production call site runs, over
@@ -72,10 +72,7 @@ const peopleHits = Effect.fn('CallSites.peopleHits')(function* peopleHits(
     selectedLegalEntityId: scope.legalEntityId,
   });
   return yield* preparePeopleSearch({ query: 'owner' }, { readKey: 'core.identity.people', scope }).pipe(
-    Effect.provideService(CoreSearchQueryRuntime, {
-      search: () => Effect.succeed([hit]),
-      searchPage: unexpectedProjectionPage,
-    }),
+    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]), searchPage: noSearchPage }),
     withGate(accessCase),
   );
 });

@@ -14,7 +14,9 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
       'demo-catalog-revision': () => import('./src/api/demo-catalog-revision-client.ts'),
       'demo-order-export': () => import('./src/api/demo-order-export-client.ts'),
       media: () => import('./src/api/media-client.ts'),
+      'order-detail': () => import('./src/api/order-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
+      'product-detail': () => import('./src/api/product-detail-client.ts'),
       records: () => import('./src/api/records-client.ts'),
       // </generated-module-registration-apis>
     },
@@ -35,8 +37,6 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      orders: () => import('./src/api/orders-search-client.ts'),
-      products: () => import('./src/api/products-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

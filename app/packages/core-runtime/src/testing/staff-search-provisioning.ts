@@ -5,7 +5,7 @@ import { SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
-import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
+import { defineDatabaseIdentityEnrollment } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { ActiveApplicationCompositionSnapshot } from '../modules/active-application-composition.ts';
@@ -45,11 +45,13 @@ export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconci
 /** `reconcileFixtureStaffSearch` over the fixture's admin connection, for the published `snapshot`. */
 export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provision')(function* provision(input: {
   readonly adminConnectionString: Redacted.Redacted;
+  /** The identities the admin connection's scoped writes are verified against; by default none beyond Core's own. */
+  readonly enrollment?: DatabaseIdentityEnrollment;
   readonly principalId: string;
   readonly snapshot: ActiveApplicationCompositionSnapshot;
   readonly tenantId: string;
 }) {
-  const enrollment = yield* DatabaseIdentityEnrollmentContext;
+  const enrollment = input.enrollment ?? defineDatabaseIdentityEnrollment([]);
   const { composition, configuration } = yield* Effect.all(
     {
       composition: buildApplicationCompositionCatalog(input.snapshot.composition),

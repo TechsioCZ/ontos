@@ -11,6 +11,7 @@ import {
   makeActiveApplicationCompositionService,
   parseDatabaseConfig,
   TrustedPrincipalContextSchema,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import {
@@ -19,7 +20,7 @@ import {
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';

@@ -797,11 +797,94 @@ const refuseOperationOutsideItsRoute = (
         }),
       );
 
+/** A repeatable assertion this verifier accepted, with what its acceptance depended on. */
+interface RememberedVerification {
+  readonly compositionRevision: string;
+  readonly configuration: VerificationConfiguration;
+  readonly expiresAtMillis: number;
+  readonly verified: VerifiedGatewayPrincipal;
+}
+/** How many remembered assertions one verifier keeps before it drops the expired ones. */
+const REMEMBERED_VERIFICATION_SWEEP_SIZE = 1024;
+
+/**
+ * The assertions a storefront presents again and again: its access token at the edge on every request, and a
+ * storefront search read at Commerce Search for its five seconds. One accepted under the same verifier configuration
+ * and the same active composition is the same verification until it expires, so it is not verified again. Every other
+ * assertion is verified each time it is presented; nothing refused is kept.
+ */
+const makeRememberedVerifications = () => {
+  const remembered = new Map<string, RememberedVerification>();
+  return {
+    get: (token: string, configuration: VerificationConfiguration, compositionRevision: string, nowMillis: number) => {
+      const kept = remembered.get(token);
+      return kept !== undefined &&
+        kept.configuration === configuration &&
+        kept.compositionRevision === compositionRevision &&
+        nowMillis < kept.expiresAtMillis
+        ? kept.verified
+        : undefined;
+    },
+    has: (token: string) => remembered.has(token),
+    keep: (token: string, entry: RememberedVerification, nowMillis: number) => {
+      if (remembered.size >= REMEMBERED_VERIFICATION_SWEEP_SIZE) {
+        for (const [candidate, kept] of remembered) {
+          if (kept.expiresAtMillis <= nowMillis) {
+            remembered.delete(candidate);
+          }
+        }
+      }
+      remembered.set(token, entry);
+    },
+  };
+};
+
 export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   expectedAudience: Audience,
   expectedDeployment: ReceivingGatewayDeployment,
 ) => {
   const receivingDeployment = Object.freeze({ ...expectedDeployment });
+  const remembered = makeRememberedVerifications();
+  /** What a remembered or newly verified assertion is checked against: the configuration, release and time now. */
+  const currentBasis = Effect.fnUntraced(function* currentBasis(options: GatewayPrincipalVerificationOptions) {
+    const configuration = yield* (yield* GatewayPrincipalVerifierConfiguration).configuration;
+    const snapshot = yield* loadActiveApplicationComposition(yield* ActiveApplicationCompositionService).pipe(
+      Effect.catchTags({ ActiveApplicationCompositionUnavailableError: mapRedemptionUnavailable }),
+    );
+    const nowMillis =
+      options.currentTimeSeconds === undefined
+        ? yield* Clock.currentTimeMillis
+        : Duration.toMillis(Duration.seconds(yield* options.currentTimeSeconds));
+    return { compositionRevision: snapshot.composition.revision, configuration, nowMillis };
+  });
+  // Only a token this verifier remembers reads its basis first; any other is verified exactly as before.
+  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(
+    token: string,
+    options: GatewayPrincipalVerificationOptions,
+  ) {
+    if (remembered.has(token)) {
+      const basis = yield* currentBasis(options);
+      const kept = remembered.get(token, basis.configuration, basis.compositionRevision, basis.nowMillis);
+      if (kept !== undefined) {
+        return kept;
+      }
+    }
+    const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options);
+    if (verified.readUse !== undefined || verified.tokenUse !== undefined) {
+      const basis = yield* currentBasis(options);
+      remembered.keep(
+        token,
+        {
+          compositionRevision: basis.compositionRevision,
+          configuration: basis.configuration,
+          expiresAtMillis: Duration.toMillis(Duration.seconds(verified.expiresAtEpochSeconds)),
+          verified,
+        },
+        basis.nowMillis,
+      );
+    }
+    return verified;
+  });
   function verifyPrincipal(
     authorization: Redacted.Redacted<string | undefined>,
     options: GatewayPrincipalVerificationEnvironmentOptions,
@@ -823,7 +906,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     const verification = readBearer(authorization).pipe(
-      Effect.flatMap((token) => verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options)),
+      Effect.flatMap((token) => verifyRemembering(token, options)),
       Effect.flatMap((verified) => refuseOperationOutsideItsRoute(verified, options.acceptsOperation)),
     );
     return options.environment === undefined

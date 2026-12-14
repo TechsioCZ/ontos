@@ -29,4 +29,8 @@ export const meterResourceDescriptor = {
   key: 'facility.operations.meter',
   label: 'Meter',
   owningModuleId: 'facility.operations',
+  recordPage: {
+    page: 'facility.operations.page.meters',
+    parameter: { in: 'query', name: 'meter', recordId: 'company-prefixed' },
+  },
 } as const satisfies OntosResourceType;

@@ -45,6 +45,7 @@ import type { AgendaId, AgendaSensitivity } from '../../shared/domain/common.ts'
 import { OverviewValueSchema, opsOverviewOf } from '../../shared/domain/ops-overview.ts';
 import type { OverviewValue } from '../../shared/domain/ops-overview.ts';
 import { agendaStates, files } from '../database/schema.ts';
+import { writeFacilityStaffEntries } from './facility-staff-index.service.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -648,6 +649,12 @@ export const persistenceService = Effect.fn('FacilityOperations.persistenceServi
         state: encoded,
       }).pipe(Effect.mapError(unavailable));
       const revision = yield* save(definition.id, snapshot, after);
+      yield* writeFacilityStaffEntries(transaction, scope, {
+        after,
+        agenda: definition.id,
+        before: snapshot.raw,
+        revision,
+      });
       if (loggedCommand(command._tag)) {
         yield* appendHistory(
           changeEntries({

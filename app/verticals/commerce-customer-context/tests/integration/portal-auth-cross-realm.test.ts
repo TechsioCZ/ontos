@@ -218,8 +218,8 @@ const shellAuthentication = Effect.fnUntraced(function* shellAuthentication() {
     Layer.provide(Layer.mergeAll(OAuthGrantRegistryLive, OAuthCredentialsLive, testAgentConnectionStoreLive)),
     Layer.provide(
       CorePersistenceLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
         Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
-        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
       ),
     ),
     Layer.provideMerge(

@@ -275,7 +275,7 @@ const browse: CoreSearchStructuredPageRequestInput = {
 const decodeRequest = Schema.decodeUnknownResult(CoreSearchStructuredPageRequestSchema, {
   onExcessProperty: 'error',
 });
-const codes = { compatibility: 'strict', probes: ['tr-001-r'] } as const;
+const codes = { compatibility: 'strict', prefix: false, probes: ['tr-001-r'] } as const;
 
 const accepts = (value: string) => Result.isSuccess(Schema.decodeUnknownResult(CoreSearchDecimalSchema)(value));
 const reason = (result: Result.Result<unknown, { readonly reason: string }>) =>
@@ -335,6 +335,10 @@ it('the profile fingerprint is canonical and changes with every index-time choic
       ]),
     ),
   ).toBe('{"a":null,"b":[1,{"c":"x"}]}');
+  // Plain text is quoted as it is; quotes, backslashes, controls and lone surrogates are escaped as JSON writes them.
+  expect(coreSearchStableJson(['č [x] 👕', String.raw`a"b\c`, 'tab\there', '\uD800x'])).toBe(
+    String.raw`["č [x] 👕","a\"b\\c","tab\there","\ud800x"]`,
+  );
 });
 
 it('the profile rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
@@ -727,9 +731,16 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
     { ...browse, include: { matchedMembers: 51, total: true } },
     { ...browse, profileFingerprint: 'abc' },
     { ...browse, binding: 'x'.repeat(301) },
-    { ...browse, codes: { compatibility: 'strict', probes: [] } },
+    { ...browse, codes: { compatibility: 'strict', prefix: false, probes: [] } },
     { ...browse, codes: { compatibility: 'loose', probes: ['tr-001-r'] } },
-    { ...browse, codes: { compatibility: 'broad', probes: Array.from({ length: 9 }, (_, index) => `code-${index}`) } },
+    {
+      ...browse,
+      codes: {
+        compatibility: 'broad',
+        prefix: false,
+        probes: Array.from({ length: 9 }, (_, index) => `code-${index}`),
+      },
+    },
     { ...browse, lexical: { ...lexical, query: 'x'.repeat(201) }, order: relevance },
     // One filter and one count request per facet, per (facet, unit) and per metric.
     { ...browse, filters: [browse.filters[0], browse.filters[0]] },
@@ -745,7 +756,7 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
     { ...browse, counts: [{ kind: 'metric-range', metric: 'price' }] },
     { ...browse, filters: [{ facet: 'color', kind: 'terms', values: ['red', 'red'] }] },
     { ...browse, counts: [{ facet: 'color', kind: 'terms', limit: 20, values: ['red', 'red'] }] },
-    { ...browse, codes: { compatibility: 'strict', probes: ['tr-001-r', 'tr-001-r'] } },
+    { ...browse, codes: { compatibility: 'strict', prefix: false, probes: ['tr-001-r', 'tr-001-r'] } },
     // Bucket boundaries ascend strictly by number, not by text.
     { ...browse, counts: [{ buckets: ['70', '60'], facet: 'length', kind: 'range', unit: 'cm' }] },
     { ...browse, counts: [{ buckets: ['60', '60.0'], kind: 'metric-range', members: 'matching', metric: 'price' }] },

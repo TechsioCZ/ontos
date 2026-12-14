@@ -542,8 +542,8 @@ export const serve = Effect.scoped(
       expectedRole: databaseConfig.expectedRole,
     });
     const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(Layer.succeed(DatabaseConfig, databaseConfig)),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
     );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));

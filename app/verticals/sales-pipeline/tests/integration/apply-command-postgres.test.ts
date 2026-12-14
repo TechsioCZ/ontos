@@ -1,3 +1,4 @@
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
 import { NodeCrypto } from '@effect/platform-node';
@@ -127,6 +128,7 @@ const nativeSalesPipelineCommands = Effect.scoped(
           return yield* Effect.fail('fixture-rollback' as const);
         }),
       )
+      .pipe(withFixtureStaffWriters)
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),

@@ -10,8 +10,16 @@ import { salesPipelineRecordsGrants, finishSalesPipelineRecords } from '../../sr
 import { opportunityVisible } from '../../src/services/record-reach.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { salesPipelineRegistration } from '../../vertical.registration.ts';
-import { scope } from './search-fixtures.ts';
 import { OpportunityIdSchema } from '../../shared/outbox/sales-pipeline-opportunity-stage-changed-v1.ts';
+
+const scope = {
+  authContextRef: 'job:records:test',
+  authMethod: 'system',
+  correlationId: 'records-test',
+  legalEntityId: '20000000-0000-4000-8000-000000000001',
+  principalId: '30000000-0000-4000-8000-000000000001',
+  tenantId: '10000000-0000-4000-8000-000000000001',
+} as const;
 
 const principal = {
   ...scope,

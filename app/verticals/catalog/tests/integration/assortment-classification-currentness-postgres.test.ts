@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { randomUUID } from 'node:crypto';
 
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
@@ -73,7 +73,7 @@ it.live('invalidates an empty Product classification proof when a category assig
             reason: 'Establish category fence for empty classification',
             tenantId,
           }),
-        ),
+        ).pipe(withUnrecordedStaffWrites),
       );
       const observed = yield* runScoped((transaction) =>
         observeOrVerifyAssortmentProductClassificationV1(

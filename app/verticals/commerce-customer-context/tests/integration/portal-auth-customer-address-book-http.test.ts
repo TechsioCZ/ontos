@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import {
   ActiveApplicationCompositionService,
@@ -7,7 +8,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
 import {
   bindGatewayPrincipalVerifier,
   makeGatewayPrincipalVerifierLayer,
@@ -332,6 +333,8 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
       Layer.succeed(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+      // The Action runtime is scripted, so the address book's staff search writes never run.
+      UnrecordedStaffWritersLive,
       makeGatewayPrincipalVerifierLayer(
         ConfigProvider.fromUnknown({
           ONTOS_GATEWAY_ISSUER: issuer,

@@ -11,10 +11,9 @@ import { productResourceDescriptor } from './shared/resources/product.ts';
 import { RecordsPage } from './src/routes/[lang]/provoz/produkty/page.tsx';
 // </generated-module-manifest-imports>
 import { merchandiseMcpContribution } from './shared/mcp/contribution.ts';
+import { merchandiseStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 
 import { merchandiseRuntimeManifest } from './vertical.runtime-declaration.ts';
-
-const moduleKey = merchandiseRuntimeManifest.module.id;
 
 export const merchandiseManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...merchandiseRuntimeManifest,
@@ -54,19 +53,8 @@ export const merchandiseManifest: OntosModuleManifestInput = defineOntosModuleMa
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'demo.merchandise.orders',
-        owningModuleId: moduleKey,
-        resourceType: 'demo.merchandise.order',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'demo.merchandise.products',
-        owningModuleId: moduleKey,
-        resourceType: 'demo.merchandise.product',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...merchandiseStaffSearchRegistrations],
   },
 });

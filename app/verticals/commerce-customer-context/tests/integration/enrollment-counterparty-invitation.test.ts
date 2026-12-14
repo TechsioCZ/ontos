@@ -169,9 +169,10 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       fixturePreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
-        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       ),
     ),
   );

@@ -33,4 +33,5 @@ export const marketResourceDescriptor = {
   key: 'commerce.market-catalog.market',
   label: 'Market',
   owningModuleId: 'commerce.market-catalog',
+  recordPage: { page: 'commerce.market-catalog.page.market-detail', parameter: { in: 'path', name: 'marketId' } },
 } as const satisfies OntosResourceType;

@@ -61,6 +61,8 @@ import {
 } from 'effect';
 import { FetchHttpClient, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
@@ -80,8 +82,7 @@ import {
   executeRetirePriceGroupWithAuthorization,
 } from '../../src/api/price-group-catalog-client.ts';
 import { PriceGroupCatalogDatabase, PriceGroupCatalogDatabaseLive } from '../../src/database/client.ts';
-import { PgClient } from '@effect/sql-pg';
-import { Reactivity } from 'effect/reactivity';
+
 import { CreatePriceGroupPayloadSchema } from '../../shared/actions/create-price-group.ts';
 import { CreatePriceGroupDefinitionRevisionPayloadSchema } from '../../shared/actions/create-price-group-definition-revision.ts';
 import { RetirePriceGroupPayloadSchema } from '../../shared/actions/retire-price-group.ts';
@@ -249,8 +250,8 @@ const guardOwnedDatabase = Effect.fn('PriceGroupCurrentFixture.guardOwnedDatabas
   ] as const) {
     const databaseContext = yield* Layer.build(
       PriceGroupCatalogDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate)),
         Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
-        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
       ),
     ).pipe(Effect.mapError(() => fail('database-identity-connect')));
     const database = Context.get(databaseContext, PriceGroupCatalogDatabase);
@@ -383,8 +384,8 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   yield* migrateOwner(bootstrap);
   const databaseConfig = Layer.succeed(DatabaseConfig, connections.runtime);
   const persistence = CorePersistenceLive.pipe(
-    Layer.provide(databaseConfig),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
   );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
@@ -441,6 +442,7 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
     Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+    Layer.provide(Reactivity.layer),
     Layer.provide(databaseConfig),
     Layer.provide(Reactivity.layer),
   );

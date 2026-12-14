@@ -158,7 +158,10 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   const scopeWhere = and(eq(financeStates.tenantId, scope.tenantId), eq(financeStates.legalEntityId, legalEntityId));
   /** The stored row, still encoded: a read decodes it after its transaction commits. */
   const loadStateRow = transaction
-    .select({ revision: financeStates.revision, state: financeStates.state })
+    .select({
+      revision: financeStates.revision,
+      state: financeStates.state,
+    })
     .from(financeStates)
     .where(scopeWhere)
     .limit(1)
@@ -166,29 +169,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
       Effect.mapError(unavailable),
       Effect.map(([row]): StateRow | undefined => row),
     );
-  const loadSearchStateRow = () =>
-    transaction
-      .select({
-        legalEntityId: financeStates.legalEntityId,
-        revision: financeStates.revision,
-        state: financeStates.state,
-        tenantId: financeStates.tenantId,
-      })
-      .from(financeStates)
-      .where(scopeWhere)
-      .limit(1)
-      .pipe(
-        Effect.mapError(unavailable),
-        Effect.flatMap(([row]) => {
-          if (row === undefined) {
-            return Effect.succeed<StateRow | undefined>(row);
-          }
-          if (row.tenantId !== scope.tenantId || row.legalEntityId !== legalEntityId) {
-            return Effect.fail(unavailable());
-          }
-          return Effect.succeed<StateRow>({ revision: row.revision, state: row.state });
-        }),
-      );
   const documents = {
     loadDocument: (documentId: string) =>
       transaction
@@ -215,7 +195,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   };
   return Effect.succeed({
     ...documents,
-    loadSearchStateRow,
     loadStateRow: () => loadStateRow,
     ...financeStateRepository({
       insert: (state) =>
@@ -241,7 +220,11 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
           Effect.flatMap((now) =>
             transaction
               .update(financeStates)
-              .set({ revision: revision + 1, state, updatedAt: DateTime.toDateUtc(now) })
+              .set({
+                revision: revision + 1,
+                state,
+                updatedAt: DateTime.toDateUtc(now),
+              })
               .where(and(scopeWhere, eq(financeStates.revision, revision)))
               .returning({ revision: financeStates.revision })
               .pipe(Effect.mapError(unavailable)),

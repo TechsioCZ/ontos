@@ -29,4 +29,8 @@ export const deviceResourceDescriptor = {
   key: 'facility.operations.device',
   label: 'Device',
   owningModuleId: 'facility.operations',
+  recordPage: {
+    page: 'facility.operations.page.security',
+    parameter: { in: 'query', name: 'device', recordId: 'company-prefixed' },
+  },
 } as const satisfies OntosResourceType;

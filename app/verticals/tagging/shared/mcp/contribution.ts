@@ -23,6 +23,7 @@ export const taggingMcpContribution = defineOntosMcpContribution({
   page: '/nastaveni/stitky',
   reads: {
     records: { title: { cs: 'Přehled štítků a přiřazení', en: 'Tags and assignments overview' } },
+    'tag-detail': { title: { cs: 'Detail štítku', en: 'Tag detail' } },
   },
   revision: { read: 'records' },
 });

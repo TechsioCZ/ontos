@@ -16,6 +16,7 @@ import type { CrmState } from '../../shared/domain/state.ts';
 import { EntityIdSchema, PrincipalIdSchema } from '../../shared/domain/common.ts';
 import { PendingClientIntakeResponseSchema } from '../../shared/apis/pending-client-intake.ts';
 import { crmStates } from '../database/schema.ts';
+import { writeCrmStaffEntries } from './crm-staff-index.service.ts';
 
 const unavailable = (cause: unknown) =>
   Object.defineProperty(
@@ -190,6 +191,8 @@ export const clientIntakeRepository = Effect.fn('Crm.clientIntake.repository')(f
     if (rows.length !== 1) {
       return yield* conflict();
     }
+    // The linked client's staff search entry (its Party relation) commits with the revision that links it.
+    yield* writeCrmStaffEntries(transaction, scope, legalEntityId, current.state, state, current.revision + 1);
     return {
       entityIds: [client.id],
       revision: current.revision + 1,

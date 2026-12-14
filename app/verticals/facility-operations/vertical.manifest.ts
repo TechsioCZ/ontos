@@ -10,6 +10,7 @@ import { AssetsPage } from './src/routes/[lang]/provoz/majetek/page.tsx';
 import { deviceResourceDescriptor } from './shared/resources/device.ts';
 import { documentResourceDescriptor } from './shared/resources/document.ts';
 import { DocumentsPage } from './src/routes/[lang]/provoz/dokumenty/page.tsx';
+import { facilityOperationsStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { meterResourceDescriptor } from './shared/resources/meter.ts';
 import { MetersPage } from './src/routes/[lang]/provoz/meridla/page.tsx';
 import { OverviewPage } from './src/routes/[lang]/provoz/prehled/page.tsx';
@@ -87,5 +88,6 @@ export const facilityOperationsManifest: OntosModuleManifestInput = defineOntosM
       },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...facilityOperationsStaffSearchRegistrations],
   },
 });

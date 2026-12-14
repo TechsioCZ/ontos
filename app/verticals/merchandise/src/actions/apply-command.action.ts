@@ -48,9 +48,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxPayloadSchema } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxProducerModuleKey } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxTopic } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
-export { createApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxMessage } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
-export type { ApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxPayload } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

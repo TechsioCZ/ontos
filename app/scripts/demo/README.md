@@ -537,9 +537,12 @@ in Správa oprávnění › Role.
 
 ### Nájempark CRM: entrusted contacts (S00)
 
-`node --env-file=.env scripts/demo/seed-siampark-crm.mts` writes the Nájempark (0021) CRM state once (`--reset`
-replaces it): six prospective tenants, three entrusted by Vedení to `external@najempark.demo` (Martin Krejčí), with
-contacts, calls/meetings and planned contacts. Management has `demo.crm.api-records.read` with selector `all`,
+`pnpm demo:seed:crm` (`scripts/demo/seed-crm-demo.mts --apply`, which the local stack runs after a reset) creates
+the Nájempark (0021) CRM data through the CRM's own Action as Vedení, only what Nájempark does not hold yet: six
+prospective tenants, three entrusted by Vedení to `external@najempark.demo` (Martin Krejčí), with contacts,
+calls/meetings and planned contacts. The same run creates Velkoobchod Hanák's CRM, the commercial company's
+Opportunities and the Nájempark baseline's Activities through their owners' Actions, so staff search finds each record
+as it is committed; no seed writes these owners' tables directly. Management has `demo.crm.api-records.read` with selector `all`,
 `demo.crm.apply-command.write` and the `demo.crm.client-owner.assign` field-write group. The external
 persona has `demo.crm.api-records.read` with selector `entrusted`, no CRM writes or owner assignment.
 Pipeline reads use the same ENTRUSTED restriction through `demo.sales-pipeline.api-records.read`, with no

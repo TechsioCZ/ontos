@@ -21,6 +21,7 @@ import {
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
 import { taggingRelations } from '../../src/database/schema.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 const nativeTaggingCommands = Effect.scoped(
   Effect.gen(function* nativeTaggingCommands() {
@@ -109,7 +110,7 @@ const nativeTaggingCommands = Effect.scoped(
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),
-);
+).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 it.layer(NodeCrypto.layerSecureRandom, { excludeTestServices: true })('native tagging commands', (suite) => {
   suite.effect(

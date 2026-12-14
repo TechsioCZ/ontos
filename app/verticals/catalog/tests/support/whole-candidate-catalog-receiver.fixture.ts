@@ -21,6 +21,8 @@ import {
   parseDatabaseConfig,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
 import {
@@ -31,7 +33,7 @@ import {
   ModuleStateGateLive,
   OperationalScopeResolverLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { CoreDatabase } from '@app/core-runtime/db/client';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { catalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
@@ -41,6 +43,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
+
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSink, NodeStream } from '@effect/platform-node';
 import { Socket } from 'node:net';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
@@ -904,6 +907,13 @@ const childProgram = Effect.gen(function* wholeCandidateCatalogChild() {
   );
 });
 const services = NodeServices.layer.pipe(
+  // Catalog's Actions write their staff search entries in their own transactions, as the Catalog API host binds them.
+  Layer.provideMerge(
+    CoreSearchStaffWritersLive({
+      registrations: catalogStaffSearchDeployment,
+      writerModuleKey: productStaffIndexUnit.writerModuleKey,
+    }),
+  ),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
   Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),

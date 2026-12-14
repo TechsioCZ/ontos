@@ -6,6 +6,8 @@ import { DATABASE_POOLS, loadActiveApplicationComposition } from '@app/core-runt
 // not-ready window) stays pending for its retry.
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import {
@@ -48,6 +50,8 @@ import { baselineVatChoices } from '../support/finance-tax-rates.ts';
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  // The in-memory ledgers have no staff corpus: no outcome here drafts an invoice to index.
+  Layer.merge(UnrecordedStaffWritersLive),
 );
 const registration = draftInvoiceFromWonOpportunityWorker;
 /** A delivery Core has already retried this often (its back-off has grown to hours). */

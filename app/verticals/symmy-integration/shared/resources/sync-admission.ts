@@ -27,4 +27,5 @@ export const syncAdmissionResourceDescriptor = {
   key: 'integration.symmy.sync-admission',
   label: 'Sync Admission',
   owningModuleId: 'integration.symmy',
+  recordPage: { none: 'Symmy has no Shell page for a sync admission yet.' },
 } as const satisfies OntosResourceType;

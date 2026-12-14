@@ -18,6 +18,150 @@
       "moduleKey": "commerce.customer-context",
       "reason": "The Saved Address owner rule is decided by Core's staff page statement as an owner SQL conjunct; no governed read decides staff search visibility any more.",
       "retiredIn": "feat/search-everything-1599 db601cee3d"
+    },
+    {
+      "key": "demo.crm.request-search-rebuild.write",
+      "moduleKey": "demo.crm",
+      "reason": "CRM clients and contacts are found through the OntOS Search staff corpus, written with each CRM write; no legacy search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.crm.search-clients.read",
+      "moduleKey": "demo.crm",
+      "reason": "Staff search finds CRM clients through the OntOS Search staff unit under demo.crm.client.list; the legacy client search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.crm.search-contacts.read",
+      "moduleKey": "demo.crm",
+      "reason": "Staff search finds CRM contact persons through the OntOS Search staff unit under demo.crm.contact.list; the legacy contact search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.sales-pipeline.request-search-rebuild.write",
+      "moduleKey": "demo.sales-pipeline",
+      "reason": "Opportunities are found through the OntOS Search staff corpus, written with each pipeline command; no legacy search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.sales-pipeline.search-opportunities.read",
+      "moduleKey": "demo.sales-pipeline",
+      "reason": "Staff search finds Opportunities through the OntOS Search staff unit under demo.sales-pipeline.opportunity.list; the legacy Opportunity search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.workforce.request-search-rebuild.write",
+      "moduleKey": "demo.workforce",
+      "reason": "Employees are written to the OntOS Search staff corpus in the Workforce save's own transaction and built by the owner's first build; the old employee search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "facility.operations.request-search-rebuild.write",
+      "moduleKey": "facility.operations",
+      "reason": "Assets, security devices, documents and meters are written to the OntOS Search staff corpus in the agenda save's own transaction and built by the owner's first builds; the old facility search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "legal.agreements.request-search-rebuild.write",
+      "moduleKey": "legal.agreements",
+      "reason": "Contracts and Documents are written to the OntOS Search staff corpus in the transaction of each Agreements command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "legal.agreements.search-contracts.read",
+      "moduleKey": "legal.agreements",
+      "reason": "Staff find Contracts through OntOS Search under the Agreements records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "legal.agreements.search-documents.read",
+      "moduleKey": "legal.agreements",
+      "reason": "Staff find Documents through OntOS Search under the Agreements records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.leasing.request-search-rebuild.write",
+      "moduleKey": "property.leasing",
+      "reason": "Occupancies are written to the OntOS Search staff corpus in the transaction of each Leasing command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.leasing.search-leases.read",
+      "moduleKey": "property.leasing",
+      "reason": "Staff find Occupancies through OntOS Search under the Leasing records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.api-search-labels.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Leasing and Agreements entries name their Property and Unit as related staff search entries; no search label read serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.request-search-rebuild.write",
+      "moduleKey": "property.portfolio",
+      "reason": "Properties, Units and Assets are written to the OntOS Search staff corpus in the transaction of each Portfolio command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-assets.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Assets through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-properties.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Properties through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-units.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Units through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "work.tasks.request-search-rebuild.write",
+      "moduleKey": "work.tasks",
+      "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "demo.merchandise.request-search-rebuild.write",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-orders.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-products.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.request-search-rebuild.write",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-documents.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-invoices.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
     }
   ]
 }

@@ -509,8 +509,8 @@ const releaseRuntimeOf = (runtimeUrl: string) =>
       const spiceDb = yield* loadSpiceDbConfig().pipe(Effect.orDie);
       const coreDatabase = Layer.mergeAll(
         CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
           Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
-          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
         ),
         makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([])),
       );

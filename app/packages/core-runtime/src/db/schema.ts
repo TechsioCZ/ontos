@@ -34,6 +34,7 @@ import { defineAccessTables } from './access-schema.ts';
 import type { CompanyAffiliation, CompanyMembershipStatus } from '../permissions/company-membership.ts';
 
 import { SHARED_RUNTIME_IDENTITY } from './database-identity-manifest.ts';
+import { STRUCTURED_CODE_FOLD_FROM, STRUCTURED_CODE_FOLD_TO } from '../search/structured/code-prefix.ts';
 
 export { emailDeliveries, emailSchema, emailSettings } from './email-schema.ts';
 
@@ -2468,6 +2469,12 @@ export const searchStructuredCodes = enableCoreGovernedRls(
         table.entryId,
         table.memberOrdinal,
       ),
+      // The codes a probe starts: one range of the ASCII-folded value per probe (`code-prefix.ts`).
+      index('core_search_structured_codes_prefix_idx').on(
+        table.tenantId,
+        table.scopeId,
+        sql`(translate(${table.codeValue}, ${sql.raw(STRUCTURED_CODE_FOLD_FROM)}, ${sql.raw(STRUCTURED_CODE_FOLD_TO)}) collate "C")`,
+      ),
       structuredEntryForeignKey(
         'core_search_structured_codes_tenant_entry_fk',
         table.tenantId,
@@ -2508,7 +2515,10 @@ export const searchStructuredTypoTerms = enableCoreGovernedRls(
         columns: [table.tenantId, table.scopeId, table.termId],
       }),
       uniqueIndex('core_search_structured_typo_terms_uk').on(table.tenantId, table.scopeId, table.term),
-      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys),
+      // No pending list: every indexing write updates a term's frequency (re-inserting its delete keys), and a pending
+      // list grown by those updates made the planner abandon this index for an array overlap over every term of the
+      // scope (DEV 2026-12-12: 55-190 ms per typo lookup, 8 ms through the index).
+      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys).with({ fastupdate: false }),
       structuredScopeForeignKey('core_search_structured_typo_terms_tenant_scope_fk', table.tenantId, table.scopeId),
       check('core_search_structured_typo_terms_frequency_ck', sql`${table.docFrequency} >= 0`),
       ...structuredChildPolicies('search_structured_typo_terms', table.tenantId, table.scopeId),
@@ -3103,6 +3113,7 @@ export const {
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;
+export const accessProjectionTokens = accessTables.projectionTokens;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
@@ -3242,12 +3253,14 @@ export const CORE_TABLE_INVENTORY = [
   'source_execution_gate_actions',
   'source_execution_fences',
   'access_intent_generations',
+  'access_projection_tokens',
   ...ACCESS_TABLE_INVENTORY,
 ] as const;
 
 export const coreDatabaseSchema = {
   ...accessDatabaseSchema,
   accessIntentGenerations,
+  accessProjectionTokens,
   applicationCompositionAuthority,
   applicationCompositionDrainAbandonments,
   applicationCompositionDurableWork,
@@ -3381,6 +3394,7 @@ export const CORE_TABLES = [
   sourceExecutionGateActions,
   sourceExecutionFences,
   accessIntentGenerations,
+  accessProjectionTokens,
   ...ACCESS_TABLES,
   agentProposals,
   legalEntityNavigationExclusions,

@@ -18,4 +18,5 @@ export const processingPurposeResourceDescriptor = {
   key: 'privacy.core.processing-purpose',
   label: 'Processing Purpose',
   owningModuleId: 'privacy.core',
+  recordPage: { none: 'Privacy has no Shell page for a processing purpose yet.' },
 } as const satisfies OntosResourceType;

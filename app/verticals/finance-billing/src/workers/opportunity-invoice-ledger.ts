@@ -1,4 +1,5 @@
 import { defineScopedRoutine } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { Context, DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -9,6 +10,8 @@ import type { FinanceState, Invoice, OpportunityAwaitingVat, OpportunityLeftWon 
 import type { CreateInvoiceFromOpportunityCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
 import { FinanceTaxRates } from '../integrations/tax-rates.ts';
 import { OpportunityNoLongerWon } from './opportunity-no-longer-won.ts';
+import { writeFinanceStaffEntriesForWorker } from '../services/finance-staff-index.service.ts';
+import type { StaffLedger } from '../services/finance-staff-index.service.ts';
 import { transitionFinance } from '../services/persistence.service.ts';
 import type { FinanceValidators } from '../services/persistence.service.ts';
 
@@ -113,20 +116,23 @@ const readLedger = Effect.fn('Finance.readOpportunityLedger')(function* readLedg
   return Option.some({ revision: row.revision, state });
 });
 
-/** Saves the ledger only if nobody saved it since it was read at `revision`. */
+/**
+ * Saves the ledger only if nobody saved it since it was read (`before`), and writes the staff search entries of what
+ * the save changed in the same worker transaction: the saved invoices are searchable in its commit.
+ */
 const saveLedger = Effect.fn('Finance.saveOpportunityLedger')(function* saveLedger(
   scope: OutboxWorkerLegalEntityScope,
-  revision: number,
+  before: StaffLedger,
   state: FinanceState,
-): Effect.fn.Return<void, FinanceError> {
+): Effect.fn.Return<void, FinanceError, CoreSearchStaffWriters> {
   const encoded = yield* Schema.encodeEffect(FinanceStateSchema)(state).pipe(Effect.mapError(unavailable));
   const [saved] = yield* scope.routineInvoker
-    .invoke(saveFinanceStateForWorkerRoutine, [revision, encoded])
+    .invoke(saveFinanceStateForWorkerRoutine, [before.revision, encoded])
     .pipe(Effect.mapError(unavailable));
   if (saved === undefined) {
     return yield* new FinanceConflict({ code: 'finance_conflict', reason: 'stale_revision' });
   }
-  return yield* Effect.void;
+  return yield* writeFinanceStaffEntriesForWorker(scope, before, { revision: saved.revision, state });
 });
 
 /**
@@ -143,13 +149,13 @@ export const draftOpportunityInvoiceInScope = Effect.fn('Finance.draftOpportunit
   ): Effect.fn.Return<
     Option.Option<Invoice>,
     FinanceError | OpportunityNoLongerWon,
-    SecureRandom.SecureRandom | FinanceTaxRates
+    CoreSearchStaffWriters | SecureRandom.SecureRandom | FinanceTaxRates
   > {
     const ledger = yield* readLedger(scope);
     if (Option.isNone(ledger)) {
       return Option.none();
     }
-    const { revision, state } = ledger.value;
+    const { state } = ledger.value;
     const left = state.opportunitiesLeftWon?.find((record) => record.opportunityId === command.opportunityId);
     if (left !== undefined && left.revision > wonRevision) {
       return yield* new OpportunityNoLongerWon({ leftAtRevision: left.revision });
@@ -178,7 +184,7 @@ export const draftOpportunityInvoiceInScope = Effect.fn('Finance.draftOpportunit
         }
       : result.state;
     if (result.changed || waitEnded) {
-      yield* saveLedger(scope, revision, saved);
+      yield* saveLedger(scope, ledger.value, saved);
     }
     return Option.fromUndefinedOr(result.invoice);
   },
@@ -202,12 +208,11 @@ export const recordOpportunityLeftWonInScope = Effect.fn('Finance.recordOpportun
   function* recordOpportunityLeftWonInScope(
     scope: OutboxWorkerLegalEntityScope,
     left: OpportunityLeftWon,
-  ): Effect.fn.Return<boolean, FinanceError> {
+  ): Effect.fn.Return<boolean, FinanceError, CoreSearchStaffWriters> {
     const ledger = yield* readLedger(scope);
     if (Option.isNone(ledger)) {
       return false;
     }
-    const { revision } = ledger.value;
     const waitEnded = withoutVatWait(ledger.value.state, left.opportunityId);
     const state = waitEnded ?? ledger.value.state;
     const recorded = state.opportunitiesLeftWon ?? [];
@@ -216,7 +221,7 @@ export const recordOpportunityLeftWonInScope = Effect.fn('Finance.recordOpportun
       recorded.some((record) => record.opportunityId === left.opportunityId && record.revision >= left.revision)
     ) {
       if (waitEnded !== undefined) {
-        yield* saveLedger(scope, revision, waitEnded);
+        yield* saveLedger(scope, ledger.value, waitEnded);
       }
       return true;
     }
@@ -225,7 +230,7 @@ export const recordOpportunityLeftWonInScope = Effect.fn('Finance.recordOpportun
       (record) =>
         record.opportunityId !== left.opportunityId && DateTime.isGreaterThanOrEqualTo(record.leftAt, keepFrom),
     );
-    yield* saveLedger(scope, revision, {
+    yield* saveLedger(scope, ledger.value, {
       ...state,
       opportunitiesLeftWon: [...kept, left].slice(-LEFT_WON_MAX_RECORDS),
     });
@@ -241,14 +246,14 @@ export const endOpportunityVatWaitInScope = Effect.fn('Finance.endOpportunityVat
   function* endOpportunityVatWaitInScope(
     scope: OutboxWorkerLegalEntityScope,
     opportunityId: OpportunityAwaitingVat['opportunityId'],
-  ): Effect.fn.Return<void, FinanceError> {
+  ): Effect.fn.Return<void, FinanceError, CoreSearchStaffWriters> {
     const ledger = yield* readLedger(scope);
     if (Option.isNone(ledger)) {
       return;
     }
     const waitEnded = withoutVatWait(ledger.value.state, opportunityId);
     if (waitEnded !== undefined) {
-      yield* saveLedger(scope, ledger.value.revision, waitEnded);
+      yield* saveLedger(scope, ledger.value, waitEnded);
     }
   },
 );
@@ -270,19 +275,19 @@ export const recordOpportunityVatNotReadyInScope = Effect.fn('Finance.recordOppo
   function* recordOpportunityVatNotReadyInScope(
     scope: OutboxWorkerLegalEntityScope,
     opportunityId: OpportunityAwaitingVat['opportunityId'],
-  ): Effect.fn.Return<VatWait, FinanceError> {
+  ): Effect.fn.Return<VatWait, FinanceError, CoreSearchStaffWriters> {
     const now = yield* DateTime.now;
     const ledger = yield* readLedger(scope);
     if (Option.isNone(ledger)) {
       return { firstNotReadyAt: now, over: false };
     }
-    const { revision, state } = ledger.value;
+    const { state } = ledger.value;
     const awaiting = state.opportunitiesAwaitingVat ?? [];
     const recorded = awaiting.find((record) => record.opportunityId === opportunityId);
     if (recorded !== undefined) {
       const over = Duration.isGreaterThanOrEqualTo(DateTime.distance(recorded.firstNotReadyAt, now), NOT_READY_WINDOW);
       if (over) {
-        yield* saveLedger(scope, revision, {
+        yield* saveLedger(scope, ledger.value, {
           ...state,
           opportunitiesAwaitingVat: awaiting.filter((record) => record.opportunityId !== opportunityId),
         });
@@ -292,7 +297,7 @@ export const recordOpportunityVatNotReadyInScope = Effect.fn('Finance.recordOppo
     const keepFrom = DateTime.subtract(now, { days: AWAITING_VAT_RETENTION_DAYS });
     const kept = awaiting.filter((record) => DateTime.isGreaterThanOrEqualTo(record.firstNotReadyAt, keepFrom));
     const first: OpportunityAwaitingVat = { firstNotReadyAt: now, opportunityId };
-    yield* saveLedger(scope, revision, {
+    yield* saveLedger(scope, ledger.value, {
       ...state,
       opportunitiesAwaitingVat: [...kept, first].slice(-AWAITING_VAT_MAX_RECORDS),
     });
@@ -313,21 +318,21 @@ export interface OpportunityInvoiceLedgerService {
   ) => Effect.Effect<
     Option.Option<Invoice>,
     FinanceError | OpportunityNoLongerWon,
-    SecureRandom.SecureRandom | FinanceTaxRates
+    CoreSearchStaffWriters | SecureRandom.SecureRandom | FinanceTaxRates
   >;
   readonly endVatWait: (
     scope: OutboxWorkerLegalEntityScope,
     opportunityId: OpportunityAwaitingVat['opportunityId'],
-  ) => Effect.Effect<void, FinanceError>;
+  ) => Effect.Effect<void, FinanceError, CoreSearchStaffWriters>;
   readonly holds: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<boolean, FinanceError>;
   readonly recordLeftWon: (
     scope: OutboxWorkerLegalEntityScope,
     left: OpportunityLeftWon,
-  ) => Effect.Effect<boolean, FinanceError>;
+  ) => Effect.Effect<boolean, FinanceError, CoreSearchStaffWriters>;
   readonly vatNotReady: (
     scope: OutboxWorkerLegalEntityScope,
     opportunityId: OpportunityAwaitingVat['opportunityId'],
-  ) => Effect.Effect<VatWait, FinanceError>;
+  ) => Effect.Effect<VatWait, FinanceError, CoreSearchStaffWriters>;
 }
 
 /** Owner-local seam over the finance ledger; the worker host binds the scoped-routine adapter. */

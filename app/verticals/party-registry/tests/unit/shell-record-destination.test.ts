@@ -4,14 +4,14 @@ import { partyRegistryManifest } from '../../vertical.manifest.ts';
 
 const { navigation, pages } = partyRegistryManifest.publicSurface.shellContributions;
 
-it('declares the Party identity page as the record destination of its own Party type', () => {
+it('opens a Party on the Party identity page, the Party in its route', () => {
   const identity = pages.find(({ contributionKey }) => contributionKey === 'party.registry.page.party-identity');
   expect(identity?.routePath).toBe('/prodej/strany/:partyId');
-  expect(identity?.recordTarget).toEqual({ idParameter: 'partyId', resourceType: 'party.registry.party' });
-  // The declared type is the module's own published resource type.
-  expect(partyRegistryManifest.publicSurface.resourceTypes.some(({ key }) => key === 'party.registry.party')).toBe(
-    true,
-  );
+  const party = partyRegistryManifest.publicSurface.resourceTypes.find(({ key }) => key === 'party.registry.party');
+  expect(party?.recordPage).toEqual({
+    page: 'party.registry.page.party-identity',
+    parameter: { in: 'path', name: 'partyId' },
+  });
 });
 
 it('keeps the Party identity page out of navigation, so no sidebar item is invented', () => {

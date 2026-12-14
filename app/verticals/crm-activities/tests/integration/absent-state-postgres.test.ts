@@ -1,3 +1,5 @@
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 // A company without a relationships state row, against PostgreSQL under the runtime role and row-level security: it
 // reads as no activities at revision 0, its first write creates the row, a concurrent first write that loses gets
 // the revision conflict, and a company that already has a row is untouched.
@@ -68,25 +70,27 @@ const owner = <A, E>(
     services: Effect.Success<ReturnType<typeof persistenceService>>,
     scope: OperationalScope,
     scoped: Effect.Success<ReturnType<typeof installOperationalScope>>,
-  ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E, CoreSearchStaffWriters>,
   payload?: ReturnType<typeof recordActivityAt>,
 ) =>
-  runtime.transaction((tx) =>
-    Effect.gen(function* ownerTransaction() {
-      const scope = scopeOf(company, principalId);
-      const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
-      const services = yield* persistenceService(
-        scoped,
-        payload?.command.partyRef === undefined
-          ? { scope }
-          : {
-              prepared: { actionInvocationId: scope.correlationId, partyRef: payload.command.partyRef, payload },
-              scope,
-            },
-      );
-      return yield* body(services, scope, scoped);
-    }),
-  );
+  runtime
+    .transaction((tx) =>
+      Effect.gen(function* ownerTransaction() {
+        const scope = scopeOf(company, principalId);
+        const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
+        const services = yield* persistenceService(
+          scoped,
+          payload?.command.partyRef === undefined
+            ? { scope }
+            : {
+                prepared: { actionInvocationId: scope.correlationId, partyRef: payload.command.partyRef, payload },
+                scope,
+              },
+        );
+        return yield* body(services, scope, scoped);
+      }),
+    )
+    .pipe(withFixtureStaffWriters);
 
 const read = (runtime: Db, company: Company, principalId: string) =>
   owner(runtime, company, principalId, (services, scope) =>

@@ -11,6 +11,7 @@ export const propertyLeasingRegistration = defineVerticalRuntimeRegistration({
     api: {
       // <generated-module-registration-apis>
       'agent-review': () => import('./src/api/agent-review-client.ts'),
+      'occupancy-detail': () => import('./src/api/occupancy-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
       // </generated-module-registration-apis>
@@ -30,7 +31,6 @@ export const propertyLeasingRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      leases: () => import('./src/api/leases-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

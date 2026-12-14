@@ -5,13 +5,14 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import {
   DatabaseConfig,
-  buildApplicationCompositionCatalog,
   DatabaseIdentityEnrollmentContext,
   makeDatabaseIdentityEnrollmentLive,
   makeSystemPrincipalContextResolver,
   parseDatabaseConfig,
   parseDatabaseConnectionPair,
   registerSystemWorkload,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { AccessDecisionLive } from '@app/core-runtime/access/enforcement';
@@ -36,12 +37,14 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/princip
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import { AccessEnforcementPortsLive } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { reconcileStageContextBootstraps } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { StageTenantBootstrap } from '@app/core-runtime/install/stage-context-bootstrap';
 import { ObjectStorage, loadS3ObjectStorageConfig, makeS3ObjectStorage } from '@app/core-runtime/media/edge';
 import {
   ActiveApplicationCompositionSnapshotSchema,
+  loadInstalledModuleCatalogForRevision,
+  makeActiveApplicationCompositionService,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime/modules/active-application-composition';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
@@ -591,8 +594,8 @@ const openAccessGraph = (runtimeUrl: string) =>
     const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
     const runtimeConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }).pipe(Effect.orDie);
     const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfiguration)),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
     );
     const engine = Layer.effect(
       AccessProjectionCompiler,
@@ -900,8 +903,8 @@ export const withMediaE2eWorld = <Value, Failure>(
       const adminConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: caseAdminUrl }).pipe(Effect.orDie);
       const adminContext = yield* Layer.build(
         CoreDatabaseLive.pipe(
-          Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration)),
           Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+          Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration)),
         ),
       );
       const composition = yield* publishComposition(
@@ -909,6 +912,12 @@ export const withMediaE2eWorld = <Value, Failure>(
         Context.get(adminContext, CoreDatabase).executor,
         options.contracts ?? [],
       );
+
+      // The installed contracts the stage install reconciles every tenant's OntOS Search staff corpus with.
+      const installed = yield* loadInstalledModuleCatalogForRevision(
+        makeActiveApplicationCompositionService(Effect.succeed(composition)),
+        composition.composition.revision,
+      ).pipe(Effect.orDie);
 
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
@@ -922,11 +931,7 @@ export const withMediaE2eWorld = <Value, Failure>(
           retiredTenants: [],
           tenants: [roster.bootstrap, foreignRoster.bootstrap],
         },
-        {
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          composition: yield* buildApplicationCompositionCatalog(composition.composition).pipe(Effect.orDie),
-          modules: catalog,
-        },
+        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, composition: installed, modules: catalog },
       ).pipe(
         Effect.provide(graph.context),
         Effect.mapError((cause) => failure(`stage install refused: ${cause.message}`)),

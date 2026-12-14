@@ -4,7 +4,6 @@
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { Effect } from 'effect';
-import { OutboxPayloadSchema as SearchRefreshPayloadSchema } from '../../shared/outbox/work-tasks-search-refresh-requested-v1.ts';
 import {
   SubmitStorefrontInquiryErrorSchema,
   SubmitStorefrontInquiryPayloadSchema,
@@ -12,11 +11,9 @@ import {
 } from '../../shared/actions/submit-storefront-inquiry.ts';
 import type { SubmitStorefrontInquiryPayload } from '../../shared/actions/submit-storefront-inquiry.ts';
 import { persistenceService } from '../services/persistence.service.ts';
-import { createSubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxMessage } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
 
 const moduleId = 'work.tasks';
-const searchTopic = 'work.tasks.search-refresh-requested.v1';
-const domainEvents = { [searchTopic]: SearchRefreshPayloadSchema } as const;
+const domainEvents = {} as const;
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 
@@ -32,19 +29,6 @@ const handleSubmitStorefrontInquiry = Effect.fn('Work.submitStorefrontInquiryAct
     const result = yield* context.services.submitStorefrontInquiry(
       { _tag: 'CreateTask', ...payload },
       context.actionInvocationId,
-    );
-    const searchPayload = { requestId: context.actionInvocationId };
-    const searchEvent = yield* context.addDomainEvent({
-      eventType: searchTopic,
-      payloadJson: searchPayload,
-      producerModuleKey: moduleId,
-      subjectModuleKey: 'core.identity',
-      subjectResourceId: context.scope.tenantId,
-      subjectResourceType: 'tenant',
-    });
-    yield* context.addOutboxMessage(
-      searchEvent,
-      createSubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxMessage(searchPayload),
     );
     return { requestId: payload.storefrontInquiry.requestId, taskRef: result.task.ref };
   },
@@ -92,9 +76,4 @@ export const submitStorefrontInquiryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { createSubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxMessage } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
-export { SubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxPayloadSchema } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
-export { SubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxProducerModuleKey } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
-export { SubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxTopic } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
-export type { SubmitStorefrontInquiryWorkTasksSearchRefreshRequestedV1OutboxPayload } from './submit-storefront-inquiry-work-tasks-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

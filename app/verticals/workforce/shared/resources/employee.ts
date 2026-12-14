@@ -29,4 +29,5 @@ export const employeeResourceDescriptor = {
   key: 'demo.workforce.employee',
   label: 'Employee',
   owningModuleId: 'demo.workforce',
+  recordPage: { page: 'demo.workforce.page.records', parameter: { in: 'query', name: 'employeeId' } },
 } as const satisfies OntosResourceType;

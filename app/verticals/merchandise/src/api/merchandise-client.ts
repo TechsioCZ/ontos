@@ -15,11 +15,6 @@ export const getMerchandiseReadiness = Effect.fn('Merchandise.readiness')(functi
 export { executeApplyCommand, executeApplyCommandWithAuthorization } from './apply-command-action-client.ts';
 export type { ApplyCommandActionClientOptions } from './apply-command-action-client.ts';
 export {
-  executeRequestSearchRebuild,
-  executeRequestSearchRebuildWithAuthorization,
-} from './request-search-rebuild-action-client.ts';
-export type { RequestSearchRebuildActionClientOptions } from './request-search-rebuild-action-client.ts';
-export {
   executeBootstrapPlaygroundCatalog,
   executeBootstrapPlaygroundCatalogWithAuthorization,
 } from './bootstrap-playground-catalog-action-client.ts';

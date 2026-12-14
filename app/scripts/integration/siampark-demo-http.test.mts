@@ -57,7 +57,8 @@ const assignedTaskId = '76000000-0000-4000-8000-000000000035';
 const unrelatedTaskId = '76000000-0000-4000-8000-000000000032';
 /** Work Tasks records requests carry the owner's branded task id, so the fixtures decode through its contract. */
 const taskRequest = Schema.decodeUnknownSync(TaskRecordsRequestSchema);
-const assignedActivityId = '76000000-0000-4000-8000-000000000038';
+/** The one Activity owned by external@ (recorded by scripts/demo/seed-crm-demo.mts); its id is the owner's own. */
+const assignedActivitySummary = 'Přiřazená návštěva B201';
 const assignedCounterpartyId = '76000000-0000-4000-8000-000000000016';
 const invoiceId = '76000000-0000-4000-8000-000000000027';
 const overdueInvoiceId = '76000000-0000-4000-8000-000000000028';
@@ -647,13 +648,8 @@ layer(NodeHttpClient.layerNodeHttp, { excludeTestServices: true })('Nájempark l
       );
       expect(tasks.items.map((task) => task.ref.resourceId)).toEqual([assignedTaskId]);
       const relationships = yield* authorize(session, CRM_ACTIVITIES);
-      const activities = yield* readActivities(
-        { resourceId: assignedActivityId },
-        relationships.credential,
-        correlation(),
-        relationships.options,
-      );
-      expect(activities.items.map((activity) => activity.ref.resourceId)).toEqual([assignedActivityId]);
+      const activities = yield* readActivities({}, relationships.credential, correlation(), relationships.options);
+      expect(activities.items.map((activity) => activity.summary)).toEqual([assignedActivitySummary]);
       const [assignedActivity] = activities.items;
       if (assignedActivity?.counterpartyRef === undefined) {
         return yield* new LiveDemoPrerequisiteUnavailable({
@@ -690,12 +686,7 @@ layer(NodeHttpClient.layerNodeHttp, { excludeTestServices: true })('Nájempark l
         true,
       );
       const relationships = yield* authorize(session, CRM_ACTIVITIES);
-      const activities = yield* readActivities(
-        { resourceId: assignedActivityId },
-        relationships.credential,
-        correlation(),
-        relationships.options,
-      );
+      const activities = yield* readActivities({}, relationships.credential, correlation(), relationships.options);
       const [assignedActivity] = activities.items;
       if (assignedActivity?.counterpartyRef === undefined) {
         return yield* new LiveDemoPrerequisiteUnavailable({

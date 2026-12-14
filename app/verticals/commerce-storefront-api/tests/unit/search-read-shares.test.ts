@@ -1,5 +1,6 @@
 import { CurrentStorefrontApplicationCurrentSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Deferred, Effect, Fiber, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { makeSearchReadShares } from '../../api/ingress/search-read-shares.ts';
@@ -142,9 +143,59 @@ it.effect('shares an admitting module state check for five seconds and never a r
     yield* shares.moduleState('tenant', 'search', 5000, admit);
     yield* shares.moduleState('tenant', 'search', 5100, admit);
     expect(checked).toBe(2);
-    // A refusal while refreshing is answered to the request that asked; the admitted answer ends as it would have.
+    // A refusal revokes the held admission even if the next check meets an outage.
     yield* Effect.flip(shares.moduleState('tenant', 'search', 9000, Effect.fail('STOREFRONT_NOT_PERMITTED')));
+    const outage = { status: 503 };
+    expect(yield* Effect.flip(shares.moduleState('tenant', 'search', 9001, Effect.fail(outage)))).toBe(outage);
     yield* shares.moduleState('tenant', 'search', 10_000, admit);
     expect(checked).toBe(3);
+  }),
+);
+
+it.effect('checks the assertion margin at outage time, not when the refresh started', () =>
+  Effect.gen(function* delayedOutage() {
+    const shares = makeSearchReadShares();
+    const first = yield* shares.searchDelegation('client', 0, issuer(5).issue('client', 0));
+    const outage = { status: 503 };
+    const refresh = (now: number, delay: number) =>
+      shares.searchDelegation('client', now, Effect.sleep(delay).pipe(Effect.andThen(Effect.fail(outage))));
+    yield* TestClock.adjust(2000);
+    const early = yield* Effect.forkChild(refresh(2000, 999));
+    yield* TestClock.adjust(999);
+    expect(yield* Fiber.join(early)).toBe(first);
+    const late = yield* Effect.forkChild(Effect.flip(refresh(2999, 1)));
+    yield* TestClock.adjust(1);
+    expect(yield* Fiber.join(late)).toBe(outage);
+  }),
+);
+
+it.effect('a waiter asks again if the shared check completes exactly at the five-second cap', () =>
+  Effect.gen(function* lateWaiter() {
+    const shares = makeSearchReadShares();
+    const leader = yield* Effect.forkChild(shares.moduleState('tenant', 'search', 0, Effect.sleep(5000)));
+    yield* TestClock.adjust(1);
+    const waiter = yield* Effect.forkChild(
+      Effect.flip(shares.moduleState('tenant', 'search', 1, Effect.fail('refused'))),
+    );
+    yield* TestClock.adjust(4999);
+    yield* Fiber.join(leader);
+    expect(yield* Fiber.join(waiter)).toBe('refused');
+  }),
+);
+
+it.effect('keeps the held storefront search read when its refresh meets an outage, and none past its end', () =>
+  Effect.gen(function* refreshFailure() {
+    const shares = makeSearchReadShares();
+    const shell = issuer(5);
+    const at = <Failure>(
+      nowMillis: number,
+      issue: Effect.Effect<Effect.Success<ReturnType<typeof shell.issue>>, Failure>,
+    ) => shares.searchDelegation('client-a/seller-1', nowMillis, issue);
+    const first = yield* at(10_000, shell.issue('client-a/seller-1', 10_000));
+    const unavailable = Effect.fail({ code: 'SHELL_UNAVAILABLE', status: 503 } as const);
+    // In its last second the refresh meets an outage: the request keeps the held read, which still stands.
+    expect(yield* at(12_000, unavailable)).toBe(first);
+    // Past its end nothing is held, so the failure is the answer.
+    expect((yield* Effect.flip(at(13_000, unavailable))).code).toBe('SHELL_UNAVAILABLE');
   }),
 );

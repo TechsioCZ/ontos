@@ -8,7 +8,10 @@
 // at 5.9 GiB granted, so a third needs a memory floor near the 8 GiB ceiling. For current testing (owner approval
 // 2026-12-12; revert when the capacity work ends) the floor is that 8 GiB ceiling: three owner processes and two Shell
 // processes (about 7.2 GiB of RSS measured one process at a time) run without waiting for autoscaling to grant memory.
-// Zerops allows swap only while memory can scale, so at a fixed 8 GiB the app runs without swap.
+// Zerops allows swap only while memory can scale, so at a fixed 8 GiB the app runs without swap. Also for capacity testing
+// (owner approval 2026-12-12; revert with the memory floor) the app holds its 8 dedicated cores: with 4 the four
+// storefront search processes ran at 0.88-0.95 event-loop utilization on about half a core each under 50 searches in
+// flight, and autoscaling never granted more during a 3-minute run.
 // storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
 // db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
 // connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it
@@ -25,8 +28,8 @@ const fixed = (value) => Object.freeze(value);
 export const DEV_SCALING = fixed({
   app: fixed({
     verticalAutoscaling: {
-      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: false,
-      minResource: { cpuCoreCount: 4, memoryGBytes: 8, diskGBytes: 10 },
+      cpuMode: 'DEDICATED', startCpuCoreCount: 8, swapEnabled: false,
+      minResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 10 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 20 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.5, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },

@@ -1,0 +1,1 @@
+ALTER TABLE "finance_billing"."finance_states" DROP COLUMN "staff_indexed_revision";

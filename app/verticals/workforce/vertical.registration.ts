@@ -10,6 +10,7 @@ export const workforceRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'employee-detail': () => import('./src/api/employee-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
       // </generated-module-registration-apis>
@@ -29,7 +30,6 @@ export const workforceRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      employees: () => import('./src/api/employees-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

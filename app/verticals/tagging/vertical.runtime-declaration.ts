@@ -17,6 +17,8 @@ import { assignTagAction } from './src/actions/assign-tag.action.ts';
 import { deleteTagAction } from './src/actions/delete-tag.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { TagDetailApi } from './shared/apis/tag-detail.ts';
+import { tagDetailRead } from './src/api/tag-detail.read.ts';
 import { unassignTagAction } from './src/actions/unassign-tag.action.ts';
 import { updateTagAction } from './src/actions/update-tag.action.ts';
 // </generated-module-manifest-imports>
@@ -59,6 +61,7 @@ export const taggingRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       // <generated-module-manifest-apis>
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
+      'tag-detail': TagDetailApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -67,6 +70,11 @@ export const taggingRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'records',
         operationKey: 'records.execute',
         registration: recordsRead,
+      },
+      {
+        apiKey: 'tag-detail',
+        operationKey: 'tagDetail.execute',
+        registration: tagDetailRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -167,6 +175,7 @@ export const taggingRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   reads: [
     // <generated-module-registration-reads>
     recordsRead,
+    tagDetailRead,
     // </generated-module-registration-reads>
   ],
 };

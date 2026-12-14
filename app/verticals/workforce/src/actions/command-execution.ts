@@ -9,36 +9,17 @@ import type {
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { EmployeeId } from '../../shared/apis/records.ts';
 import type { WorkforceCommandPayload } from '../../shared/actions/apply-command.ts';
-import { WorkforceSearchRequestIdSchema } from '../../shared/actions/request-search-rebuild.ts';
 import { persistenceService, prepareWorkforceCommand } from '../services/persistence.service.ts';
-import {
-  OutboxPayloadSchema,
-  outboxProducerModuleKey,
-  outboxTopic,
-} from '../../shared/outbox/demo-workforce-search-refresh-requested-v1.ts';
-import { createApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxMessage } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
 
-export const domainEvents = { [outboxTopic]: OutboxPayloadSchema } as const;
+export const domainEvents = {} as const;
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
-export const handleApplyCommand = Effect.fn('Workforce.applyAndEnqueueSearch')(function* applyAndEnqueueSearch(
+/** Applies an employee command; the save writes the changed employees' staff search entries in its transaction. */
+export const handleApplyCommand = Effect.fn('Workforce.applyCommand')(function* applyCommand(
   payload: WorkforceCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
-  const result = yield* context.services.apply(payload.command, payload.expectedRevision);
-  // Core flushes this request with the owner write, never before commit or after the transaction.
-  // Every employee command matters, including bulk deactivation and removal of approved evidence.
-  const refresh = { requestId: WorkforceSearchRequestIdSchema.make(context.actionInvocationId) };
-  const event = yield* context.addDomainEvent({
-    eventType: outboxTopic,
-    payloadJson: refresh,
-    producerModuleKey: outboxProducerModuleKey,
-    subjectModuleKey: 'core.identity',
-    subjectResourceId: context.scope.tenantId,
-    subjectResourceType: 'tenant',
-  });
-  yield* context.addOutboxMessage(event, createApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxMessage(refresh));
-  return result;
+  return yield* context.services.apply(payload.command, payload.expectedRevision);
 });
 
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);

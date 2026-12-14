@@ -3,10 +3,8 @@
 // records read is the operational reach, its restricted field group is what a full reader adds, and
 // the one write Action is the whole write reach.
 import { expect, it } from 'effect-rstest';
-import { DateTime, Effect, Exit } from 'effect';
+import { DateTime, Effect } from 'effect';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
-import { NodeCrypto } from '@effect/platform-node';
-import { runFacilitySearchScenario } from './facility-search-harness.ts';
 
 import {
   facilityOperationsApplyCommandDeclaration,
@@ -138,19 +136,4 @@ it.effect('an operational write gate never exposes restricted records, meter val
     expect(gate.askedDecisions.map((question) => question.scope)).toEqual([scope, scope, scope]);
     expect(gate.askedDecisions[1]?.parentRead?.capability.capabilityKey).toBe('facility.operations.api-records.read');
   }),
-);
-
-it.effect('the registered search owners never query restricted indexes for an operational reader', () =>
-  Effect.gen(function* searchOwnerGate() {
-    for (const resource of ['asset', 'device', 'document'] as const) {
-      const outcome = yield* runFacilitySearchScenario(resource, { operationalOnly: true });
-      expect(outcome.exit).toEqual(Exit.succeed([]));
-      expect(outcome.searched).toBe(false);
-      expect(outcome.snapshot.ownerQueries).toEqual([]);
-    }
-    const meters = yield* runFacilitySearchScenario('meter', { operationalOnly: true });
-    expect(Exit.isSuccess(meters.exit)).toBe(true);
-    expect(meters.searched).toBe(true);
-    expect(meters.snapshot.ownerQueries).toHaveLength(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
 );

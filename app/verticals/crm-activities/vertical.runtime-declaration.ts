@@ -17,6 +17,7 @@ import { recordsRead } from './src/api/records.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
+import { activityListRead } from './src/search/activity-list.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -143,6 +144,8 @@ export const crmActivitiesRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     // <generated-module-registration-reads>
     recordsRead,
     // </generated-module-registration-reads>
+    // The staff LIST read the Activity staff search unit is shown under.
+    activityListRead,
   ],
 };
 

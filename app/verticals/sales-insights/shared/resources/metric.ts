@@ -29,4 +29,5 @@ export const metricResourceDescriptor = {
   key: 'demo.sales-insights.metric',
   label: 'Metric',
   owningModuleId: 'demo.sales-insights',
+  recordPage: { none: 'Sales Insights has no page for one metric; its statistics page charts metrics, not records.' },
 } as const satisfies OntosResourceType;

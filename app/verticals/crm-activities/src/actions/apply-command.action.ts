@@ -27,8 +27,11 @@ type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 const handleApplyCommand = (
   payload: ApplyCommandPayload,
   context: ActionHandlerContext<Readonly<Record<string, never>>, Services>,
-): Effect.Effect<Effect.Success<ReturnType<Services['apply']>>, Effect.Error<ReturnType<Services['apply']>>> =>
-  context.services.apply(payload.command, payload.expectedRevision, context.actionInvocationId);
+): Effect.Effect<
+  Effect.Success<ReturnType<Services['apply']>>,
+  Effect.Error<ReturnType<Services['apply']>>,
+  Effect.Services<ReturnType<Services['apply']>>
+> => context.services.apply(payload.command, payload.expectedRevision, context.actionInvocationId);
 
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
 

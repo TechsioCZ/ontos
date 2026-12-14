@@ -199,8 +199,15 @@ const controlEscape = (point: number): string => {
   }
 };
 
+/** Text without a quote, backslash or control character; `isWellFormed` rules out a lone surrogate. */
+const plainJsonText = /^[ !#-[\]-\u{10FFFF}]*$/u;
+
 /** JSON text of a string as `JSON.stringify` writes it: quotes, backslashes, controls and lone surrogates escaped. */
 const jsonString = (text: string): string => {
+  // Almost every key and leaf (identifiers, revisions, lexemes) needs no escape.
+  if (plainJsonText.test(text) && text.isWellFormed()) {
+    return `"${text}"`;
+  }
   let json = '"';
   let pending = 0;
   let at = 0;
@@ -816,6 +823,8 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
   codes: Schema.optionalKey(
     Schema.Struct({
       compatibility: Schema.Literals([STRICT, BROAD]),
+      /** Each probe also finds the codes it starts (`code-prefix.ts`), as a code is typed. */
+      prefix: Schema.Boolean,
       probes: Schema.NonEmptyArray(codeValue).check(Schema.isMaxLength(8), Schema.makeFilter(hasUniqueTexts)),
     }),
   ),
@@ -940,6 +949,12 @@ export interface CoreSearchStructuredHit {
    * present exactly when the document declares occurrences and the hit has a code match.
    */
   readonly codeOccurrence?: CoreSearchStructuredOccurrenceDecision;
+  /**
+   * Present when `codeMatches` are the codes a probe starts, not codes equal to one: the hit has no
+   * exact code match on its matched paths, only a prefix one. Such a hit is never protected and has
+   * no tier of its own; it ranks after every tiered hit.
+   */
+  readonly codePrefix?: true;
   readonly document: CoreSearchProjectionHit;
   /**
    * Row handle of this hit. `coreSearchStructuredCursorAfter(page.basis, hit.key)` continues the

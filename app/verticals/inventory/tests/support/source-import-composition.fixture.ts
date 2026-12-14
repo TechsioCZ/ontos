@@ -7,7 +7,7 @@ import {
   OntosModuleDeploymentContractSchema,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
-import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import {
   GATEWAY_ASSERTION_TTL_SECONDS,

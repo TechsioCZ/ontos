@@ -1,5 +1,5 @@
 // Salespeople (Obchodníci) of the CRM company. A salesperson is linked to a Core principal, which is how the
-// server maps the signed-in principal to "my clients" (see ./access.ts). Seeded by scripts/reset-demo.mts; a správce
+// server maps the signed-in principal to "my clients" (see ./access.ts). Seeded by scripts/demo/seed-crm-demo.mts; a správce
 // or vedoucí registers further company accounts as salespeople (RegisterSalesperson) and deactivates them.
 import { Schema } from 'effect';
 import { EntityIdSchema, IsoTimeSchema, PrincipalIdSchema, ShortTextSchema } from './common.ts';

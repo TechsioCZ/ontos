@@ -1191,16 +1191,22 @@ export {
   ShellMediaAttachmentContributionSchema,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellPageRecordTargetSchema,
   ShellPublicComponentContributionSchema,
+  ShellRecordPageSchema,
   ShellReportContributionSchema,
   ShellResourceDetailContributionSchema,
   ShellSearchContributionSchema,
   ShellTimelineContributionSchema,
   isReservedShellRouteRoot,
+  shellRecordPageIssue,
+  shellRecordPageLocation,
   validateShellContributions,
 } from './modules/shell-contribution.ts';
-export type { OntosShellContributions, ShellContributionReferenceSets } from './modules/shell-contribution.ts';
+export type {
+  OntosShellContributions,
+  ShellContributionReferenceSets,
+  ShellRecordPage,
+} from './modules/shell-contribution.ts';
 export type {
   OntosActionContract,
   OntosApiContract,

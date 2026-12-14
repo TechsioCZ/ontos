@@ -11,6 +11,12 @@ import { updateTagAction } from '../../src/actions/update-tag.action.ts';
 import { deleteTagAction } from '../../src/actions/delete-tag.action.ts';
 import { assignTagAction } from '../../src/actions/assign-tag.action.ts';
 import { unassignTagAction } from '../../src/actions/unassign-tag.action.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** One scoped owner run; its tag saves write staff entries nowhere (this suite proves access, not search). */
+const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -32,12 +38,13 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
     typeof TaggingErrorSchema,
     typeof updateTagAction.descriptor.domainEvents,
     Owner,
-    NonNullable<typeof updateTagAction._services>
+    NonNullable<typeof updateTagAction._services>,
+    CoreSearchStaffWriters
   >,
   command: (typeof TaggingCommandPayloadSchema.Encoded)['command'],
 ) => {
   it.effect(`${registration.descriptor.actionKey} authorizes exactly its command record in the trusted scope`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const payload = Schema.decodeSync(TaggingCommandPayloadSchema)({ command, expectedRevision: 1 });
         const granted = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
@@ -99,7 +106,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
     ),
   );
   it.effect(`${registration.descriptor.actionKey} never treats approval-only authority as a write`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const harness = yield* makeActionTestHarness({
           access: 'needs_approval',
@@ -121,7 +128,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
     ),
   );
   it.effect(`the former scope-wide dispatcher cannot bypass ${registration.descriptor.actionKey}`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: taggingRegistration });
         const failure = yield* harness.runtime

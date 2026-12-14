@@ -1,3 +1,4 @@
+import { UnsearchedOntosSearchLive } from '../support/unsearched-ontos-search.ts';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { ShellResourceServicesFactoryLive } from '../../api/modules/shell-resources.ts';
 import { ShellGovernedReadDefinitions } from '../../api/modules/shell-governed-read-definitions.ts';
@@ -285,6 +286,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
         Layer.succeed(TenantModuleStateService, moduleStates),
         Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
         ShellCompositionFactoryLive,
+        UnsearchedOntosSearchLive,
         ShellResourceServicesFactoryLive,
         unusedOntosSearchFactoryLive,
       ),
@@ -302,9 +304,9 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
     scope: { ...tenantPrincipal, correlationId },
     shellSystemReads: registrations,
   });
-  const layer = createShellGovernedReadsLayer(registrations).pipe(
-    Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
-  );
+  const layer = createShellGovernedReadsLayer(registrations)
+    .pipe(Layer.provide(UnsearchedOntosSearchLive))
+    .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)));
   const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
   // The real Core scope resolver revalidates the staff namespace, exactly as the deployed runtime does.
   const registry = staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId]);
@@ -414,6 +416,7 @@ describe('tenant-only module target admission', () => {
               Layer.succeed(TenantModuleStateService, moduleStates),
               Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
               ShellCompositionFactoryLive,
+              UnsearchedOntosSearchLive,
               ShellResourceServicesFactoryLive,
               unusedOntosSearchFactoryLive,
             ),
@@ -432,9 +435,9 @@ describe('tenant-only module target admission', () => {
           scopeAccess: 'denied',
           shellSystemReads: registrations,
         });
-        const layer = createShellGovernedReadsLayer(registrations).pipe(
-          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
-        );
+        const layer = createShellGovernedReadsLayer(registrations)
+          .pipe(Layer.provide(UnsearchedOntosSearchLive))
+          .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)));
         const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
         const exit = yield* reads
           .tenantModuleTarget({

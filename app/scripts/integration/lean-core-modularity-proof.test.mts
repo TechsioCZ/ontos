@@ -451,8 +451,8 @@ const bootstrapFixtureTenantAccess = Effect.fn('LeanCoreProof.bootstrapTenantAcc
     const spiceDb = yield* loadSpiceDbConfig();
     const databaseConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: input.runtimeUrl });
     const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
     );
     const engine = Layer.effect(
       AccessProjectionCompiler,

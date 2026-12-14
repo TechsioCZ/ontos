@@ -1,3 +1,4 @@
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
 import {
@@ -230,5 +231,7 @@ const nativeCrmCommands = Effect.scoped(
 it.layer(Layer.mergeAll(NodeCrypto.layer, referenceBoundary, makeTestAccessGateLayers()), {
   excludeTestServices: true,
 })('native crm commands', (suite) => {
-  suite.effect('prepares permissions outside SQL; revalidates identity, payload and revision', () => nativeCrmCommands);
+  suite.effect('prepares permissions outside SQL; revalidates identity, payload and revision', () =>
+    withFixtureStaffWriters(nativeCrmCommands),
+  );
 });

@@ -2,7 +2,7 @@ import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runti
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../../../packages/core-runtime/src/db/client.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../../src/enrollment/orchestration/owner-transaction-runner.ts';
 import { CustomerConsentReceiptSchema, customerNewsletterScope } from '../../api/portal-auth/consent/model.ts';
 import {

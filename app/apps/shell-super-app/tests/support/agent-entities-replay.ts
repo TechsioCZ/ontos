@@ -32,7 +32,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/princip
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { AccessProjectionWriter } from '@app/core-runtime/access/intent/projection-writer';
 import { projectionWriteRefusal } from '../../../../packages/core-runtime/src/access/intent/projection-write-error.ts';
-import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { agentProposals, applicationCompositionAuthority } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { InstalledModuleCatalogServiceLive } from '@app/core-runtime/modules/active-application-composition';
 import { AgentPrincipalIdSchema } from '@app/shared-contracts/agent-proposals';

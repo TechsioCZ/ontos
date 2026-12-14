@@ -28,4 +28,5 @@ export const productResourceDescriptor = {
   key: 'demo.merchandise.product',
   label: 'Product',
   owningModuleId: 'demo.merchandise',
+  recordPage: { page: 'demo.merchandise.page.product-detail', parameter: { in: 'path', name: 'id' } },
 } as const satisfies OntosResourceType;

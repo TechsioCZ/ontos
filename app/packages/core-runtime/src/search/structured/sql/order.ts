@@ -40,19 +40,27 @@ import {
   structuredCallerColumns,
   structuredCallerVectorSql,
   structuredCandidatesSql,
+  structuredCodeExactSql,
+  structuredCodePrefixSql,
   structuredCodeProbesSql,
   structuredScopeParam,
   structuredScopePredicate,
-  structuredShortHoldsSql,
-  structuredSomeMemberHoldsSql,
+  structuredShortTextTarget,
+  structuredSomeMemberTextTarget,
   structuredSqlAny,
   structuredSqlInteger,
   structuredSqlList,
   structuredTenantParam,
   structuredTextArray,
+  structuredTextProbes,
   structuredTsQuerySql,
 } from './candidates.ts';
-import type { StructuredCallerColumns, StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
+import type {
+  StructuredCallerColumns,
+  StructuredSqlPlan,
+  StructuredSqlScope,
+  StructuredTextProbes,
+} from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
 import { structuredCountColumn, structuredCountExpressions, structuredTermsCountRelations } from './counts.ts';
 import {
@@ -117,7 +125,10 @@ const SQL_NULL_INTEGER = sql`null::integer`;
 const SQL_EMPTY_JSON = sql`'[]'::jsonb`;
 const SQL_NULL_INTEGER_COLUMN = sql`null::integer as anchored`;
 const SEGMENT_LEXEMES = sql`s.lexemes`;
+const SQL_FALSE = sql`false`;
 const CODE_MEMBER_ORDINAL = sql`k.member_ordinal`;
+const CODE_RELATION_MEMBER_ORDINAL = sql`c.member_ordinal`;
+const PREFIX_CODE_MEMBER_ORDINAL = sql`pk.member_ordinal`;
 const OCCURRENCE_MEMBER = sql`o.member_from`;
 const MEMBER_ORDINAL = sql`m.ordinal`;
 const CODE_ORDER = sql`k.code_kind collate "C", k.code_value collate "C", k.state collate "C", k.target collate "C"`;
@@ -333,41 +344,67 @@ const memberVectorLexeme = (node: TsQueryNode): TsQueryNode | undefined => {
     : { ...node, text: [namespace, node.text.slice(NAMESPACE_LENGTH)].join('') };
 };
 
+/** The texts score queries are evaluated on: the short vector, and the members' own texts where units hide classes. */
+interface ScoreText {
+  /** Absent where nothing is hidden. */
+  readonly members?: StructuredTextProbes;
+  readonly short: StructuredTextProbes;
+}
+
+/** The score texts of the ranked row: entry `e`, its `doc` row `d`. */
+const scoreText = (plan: StructuredSqlPlan): ScoreText => {
+  const caller = structuredCallerColumns(plan, 'd');
+  const short = structuredTextProbes(structuredShortTextTarget(ENTRY, caller, 'ts'));
+  if (caller === undefined) {
+    return { short };
+  }
+  // Read only where the admitting units hide classes and some member has text.
+  const hiding = sql`(d.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} <> 0 and d.has_member_text)`;
+  return {
+    members: structuredTextProbes(structuredSomeMemberTextTarget(sql`e.entry_id`, hiding, caller, 'tw')),
+    short,
+  };
+};
+
 /**
  * Whether a score query holds on the short vector as the caller sees it. Where the admitting units
  * hide weight classes, the document positions of those classes are gone and a member-level lexeme
  * of the short vector holds with the best weight class it still has in the visible text of some
  * member: a member-level lexeme with a weight restriction holds when some member's visible text
- * has it in a restricted class (`coreSearchStaffCallerDocument`).
+ * has it in a restricted class (`coreSearchStaffCallerDocument`). Where nothing is hidden, the
+ * caller sees the stored short vector.
  */
-const scoreHoldsSql = (plan: StructuredSqlPlan, node: TsQueryNode): SQL => {
-  const whole = structuredShortHoldsSql({ entry: ENTRY }, node);
-  const caller = structuredCallerColumns(plan, 'd');
-  if (caller === undefined) {
+const scoreHoldsSql = (text: ScoreText, node: TsQueryNode): SQL => {
+  const whole = text.short.holds(node);
+  const { members } = text;
+  if (members === undefined) {
     return whole;
   }
   const visible = structuredTsQuerySql(node, (atom) => {
     const member = memberVectorLexeme(atom);
-    return member === undefined
-      ? structuredShortHoldsSql({ caller, entry: ENTRY }, atom)
-      : structuredSomeMemberHoldsSql(caller, ENTRY, member);
+    return member === undefined ? text.short.holds(atom) : members.holds(member);
   });
   return sql`(case when d.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 then ${whole} else ${visible} end)`;
 };
 
-/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
-const fieldScoreSql = (plan: StructuredSqlPlan, order: RelevanceOrder): SQL => {
-  const { compiled } = plan;
+/** The class weights of a relevance order once, as the row `w` (`a`, `b`, `c`, `d`) the field score reads. */
+const classWeightsSql = (order: RelevanceOrder): SQL => {
   const { A, B, C, D } = order.classWeights;
+  return sql`(select ${A}::integer as a, ${B}::integer as b, ${C}::integer as c, ${D}::integer as d) w`;
+};
+
+/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
+const fieldScoreSql = (plan: StructuredSqlPlan, text: ScoreText): SQL => {
+  const { compiled } = plan;
   const levels = compiled.tierFormulas.flatMap((_, level) => {
     const slots = compiled.scoreQueries.flatMap((queries) => {
       const slot = queries[level];
       if (slot === undefined) {
-        return [sql`${D}::integer`];
+        return [sql`w.d`];
       }
       const [first, second, third] = slot;
       return [
-        sql`(case when ${scoreHoldsSql(plan, first)} then ${A}::integer when ${scoreHoldsSql(plan, second)} then ${B}::integer when ${scoreHoldsSql(plan, third)} then ${C}::integer else ${D}::integer end)`,
+        sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`,
       ];
     });
     return slots.length === 0 ? [] : [sql`when ${structuredSqlInteger(level)} then ${sql.join(slots, SQL_PLUS)}`];
@@ -421,7 +458,10 @@ export const structuredRankedSql = (plan: StructuredSqlPlan): SQL => {
   if (order.kind === RELEVANCE) {
     const unpinned = structuredSqlInteger(STRUCTURED_UNPINNED_ORDER);
     const base = sql`coalesce((${structuredSqlInteger(LAST_TIER_POSITION)} - x.tier_pos) * ${structuredSqlInteger(STRUCTURED_TIER_SCORE_STEP)}, 0)`;
-    const inner = sql`select ${shared}, r.current_code, ${fieldScoreSql(plan, order)} as score, ${adjustmentSql(plan, order)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')}`;
+    const text = scoreText(plan);
+    const score = fieldScoreSql(plan, text);
+    const lateral = sql`${text.short.lateral()}${text.members === undefined ? sql.empty() : text.members.lateral()}`;
+    const inner = sql`select ${shared}, r.current_code, ${score} as score, ${adjustmentSql(plan, order)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')} cross join ${classWeightsSql(order)}${lateral}`;
     return sql`select x.entry_id, x.text_tier, x.k4, x.k5, x.k6, x.tier_pos, x.metric, x.hidden, x.title, x.module_key, x.resource_type, x.source_revision, (case when x.current_code then 0 else 1 end) as k1, (case when x.current_code then ${unpinned} else x.pin end) as k2, -(case when x.current_code then x.score else ${base} + x.score + x.adjustment end) as k3 from (${inner}) x`;
   }
   const keys =
@@ -609,9 +649,7 @@ const sourceRelations = (plan: StructuredSqlPlan) => {
   return {
     candidates: candidates !== undefined,
     relations: [
-      ...(compiled.codes === undefined
-        ? []
-        : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
+      ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes))]),
       ...candidateRelations,
     ],
   };
@@ -719,12 +757,47 @@ const hitCodesCondition = (plan: StructuredSqlPlan): SQL =>
     ? sql.empty()
     : sql` and (k.member_ordinal is null or ${matchedOrdinalSql(CODE_MEMBER_ORDINAL)})`;
 
+type CompiledCodes = NonNullable<StructuredSqlPlan['compiled']['codes']>;
+
+/** Whether the page entry `d` has a code equal to a probe on the product or a matched path (any under broad). */
+const exactHitCodeSql = (plan: StructuredSqlPlan): SQL => {
+  const incident =
+    plan.compiled.codes?.compatibility === BROAD
+      ? sql.empty()
+      : sql` and (c.member_ordinal is null or ${matchedOrdinalSql(CODE_RELATION_MEMBER_ORDINAL)})`;
+  return sql`exists (select 1 from code c where c.entry_id = d.entry_id and (c.cur or c.hist)${incident})`;
+};
+
+/** Whether the page entry's hit lists the codes a probe starts: it has no code equal to one. */
+const prefixHitSql = (plan: StructuredSqlPlan): SQL => {
+  const { codes } = plan.compiled;
+  return codes === undefined || codes.prefixes.length === 0 ? SQL_FALSE : sql`not ${exactHitCodeSql(plan)}`;
+};
+
+/** The ordinal of the least code a probe starts on the product or a matched path (any under broad), in code order. */
+const leastPrefixCodeSql = (plan: StructuredSqlPlan, codes: CompiledCodes): SQL => {
+  const incident =
+    codes.compatibility === BROAD
+      ? sql.empty()
+      : sql` and (pk.member_ordinal is null or ${matchedOrdinalSql(PREFIX_CODE_MEMBER_ORDINAL)})`;
+  return sql`(select pk.code_ordinal from ${searchStructuredCodes} pk where pk.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'pk')} and ${structuredCodePrefixSql('pk', codes.prefixes)}${incident} order by pk.code_kind collate "C", pk.code_value collate "C", pk.state collate "C", pk.target collate "C" limit 1)`;
+};
+
+/**
+ * Whether code row `k` is one of the hit's codes by value: equal to a probe, or, for a hit without
+ * one, the least code a probe starts (one code, so its occurrence evidence can be unique).
+ */
+const hitCodeValueSql = (plan: StructuredSqlPlan, codes: CompiledCodes): SQL =>
+  codes.prefixes.length === 0
+    ? structuredCodeExactSql('k', codes.probes)
+    : sql`(case when ${exactHitCodeSql(plan)} then ${structuredCodeExactSql('k', codes.probes)} else k.code_ordinal = ${leastPrefixCodeSql(plan, codes)} end)`;
+
 const detailCodesSql = (plan: StructuredSqlPlan): SQL => {
   const { codes } = plan.compiled;
   if (codes === undefined) {
     return SQL_EMPTY_JSON;
   }
-  return sql`(select coalesce(jsonb_agg(jsonb_build_array(k.code_kind, x.member_key, k.state, k.target) order by ${CODE_ORDER}), ${SQL_EMPTY_JSON}) from ${searchStructuredCodes} k left join lateral (select x.member_key from ${searchStructuredMembers} x where x.entry_id = k.entry_id and x.ordinal = k.member_ordinal offset 0) x on true where k.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'k')} and k.code_value = any(${structuredTextArray(codes.probes)})${hitCodesCondition(plan)})`;
+  return sql`(select coalesce(jsonb_agg(jsonb_build_array(k.code_kind, x.member_key, k.state, k.target) order by ${CODE_ORDER}), ${SQL_EMPTY_JSON}) from ${searchStructuredCodes} k left join lateral (select x.member_key from ${searchStructuredMembers} x where x.entry_id = k.entry_id and x.ordinal = k.member_ordinal offset 0) x on true where k.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'k')} and ${hitCodeValueSql(plan, codes)}${hitCodesCondition(plan)})`;
 };
 
 const OCCURRENCE_OBJECT = sql`jsonb_build_object('codeKind', k.code_kind, 'codeState', k.state, 'codeTarget', k.target, 'codeValue', k.code_value, 'displayGranted', o.display_granted, 'fact', o.fact, 'factRevision', o.fact_revision, 'fieldLevel', o.field_level, 'fieldRole', o.field_role, 'fieldSlot', o.field_slot, 'locale', o.locale, 'locus', o.locus, 'matchGranted', o.match_granted, 'memberFrom', o.member_from, 'memberTo', o.member_to, 'ordinal', o.occurrence_ordinal, 'positionFrom', o.position_from, 'positionTo', o.position_to, 'targetKind', o.target_kind)`;
@@ -741,9 +814,7 @@ const detailOccurrencesSql = (plan: StructuredSqlPlan): SQL => {
       : []),
     ...(compiled.codes === undefined
       ? []
-      : [
-          sql`(o.target_kind = 'code' and k.code_value = any(${structuredTextArray(compiled.codes.probes)})${hitCodesCondition(plan)})`,
-        ]),
+      : [sql`(o.target_kind = 'code' and ${hitCodeValueSql(plan, compiled.codes)}${hitCodesCondition(plan)})`]),
   ];
   if (kinds.length === 0) {
     return SQL_EMPTY_JSON;
@@ -795,7 +866,7 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
         segmented: sql`e.segmented`,
       })
     : SQL_EMPTY_JSON;
-  return sql`jsonb_build_object('codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
+  return sql`jsonb_build_object('codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
 };
 
 /**
@@ -806,7 +877,7 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
 export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds: readonly string[]): SQL => {
   const { compiled, scope } = plan;
   const relations = [
-    ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
+    ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes))]),
     relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
     relation('paths', structuredPathsSql(plan, { details: true })),
   ];

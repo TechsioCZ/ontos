@@ -29,4 +29,5 @@ export const taskResourceDescriptor = {
   key: 'work.tasks.task',
   label: 'Task',
   owningModuleId: 'work.tasks',
+  recordPage: { page: 'work.tasks.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

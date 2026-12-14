@@ -49,6 +49,17 @@ Do not index a fact that becomes true or false over time without a write. Exampl
 with a future start or a scheduled end. A stored entry cannot follow such a fact. Leave it to your governed reads,
 which decide it at the instant asked.
 
+### Where a hit opens
+
+A hit opens where its resource type says: `recordPage` on the resource type descriptor names the module's own page
+contribution that shows one record and how that page takes the record's ID, in its route
+(`{ page, parameter: { in: 'path', name: 'orderId' } }` for `/prodej/objednavky/:orderId`) or in its query
+(`{ in: 'query', name: 'documentId' }`). An ID stored as `<company>.<id>` adds `recordId: 'company-prefixed'`. A
+type with no such page declares `{ none: '<why>' }`; the Shell then opens its own record view when the module
+contributes a `resourceDetails` read for the type, and otherwise shows the hit without a link. The module manifest
+rejects a page that is not the module's own or whose route does not take exactly that parameter, and
+`scripts/staff-search-record-pages.test.mts` fails for a searchable unit whose type declares neither.
+
 ## 2. Generate the contribution
 
 ```sh
@@ -67,7 +78,7 @@ pnpm scaffold:staff-index -- \
 | `--resource`                   | A resource type your module already declares (`./shared/resources/<resource>.ts` registered in the resource slot, or one inline declaration). Anything else is refused. |
 | `--title`                      | The field whose text is the title (weight A). The hit title is a separate text you authorize, never copied from a field value.                                          |
 | `--secondary`, `--body`        | Text fields of weight B and C.                                                                                                                                          |
-| `--identifiers`                | Exact identifier codes. Each field key is the code kind. Codes are matched exactly, never as text.                                                                      |
+| `--identifiers`                | Identifier codes. Each field key is the code kind. A code is matched whole, or by its start while it is typed (`KVX20` finds `KVX2025-0001`); never as text.            |
 | `--repeated`                   | Text fields a record lists several values of. Each value is its own occurrence with its own revision and owner identity, never joined with another.                     |
 | `--legal-entity-scope`         | The `legalEntityScope` of your staff LIST read (see the table below).                                                                                                   |
 | `--list-access`                | The list-access columns your own LIST is decided on, besides the record key, which is always present.                                                                   |
@@ -234,6 +245,7 @@ Do not seed serving epochs in a test that claims readiness: activation and the r
 ## Checklist
 
 - [ ] Every resource type of the module has a declared adoption. Every non-indexed one has a reason.
+- [ ] Every indexed resource type declares its `recordPage`, or `{ none }` with the reason it has no page.
 - [ ] `pnpm scaffold:staff-index` was run for each indexed unit. The generated file is not hand-edited.
 - [ ] `listRead` binds your own governed LIST read, and every mapped field has its gates.
 - [ ] `CoreSearchStaffWritersLive` is provided where indexed facts change.

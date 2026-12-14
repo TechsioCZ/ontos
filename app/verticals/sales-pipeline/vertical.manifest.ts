@@ -3,16 +3,15 @@
 // @ontos-module-id demo.sales-pipeline
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { AiApprovalsPage } from './src/routes/[lang]/prodej/schvalovani-ai/page.tsx';
 import { opportunityCollectionResourceDescriptor } from './shared/resources/opportunity-collection.ts';
 import { opportunityResourceDescriptor } from './shared/resources/opportunity.ts';
 import { RecordsPage } from './src/routes/[lang]/prodej/prilezitosti/page.tsx';
-import { AiApprovalsPage } from './src/routes/[lang]/prodej/schvalovani-ai/page.tsx';
+import { salesPipelineStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 import { salesPipelineMcpContribution } from './shared/mcp/contribution.ts';
 
 import { salesPipelineRuntimeManifest } from './vertical.runtime-declaration.ts';
-
-const moduleKey = salesPipelineRuntimeManifest.module.id;
 
 export const salesPipelineManifest = defineOntosModuleManifest({
   ...salesPipelineRuntimeManifest,
@@ -44,13 +43,8 @@ export const salesPipelineManifest = defineOntosModuleManifest({
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'demo.sales-pipeline.opportunities',
-        owningModuleId: moduleKey,
-        resourceType: 'demo.sales-pipeline.opportunity',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...salesPipelineStaffSearchRegistrations],
   },
 });

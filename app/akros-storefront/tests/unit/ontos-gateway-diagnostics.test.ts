@@ -124,7 +124,7 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
 };
 
 it.each(["read", "action", "owner-request"])(
-  "records native socket failure of a relayed %s without replay or changing the API error",
+  "records native socket failure of a relayed %s, replays only a read once, without changing the API error",
   async (kind: string) => {
     failAt = RELAY_PATH;
     const dispatch = () => {
@@ -154,7 +154,8 @@ it.each(["read", "action", "owner-request"])(
       name: "OntosError",
       status: 503,
     });
-    expect(paths).toHaveLength(1);
+    // A read is sent once more on a new connection; an Action or owner request never is.
+    expect(paths).toHaveLength(kind === "read" ? 2 : 1);
     expectDiagnostic("owner-request", "UND_ERR_SOCKET");
   },
 );
@@ -191,7 +192,9 @@ it.each([
     code: "backend_unreachable",
     status: 503,
   });
-  expect(fetch).toHaveBeenCalledTimes(1);
+  // A reset connection is tried once more; every other failure is answered at once.
+  const attempts = code === "ECONNRESET" || code === "UND_ERR_SOCKET" ? 2 : 1;
+  expect(fetch).toHaveBeenCalledTimes(attempts);
   expectDiagnostic("owner-request", code === secret ? "unavailable" : code);
 });
 

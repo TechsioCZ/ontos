@@ -1,3 +1,7 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { employeeStaffIndexUnit } from '../src/search/employee.staff-index.ts';
+import { EmployeeStaffFirstBuildLive } from '../src/services/employee-staff-index.service.ts';
+import { workforceStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -8,8 +12,6 @@ import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals
 import { workforceBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -52,9 +54,8 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 
 // <generated-governed-http-handler-imports>
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { employeesReadApiLive } from './employees-search-server.ts';
+import { employeeDetailReadApiLive } from './employee-detail-read-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { updateEmployeeActionApiLive } from './update-employee-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -140,6 +141,20 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   ),
 );
 
+/**
+ * Workforce's OntOS Search staff writers: every employee save writes the entries of the employees it changed in its own
+ * transaction, and the first build fills the unit Core provisioned, each as Workforce's own writer only.
+ */
+const employeeStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: workforceStaffSearchDeployment,
+  writerModuleKey: employeeStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Employee staff unit for every Tenant Core provisioned it in. */
+const employeeStaffFirstBuildLive = EmployeeStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, employeeStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(workforceApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -151,13 +166,11 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  employeesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  employeeDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   updateEmployeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
-  GovernedReadLayer.provide(CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive))),
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
@@ -166,6 +179,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(employeeStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(employeeStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

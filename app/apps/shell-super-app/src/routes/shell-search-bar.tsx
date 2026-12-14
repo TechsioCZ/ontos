@@ -13,6 +13,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 
+import { recordLink } from './record-link.ts';
 import type { ShellSearchSuggestionsState } from './shell-search-suggestions.ts';
 
 type SuggestionLinkProps = ComponentProps<typeof LocalizedLink>;
@@ -28,6 +29,22 @@ export interface ShellSearchBarProps {
   readonly suggestions: ShellSearchSuggestionsState;
   readonly value: string;
 }
+
+interface SuggestionTargetProps extends Pick<SuggestionLinkProps, 'onBlur' | 'onClick' | 'onKeyDown' | 'onMouseDown'> {
+  readonly label: string;
+  readonly link: ReturnType<typeof recordLink>;
+  readonly SuggestionLink: ComponentType<SuggestionLinkProps>;
+}
+
+/** A suggestion opens where its owner declared; a record kind no page opens is named without a link. */
+const SuggestionTarget = ({ label, link, SuggestionLink, ...handlers }: SuggestionTargetProps) =>
+  link === undefined ? (
+    <span>{label}</span>
+  ) : (
+    <SuggestionLink data-search-suggestion="" {...handlers} {...link}>
+      {label}
+    </SuggestionLink>
+  );
 
 /** "/" or Ctrl/⌘+K focuses the search unless the person is already typing into a field. */
 const isFocusShortcut = (event: KeyboardEvent): boolean => {
@@ -208,21 +225,15 @@ export const ShellSearchBar = ({
                       className="flex items-center justify-between gap-100 px-200 py-50"
                       key={`${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
                     >
-                      <SuggestionLink
-                        data-search-suggestion=""
+                      <SuggestionTarget
+                        label={suggestion.title ?? t('shell.search.name_hidden')}
+                        link={recordLink(suggestion)}
                         onBlur={handleBlur}
                         onClick={onDismissSuggestions}
                         onKeyDown={handleSuggestionKeyDown}
                         onMouseDown={keepFieldFocus}
-                        params={{
-                          moduleId: suggestion.ref.moduleId,
-                          resourceId: suggestion.ref.resourceId,
-                          resourceType: suggestion.ref.resourceType,
-                        }}
-                        to="/resources/$moduleId/$resourceType/$resourceId"
-                      >
-                        {suggestion.title ?? t('shell.search.name_hidden')}
-                      </SuggestionLink>
+                        SuggestionLink={SuggestionLink}
+                      />
                       <Badge appearance="outline" severity="neutral" size="sm">
                         {suggestion.ref.resourceType}
                       </Badge>

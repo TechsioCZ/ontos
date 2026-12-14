@@ -94,7 +94,6 @@ const PROOF_ACCOUNTS = {
 export interface ProofAccount {
   readonly email: string;
   readonly expectedState: SessionState;
-  readonly key: ProofAccountKey;
   readonly password: Redacted.Redacted;
   readonly principalId: string;
   readonly tenantId: string;
@@ -222,7 +221,6 @@ const readAccounts = (path: string, shellOrigin: string) =>
         : Option.some({
             email,
             expectedState: state,
-            key,
             password: entry.password,
             principalId: entry.principalId,
             tenantId: tenant === DEMO_TENANT ? demoTenant.tenantId : otherTenant.tenantId,
@@ -260,6 +258,51 @@ const readAccounts = (path: string, shellOrigin: string) =>
       demoTenant: { legalEntityId: demoTenant.legalEntityId, tenantId: demoTenant.tenantId },
       otherTenant: { legalEntityId: otherTenant.legalEntityId, tenantId: otherTenant.tenantId },
     });
+  });
+
+/** A further DEV service account the proof signs in as: its email and the session state it must reach. */
+export interface NamedAccount {
+  readonly email: string;
+  readonly state: SessionState;
+}
+
+/**
+ * Further DEV service accounts by email (the storefront tenants' proof staff), read from the same accounts file as the
+ * proof accounts, each in the tenant the file names for it; none when the file or an account or its tenant is missing.
+ */
+export const loadNamedAccounts = (path: string, wanted: readonly NamedAccount[]) =>
+  Effect.gen(function* namedAccounts() {
+    const step = 'DEV storefront tenant accounts';
+    const read = yield* readJson(step, path, AccountsFileSchema, true);
+    if (read.reason === 'absent') {
+      yield* failed(step, 'the DEV accounts file', path);
+    }
+    if (read.reason !== 'read') {
+      return Option.none<readonly ProofAccount[]>();
+    }
+    const { accounts, tenants } = read.value;
+    const found = wanted.map(({ email, state }) => {
+      const entry = accounts.find((account) => account.email === email);
+      const tenant = tenants.find(({ slug }) => slug === entry?.tenantSlug);
+      return entry === undefined || tenant === undefined
+        ? Option.none<ProofAccount>()
+        : Option.some<ProofAccount>({
+            email,
+            expectedState: state,
+            password: entry.password,
+            principalId: entry.principalId,
+            tenantId: tenant.tenantId,
+          });
+    });
+    const all = Option.all(found);
+    const missing = wanted.filter((_, index) => Option.isNone(found[index] ?? Option.none()));
+    yield* record(
+      check(PHASE, step, Option.isSome(all) ? 'PASS' : 'FAIL', {
+        expected: 'every account with its password and its tenant in the accounts file',
+        fields: { accounts: wanted.length, missing: missing.map(({ email }) => email).join(', ') || 'none' },
+      }),
+    );
+    return all;
   });
 
 export const STOREFRONT_CLIENT_NEED =

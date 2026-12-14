@@ -8,7 +8,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
-import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import {
   OperationalScopeResolverLive,
   makeNativeActionV2Owner,

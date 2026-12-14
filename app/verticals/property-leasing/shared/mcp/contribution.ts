@@ -1,7 +1,6 @@
 import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
 
 export const propertyLeasingMcpContribution = defineOntosMcpContribution({
-  actions: { 'request-search-rebuild': 'hidden' },
   approvalReview: { read: 'agent-review' },
   approvals: true,
   commandFieldLabels: {
@@ -34,7 +33,9 @@ export const propertyLeasingMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Pronájmy a obsazenost', en: 'Leasing and occupancy' },
   page: '/najmy',
   reads: {
+    // The governed staff read OntOS Search decides hits under; agents read records.
     'agent-review': OntosMcpHidden,
+    'occupancy-detail': OntosMcpHidden,
     records: { title: { cs: 'Přehled nájmů a obsazenosti', en: 'Leases and occupancy overview' } },
   },
   revision: { read: 'records' },

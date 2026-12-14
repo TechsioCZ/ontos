@@ -24,49 +24,26 @@ import {
 import type { ApplyCommandPayload } from '../../shared/actions/apply-command.ts';
 import { withCommandGuard } from '../../shared/actions/command-guard.ts';
 import { facilityOperationsGrants, persistenceService } from '../services/persistence.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 
-import {
-  outboxProducerModuleKey,
-  outboxTopic,
-  OutboxPayloadSchema,
-} from '../../shared/outbox/facility-operations-search-refresh-requested-v1.ts';
-import { createApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxMessage } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
-import { facilitySearchChanged } from '../services/facility-search-projection.ts';
-
-const domainEvents = { [outboxTopic]: OutboxPayloadSchema } as const;
+const domainEvents = {} as const;
 
 export type FacilityActionServices = Effect.Success<ReturnType<typeof persistenceService>>;
-const handleApplyCommand = Effect.fn('FacilityOperations.applyAndEnqueue')(function* applyAndEnqueue(
+/** Applies one facility command; the agenda save writes the changed records' staff search entries in its transaction. */
+const handleApplyCommand = Effect.fn('FacilityOperations.applyCommand')(function* applyCommand(
   payload: ApplyCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, FacilityActionServices>,
 ): Effect.fn.Return<
   typeof ApplyCommandResultSchema.Type,
-  ActionCollectorError | typeof FacilityOperationsErrorSchema.Type
+  ActionCollectorError | typeof FacilityOperationsErrorSchema.Type,
+  CoreSearchStaffWriters
 > {
-  const result = yield* context.services.apply(
+  return yield* context.services.apply(
     payload.command,
     payload.expectedRevision,
     context.actionInvocationId,
     payload.baseUpdatedAt,
   );
-  if (facilitySearchChanged(result)) {
-    const refresh = yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)({
-      requestId: context.actionInvocationId,
-    }).pipe(Effect.orDie);
-    const event = yield* context.addDomainEvent({
-      eventType: outboxTopic,
-      payloadJson: refresh,
-      producerModuleKey: outboxProducerModuleKey,
-      subjectModuleKey: 'core.identity',
-      subjectResourceId: context.scope.tenantId,
-      subjectResourceType: 'tenant',
-    });
-    yield* context.addOutboxMessage(
-      event,
-      createApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxMessage(refresh),
-    );
-  }
-  return result;
 });
 
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
@@ -156,9 +133,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxPayloadSchema } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxProducerModuleKey } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxTopic } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
-export { createApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxMessage } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
-export type { ApplyCommandFacilityOperationsSearchRefreshRequestedV1OutboxPayload } from './apply-command-facility-operations-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

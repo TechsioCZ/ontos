@@ -5,7 +5,6 @@ import { DateTime, Deferred, Effect, flow, Layer, Option, Predicate, Schema } fr
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
-import { loadActiveApplicationComposition } from '../modules/active-application-composition.ts';
 
 import type { ActionRegistration, ActionServiceFactory, AnyActionRegistration } from '../actions/definition.ts';
 import { getActionServiceFactory, getActionServicePreflight } from '../actions/definition.ts';
@@ -133,16 +132,23 @@ const INSTALL_AND_READ_TEST_SCOPE_SQL =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const READ_TEST_SCOPE_SQL =
   "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id";
-const LOCK_TEST_COMPOSITION_SQL =
-  "select current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = $1 then pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) end as publication_lock";
-const READ_TEST_COMPOSITION_SQL =
-  'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1';
+/** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
+const OBSERVED_OPERATION_TIME = ', statement_timestamp() as operation_at';
+const OBSERVED_SCOPE_READ_BACKS: ReadonlySet<string> = new Set([
+  `${READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
+  `${READ_GATEWAY_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
+]);
 /** The scope statements a connection answers from its own installed scope, each matched by its exact text. */
 const SESSION_SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
   INSTALL_AND_READ_TEST_SCOPE_SQL,
   INSTALL_TEST_SCOPE_SQL,
   READ_TEST_SCOPE_SQL,
+]);
+/** Every scope statement the harness answers from the connection's installed scope. */
+const SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
+  ...SESSION_SCOPE_STATEMENTS,
   READ_GATEWAY_SCOPE_SQL,
+  ...OBSERVED_SCOPE_READ_BACKS,
 ]);
 
 /**
@@ -152,14 +158,17 @@ const SESSION_SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
 const scopeStatementRows = Effect.fn('ActionTestHarness.scopeStatementRows')(function* scopeStatementRows<Values>(
   scope: ActionTestConnectionScope,
   statement: string,
+  transactionTime: () => Date,
   values?: Values,
 ) {
   if (statement === INSTALL_AND_READ_TEST_SCOPE_SQL || statement === INSTALL_TEST_SCOPE_SQL) {
     [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
   }
-  return statement === INSTALL_TEST_SCOPE_SQL
-    ? { rows: [] }
-    : { rows: [{ legal_entity_id: scope.legalEntityId, role: scope.role, tenant_id: scope.tenantId }] };
+  if (statement === INSTALL_TEST_SCOPE_SQL) {
+    return { rows: [] };
+  }
+  const row = { legal_entity_id: scope.legalEntityId, role: scope.role, tenant_id: scope.tenantId };
+  return { rows: [OBSERVED_SCOPE_READ_BACKS.has(statement) ? { ...row, operation_at: transactionTime() } : row] };
 });
 
 const idempotencyScopeSchema = Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.String]);
@@ -331,7 +340,6 @@ const persistenceFailure = () =>
  * Authorization defaults to denied; only the test scope's ordinary LE access defaults allowed.
  */
 const queryRows = (result: { readonly rows: readonly object[] }) => result.rows;
-const queryText = (query: typeof querySchema.Type): string => (Schema.is(Schema.String)(query) ? query : query.text);
 const sqlFailure = (cause: unknown) => new SqlError({ reason: new ConnectionError({ cause }) });
 
 const actionTestComposition = Effect.fn('ActionTestHarness.composition')(function* actionTestComposition(
@@ -355,47 +363,6 @@ const actionTestDefaults = (options: ActionTestHarnessOptions) => ({
   databaseIdentities: options.databaseIdentities ?? defineDatabaseIdentityEnrollment([]),
   transactionTime: options.transactionTime ?? completionTime,
 });
-
-/** Complete Core infrastructure statements; owner preparation SQL still uses the separate exact script seam. */
-const testCompositionStatementRows = Effect.fn('ActionTestHarness.compositionStatementRows')(
-  function* testCompositionStatementRows(
-    statement: string,
-    scope: ActionTestConnectionScope,
-    composition: ActionRuntimeOptions['applicationComposition'],
-    fallbackRevision: string,
-    transactionTime: () => Date,
-  ): Effect.fn.Return<
-    Option.Option<{ readonly rows: readonly object[] }>,
-    Effect.Error<ReturnType<typeof loadActiveApplicationComposition>>
-  > {
-    if (statement === LOCK_TEST_COMPOSITION_SQL) {
-      return Option.some({ rows: [{ isolation: 'read committed', publication_lock: null }] });
-    }
-    if (statement === READ_TEST_COMPOSITION_SQL) {
-      const revision =
-        composition === undefined
-          ? fallbackRevision
-          : (yield* loadActiveApplicationComposition(composition)).composition.revision;
-      return Option.some({ rows: [{ phase: 'active', revision, subscriptionsJson: [], unexpired: true }] });
-    }
-    if (
-      statement === `${READ_TEST_SCOPE_SQL}, statement_timestamp() as operation_at` ||
-      statement === `${READ_GATEWAY_SCOPE_SQL}, statement_timestamp() as operation_at`
-    ) {
-      return Option.some({
-        rows: [
-          {
-            legal_entity_id: scope.legalEntityId,
-            operation_at: transactionTime(),
-            role: scope.role,
-            tenant_id: scope.tenantId,
-          },
-        ],
-      });
-    }
-    return Option.none();
-  },
-);
 
 const actionTestHarness = Effect.fn('ActionTestHarness.make')(
   function* actionTestHarness(options: ActionTestHarnessOptions = {}) {
@@ -582,20 +549,10 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       Values,
     >(scope: ActionTestConnectionScope, query: Query, values?: Values) {
       const decoded = yield* Schema.decodeUnknownEffect(querySchema)(query);
-      const sql = queryText(decoded);
+      const sql = Schema.is(Schema.String)(decoded) ? decoded : decoded.text;
       // Normalize only for complete known infrastructure statements. Owner scripts still match
       // their exact original driver SQL below; this never admits a broader SELECT.
       const statement = sql.trim().replaceAll(/\s+/gu, ' ').toLowerCase();
-      const infrastructure = yield* testCompositionStatementRows(
-        statement,
-        scope,
-        applicationComposition,
-        options.compositionRevision ?? 'a'.repeat(64),
-        transactionTime,
-      );
-      if (Option.isSome(infrastructure)) {
-        return infrastructure.value;
-      }
       if (statement === 'begin') {
         transactionCount += 1;
       } else if (statement === 'commit') {
@@ -618,8 +575,8 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
           scope,
           yield* Schema.decodeUnknownEffect(gatewayAssertionValuesSchema)(values),
         );
-      } else if (SESSION_SCOPE_STATEMENTS.has(statement)) {
-        return yield* scopeStatementRows(scope, statement, values);
+      } else if (SCOPE_STATEMENTS.has(statement)) {
+        return yield* scopeStatementRows(scope, statement, transactionTime, values);
       } else if (statement === 'select trust.lock_source_execution_fence($1::uuid, $2::uuid) as allowed') {
         const [tenantId, invocationId] = yield* Schema.decodeUnknownEffect(
           Schema.Tuple([Schema.String, Schema.String]),

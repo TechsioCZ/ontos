@@ -1,7 +1,7 @@
 import { Hex } from 'effect/encoding';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
-import { CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { HttpApi } from 'effect/http-api';
@@ -23,6 +23,8 @@ import {
   OwnerAuthorizationOverlay,
   makeActionRuntimeLive,
   makeReadRuntimeLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,

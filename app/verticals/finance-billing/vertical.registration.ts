@@ -10,6 +10,8 @@ export const financeBillingRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'document-detail': () => import('./src/api/document-detail-client.ts'),
+      'invoice-detail': () => import('./src/api/invoice-detail-client.ts'),
       'lease-invoices': () => import('./src/api/lease-invoices-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
@@ -32,8 +34,6 @@ export const financeBillingRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      documents: () => import('./src/api/documents-search-client.ts'),
-      invoices: () => import('./src/api/invoices-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

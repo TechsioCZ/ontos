@@ -52,9 +52,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxPayloadSchema } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxProducerModuleKey } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxTopic } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
-export { createApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxMessage } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
-export type { ApplyCommandDemoWorkforceSearchRefreshRequestedV1OutboxPayload } from './apply-command-demo-workforce-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

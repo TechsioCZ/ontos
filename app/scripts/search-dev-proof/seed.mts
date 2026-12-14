@@ -53,15 +53,52 @@ export interface ListAccess {
   readonly scope: 'company' | 'tenant';
 }
 
+const FACILITY = 'facility.operations';
+
 /** Staff search units the proof knows, by resource type: the list read each one is decided on. */
 export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
   ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
   [
+    'commerce.catalog.variant',
+    { capabilityKey: 'commerce.catalog.variant.read', recordModuleKey: 'commerce.catalog', scope: 'tenant' },
+  ],
+  [
+    'commerce.promotion.promotion',
+    { capabilityKey: 'commerce.promotion.promotion.read', recordModuleKey: 'commerce.promotion', scope: 'company' },
+  ],
+  [
+    'privacy.core.processing-purpose',
+    { capabilityKey: 'privacy.core.processing-purpose.read', recordModuleKey: 'privacy.core', scope: 'company' },
+  ],
+  [
     'party.registry.party',
     { capabilityKey: 'party.registry.party.search', recordModuleKey: 'party.registry', scope: 'tenant' },
   ],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
+  ['integration.symmy.import-job', { capabilityKey: 'integration.symmy.import-job.read', scope: 'company' }],
+  ['work.tasks.task', { capabilityKey: 'work.tasks.task.read', recordModuleKey: 'work.tasks', scope: 'company' }],
+  [
+    'demo.workforce.employee',
+    { capabilityKey: 'demo.workforce.employee.read', recordModuleKey: 'demo.workforce', scope: 'company' },
+  ],
+  ['demo.tagging.tag', { capabilityKey: 'demo.tagging.tag.read', recordModuleKey: 'demo.tagging', scope: 'company' }],
+  [
+    'facility.operations.asset',
+    { capabilityKey: 'facility.operations.asset.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.device',
+    { capabilityKey: 'facility.operations.device.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.document',
+    { capabilityKey: 'facility.operations.document.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.meter',
+    { capabilityKey: 'facility.operations.meter.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
 ]);
 
 export interface ProofRecord {

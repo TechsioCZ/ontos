@@ -7,23 +7,23 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { RecordsApi } from './shared/apis/records.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { ContractDetailApi } from './shared/apis/contract-detail.ts';
+import { contractDetailRead } from './src/api/contract-detail.read.ts';
+import { DocumentDetailApi } from './shared/apis/document-detail.ts';
+import { documentDetailRead } from './src/api/document-detail.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { projectSearchWorker } from './src/workers/project-search.worker.ts';
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
 // </generated-module-registration-imports>
 
 const OWNER_MODULE_KEY = 'legal.agreements';
-const searchPlacementGroup = 'legal-agreements';
+const placementGroup = 'legal-agreements';
 const RECORDS_PAGE_KEY = 'legal.agreements.page.records';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -33,29 +33,6 @@ const navigationContribution = (value: NavigationContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellNavigationContributionSchema)(value));
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
-
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
-const financeFamily = {
-  icon: 'icon-[mdi--cash-multiple]',
-  key: 'finance',
-  label: { cs: 'Finance', en: 'Finance' },
-  order: 40,
-} as const;
-
-const contractGroup = {
-  icon: 'icon-[mdi--file-sign]',
-  key: 'contract',
-  label: { cs: 'Smlouvy', en: 'Contracts' },
-  order: 130,
-} as const;
-const legalDocumentGroup = {
-  icon: 'icon-[mdi--file-document-outline]',
-  key: 'legalDocument',
-  label: { cs: 'Právní dokumenty', en: 'Legal documents' },
-  order: 140,
-} as const;
 
 export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -69,11 +46,12 @@ export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['m
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'contract-detail': ContractDetailApi,
+      'document-detail': DocumentDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
       // </generated-module-manifest-apis>
@@ -84,6 +62,16 @@ export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['m
         apiKey: 'records',
         operationKey: 'records.execute',
         registration: recordsRead,
+      },
+      {
+        apiKey: 'contract-detail',
+        operationKey: 'contractDetail.execute',
+        registration: contractDetailRead,
+      },
+      {
+        apiKey: 'document-detail',
+        operationKey: 'documentDetail.execute',
+        registration: documentDetailRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -96,7 +84,7 @@ export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['m
             key: 'legal.agreements.navigation-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -124,7 +112,7 @@ export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['m
             key: 'legal.agreements.page-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -154,74 +142,6 @@ export const legalAgreementsRuntimeManifest: VerticalRuntimeRegistrationInput['m
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'legal.agreements.search-contracts.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'legal.agreements.search.contracts',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'legal.agreements.search.contracts',
-            moduleKey: OWNER_MODULE_KEY,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: financeFamily,
-            group: contractGroup,
-            record: {
-              pageKey: RECORDS_PAGE_KEY,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'legal.agreements.contracts',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'legal.agreements.search-documents.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'legal.agreements.search.documents',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'legal.agreements.search.documents',
-            moduleKey: OWNER_MODULE_KEY,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: financeFamily,
-            group: legalDocumentGroup,
-            record: {
-              pageKey: RECORDS_PAGE_KEY,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'uuid',
-                kind: 'query',
-                parameterName: 'documentId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'legal.agreements.documents',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -234,13 +154,13 @@ export const legalAgreementsRuntimeDeclaration: VerticalRuntimeRegistrationInput
   manifest: legalAgreementsRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    projectSearchWorker,
-    rebuildSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
     recordsRead,
+    contractDetailRead,
+    documentDetailRead,
     // </generated-module-registration-reads>
   ],
 };

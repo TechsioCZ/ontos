@@ -648,7 +648,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
   /** What Customer Context answers the next Guest admission: a suspended Storefront is denied. */
-  const guestAnswer = { denied: false };
+  const guestAnswer = { denied: false, unavailable: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -750,11 +750,14 @@ const fixture = Effect.fnUntraced(function* fixture({
       guest: () =>
         ownerCall(
           'guest',
-          Effect.sync(() =>
-            guestAnswer.denied
-              ? ({ _tag: 'Ok', value: { outcome: 'DENIED' } } as const)
-              : ({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const),
-          ),
+          Effect.sync(() => {
+            if (guestAnswer.denied) {
+              return { _tag: 'Ok', value: { outcome: 'DENIED' } } as const;
+            }
+            return guestAnswer.unavailable
+              ? ({ _tag: 'Ok', value: { outcome: 'UNAVAILABLE', retryable: true } } as const)
+              : ({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const);
+          }),
         ),
     },
     operationAt: now,
@@ -1198,7 +1201,9 @@ describe('commerce discovery groups', () => {
       expect(detectCodes(`a\u0000b`)).toEqual([]);
       const { context, listingOptions, provide, requests } = yield* fixture();
       yield* Effect.exit(provide(runProductListing({ ...query, query: text }, listingOptions, context)));
-      expect(requests.map(({ codes }) => codes)).toEqual([{ compatibility: 'strict', probes: ['SS'.repeat(110)] }]);
+      expect(requests.map(({ codes }) => codes)).toEqual([
+        { compatibility: 'strict', prefix: true, probes: ['SS'.repeat(110)] },
+      ]);
     }),
   );
 
@@ -1711,7 +1716,7 @@ describe('commerce discovery groups', () => {
           laneId,
           coreSearchStableDigest({ seal: `v1-${'a'.repeat(64)}`, sealRevision: '1' }),
         ]),
-        codes: { compatibility: 'strict', probes: ['TABLE'] },
+        codes: { compatibility: 'strict', prefix: true, probes: ['TABLE'] },
         counts: [],
         filters: [],
         include: { matchedMembers: 50, total: false },
@@ -2564,6 +2569,19 @@ describe('storefront fast path', () => {
         'call:coverage',
         'lane',
       ]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('keeps the standing admission when Customer Context cannot answer its renewal ahead of the end', () =>
+    Effect.gen(function* checkRenewalOutage() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+      // In the admission's last five seconds of reuse the renewal meets an outage: the read is answered on the
+      // admission that still stands.
+      yield* TestClock.adjust('56 seconds');
+      selected.guestAnswer.unavailable = true;
+      expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect(

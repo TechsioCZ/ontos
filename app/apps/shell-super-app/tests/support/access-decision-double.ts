@@ -124,7 +124,7 @@ export const makeShellTestAccessGate = (options: ShellTestAccessGateOptions = {}
     decisions,
     list: (input) => Effect.succeed(listOf(input)),
     listMany: (input) => Effect.succeed(input.map((unit) => unitListAccessOf(listOf(unit), unit.projectedDimensions))),
-    listResolutions: (input) => Effect.forEach(input, (unit) => Effect.succeed(listOf(unit)), { concurrency: 1 }),
+    listResolutions: (input) => Effect.succeed(input.map(listOf)),
     selectableAsks,
     selectableLegalEntities: (input) => {
       selectableAsks.push(input);

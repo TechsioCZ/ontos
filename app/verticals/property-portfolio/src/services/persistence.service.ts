@@ -404,32 +404,42 @@ export const applyPropertyCommand = Effect.fn('Property.applyCommand')(function*
   return { ...transition, state: retireUnitsOfDisposed(transition.state) };
 });
 
-export const persistenceService = (transaction: ScopedTransaction, scope: OperationalScope) => {
-  if (scope.legalEntityId === undefined) {
-    return Effect.fail(
-      new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'A Legal Entity is required' }),
+/** The company's portfolio aggregate at its revision, read in the transaction's company session. */
+export const loadPropertyState = (
+  transaction: ScopedTransaction,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) =>
+  transaction
+    .select()
+    .from(propertyState)
+    .where(and(eq(propertyState.tenantId, scope.tenantId), eq(propertyState.legalEntityId, scope.legalEntityId)))
+    .limit(1)
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap(([row]) =>
+        row === undefined
+          ? Effect.succeed({ revision: 0, state: { assets: [], properties: [], units: [] } satisfies PropertyState })
+          : Schema.decodeEffect(PropertyStateSchema)(row.payload).pipe(
+              Effect.mapError(unavailable),
+              Effect.map((state) => ({ revision: row.revision, state })),
+            ),
+      ),
     );
+
+export const persistenceService = Effect.fn('Property.persistence')(function* persistenceService(
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+) {
+  if (scope.legalEntityId === undefined) {
+    return yield* new OperationContextUnavailable({
+      code: 'operation_context_unavailable',
+      reason: 'A Legal Entity is required',
+    });
   }
   const { legalEntityId } = scope;
   const predicate = and(eq(propertyState.tenantId, scope.tenantId), eq(propertyState.legalEntityId, legalEntityId));
-  const load = () =>
-    transaction
-      .select()
-      .from(propertyState)
-      .where(predicate)
-      .limit(1)
-      .pipe(
-        Effect.mapError(unavailable),
-        Effect.flatMap(([row]) =>
-          row === undefined
-            ? Effect.succeed({ revision: 0, state: { assets: [], properties: [], units: [] } satisfies PropertyState })
-            : Schema.decodeEffect(PropertyStateSchema)(row.payload).pipe(
-                Effect.mapError(unavailable),
-                Effect.map((state) => ({ revision: row.revision, state })),
-              ),
-        ),
-      );
-  return Effect.succeed({
+  const load = () => loadPropertyState(transaction, { legalEntityId, tenantId: scope.tenantId });
+  return {
     apply: Effect.fn('Property.persistence.apply')(function* applyPropertyState(input: {
       readonly command: PropertyCommand;
       readonly expectedRevision: number;
@@ -472,8 +482,9 @@ export const persistenceService = (transaction: ScopedTransaction, scope: Operat
       if (rows[0] === undefined) {
         return yield* conflict('A concurrent Property change occurred');
       }
-      return { resourceRef: next.resourceRef, revision: rows[0].revision };
+      // The states before and after the command: the Action writes the staff entries it changed.
+      return { after: next.state, before: current.state, resourceRef: next.resourceRef, revision: rows[0].revision };
     }),
     load,
-  });
-};
+  };
+});

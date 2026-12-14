@@ -19,8 +19,8 @@ import { projectsRegistration } from '../../vertical.registration.ts';
 import { projectsManifest } from '../../vertical.manifest.ts';
 import { creatorId, tenantId } from '../support/project.ts';
 
-const unexpectedProjectionPage = () =>
-  Effect.die('This candidate-search fixture must not run a registered projection page');
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
 
 const companyId = '50000000-0000-4000-8000-000000000001';
 const foreignTenantId = '10000000-0000-4000-8000-000000000002';
@@ -115,7 +115,22 @@ it('keeps canonical tenant-wide protected search admission, actual resource iden
   ]);
   expect(projectsManifest.publicSurface.resourceTypes[0]?.capabilities.searchable).toBe(false);
   expect(projectsManifest.publicSurface.shellContributions.search).toHaveLength(1);
-  expect(projectsManifest.publicSurface.shellContributions.resourceDetails).toEqual([]);
+  // A staff search hit opens the Project through its own read (a74e706d54).
+  expect(
+    projectsManifest.publicSurface.shellContributions.resourceDetails.map(
+      ({ apiKey, contributionKey, resourceType }) => ({
+        apiKey,
+        contributionKey,
+        resourceType,
+      }),
+    ),
+  ).toEqual([
+    {
+      apiKey: 'projects.core.read-project',
+      contributionKey: 'projects.core.detail.project',
+      resourceType: 'projects.project',
+    },
+  ]);
 });
 
 it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected candidates, not a live corpus)', (test) => {
@@ -144,7 +159,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
                 expect(harness.snapshot().ownerQueries).toEqual([]);
                 return Effect.succeed(hits);
               },
-              searchPage: unexpectedProjectionPage,
+              searchPage: noSearchPage,
             }),
             Effect.provide(harness.layer),
           );
@@ -190,7 +205,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
           calls += 1;
           return Effect.succeed(hits);
         },
-        searchPage: unexpectedProjectionPage,
+        searchPage: noSearchPage,
       };
       for (const _attempt of [1, 2]) {
         const result = yield* run(harness).pipe(
@@ -212,10 +227,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
       const hits = yield* decodeHits([project]);
       const harness = yield* harnessFor([project]);
       const result = yield* run(harness, { query: 'zlutoucky onto' }).pipe(
-        Effect.provideService(CoreSearchQueryRuntime, {
-          search: () => Effect.succeed(hits),
-          searchPage: unexpectedProjectionPage,
-        }),
+        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits), searchPage: noSearchPage }),
         Effect.provide(harness.layer),
       );
       expect(result).toMatchObject([
@@ -231,10 +243,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
       const current = [row(1), { ...row(2), name: 'Renamed Project' }];
       const harness = yield* harnessFor(current);
       const result = yield* run(harness).pipe(
-        Effect.provideService(CoreSearchQueryRuntime, {
-          search: () => Effect.succeed(hits),
-          searchPage: unexpectedProjectionPage,
-        }),
+        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits), searchPage: noSearchPage }),
         Effect.provide(harness.layer),
       );
       expect(result.map((item) => item.ref.resourceId)).toEqual([row(1).projectId]);
@@ -252,7 +261,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
         const result = yield* run(harness, { ...input, includeArchived }).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.succeed(hits),
-            searchPage: unexpectedProjectionPage,
+            searchPage: noSearchPage,
           }),
           Effect.provide(harness.layer),
         );
@@ -281,7 +290,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
         const failure = yield* run(harness).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('Denied read must not query index'),
-            searchPage: unexpectedProjectionPage,
+            searchPage: noSearchPage,
           }),
           Effect.provide(harness.layer),
           Effect.flip,
@@ -317,7 +326,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
           const failure = yield* run(harness).pipe(
             Effect.provideService(CoreSearchQueryRuntime, {
               search: () => Effect.succeed([candidate]),
-              searchPage: unexpectedProjectionPage,
+              searchPage: noSearchPage,
             }),
             Effect.provide(harness.layer),
             Effect.flip,
@@ -337,7 +346,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
         const failure = yield* run(harness).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.succeed(hits),
-            searchPage: unexpectedProjectionPage,
+            searchPage: noSearchPage,
           }),
           Effect.provide(harness.layer),
           Effect.flip,
@@ -360,7 +369,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
                 reason: 'Private readiness detail',
               }),
             ),
-          searchPage: unexpectedProjectionPage,
+          searchPage: noSearchPage,
         }),
         Effect.provide(harness.layer),
         Effect.flip,
@@ -375,10 +384,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
     Effect.gen(function* noCandidates() {
       const harness = yield* harnessFor([]);
       const result = yield* run(harness).pipe(
-        Effect.provideService(CoreSearchQueryRuntime, {
-          search: () => Effect.succeed([]),
-          searchPage: unexpectedProjectionPage,
-        }),
+        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([]), searchPage: noSearchPage }),
         Effect.provide(harness.layer),
       );
       expect(result).toEqual([]);
@@ -401,7 +407,7 @@ it.layer(NodeCrypto.layer)('Projects current-owner indexed search (injected cand
           const failure = yield* run(harness, payload).pipe(
             Effect.provideService(CoreSearchQueryRuntime, {
               search: () => Effect.die('Invalid input must not query index'),
-              searchPage: unexpectedProjectionPage,
+              searchPage: noSearchPage,
             }),
             Effect.provide(harness.layer),
             Effect.flip,

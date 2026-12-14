@@ -7,6 +7,11 @@ import { expect, it } from 'effect-rstest';
 import { WorkforceCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { workforceRegistration } from '../../vertical.registration.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** One scoped owner run; its saves write staff entries nowhere (this suite proves access, not search). */
+const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 const principal = {
   authBindingId: '10000000-0000-4000-8000-000000000001',
@@ -39,7 +44,7 @@ const commands = [
 for (const [index, command] of commands.entries()) {
   for (const access of ['denied', 'unavailable'] as const) {
     it.effect(`registered workforce command ${index} refuses ${access} before owner SQL`, () =>
-      Effect.scoped(
+      scopedOwnerRun(
         Effect.gen(function* refusesBeforeSql() {
           const harness = yield* makeActionTestHarness({ access, ownerRegistration: workforceRegistration });
           const request = {

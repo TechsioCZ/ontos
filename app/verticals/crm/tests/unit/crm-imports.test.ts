@@ -5,7 +5,6 @@ import { describe, expect, it } from 'effect-rstest';
 import { DateTime, Effect, Exit, Schema } from 'effect';
 import { CrmCommandSchema, dispatchCrmCommand } from '../../shared/commands/index.ts';
 import type { CrmCommandInput } from '../../shared/commands/index.ts';
-import { EntityIdSchema, PrincipalIdSchema } from '../../shared/domain/common.ts';
 import type { ClientSchema } from '../../shared/domain/clients.ts';
 import { CrmViewerSchema } from '../../shared/domain/access.ts';
 import type { CrmViewer } from '../../shared/domain/access.ts';
@@ -14,8 +13,8 @@ import type { CrmState } from '../../shared/domain/state.ts';
 import { CrmStateSchema, initialCrmState, projectCrmState } from '../../shared/domain/state.ts';
 import { parseCsvTime, parseOrdersCsv } from '../../shared/imports/csv.ts';
 import { czechCsvProblemCopy, czechCsvProblemMessage } from '../../shared/imports/csv-problem.ts';
-import { seedImports } from '../../shared/imports/demo-seed.ts';
-import { ordersCsvSamples } from '../../shared/imports/samples.ts';
+import { demoCustomerLinks } from '../../shared/imports/demo-seed.ts';
+import { initialOrdersSample, ordersCsvSamples } from '../../shared/imports/samples.ts';
 import { buildSalesReport } from '../../shared/domain/reports.ts';
 
 const at = '2026-10-20T08:00:00.000Z';
@@ -82,13 +81,6 @@ const repA = Schema.decodeUnknownSync(CrmViewerSchema)({
   writeAssigned: true,
 });
 
-const seededEffect = seedImports(base, {
-  by: Schema.decodeUnknownSync(PrincipalIdSchema)('p-admin'),
-  clientIdOf: Schema.decodeUnknownSync(EntityIdSchema),
-  importedAt: DateTime.makeUnsafe('2026-10-18T07:00:00.000Z'),
-  invocationId: 'seed',
-  linkedAt: DateTime.makeUnsafe('2026-05-01T07:00:00.000Z'),
-});
 let invocation = 0;
 const run = (state: CrmState, command: CrmCommandInput, viewer: CrmViewer = lead) => {
   invocation += 1;
@@ -108,6 +100,20 @@ const runOk = (state: CrmState, command: CrmCommandInput, viewer: CrmViewer = le
     }
     return exit.value.state;
   });
+/** The demo imports as scripts/demo/seed-crm-demo.mts commits them: the approved links, then the initial sample. */
+const seededEffect = Effect.gen(function* seedDemoImports() {
+  let state = base;
+  for (const link of demoCustomerLinks) {
+    state = yield* runOk(state, {
+      _tag: 'LinkExternalCustomer',
+      clientId: link.clientKey,
+      externalCustomerId: link.externalCustomerId,
+      source: link.source,
+    });
+  }
+  const { csv, fileName } = initialOrdersSample();
+  return yield* runOk(state, { _tag: 'ImportOrdersCsv', csv, fileName });
+});
 const sample = (key: string) => {
   const found = ordersCsvSamples.find((entry) => entry.key === key);
   if (found === undefined) {

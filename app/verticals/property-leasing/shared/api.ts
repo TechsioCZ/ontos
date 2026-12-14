@@ -15,9 +15,8 @@ import type {
 // <generated-governed-http-api-imports>
 import { AgentReviewApi } from './apis/agent-review.ts';
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { LeasesSearchApi } from './apis/leases-search.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
+import { OccupancyDetailApi } from './apis/occupancy-detail.ts';
 // </generated-governed-http-api-imports>
 
 export type PropertyLeasingMarker = MicroVerticalBuildMarker;
@@ -44,9 +43,8 @@ export const propertyLeasingApi = HttpApi.make('PropertyLeasingApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(AgentReviewApi)
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(LeasesSearchApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
+  .addHttpApi(OccupancyDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

@@ -1,3 +1,4 @@
+import { UnsearchedOntosSearchLive } from '../support/unsearched-ontos-search.ts';
 // @rstest-environment node
 import {
   ContextAccess,
@@ -215,6 +216,7 @@ const runResource = Effect.fn('ResourcePresentationTest.run')(
           Layer.succeed(ContextAccess, legacyAccess),
           Layer.succeed(TenantModuleStateService, states),
           ShellCompositionFactoryLive,
+          UnsearchedOntosSearchLive,
           ShellResourceServicesFactoryLive,
           unusedOntosSearchFactoryLive,
         ),
@@ -234,9 +236,9 @@ const runResource = Effect.fn('ResourcePresentationTest.run')(
     });
     const reads = yield* ShellGovernedReads.pipe(
       Effect.provide(
-        createShellGovernedReadsLayer(registrations).pipe(
-          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
-        ),
+        createShellGovernedReadsLayer(registrations)
+          .pipe(Layer.provide(UnsearchedOntosSearchLive))
+          .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime))),
       ),
     );
     const result = yield* reads

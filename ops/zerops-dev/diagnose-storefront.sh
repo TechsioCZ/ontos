@@ -71,6 +71,8 @@ fence_tenant="$(psqlq -c "select tenant_id from catalog.products group by 1 orde
 if [[ "$fence_tenant" =~ ^[0-9a-f-]{36}$ ]]; then
   PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc -At -v t="$fence_tenant" <<'SQL' 2>&1 |
 begin;
+-- The runtime roles run with jit off (Per-role settings below); so do these measures, which compiled each call otherwise.
+set local jit = off;
 select 'scope ' || (set_config('ontos.tenant_id', :'t', true) <> '');
 select 'products ' || count(*) from catalog.products where tenant_id = :'t'::uuid;
 select 'source epoch ' || (select epoch from catalog.search_source_basis());
@@ -151,6 +153,20 @@ SQL
     grep -v '^\s*$' | sed 's/^/  /'
 fi
 
+# Whether a serving lane lags Catalog: its sealed source epoch against the Tenant's current one (0 = current). A lane
+# behind serves only through the fence's catch-up drop list, for 5 minutes after the oldest unapplied change.
+echo '### Serving lanes against the Catalog source epoch (Tenant, lane, sealed epoch, current epoch, lag)'
+psqlq -c "select l.tenant_id, l.lane_id, l.catalog_basis->>'sourceEpoch', coalesce(e.epoch, 0),
+    coalesce(e.epoch, 0) - (l.catalog_basis->>'sourceEpoch')::bigint
+  from commerce_search.slice_lanes l
+  join commerce_search.discovery_slices s on s.tenant_id = l.tenant_id and s.serving_lane_id = l.lane_id
+  left join catalog.search_source_epochs e on e.tenant_id = l.tenant_id
+  where l.state = 'SERVING' order by 1, 2" 2>&1 | sed 's/^/  /'
+# What the app container may use: its cores and memory as the cgroup and the kernel state them.
+echo '### App container cores and memory (nproc, cpu.max, cpuset, memory.max, memory.current)'
+printf '%s\n' 'nproc; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpuset.cpus.effective /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current 2>/dev/null' |
+  remote app 2>/dev/null | tail -n 5 | sed 's/^/  /' || true
+
 echo '### Module credential enrolment read (every delegated mint reads it)'
 psqlq <<'SQL' 2>&1 | sed 's/^/  /'
 select b.status, (b.revoked_at is null) as unrevoked, count(*) from core.principal_auth_bindings b
@@ -228,6 +244,7 @@ for p in /proc/[0-9]*; do
   cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
   case "$cmd" in
     *serve-units.mts\ shell-super-app\ ) role=shell ;;
+    *serve-units.mts*commerce-search*) role=search ;;
     *serve-units.mts*) role=owners ;;
     *app-host.mts*) role=host ;;
     *worker.mjs*) role=outbox ;;
@@ -252,6 +269,7 @@ for p in /proc/[0-9]*; do
   case "$cmd" in *node*) ;; *) continue ;; esac
   set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
   name="${cmd% }"; name="${name##*/}"; case "$name" in *[!A-Za-z0-9._-]*) name='?' ;; esac
+  case "$cmd" in *serve-units.mts*commerce-search*) name=search ;; esac
   echo "${p#/proc/} $(( ${1:-0} + ${2:-0} )) $(awk '/VmRSS/ {print int($2 / 1024)}' "$p/status") $name"
 done | sort -k2 -nr | head -n 15
 SH
@@ -270,7 +288,9 @@ profile() { # profile PID NAME
   sed -n '/^profile /,/^--- source of the busiest/p' "$OUT/profile-$2.txt" | head -n 75 || true
   sed -n '/^--- source of the busiest/,$p' "$OUT/profile-$2.txt" || true
 }
-other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
+# A storefront search process when the host runs that set (http-processes.mts), else the largest other one.
+other_pid="$(awk '$4 == "search"' "$OUT/procs.txt" | sort -k2 -nr | awk 'NR == 1 {print $1}')"
+[[ -n "$other_pid" ]] || other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
 relay_pid="$(awk '$4 == "app-host.mts" {print $1}' "$OUT/procs.txt" | head -n 1)"
 # `storefront hops`: time every governed hop (inbound and outbound HTTP, PostgreSQL round trips) of the relay, the
 # Shell and the owner host, then profile the owner host and the Shell; the Shell SQL trace is skipped.

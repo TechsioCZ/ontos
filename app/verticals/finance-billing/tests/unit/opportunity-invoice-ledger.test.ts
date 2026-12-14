@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FinanceReferenceUnavailable, FinanceRejected } from '../../shared/actions/apply-command.ts';
 import type { CreateInvoiceFromOpportunityCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
@@ -11,6 +11,10 @@ import {
   saveFinanceStateForWorkerRoutine,
 } from '../../src/workers/opportunity-invoice-ledger.ts';
 import { baselineVatChoices, standardLineVat } from '../support/finance-tax-rates.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** Crypto, and staff writers that accept the drafted invoices' staff entries (no staff corpus here). */
+const workerServices = Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive);
 
 /** The sales-pipeline invocation that marked the opportunity won. */
 const originator = {
@@ -68,7 +72,7 @@ const taxBaseline = FinanceTaxRates.of({
   choicesFor: (_call, on) => Effect.succeed(baselineVatChoices(scope.tenantId, on)),
 });
 
-it.layer(NodeCrypto.layer)('Opportunity invoice VAT from Tax', (suite) => {
+it.layer(workerServices)('Opportunity invoice VAT from Tax', (suite) => {
   suite.effect('stores each line with the rate and the Tax rule revision Tax gives on the issue date', () =>
     Effect.gen(function* priced() {
       saved.length = 0;

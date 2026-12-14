@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import {
   ContextAccessLive,
-  CoreDatabasePool,
   CorePersistenceLive,
-  DATABASE_POOLS,
   DatabaseConfigLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { ResendEmailDeliveryConfig, ResendEmailDeliveryLive } from '@app/email-delivery/resend';
 import { eq, sql } from 'drizzle-orm';
@@ -130,9 +130,10 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       fixturePreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
-        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       ),
     ),
   );

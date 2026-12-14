@@ -12,9 +12,8 @@ import { identity } from 'effect';
 import { AgentReviewApi } from './apis/agent-review.ts';
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 import { SubmitStorefrontInquiryActionApi } from './apis/submit-storefront-inquiry-action.ts';
-import { TasksSearchApi } from './apis/tasks-search.ts';
+import { TaskDetailApi } from './apis/task-detail.ts';
 // </generated-governed-http-api-imports>
 
 export type WorkTasksReadiness = MicroVerticalReadiness;
@@ -43,9 +42,8 @@ export const workTasksApi = HttpApi.make('WorkTasksApi')
   .addHttpApi(AgentReviewApi)
   .addHttpApi(ApplyCommandActionApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   .addHttpApi(SubmitStorefrontInquiryActionApi)
-  .addHttpApi(TasksSearchApi)
+  .addHttpApi(TaskDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

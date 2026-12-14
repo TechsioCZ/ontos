@@ -13,6 +13,7 @@ import {
 import { prepareApplyCommandServices } from './apply-command.action.ts';
 import type { FacilityActionServices } from './apply-command.action.ts';
 import { persistenceService } from '../services/persistence.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 
 const domainEvents = {};
 
@@ -22,7 +23,11 @@ const makePersonalAgendaServices: ActionServiceFactory<FacilityActionServices> =
 const handleUpdatePersonalAgenda = Effect.fn('FacilityOperations.updatePersonalAgenda')(function* updatePersonalAgenda(
   payload: typeof UpdatePersonalAgendaPayloadSchema.Type,
   context: ActionHandlerContext<typeof domainEvents, FacilityActionServices>,
-): Effect.fn.Return<typeof UpdatePersonalAgendaResultSchema.Type, typeof UpdatePersonalAgendaErrorSchema.Type> {
+): Effect.fn.Return<
+  typeof UpdatePersonalAgendaResultSchema.Type,
+  typeof UpdatePersonalAgendaErrorSchema.Type,
+  CoreSearchStaffWriters
+> {
   return yield* context.services.apply(
     payload.command,
     payload.expectedRevision,

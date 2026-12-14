@@ -29,4 +29,8 @@ export const documentResourceDescriptor = {
   key: 'facility.operations.document',
   label: 'Document',
   owningModuleId: 'facility.operations',
+  recordPage: {
+    page: 'facility.operations.page.documents',
+    parameter: { in: 'query', name: 'doc', recordId: 'company-prefixed' },
+  },
 } as const satisfies OntosResourceType;

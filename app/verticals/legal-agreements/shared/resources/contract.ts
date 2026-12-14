@@ -27,4 +27,5 @@ export const contractResourceDescriptor = {
   key: 'legal.agreements.contract',
   label: 'Contract',
   owningModuleId: 'legal.agreements',
+  recordPage: { page: 'legal.agreements.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

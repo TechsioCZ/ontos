@@ -27,4 +27,5 @@ export const occupancyResourceDescriptor = {
   key: 'property.leasing.occupancy',
   label: 'Occupancy',
   owningModuleId: 'property.leasing',
+  recordPage: { page: 'property.leasing.page.records', parameter: { in: 'query', name: 'resourceId' } },
 } as const satisfies OntosResourceType;

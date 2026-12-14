@@ -49,6 +49,16 @@ import {
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
 
+/** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
+const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
+/** One process in each set, as on a host with one core. */
+const oneProcessEach = () => ({
+  owners: balanceProcesses(1),
+  search: balanceProcesses(1),
+  searchPorts: new Set<number>(),
+  shell: balanceProcesses(1),
+});
+
 /**
  * Two real hosts on loopback, each the real `hostApplication` on its own socket with its own `crm` unit, so a
  * superseded host relays over real HTTP exactly as on the platform; the platform's DNS answer is the injected peer.
@@ -206,20 +216,20 @@ const twoHosts = (console?: TestConsole.TestConsole) =>
     const none = Effect.succeed(Option.none<string>());
     const drain = makeSupersedeDrain();
     const oldHost = hostApplication(
-      new Map([['crm', oldUnit - PROCESS_PORT_STRIDE]]),
+      new Map([['crm', unitServedOn(oldUnit)]]),
       published,
       none,
       makeHostRefusalLog(),
       drain,
-      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+      oneProcessEach(),
     );
     const newHost = hostApplication(
-      new Map([['crm', newUnit - PROCESS_PORT_STRIDE]]),
+      new Map([['crm', unitServedOn(newUnit)]]),
       published,
       none,
       makeHostRefusalLog(),
       makeSupersedeDrain(),
-      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+      oneProcessEach(),
     );
     const oldPort = yield* serveOn(
       console === undefined ? oldHost : oldHost.pipe(Effect.provideService(Console.Console, console)),
@@ -253,12 +263,12 @@ const standingHost = (release: string) =>
     const published = yield* Ref.make(true);
     const drain = makeSupersedeDrain();
     const app = hostApplication(
-      new Map([['crm', unit - PROCESS_PORT_STRIDE]]),
+      new Map([['crm', unitServedOn(unit)]]),
       published,
       Effect.succeed(Option.none<string>()),
       makeHostRefusalLog(),
       drain,
-      { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+      oneProcessEach(),
     );
     const port = yield* serveOn(app, publicScope);
     const supersede = (peers: Effect.Effect<readonly DrainPeer[]>, duration = Duration.seconds(10)) =>

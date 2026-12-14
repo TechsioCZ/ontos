@@ -18,6 +18,7 @@ import {
   structuredPrefixProbes,
   structuredTitleKey,
 } from './build.ts';
+import { structuredCodePrefixRanges } from './code-prefix.ts';
 import {
   canonicalCoreSearchDecimal,
   CORE_SEARCH_LEXICAL_TIER_MECHANISMS,
@@ -62,7 +63,7 @@ import type {
   TypoCandidateSource,
   WeightRestriction,
 } from './model.ts';
-import { measureTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
+import { measureTsQuery, simplifyTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
 import { expandTypoTokens } from './typo.ts';
 import type { TypoTokenExpansion } from './typo.ts';
 
@@ -768,7 +769,8 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   }
   return Result.succeed({
     edges: graph.edges,
-    leaves: graph.leaves,
+    // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
+    leaves: graph.leaves.map(simplifyTsQuery),
     prefilter,
     queryKey: structuredTitleKey(input.query),
     scoreQueries: scores,
@@ -891,6 +893,7 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
     const { profile, request, scope } = input;
     const resolved = yield* Effect.fromResult(resolveRequest(request, profile));
     const lexical = request.lexical === undefined ? withoutLexical() : yield* compileLexical(request.lexical, input);
+    const { codes } = request;
     return withOptional(
       {
         ...lexical,
@@ -900,7 +903,13 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
         order: resolved.order,
       },
       'codes',
-      request.codes,
+      codes === undefined
+        ? undefined
+        : {
+            compatibility: codes.compatibility,
+            prefixes: codes.prefix ? structuredCodePrefixRanges(codes.probes) : [],
+            probes: codes.probes,
+          },
     );
   },
 );

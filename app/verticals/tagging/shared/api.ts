@@ -13,6 +13,7 @@ import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
 import { AssignTagActionApi } from './apis/assign-tag-action.ts';
 import { DeleteTagActionApi } from './apis/delete-tag-action.ts';
 import { RecordsApi } from './apis/records.ts';
+import { TagDetailApi } from './apis/tag-detail.ts';
 import { UnassignTagActionApi } from './apis/unassign-tag-action.ts';
 import { UpdateTagActionApi } from './apis/update-tag-action.ts';
 // </generated-governed-http-api-imports>
@@ -44,6 +45,7 @@ export const taggingApi = HttpApi.make('TaggingApi')
   .addHttpApi(AssignTagActionApi)
   .addHttpApi(DeleteTagActionApi)
   .addHttpApi(RecordsApi)
+  .addHttpApi(TagDetailApi)
   .addHttpApi(UnassignTagActionApi)
   .addHttpApi(UpdateTagActionApi)
   // </generated-governed-http-api-additions>

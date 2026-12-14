@@ -339,8 +339,9 @@ const ownedDueSource = Effect.fn('DriverNative.dueSource')(function* ownedDueSou
   const context = yield* Layer.build(
     GatewayReconciliationDueSourceLive.pipe(
       Layer.provide(ActionAuthorizationPreflightDatabaseLive),
-      Layer.provide(CorePersistenceLive),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(DatabaseConfigLive),
     ),
   );

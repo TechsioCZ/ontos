@@ -874,7 +874,7 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
     expect(
       yield* retail.changePreference(retailPayload, {
         actionInvocationId,
-        committedAt: '2026-10-01T00:00:00.000Z',
+        committedAt: '2026-12-01T00:00:00.000Z',
         legalEntityId,
         principalId,
         tenantId,

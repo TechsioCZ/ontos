@@ -20,6 +20,7 @@ import {
   publishApplicationCompositionAuthority,
   readVerifiedGatewayCompositionRevision,
   makeActiveApplicationCompositionService,
+  makeDatabaseIdentityEnrollmentLive,
 } from '@app/core-runtime';
 import type {
   ActiveApplicationCompositionService,
@@ -56,7 +57,7 @@ import {
 } from '../../../../packages/core-runtime/src/auth/external-identity/verifier.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
-import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../../../packages/core-runtime/src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import { applicationCompositionAuthority } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
@@ -103,6 +104,8 @@ import {
   createShellGovernedReadDefinitionsLayer,
   createShellGovernedReadsLayer,
 } from '../../api/modules/shell-governed-reads.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
+import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import {
   ResourceRefSchema,
   ShellProviderUnavailableError,
@@ -116,9 +119,8 @@ import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
-import { OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
+
 import { OntosSearchCorpus } from '../../api/ontos-search/corpus.ts';
-import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import { GENERATED_OWNER, createGeneratedOwnerFixture } from './generated-owner-fixture.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
@@ -602,7 +604,7 @@ it.live(
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
     // Probes runtime-role reads outside any request scope after the owner paths have run.
     const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString);
-    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.shellRuntime);
+    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
     const fixture = yield* createGeneratedOwnerFixture(schemaName).pipe(Effect.provide(NodeServices.layer));
     const contract = yield* deriveOntosModuleDeploymentContract({
       vertical: GENERATED_OWNER.slug,
@@ -1253,11 +1255,20 @@ it.live(
           }),
           ShellCompositionFactoryLive,
           ShellResourceServicesFactoryLive,
+          // OntOS Search reads the tenant's staff corpus in-process over the same Core database.
+          OntosSearchFactoryLive.pipe(
+            Layer.provide(OntosSearchCorpusLive),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(CoreDatabase, runtimeDatabase),
+                makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
+              ),
+            ),
+          ),
         ),
       ),
     );
     const shellReads = yield* ShellGovernedReads.pipe(Effect.provide(shellLayer));
-    const searchDispatchesBeforeDiscovery = generated.counts.search;
     const searchA = yield* shellReads
       .search({
         compositionRevision: catalog.composition.revision,
@@ -1290,31 +1301,23 @@ it.live(
         ref: resourceRef,
       })
       .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog));
-    // The generated fixture declares a legacy provider, without a staff-index contribution. Global discovery must
-    // not fall back to that provider. Both tenants' owner-backed search isolation was checked above through Shell.
-    expect(yield* Schema.decodeUnknownEffect(OntosSearchResponseSchema)(searchA)).toEqual({
-      partial: false,
-      reports: [],
-      results: [],
-      total: 0,
-    });
+    // The generated owner registers no staff search unit: Shell search matches none of its records for
+    // either tenant, never searching them as visible to everyone. Without a list read of its own no
+    // caller's visibility of the unit is established, so it is no coverage these callers lack.
+    for (const search of [searchA, searchB]) {
+      expect(search).toEqual({ partial: false, reports: [], results: [], total: 0 });
+    }
     if (!('detail' in detailA) || !('detail' in detailB)) {
       yield* Effect.die('Expected actual resource detail responses');
       return;
     }
     expect(detailA.detail.title).toBe('A1 searchable');
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);
-    expect(yield* Schema.decodeUnknownEffect(OntosSearchResponseSchema)(searchB)).toEqual({
-      partial: false,
-      reports: [],
-      results: [],
-      total: 0,
-    });
-    expect(generated.counts.search).toBe(searchDispatchesBeforeDiscovery);
     expect(detailB.detail.title).toBe('B1 searchable');
     expect(detailB.timeline.map(({ summary }) => summary)).toEqual(['Tenant B list']);
-    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(8);
-    expect(providerRevisions).toEqual(Array.from({ length: 6 }, () => catalog.composition.revision));
+    // The owner search probe and the four provider calls of the two Shell resource reads; search calls no owner.
+    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(5);
+    expect(providerRevisions).toEqual(Array.from({ length: 4 }, () => catalog.composition.revision));
     capturedLogs.length = 0;
     const beforeForgedShell = { ...generated.counts };
     const assertionsBeforeForgedShell = assertionCount;

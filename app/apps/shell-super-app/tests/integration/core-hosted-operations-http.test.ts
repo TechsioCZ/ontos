@@ -1,5 +1,5 @@
-import { DatabaseConfig } from '@app/core-runtime';
-import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { DatabaseConfig, DATABASE_POOLS, CoreDatabasePool } from '@app/core-runtime';
+import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
@@ -170,8 +170,8 @@ const publishRelease = Effect.fn('CoreHostedOperationsHttp.publish')(function* p
   const snapshot = yield* makeCompositionSnapshot(modules.map(contractOf));
   const context = yield* Layer.build(
     CoreDatabaseLive.pipe(
-      Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin)),
       Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin)),
     ),
   );
   yield* Context.get(context, CoreDatabase).executor.transaction(

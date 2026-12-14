@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { occupancyResourceDescriptor } from './shared/resources/occupancy.ts';
+import { propertyLeasingStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { RecordsPage } from './src/routes/[lang]/najmy/page.tsx';
 // </generated-module-manifest-imports>
 import { propertyLeasingMcpContribution } from './shared/mcp/contribution.ts';
@@ -43,14 +44,8 @@ export const propertyLeasingManifest: OntosModuleManifestInput = defineOntosModu
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'property.leasing.leases',
-        owningModuleId: 'property.leasing',
-        requestFilters: ['includeArchived'],
-        resourceType: 'property.leasing.occupancy',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...propertyLeasingStaffSearchRegistrations],
   },
 });

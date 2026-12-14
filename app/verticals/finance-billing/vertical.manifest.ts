@@ -10,10 +10,9 @@ import { VatPage } from './src/routes/[lang]/finance/dph/page.tsx';
 import { RecordsPage } from './src/routes/[lang]/finance/page.tsx';
 // </generated-module-manifest-imports>
 import { financeBillingMcpContribution } from './shared/mcp/contribution.ts';
+import { financeBillingStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 
 import { financeBillingRuntimeManifest } from './vertical.runtime-declaration.ts';
-
-const moduleId = financeBillingRuntimeManifest.module.id;
 
 export const financeBillingManifest = defineOntosModuleManifest({
   ...financeBillingRuntimeManifest,
@@ -57,21 +56,8 @@ export const financeBillingManifest = defineOntosModuleManifest({
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'legal_entity_scope',
-        key: 'finance.billing.documents',
-        owningModuleId: moduleId,
-        requestFilters: ['includeArchived'],
-        resourceType: 'finance.billing.document',
-      },
-      {
-        accessFiltering: 'legal_entity_scope',
-        key: 'finance.billing.invoices',
-        owningModuleId: moduleId,
-        requestFilters: ['includeArchived'],
-        resourceType: 'finance.billing.invoice',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...financeBillingStaffSearchRegistrations],
   },
 });

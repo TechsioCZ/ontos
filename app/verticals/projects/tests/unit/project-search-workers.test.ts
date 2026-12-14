@@ -149,9 +149,8 @@ for (const { handle, kind, registration } of workers) {
               writes += 1;
               return store.apply(input, claim);
             },
-            applyChange: () =>
-              Effect.die('An unregistered lifecycle projection does not write a registered generation'),
-            invalidate: () => Effect.die('An unregistered lifecycle projection does not write a registered generation'),
+            applyChange: store.applyChange,
+            invalidate: store.invalidate,
           },
           projectSearchIngestionRegistrations,
         );

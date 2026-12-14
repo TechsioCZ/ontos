@@ -8,6 +8,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -240,7 +241,7 @@ const nativeWorkCommands = Effect.scoped(
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),
-).pipe(Effect.provide(referenceTransportNotUsed));
+).pipe(Effect.provide(referenceTransportNotUsed), Effect.provide(UnrecordedStaffWritersLive));
 
 /** A storefront inquiry writes on the current revision, replays its request id and refuses a reused one. */
 const storefrontInquiries = Effect.scoped(
@@ -320,7 +321,7 @@ const storefrontInquiries = Effect.scoped(
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),
-);
+).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native task commands', (suite) => {
   suite.effect(

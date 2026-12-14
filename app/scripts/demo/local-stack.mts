@@ -308,7 +308,6 @@ const up = Effect.gen(function* up() {
       yield* run('demo-reset-sales', 'pnpm', ['demo:reset:sales']);
       yield* run('demo-seed-eshop', 'pnpm', ['demo:seed:eshop']);
       yield* run('demo-seed-akros', 'pnpm', ['demo:seed:akros']);
-      yield* run('demo-seed-siampark-crm', node, ['scripts/demo/seed-siampark-crm.mts']);
     }
     yield* run('access-release', node, ['scripts/activate-access-catalog-release.mts']);
     yield* run('db-verify', 'pnpm', ['db:verify']);
@@ -374,6 +373,10 @@ const up = Effect.gen(function* up() {
 
     if (options.reset && verticals.includes('work-tasks')) {
       yield* run('local-demo-fixtures', node, ['scripts/demo/local-demo-fixtures.mts']);
+    }
+    // CRM, sales pipeline and Activities go through their owners' Actions, so staff search holds them at once.
+    if (options.reset && ['crm', 'crm-activities', 'sales-pipeline'].every((id) => verticals.includes(id))) {
+      yield* run('demo-seed-crm', node, ['scripts/demo/seed-crm-demo.mts', '--apply']);
     }
     if (full) {
       yield* run('seed-eshop-markets', node, ['scripts/demo/seed-eshop-markets.mts', '--local', '--mode', 'apply'], {

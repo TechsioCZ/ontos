@@ -246,52 +246,61 @@
       ]
     },
     {
-      "moduleId": "commerce.catalog",
+      "moduleId": "commerce.cart",
       "staffSearch": [
         {
           "declaration": {
             "dimensions": [
+              "cart-client",
+              "legal-entity",
               "record-key"
             ],
-            "exactLookup": true,
+            "exactLookup": false,
             "fieldGrantsInexpressible": false,
-            "legalEntityScope": "forbidden",
+            "legalEntityScope": "required",
             "searchable": false
           },
           "fields": {
             "body": [],
             "identifiers": [],
             "secondary": [],
-            "title": "amount"
+            "title": "cart-id"
           },
           "unit": {
-            "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.package-definition",
-            "writerModuleKey": "commerce.catalog"
+            "moduleId": "commerce.cart",
+            "resourceType": "commerce.cart.cart",
+            "writerModuleKey": "commerce.cart"
           }
         },
         {
           "declaration": {
             "dimensions": [
+              "legal-entity",
+              "module-caller",
               "record-key"
             ],
-            "exactLookup": true,
+            "exactLookup": false,
             "fieldGrantsInexpressible": false,
-            "legalEntityScope": "forbidden",
+            "legalEntityScope": "required",
             "searchable": false
           },
           "fields": {
             "body": [],
             "identifiers": [],
             "secondary": [],
-            "title": "name"
+            "title": "candidate-id"
           },
           "unit": {
-            "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.variant",
-            "writerModuleKey": "commerce.catalog"
+            "moduleId": "commerce.cart",
+            "resourceType": "commerce.cart.final-cart-candidate",
+            "writerModuleKey": "commerce.cart"
           }
-        },
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.catalog",
+      "staffSearch": [
         {
           "declaration": {
             "dimensions": [
@@ -356,22 +365,25 @@
             "searchable": true
           },
           "fields": {
-            "body": [],
+            "body": [
+              "content"
+            ],
             "identifiers": [
-              "unit-code"
+              "sku",
+              "gtin"
             ],
             "secondary": [],
-            "title": "label"
+            "title": "code"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product-unit.read",
+              "key": "commerce.catalog.package-definition.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product-units",
+                "group": "package-definition",
                 "level": "basic"
               },
               "risk": "routine",
@@ -380,19 +392,78 @@
             "accessFieldGroups": [],
             "fieldGates": [
               {
-                "field": "label",
+                "field": "code",
                 "gates": []
               },
               {
-                "field": "unit-code",
+                "field": "content",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "gtin",
                 "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.product-unit-detail"
+            "readKey": "commerce.catalog.api.package-definition-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product-unit",
+            "resourceType": "commerce.catalog.package-definition",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.list-products"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -510,19 +581,24 @@
           },
           "fields": {
             "body": [],
-            "identifiers": [],
-            "secondary": [],
+            "identifiers": [
+              "sku",
+              "gtin"
+            ],
+            "secondary": [
+              "code"
+            ],
             "title": "name"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product-type.read",
+              "key": "commerce.catalog.variant.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product-types",
+                "group": "variant",
                 "level": "basic"
               },
               "risk": "routine",
@@ -533,13 +609,25 @@
               {
                 "field": "name",
                 "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "gtin",
+                "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.product-type-detail"
+            "readKey": "commerce.catalog.api.variant-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product-type",
+            "resourceType": "commerce.catalog.variant",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -554,22 +642,22 @@
             "searchable": true
           },
           "fields": {
-            "body": [
-              "description"
+            "body": [],
+            "identifiers": [
+              "unit-code"
             ],
-            "identifiers": [],
             "secondary": [],
-            "title": "name"
+            "title": "label"
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.catalog.product.list",
+              "key": "commerce.catalog.product-unit.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "product",
+                "group": "product-units",
                 "level": "basic"
               },
               "risk": "routine",
@@ -578,19 +666,19 @@
             "accessFieldGroups": [],
             "fieldGates": [
               {
-                "field": "name",
+                "field": "label",
                 "gates": []
               },
               {
-                "field": "description",
+                "field": "unit-code",
                 "gates": []
               }
             ],
-            "readKey": "commerce.catalog.api.list-products"
+            "readKey": "commerce.catalog.api.product-unit-detail"
           },
           "unit": {
             "moduleId": "commerce.catalog",
-            "resourceType": "commerce.catalog.product",
+            "resourceType": "commerce.catalog.product-unit",
             "writerModuleKey": "commerce.catalog"
           }
         },
@@ -636,6 +724,51 @@
           "unit": {
             "moduleId": "commerce.catalog",
             "resourceType": "commerce.catalog.product-category",
+            "writerModuleKey": "commerce.catalog"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.catalog.product-type.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "product-types",
+                "level": "basic"
+              },
+              "risk": "routine",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.catalog.api.product-type-detail"
+          },
+          "unit": {
+            "moduleId": "commerce.catalog",
+            "resourceType": "commerce.catalog.product-type",
             "writerModuleKey": "commerce.catalog"
           }
         }
@@ -1387,6 +1520,189 @@
       ]
     },
     {
+      "moduleId": "commerce.order",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "invoice-address",
+              "delivery-address"
+            ],
+            "identifiers": [
+              "order-id"
+            ],
+            "secondary": [
+              "status",
+              "total",
+              "storefront"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.order.order.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "orders",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "order-id",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              },
+              {
+                "field": "storefront",
+                "gates": []
+              },
+              {
+                "field": "invoice-address",
+                "gates": []
+              },
+              {
+                "field": "delivery-address",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.order.api.order-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.order",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "bundle-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.acceptance-bundle",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "attempt-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.commitment-attempt",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "intent-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.finalization-intent",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "proof-request-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.proof-request",
+            "writerModuleKey": "commerce.order"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.pricing",
       "staffSearch": [
         {
@@ -1600,6 +1916,1138 @@
       ]
     },
     {
+      "moduleId": "crm.activities",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "kind"
+            ],
+            "title": "summary"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "crm.activities.activity.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm-activities",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "summary",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              }
+            ],
+            "readKey": "crm.activities.api.activity-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "crm.activities",
+            "resourceType": "crm.activities.activity",
+            "writerModuleKey": "crm.activities"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.crm",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "client",
+              "note"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "role",
+              "email",
+              "phone"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.crm.contact.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "role",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              },
+              {
+                "field": "client",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.crm.api.contact-list"
+          },
+          "unit": {
+            "moduleId": "demo.crm",
+            "resourceType": "demo.crm.contact",
+            "writerModuleKey": "demo.crm"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "note"
+            ],
+            "identifiers": [
+              "reg-no",
+              "vat-no"
+            ],
+            "secondary": [
+              "email",
+              "phone",
+              "address"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.crm.client.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "crm",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "reg-no",
+                "gates": []
+              },
+              {
+                "field": "vat-no",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              },
+              {
+                "field": "address",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.crm.api.client-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.crm",
+            "resourceType": "demo.crm.client",
+            "writerModuleKey": "demo.crm"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.merchandise",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "contact",
+              "delivery-address"
+            ],
+            "identifiers": [
+              "order-number"
+            ],
+            "secondary": [
+              "customer",
+              "status",
+              "total"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.merchandise.order.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "merchandise",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "order-number",
+                "gates": []
+              },
+              {
+                "field": "customer",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              },
+              {
+                "field": "contact",
+                "gates": []
+              },
+              {
+                "field": "delivery-address",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.merchandise.api.order-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.merchandise",
+            "resourceType": "demo.merchandise.order",
+            "writerModuleKey": "demo.merchandise"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "sku"
+            ],
+            "secondary": [
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.merchandise.product.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "merchandise",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.merchandise.api.product-detail"
+          },
+          "unit": {
+            "moduleId": "demo.merchandise",
+            "resourceType": "demo.merchandise.product",
+            "writerModuleKey": "demo.merchandise"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.sales-insights",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "state"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.sales-insights.metric.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sales-insights",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.sales-insights.api.metric-list"
+          },
+          "unit": {
+            "moduleId": "demo.sales-insights",
+            "resourceType": "demo.sales-insights.metric",
+            "writerModuleKey": "demo.sales-insights"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.sales-pipeline",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "amount",
+              "entrusted",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "note"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "stage",
+              "amount"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.sales-pipeline.opportunity.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sales-pipeline",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "entrusted"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "stage",
+                "gates": []
+              },
+              {
+                "field": "amount",
+                "gates": []
+              },
+              {
+                "field": "note",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.sales-pipeline.api.opportunity-list"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.sales-pipeline",
+            "resourceType": "demo.sales-pipeline.opportunity",
+            "writerModuleKey": "demo.sales-pipeline"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.tagging",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "tag-id"
+            ],
+            "secondary": [
+              "subject-kinds"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.tagging.tag.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "tagging",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "subject-kinds",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "tag-id",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.tagging.api.tag-detail"
+          },
+          "unit": {
+            "moduleId": "demo.tagging",
+            "resourceType": "demo.tagging.tag",
+            "writerModuleKey": "demo.tagging"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "demo.workforce",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "email",
+              "phone"
+            ],
+            "secondary": [
+              "role",
+              "department"
+            ],
+            "title": "full-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.workforce.employee.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "workforce",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "full-name",
+                "gates": []
+              },
+              {
+                "field": "role",
+                "gates": []
+              },
+              {
+                "field": "department",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.workforce.api.employee-detail"
+          },
+          "unit": {
+            "moduleId": "demo.workforce",
+            "resourceType": "demo.workforce.employee",
+            "writerModuleKey": "demo.workforce"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "facility.operations",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "asset-services"
+            ],
+            "identifiers": [
+              "asset-inventory-number",
+              "asset-serial-number"
+            ],
+            "secondary": [
+              "asset-numbers",
+              "asset-category",
+              "asset-location"
+            ],
+            "title": "asset-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.asset.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "asset-name",
+                "gates": []
+              },
+              {
+                "field": "asset-numbers",
+                "gates": []
+              },
+              {
+                "field": "asset-category",
+                "gates": []
+              },
+              {
+                "field": "asset-location",
+                "gates": []
+              },
+              {
+                "field": "asset-services",
+                "gates": []
+              },
+              {
+                "field": "asset-inventory-number",
+                "gates": []
+              },
+              {
+                "field": "asset-serial-number",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.asset-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.asset",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "device-supplier"
+            ],
+            "identifiers": [
+              "device-serial-number"
+            ],
+            "secondary": [
+              "device-numbers",
+              "device-type",
+              "device-location"
+            ],
+            "title": "device-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.device.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "device-name",
+                "gates": []
+              },
+              {
+                "field": "device-numbers",
+                "gates": []
+              },
+              {
+                "field": "device-type",
+                "gates": []
+              },
+              {
+                "field": "device-location",
+                "gates": []
+              },
+              {
+                "field": "device-supplier",
+                "gates": []
+              },
+              {
+                "field": "device-serial-number",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.device-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.device",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "document-description"
+            ],
+            "identifiers": [],
+            "secondary": [
+              "document-category",
+              "document-file-name"
+            ],
+            "title": "document-title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "document-title",
+                "gates": []
+              },
+              {
+                "field": "document-category",
+                "gates": []
+              },
+              {
+                "field": "document-file-name",
+                "gates": []
+              },
+              {
+                "field": "document-description",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.document",
+            "writerModuleKey": "facility.operations"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "meter-serial",
+              "meter-supply-point"
+            ],
+            "secondary": [
+              "meter-medium",
+              "meter-supply-point-text",
+              "meter-location"
+            ],
+            "title": "meter-serial-number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "facility.operations.meter.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "facility-operations",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "meter-serial-number",
+                "gates": []
+              },
+              {
+                "field": "meter-medium",
+                "gates": []
+              },
+              {
+                "field": "meter-supply-point-text",
+                "gates": []
+              },
+              {
+                "field": "meter-location",
+                "gates": []
+              },
+              {
+                "field": "meter-serial",
+                "gates": []
+              },
+              {
+                "field": "meter-supply-point",
+                "gates": []
+              }
+            ],
+            "readKey": "facility.operations.api.meter-detail"
+          },
+          "unit": {
+            "moduleId": "facility.operations",
+            "resourceType": "facility.operations.meter",
+            "writerModuleKey": "facility.operations"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "finance.billing",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "invoice-number",
+              "order-number",
+              "company-id"
+            ],
+            "secondary": [
+              "counterparty",
+              "state",
+              "total"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "finance.billing.invoice.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "finance-billing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "invoice-number",
+                "gates": []
+              },
+              {
+                "field": "order-number",
+                "gates": []
+              },
+              {
+                "field": "company-id",
+                "gates": []
+              },
+              {
+                "field": "counterparty",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              }
+            ],
+            "readKey": "finance.billing.api.invoice-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "finance.billing",
+            "resourceType": "finance.billing.invoice",
+            "writerModuleKey": "finance.billing"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "invoice"
+            ],
+            "title": "file-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "finance.billing.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "finance-billing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "file-name",
+                "gates": []
+              },
+              {
+                "field": "invoice",
+                "gates": []
+              }
+            ],
+            "readKey": "finance.billing.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "finance.billing",
+            "resourceType": "finance.billing.document",
+            "writerModuleKey": "finance.billing"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "integration.symmy",
       "staffSearch": [
         {
@@ -1731,6 +3179,179 @@
             "moduleId": "integration.symmy",
             "resourceType": "integration.symmy.import-job",
             "writerModuleKey": "integration.symmy"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "legal.agreements",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "subject",
+              "kind",
+              "state",
+              "period",
+              "responsible"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "legal.agreements.contract.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "legal-agreements",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "subject",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "period",
+                "gates": []
+              },
+              {
+                "field": "responsible",
+                "gates": []
+              }
+            ],
+            "readKey": "legal.agreements.api.contract-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            },
+            {
+              "moduleId": "property.portfolio",
+              "resourceType": "property.portfolio.unit",
+              "writerModuleKey": "property.portfolio"
+            }
+          ],
+          "unit": {
+            "moduleId": "legal.agreements",
+            "resourceType": "legal.agreements.contract",
+            "writerModuleKey": "legal.agreements"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "reference"
+            ],
+            "secondary": [
+              "file-name",
+              "kind",
+              "state",
+              "contract",
+              "signed-by"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "legal.agreements.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "legal-agreements",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "reference",
+                "gates": []
+              },
+              {
+                "field": "file-name",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "contract",
+                "gates": []
+              },
+              {
+                "field": "signed-by",
+                "gates": []
+              }
+            ],
+            "readKey": "legal.agreements.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "legal.agreements",
+            "resourceType": "legal.agreements.document",
+            "writerModuleKey": "legal.agreements"
           }
         }
       ]
@@ -2335,30 +3956,6 @@
         {
           "declaration": {
             "dimensions": [
-              "effective-period",
-              "legal-entity",
-              "record-key"
-            ],
-            "exactLookup": true,
-            "fieldGrantsInexpressible": false,
-            "legalEntityScope": "required",
-            "searchable": true
-          },
-          "fields": {
-            "body": [],
-            "identifiers": [],
-            "secondary": [],
-            "title": "content-identity"
-          },
-          "unit": {
-            "moduleId": "privacy.core",
-            "resourceType": "privacy.core.privacy-notice-version",
-            "writerModuleKey": "privacy.core"
-          }
-        },
-        {
-          "declaration": {
-            "dimensions": [
               "legal-entity",
               "record-key"
             ],
@@ -2428,7 +4025,134 @@
         {
           "declaration": {
             "dimensions": [
-              "effective-period",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "rights"
+            ],
+            "identifiers": [
+              "case-code"
+            ],
+            "secondary": [
+              "status"
+            ],
+            "title": "case-ref"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.dsr-case.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "dsr",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "case-ref",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "rights",
+                "gates": []
+              },
+              {
+                "field": "case-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.dsr-cases"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.dsr-case",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "wording"
+            ],
+            "identifiers": [
+              "notice-code"
+            ],
+            "secondary": [
+              "language"
+            ],
+            "title": "content-identity"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.notice-version.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "notices",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "content-identity",
+                "gates": []
+              },
+              {
+                "field": "language",
+                "gates": []
+              },
+              {
+                "field": "wording",
+                "gates": []
+              },
+              {
+                "field": "notice-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.notice-versions"
+          },
+          "unit": {
+            "moduleId": "privacy.core",
+            "resourceType": "privacy.core.privacy-notice-version",
+            "writerModuleKey": "privacy.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
               "legal-entity",
               "record-key"
             ],
@@ -2440,10 +4164,43 @@
           "fields": {
             "body": [],
             "identifiers": [
-              "business-code"
+              "purpose-code"
             ],
-            "secondary": [],
-            "title": "meaning"
+            "secondary": [
+              "lifecycle"
+            ],
+            "title": "business-code"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "privacy.core.processing-purpose.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "processing-governance",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "business-code",
+                "gates": []
+              },
+              {
+                "field": "lifecycle",
+                "gates": []
+              },
+              {
+                "field": "purpose-code",
+                "gates": []
+              }
+            ],
+            "readKey": "privacy.core.api.processing-purposes"
           },
           "unit": {
             "moduleId": "privacy.core",
@@ -2512,6 +4269,395 @@
             "moduleId": "projects.core",
             "resourceType": "projects.project",
             "writerModuleKey": "projects.core"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "property.leasing",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "kind",
+              "state",
+              "period"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.leasing.occupancy.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-leasing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "period",
+                "gates": []
+              }
+            ],
+            "readKey": "property.leasing.api.occupancy-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            },
+            {
+              "moduleId": "property.portfolio",
+              "resourceType": "property.portfolio.unit",
+              "writerModuleKey": "property.portfolio"
+            }
+          ],
+          "unit": {
+            "moduleId": "property.leasing",
+            "resourceType": "property.leasing.occupancy",
+            "writerModuleKey": "property.leasing"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "property.portfolio",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code",
+              "serial-number"
+            ],
+            "secondary": [
+              "category",
+              "property",
+              "unit",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.asset.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "serial-number",
+                "gates": []
+              },
+              {
+                "field": "category",
+                "gates": []
+              },
+              {
+                "field": "property",
+                "gates": []
+              },
+              {
+                "field": "unit",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.asset-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.asset",
+            "writerModuleKey": "property.portfolio"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "address",
+              "property-type",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.property.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "address",
+                "gates": []
+              },
+              {
+                "field": "property-type",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.property-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.property",
+            "writerModuleKey": "property.portfolio"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "property",
+              "unit-kind",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.unit.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "property",
+                "gates": []
+              },
+              {
+                "field": "unit-kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.unit-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.unit",
+            "writerModuleKey": "property.portfolio"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "work.tasks",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "task-id"
+            ],
+            "secondary": [
+              "state",
+              "inquiry"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "work.tasks.task.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "work-tasks",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "inquiry",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "task-id",
+                "gates": []
+              }
+            ],
+            "readKey": "work.tasks.api.task-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "work.tasks",
+            "resourceType": "work.tasks.task",
+            "writerModuleKey": "work.tasks"
           }
         }
       ]

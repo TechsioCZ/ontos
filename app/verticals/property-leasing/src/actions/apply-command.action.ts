@@ -27,11 +27,10 @@ import {
   persistenceService,
   transitionOccupancy,
 } from '../services/persistence.service.ts';
+import { writeLeasingStaffEntries } from '../services/leasing-staff-index.service.ts';
+import type { OccupancyState } from '../../shared/apis/records.ts';
 
-import { OutboxPayloadSchema } from '../../shared/outbox/property-leasing-search-refresh-requested-v1.ts';
-import { createApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxMessage } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
-
-const domainEvents = { 'property.leasing.search-refresh-requested.v1': OutboxPayloadSchema } as const;
+const domainEvents = {} as const;
 const OWNER_MODULE_KEY = 'property.leasing';
 type Persistence = Effect.Success<ReturnType<typeof persistenceService>>;
 export type ApplyCommandServices = Persistence & {
@@ -39,6 +38,12 @@ export type ApplyCommandServices = Persistence & {
     readonly payload: ApplyCommandPayload;
     readonly transition: Effect.Success<ReturnType<typeof transitionOccupancy>>;
   };
+  /** Writes the staff search entries the command changed, in the command's transaction. */
+  readonly writeStaffEntries: (
+    before: OccupancyState,
+    after: OccupancyState,
+    revision: number,
+  ) => ReturnType<typeof writeLeasingStaffEntries>;
 };
 const samePayload = Schema.toEquivalence(ApplyCommandPayloadSchema);
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
@@ -61,19 +66,7 @@ const handleApplyCommand = Effect.fn('Occupancy.applyCommand')(function* applyCo
   });
   const changed = context.services.prepared.transition;
   const revision = yield* context.services.save(changed.snapshot, payload.expectedRevision);
-  const refresh = { requestId: context.actionInvocationId };
-  const event = yield* context.addDomainEvent({
-    eventType: 'property.leasing.search-refresh-requested.v1',
-    payloadJson: refresh,
-    producerModuleKey: OWNER_MODULE_KEY,
-    subjectModuleKey: 'core.identity',
-    subjectResourceId: context.scope.tenantId,
-    subjectResourceType: 'tenant',
-  });
-  yield* context.addOutboxMessage(
-    event,
-    createApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxMessage(refresh),
-  );
+  yield* context.services.writeStaffEntries(current.snapshot, changed.snapshot, revision);
   return { resourceRef: changed.resourceRef, revision };
 });
 // Unprepared execution must never acquire remote validators inside a business transaction.
@@ -142,7 +135,12 @@ export const prepareApplyCommandServices = Effect.fn('Occupancy.prepareApplyComm
           ),
         ),
       );
-      return { ...persistence, prepared: { payload, transition } };
+      return {
+        ...persistence,
+        prepared: { payload, transition },
+        writeStaffEntries: (before: OccupancyState, after: OccupancyState, revision: number) =>
+          writeLeasingStaffEntries(transaction, scope, before, after, revision),
+      };
     },
   );
   return factory;
@@ -189,9 +187,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxPayloadSchema } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxProducerModuleKey } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxTopic } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
-export { createApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxMessage } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
-export type { ApplyCommandPropertyLeasingSearchRefreshRequestedV1OutboxPayload } from './apply-command-property-leasing-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

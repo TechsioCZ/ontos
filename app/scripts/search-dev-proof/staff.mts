@@ -55,7 +55,7 @@ export interface StaffBrowser {
   readonly legalEntityId: Option.Option<string>;
 }
 
-const signInAccount = (shellOrigin: string, account: ProofAccount) =>
+export const signInAccount = (shellOrigin: string, account: ProofAccount) =>
   Effect.gen(function* signInOne() {
     const step = `${account.email} signs in`;
     const browser = yield* openShellBrowser(shellOrigin);
@@ -342,6 +342,22 @@ const expectationOf = (
   const allowed = access === undefined ? undefined : oracle.get(key)?.get(questionOf(access, resourceId).key);
   return allowed === undefined ? Option.none() : Option.some(allowed ? VISIBLE : NOT_VISIBLE);
 };
+
+/**
+ * Who must find one record: the Demo accounts the Shell's access explanation says may list it, asked on the record
+ * itself where its read selects records. demo-norole and the other tenant never do.
+ */
+export const explainedReaders = (config: DevProofConfig, owner: StaffBrowser, searched: SearchedRecord) =>
+  explainListAccess(config, owner, [searched]).pipe(
+    Effect.map(
+      (oracle): ReadonlySet<ProofAccountKey> =>
+        new Set(
+          DEMO_ACCOUNTS.filter((key) =>
+            Option.exists(expectationOf(oracle, key, searched), (expectation) => expectation === VISIBLE),
+          ),
+        ),
+    ),
+  );
 
 /** The Shell's explanation of Party search on the run's Party agrees with the required visibility of each person. */
 const partyRoleChecks = (config: DevProofConfig, oracle: AccessOracle, records: readonly ProofRecord[]) =>

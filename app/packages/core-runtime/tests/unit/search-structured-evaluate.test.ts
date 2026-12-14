@@ -1163,7 +1163,7 @@ const stands = snapshotOf(
 );
 const standQuery = (order: ResolvedOrder, parts: Partial<CompiledStructuredQuery> = {}): CompiledStructuredQuery =>
   compiledOf({
-    codes: { compatibility: 'strict', probes: ['stojan'] },
+    codes: { compatibility: 'strict', prefixes: [], probes: ['stojan'] },
     ...textQuery({ token: 'stojan', typos: ['stojen'] }),
     order,
     ...parts,
@@ -1532,7 +1532,7 @@ describe('slot evidence', () => {
 });
 
 const codeQuery = (compatibility: 'broad' | 'strict', probe: string, filters: readonly ResolvedFilter[] = []) =>
-  compiledOf({ codes: { compatibility, probes: [probe] }, filters, order: relevance() });
+  compiledOf({ codes: { compatibility, prefixes: [], probes: [probe] }, filters, order: relevance() });
 
 describe('exact codes', () => {
   const coded = snapshotOf({

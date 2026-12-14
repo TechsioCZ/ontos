@@ -672,33 +672,6 @@ export const ShellIntegrationComponentSchema = Schema.Struct({
 });
 export type ShellIntegrationComponent = typeof ShellIntegrationComponentSchema.Type;
 
-/**
- * The owner page that opens one record type: the owning module, the route template and the single parameter that
- * selects the record. The template is owner data, never a Shell path; the Shell substitutes the validated record ID.
- */
-/** One segment of a Shell record route path: a kebab-case literal or a `:camelCase` parameter. */
-const ROUTE_PATH_SEGMENT = /^(?:[a-z][a-z\d]*(?:-[a-z\d]+)*|:[a-z][A-Za-z\d]*)$/u;
-
-export const ShellRecordDestinationSchema = Schema.Struct({
-  idParameter: Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u)),
-  moduleId: ModuleIdSchema,
-  resourceType: Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(300)),
-  routePath: Schema.String.check(
-    Schema.isMinLength(2),
-    Schema.isMaxLength(200),
-    Schema.makeFilter((path) =>
-      path.startsWith('/') &&
-      path
-        .slice(1)
-        .split('/')
-        .every((segment) => ROUTE_PATH_SEGMENT.test(segment))
-        ? undefined
-        : 'A route path is a slash-separated list of kebab-case segments or :parameters',
-    ),
-  ),
-});
-export type ShellRecordDestination = typeof ShellRecordDestinationSchema.Type;
-
 export const ShellUnavailableDeploymentSchema = Schema.Union([
   Schema.Struct({
     appId: AppIdSchema,
@@ -737,8 +710,6 @@ export const ShellCompositionSchema = Schema.Union([
     /** Integrace card components of modules the person may open, at most one per connector partner. */
     integrationComponents: Schema.Array(ShellIntegrationComponentSchema),
     navigation: Schema.Array(ShellNavigationItemSchema),
-    /** Record destinations the composed modules declare; absent when no page declares one. */
-    recordDestinations: Schema.optionalKey(Schema.Array(ShellRecordDestinationSchema)),
     /**
      * Present when the gate admits the person to the global search (`core.shell.resources.search`), asked as the search
      * read is. Absent, the frame offers no search box, so it never sends a search the person would be refused.
@@ -924,9 +895,25 @@ export const OntosSearchUnitReportSchema = Schema.Struct({
 });
 export type OntosSearchUnitReport = typeof OntosSearchUnitReportSchema.Type;
 
+/**
+ * Where a record opens, as its owner declared it: a page of the owning module (its path without the locale, and the
+ * query that selects the record), or the Shell's record view of the owner's detail read.
+ */
+export const ShellRecordDestinationSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('page'),
+    path: Schema.String.check(Schema.isMaxLength(2000), Schema.isPattern(/^\/[^/\\]/u)),
+    search: Schema.optionalKey(Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(1000)))),
+  }),
+  Schema.Struct({ kind: Schema.Literal('record-view') }),
+]);
+export type ShellRecordDestination = typeof ShellRecordDestinationSchema.Type;
+
 /** One result row: a resource reference, with its title only when the caller's field grants show it. */
 export const OntosSearchResultSchema = Schema.Struct({
   kind: Schema.Literal('resource'),
+  /** Absent for a record kind no page opens. */
+  opens: Schema.optionalKey(ShellRecordDestinationSchema),
   ref: ResourceRefSchema,
   title: Schema.optionalKey(searchText),
 });

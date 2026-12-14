@@ -109,6 +109,17 @@ it('writes only what every refusal names: the executor enrollment, then the firs
   ).toBeNull();
 });
 
+it('enrolls the missing Symmy executor once for the owner workloads the repeated change then grants it', () => {
+  expect(
+    symmyMissingPrerequisites([
+      { code: 'integration_binding_missing', workloads: ['integration.symmy-admit'] },
+      { code: 'executor_binding_missing', workloads: ['commerce.catalog.symmy-product-import'] },
+      { code: 'executor_binding_missing', workloads: ['commerce.catalog.symmy-product-read'] },
+      { code: 'executor_binding_missing', workloads: [executorWorkload] },
+    ]),
+  ).toEqual([enrollExecutor, { kind: 'registerWorkloads', workloadKeys: ['integration.symmy-admit'] }]);
+});
+
 const refused = (refusals: readonly { code: string; workloads?: readonly [string, ...string[]] }[]) =>
   ManageSymmyRoutesActionIneligibleProblemSchema.make({
     code: 'route_enrollment_refused',

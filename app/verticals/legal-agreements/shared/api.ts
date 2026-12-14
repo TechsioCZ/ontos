@@ -14,10 +14,9 @@ import type {
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { ContractsSearchApi } from './apis/contracts-search.ts';
-import { DocumentsSearchApi } from './apis/documents-search.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
+import { ContractDetailApi } from './apis/contract-detail.ts';
+import { DocumentDetailApi } from './apis/document-detail.ts';
 // </generated-governed-http-api-imports>
 
 export type LegalAgreementsMarker = MicroVerticalBuildMarker;
@@ -43,10 +42,9 @@ export const legalAgreementsApi = HttpApi.make('LegalAgreementsApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(ContractsSearchApi)
-  .addHttpApi(DocumentsSearchApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
+  .addHttpApi(ContractDetailApi)
+  .addHttpApi(DocumentDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

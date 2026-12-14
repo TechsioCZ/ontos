@@ -34,6 +34,8 @@ import {
   parseDatabaseConfig,
   trustVerifiedGatewayPrincipalContext,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -42,6 +44,7 @@ import {
   AccessPrincipalKindSource,
   LegalEntityCandidates,
   seamRefusal,
+  unitListAccessOf,
 } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput, ListGateInput } from '@app/core-runtime/access/enforcement';
 import {
@@ -61,8 +64,8 @@ import { DecisionCheck } from '../../packages/core-runtime/src/access/decision/e
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { ActionRepository } from '../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../packages/core-runtime/src/actions/runtime.ts';
-import { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+
 import { buildApplicationCompositionCatalog } from '../../packages/core-runtime/src/modules/application-composition-catalog.ts';
 import { bindAccessGate } from '../../packages/core-runtime/src/operations/access-gate.ts';
 import { inertAccessEnforcementPorts } from '../../packages/core-runtime/src/testing/access-gate.ts';
@@ -74,7 +77,9 @@ import { applicableTaxRuleSetRead } from '../../verticals/tax/src/api/applicable
 import { sellerVatRegimeAtInstantRead } from '../../verticals/tax/src/api/seller-vat-regime-at-instant.read.ts';
 import { publishedTaxComposition } from '../../verticals/tax/tests/support/published-tax-composition.ts';
 import { taxRegistration } from '../../verticals/tax/vertical.registration.ts';
+import { taxRuleStaffIndexUnit } from '../../verticals/tax/src/search/tax-rule.staff-index.ts';
 import { taxStaffSearchDeployment } from '../../verticals/tax/src/staff-search.registrations.ts';
+import { CoreSearchStaffWritersLive } from '../../packages/core-runtime/src/search/structured/persistence-write.ts';
 import {
   refused,
   runTaxBaseline,
@@ -151,12 +156,7 @@ const makeCapabilityGate = (companyIds: readonly string[], grants: Set<string>) 
     decideMany: (input) => Effect.succeed(input.map(answer)),
     list: (input) => Effect.succeed(listed(input)),
     listMany: (inputs) =>
-      Effect.succeed(
-        inputs.map((input) => {
-          const resolution = listed(input);
-          return { ...resolution, predicate: Option.fromUndefinedOr(resolution.predicate) };
-        }),
-      ),
+      Effect.succeed(inputs.map((input) => unitListAccessOf(listed(input), input.projectedDimensions))),
     listResolutions: (inputs) => Effect.succeed(inputs.map(listed)),
     selectableLegalEntities: () => Effect.succeed(companyIds.map((id) => LegalEntityIdSchema.make(id))),
   };
@@ -304,7 +304,9 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
   grants.delete(grantKey(third.legalEntityId, taxBaselineRights.createRule));
   const gate = makeCapabilityGate(companyIds, grants);
 
-  const persistence = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  );
   const contextAccess = Layer.succeed(ContextAccess, allowTenantPermissions);
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
@@ -327,9 +329,10 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
     ActionRepositoryLive,
     Layer.succeed(ActionPermission, allowedPermission),
     compositionSource,
+    // Tax Rule Actions write the rule's staff search entry in their own transaction, as the Tax API host binds them.
     CoreSearchStaffWritersLive({
       registrations: taxStaffSearchDeployment,
-      writerModuleKey: TAX_MODULE,
+      writerModuleKey: taxRuleStaffIndexUnit.writerModuleKey,
     }),
   ).pipe(
     Layer.provide(Layer.succeed(DatabaseConfig, yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }))),

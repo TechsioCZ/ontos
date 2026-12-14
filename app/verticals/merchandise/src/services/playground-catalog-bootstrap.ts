@@ -28,6 +28,7 @@ import {
   stockMovements,
 } from '../database/schema.ts';
 import { currentPricingOf, insertSnapshotPart, query, whereScope } from './merchandise-store.ts';
+import { merchandiseStaffIdsOf, writeMerchandiseStaffEntries } from './merchandise-staff-index.service.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 
 type Payload = typeof BootstrapPlaygroundCatalogPayloadSchema.Type;
@@ -275,6 +276,14 @@ export const playgroundBootstrapServices = Effect.fn('Merchandise.playgroundBoot
     bootstrap: (payload: Payload, invocationId: string) =>
       assertPlaygroundBootstrapScope(scope, environment).pipe(
         Effect.andThen(runPlaygroundBootstrap(transaction, payload, invocationId)),
+        // The verified catalog is published at its first revision: its products enter staff search in that commit.
+        Effect.tap((result) =>
+          result.status === 'VERIFIED' && !Predicate.isTagged(payload, 'Begin') && !Predicate.isTagged(payload, 'Batch')
+            ? merchandiseStaffIdsOf(db, scope).pipe(
+                Effect.flatMap((ids) => writeMerchandiseStaffEntries(db, scope, ids)),
+              )
+            : Effect.void,
+        ),
       ),
   };
 });

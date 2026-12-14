@@ -145,8 +145,28 @@ const BUDGET_SATURATION = TSQUERY_MAX_STORAGE_BYTES + 1;
 const TERMINATOR_BYTES = 1;
 const CONSTANT_OPERANDS = 2;
 
-const utf8Encoder = new TextEncoder();
-const utf8Bytes = (text: string): number => utf8Encoder.encode(text).length;
+const LAST_BMP_POINT = 0xff_ff;
+/**
+ * UTF-8 bytes of a text as `TextEncoder` writes it (a lone surrogate as U+FFFD, 3 bytes), counted without encoding:
+ * every lexeme of every query is measured, so this allocates nothing.
+ */
+const utf8Bytes = (text: string): number => {
+  let bytes = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const point = text.codePointAt(at) ?? 0;
+    if (point < 0x80) {
+      bytes += 1;
+    } else if (point < 0x8_00) {
+      bytes += 2;
+    } else if (point > LAST_BMP_POINT) {
+      bytes += 4;
+      at += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+};
 
 /** What the normal form of a node is and costs, without building it. */
 interface TsQuerySummary {
@@ -502,6 +522,13 @@ const evaluateSimplified = (node: TsQueryNode, vector: LexemeVector): boolean =>
  */
 export const evaluateTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
   evaluateSimplified(simplifyTsQuery(node), vector);
+
+/**
+ * `evaluateTsQuery` of a node already in normal form (a `simplifyTsQuery` result, as every compiled leaf is): a page
+ * evaluates the same leaves against every hit's spans and members, so they are simplified once, when compiled.
+ */
+export const evaluateNormalTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
+  evaluateSimplified(node, vector);
 
 /** The lexeme texts of queries, once each: exact operands and prefix operands. */
 export interface TsQueryOperandTexts {

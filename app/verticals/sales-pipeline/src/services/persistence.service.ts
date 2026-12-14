@@ -1,3 +1,4 @@
+import { writeOpportunityStaffEntries } from './opportunity-staff-index.service.ts';
 import {
   activeAssignmentMember,
   loadAssignablePrincipalDirectory,
@@ -708,6 +709,8 @@ export const persistenceService = Effect.fn('SalesPipeline.persistenceService')(
         return before.stage === opportunity.stage ? [] : [{ fromStage: Option.some(before.stage), opportunity }];
       });
       const revision = yield* save(expectedRevision, outcome.state);
+      // The changed Opportunities' staff search entries commit with the document revision that changes them.
+      yield* writeOpportunityStaffEntries(transaction, scope, legalEntityId, snapshot.state, outcome.state, revision);
       const applied: AppliedCommand = {
         changedAt: now,
         result: { entityIds: [...outcome.entityIds], opportunities: affected, revision },
@@ -767,6 +770,8 @@ export const persistenceService = Effect.fn('SalesPipeline.persistenceService')(
         return unchanged;
       }
       const revision = yield* save(expectedRevision, change.state);
+      // The changed Opportunities' staff search entries commit with the document revision that changes them.
+      yield* writeOpportunityStaffEntries(transaction, scope, legalEntityId, snapshot.state, change.state, revision);
       const applied: AppliedCommand = {
         changedAt: now,
         result: { opportunities: [...change.affected], revision, ...results },

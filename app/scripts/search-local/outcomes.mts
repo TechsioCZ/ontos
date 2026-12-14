@@ -96,6 +96,7 @@ export const blocked = (phase: HarnessPhase, step: string, blockedBy: string) =>
 /** The members an owner failure may carry: a Problem Details answer, a transport error or a schema error. */
 const OwnerFailureSchema = Schema.Struct({
   _tag: Schema.optionalKey(Schema.String),
+  code: Schema.optionalKey(Schema.String),
   detail: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
@@ -106,9 +107,10 @@ const OwnerFailureSchema = Schema.Struct({
 export const describeFailure = <Failure,>(failure: Failure): string =>
   Option.match(Schema.decodeUnknownOption(OwnerFailureSchema)(failure), {
     onNone: () => 'Failure',
-    onSome: ({ _tag: tag = 'Failure', detail, message, reason, reasons = [] }) => {
+    onSome: ({ _tag: tag = 'Failure', code, detail, message, reason, reasons = [] }) => {
       const explanation = [
         detail ?? reason ?? message ?? '',
+        ...(code === undefined ? [] : [`[${code}]`]),
         ...(reasons.length === 0 ? [] : [`(${reasons.join(', ')})`]),
       ]
         .filter((part) => part.length > 0)

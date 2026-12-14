@@ -16,6 +16,10 @@ const origins = {
   n1: 'https://ontos-n1.web-revolution.cz',
 };
 
+// Pushes and deploys share one delivery queue; a dispatched accounts run waits in its own, so no push replaces it.
+const DELIVERY_GROUP =
+  "${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'accounts') && 'zerops-dev-accounts' || 'zerops-dev-delivery' }}";
+
 test('every demo branch push installs dev, without paths or candidate promotion machinery', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
   assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
@@ -23,7 +27,7 @@ test('every demo branch push installs dev, without paths or candidate promotion 
   assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
   assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
-  assert.deepEqual(workflow.concurrency, { group: 'zerops-dev-delivery', 'cancel-in-progress': false });
+  assert.deepEqual(workflow.concurrency, { group: DELIVERY_GROUP, 'cancel-in-progress': false });
   assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
   assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
   assert.equal(pin.env.EVENT_NAME, '${{ github.event_name }}');

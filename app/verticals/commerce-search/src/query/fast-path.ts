@@ -10,6 +10,7 @@ import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Ref, Result, 
 
 import type { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
+import { copyConfiguration, copyObservation } from './discovery-pipeline.ts';
 import type {
   EffectiveConfigurationCache,
   EffectiveSearchConfiguration,
@@ -17,7 +18,7 @@ import type {
 } from './configuration.ts';
 import { admitDiscoveryGuest, readDiscoveryContext, unadmittedLaneKey } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
-import type { QueryUnavailable } from './outcome.ts';
+import { QueryUnavailable } from './outcome.ts';
 import { releaseProof, sameIdentity } from './release.ts';
 import type {
   DiscoveryReleaseContext,
@@ -349,7 +350,17 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
     now,
     DateTime.subtract(DateTime.add(cached.value.at, ADMISSION_REUSE), ADMISSION_RENEW_AHEAD),
   );
-  return renewing ? yield* makeAlone(slot, { make, part: 'admission', reread: kept, whileMade: cached }) : cached;
+  if (!renewing) {
+    return cached;
+  }
+  // A renewal ahead of the admission's end that the owner could not answer keeps the admission it was renewing, which
+  // still stands; a refusal is answered, and a moved generation is caught by the fence statement.
+  return yield* makeAlone(slot, {
+    make: make.pipe(Effect.catchIf(Schema.is(QueryUnavailable), () => Effect.succeed(cached))),
+    part: 'admission',
+    reread: kept,
+    whileMade: cached,
+  });
 });
 
 const readServedLane = Effect.fnUntraced(function* readServedLane(
@@ -358,8 +369,9 @@ const readServedLane = Effect.fnUntraced(function* readServedLane(
   scope: FastContext['scope'],
   operationAt: DateTime.Utc,
 ) {
-  const discovery = yield* readDiscoveryContext(admitted, services.directory, scope, operationAt);
-  const configuration = yield* readEffectiveConfiguration(discovery, services.configuration, scope);
+  // Copied once here, as every request of the slice reads them: the pipeline then hands the shared copies on as they are.
+  const discovery = copyObservation(yield* readDiscoveryContext(admitted, services.directory, scope, operationAt));
+  const configuration = copyConfiguration(yield* readEffectiveConfiguration(discovery, services.configuration, scope));
   return { configuration, discovery } satisfies LaneMemo;
 });
 
@@ -420,7 +432,10 @@ const observeStorefrontFence = Effect.fnUntraced(function* observeStorefrontFenc
   });
 });
 
-const fenceUnavailable = (scope: FastContext['scope']) => queryUnavailable(scope, 'QueryProjectionUnavailable');
+const fenceUnavailable = (
+  scope: FastContext['scope'],
+  stage: 'FastAdmissionMoved' | 'FastLaneMoved' | 'FastUndecided',
+) => queryUnavailable(scope, stage);
 
 /** The serving lane (or the staged successor Core already holds) the fence observed for the planned page. */
 const servedLane = (
@@ -453,8 +468,11 @@ const makeHandle = ({
 }): StorefrontFastHandle => {
   const { scope } = context;
   const moved = (part: MemoPart) =>
-    Ref.set(signal, 'moved').pipe(Effect.andThen(forget(slot, part)), Effect.andThen(fenceUnavailable(scope)));
-  const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope)));
+    Ref.set(signal, 'moved').pipe(
+      Effect.andThen(forget(slot, part)),
+      Effect.andThen(fenceUnavailable(scope, part === 'lane' ? 'FastLaneMoved' : 'FastAdmissionMoved')),
+    );
+  const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope, 'FastUndecided')));
   const release = Effect.fnUntraced(function* releaseFromFence<RR>(
     evidence: DiscoveryReleaseEvidence,
     groupReads: DiscoveryReleaseContext['groupReads'],

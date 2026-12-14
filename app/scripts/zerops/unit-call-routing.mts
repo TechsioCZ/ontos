@@ -3,11 +3,12 @@
  * processes of a set"). Every such call of a unit process goes through Node's process-global undici dispatcher (`fetch`,
  * the Shell's module API relay); this file installs it.
  *
- * - An owner process calls the owner units it serves itself on its own ports, so the request the host gave it stays in
- *   it; its calls to the Shell (mints, the module API relay a storefront search goes through) go to the Shell processes
- *   in turn.
- * - A Shell process sends its calls to the owners to the owner processes in turn. Its relayed module API calls would
- *   otherwise reuse the first idle kept-alive connection, which the kernel placed in one owner process once.
+ * - An owner or storefront search process calls the units it serves itself on its own ports, so the request the host
+ *   gave it stays in it; its calls to the Shell (mints, the module API relay a storefront search goes through) go to the
+ *   Shell processes in turn, and its calls to the units of the other set to that set's processes in turn.
+ * - A Shell process sends its calls to the owners and to the storefront search set to that set's processes in turn. Its
+ *   relayed module API calls would otherwise reuse the first idle kept-alive connection, which the kernel placed in one
+ *   process once.
  *
  * Any other origin passes unchanged.
  */
@@ -41,8 +42,13 @@ const inTurn = (processes: number) => {
 export interface UnitCallLayout {
   readonly ownerPorts: ReadonlySet<number>;
   readonly ownerProcesses: number;
-  /** This process's replica when it is an owner process; none in a Shell process. */
+  /** The ports of the units this process serves; a call to one of them stays in this process. */
+  readonly ownPorts: ReadonlySet<number>;
+  /** This process's replica when it is an owner or storefront search process; none in a Shell process. */
   readonly ownProcess: number | null;
+  /** The ports of the storefront search set (http-processes.mts `SEARCH_UNIT_IDS`), served by its own processes. */
+  readonly searchPorts: ReadonlySet<number>;
+  readonly searchProcesses: number;
   readonly shellPort: number;
   readonly shellProcesses: number;
 }
@@ -50,15 +56,19 @@ export interface UnitCallLayout {
 /** The route of every unit call of one process (see above). */
 export const unitCallRoute = (layout: UnitCallLayout): UnitCallRoute => {
   const owners = inTurn(layout.ownerProcesses);
+  const search = inTurn(layout.searchProcesses);
   const shells = inTurn(layout.shellProcesses);
   return (sharedPort) => {
     if (sharedPort === layout.shellPort) {
       return shells(sharedPort);
     }
-    if (!layout.ownerPorts.has(sharedPort)) {
-      return sharedPort;
+    if (layout.ownProcess !== null && layout.ownPorts.has(sharedPort)) {
+      return processPort(sharedPort, layout.ownProcess);
     }
-    return layout.ownProcess === null ? owners(sharedPort) : processPort(sharedPort, layout.ownProcess);
+    if (layout.searchPorts.has(sharedPort)) {
+      return search(sharedPort);
+    }
+    return layout.ownerPorts.has(sharedPort) ? owners(sharedPort) : sharedPort;
   };
 };
 

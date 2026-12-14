@@ -20,6 +20,7 @@ import { applyCommandActionApiLive } from '../../api/apply-command-action-server
 import { UpdateEmployeeActionApi } from '../../shared/apis/update-employee-action.ts';
 import { updateEmployeeAction } from '../../src/actions/update-employee.action.ts';
 import { updateEmployeeActionApiLive } from '../../api/update-employee-action-server.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 export const registrations = [applyCommandAction, updateEmployeeAction] as const;
 
@@ -58,7 +59,8 @@ export const makeFixture = (
         ...options,
       },
     );
-    const requestContext = yield* Layer.build(gateway.requestLayer);
+    // The employee saves write staff entries nowhere: this fixture proves the HTTP boundary, not search.
+    const requestContext = yield* Layer.build(Layer.merge(gateway.requestLayer, UnrecordedStaffWritersLive));
     const router = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(

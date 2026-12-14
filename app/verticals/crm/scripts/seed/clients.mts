@@ -1,12 +1,9 @@
 // Seed of the clients area (C00/C01) — owned by the crm-clients lane.
 // Synthetic Moravian B2B customers of Velkoobchod Hanák (bakeries, restaurants, hotels, shops, canteens) with
-// 2–3 contact persons each, assignment history (incl. one reassignment with a reason), one archived client, one
-// person client and readable change-log events. Names, IČO and e-mails are fictional (IČO-like numbers are not
-// real registrations). Keys are referenced by the visits and imports seeds — never rename an existing key.
-import { DateTime } from 'effect';
-import { demoId } from '../../../../scripts/demo/fixture-ids.mts';
-
-const clientEventNamespace = 'crm.client-event';
+// 2–3 contact persons each, one reassignment with a reason, one archived client and one person client.
+// scripts/demo/seed-crm-demo.mts creates them through the CRM's own Actions. Names, IČO and e-mails are fictional
+// (IČO-like numbers are not real registrations). Keys are referenced by the visits and imports seeds — never rename
+// an existing key.
 
 interface ContactSeed {
   readonly email?: string;
@@ -17,7 +14,7 @@ interface ContactSeed {
   readonly role?: string;
 }
 
-interface ClientSeed {
+export interface ClientSeed {
   readonly address?: string;
   readonly archivedDaysAgo?: number;
   readonly contacts: readonly ContactSeed[];
@@ -473,149 +470,3 @@ export const CLIENT_SEEDS: readonly ClientSeed[] = [
     segment: 'hotel',
   },
 ];
-
-const defined = <T extends object>(value: T) => {
-  const present: { [K in keyof T]?: Exclude<T[K], undefined> } = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      Object.defineProperty(present, key, { configurable: true, enumerable: true, value: entry, writable: true });
-    }
-  }
-  return present;
-};
-
-export interface ClientsSeedInput {
-  /** Principal shown as the author of seeded records (Správce). */
-  readonly adminPrincipalId: string;
-  /** Principal of the sales lead (Vedoucí obchodu), author of the reassignment. */
-  readonly leadPrincipalId: string;
-  readonly now: DateTime.Utc;
-  readonly repA: { readonly id: string };
-  readonly repB: { readonly id: string };
-}
-
-const clientId = (key: string) => demoId('crm.client', key);
-const createdDays = (index: number) => 220 - index * 7;
-
-/** Encoded clients slice: items, contacts, assignmentHistory, events. */
-export const seedClients = ({ adminPrincipalId, leadPrincipalId, now, repA, repB }: ClientsSeedInput) => {
-  const at = (days: number, hours = 0) => DateTime.formatIso(DateTime.subtract(now, { days, hours }));
-  const rep = (who: 'a' | 'b') => (who === 'a' ? repA.id : repB.id);
-
-  const items = CLIENT_SEEDS.map((seed, index) => {
-    const kind = seed.kind ?? 'organization';
-    const updated = seed.archivedDaysAgo ?? seed.reassignedDaysAgo ?? createdDays(index);
-    return {
-      ...defined({
-        address: seed.address,
-        archivedAt: seed.archivedDaysAgo === undefined ? undefined : at(seed.archivedDaysAgo),
-        email: seed.email,
-        note: seed.note,
-        ownerSalespersonId: seed.owner === undefined ? undefined : rep(seed.owner),
-        phone: seed.phone,
-        regNo: seed.regNo,
-        segment: seed.segment,
-        vatNo: seed.vatNo,
-        website: seed.website,
-      }),
-      createdAt: at(createdDays(index)),
-      createdBy: adminPrincipalId,
-      id: clientId(seed.key),
-      kind,
-      name: seed.name,
-      status: seed.archivedDaysAgo === undefined ? 'active' : 'archived',
-      updatedAt: at(updated),
-    };
-  });
-
-  const contacts = CLIENT_SEEDS.flatMap((seed, index) =>
-    seed.contacts.map((contact, position) => ({
-      ...defined({ email: contact.email, note: contact.note, phone: contact.phone, role: contact.role }),
-      ...defined({ primary: contact.primary === true ? true : undefined }),
-      clientId: clientId(seed.key),
-      createdAt: at(createdDays(index) - 1 - position),
-      createdBy: adminPrincipalId,
-      id: demoId('crm.contact', `${seed.key}-${position}`),
-      name: contact.name,
-      status: 'active',
-      updatedAt: at(createdDays(index) - 1 - position),
-    })),
-  );
-
-  const assignmentHistory = CLIENT_SEEDS.flatMap((seed, index) => {
-    if (seed.owner === undefined) {
-      return [];
-    }
-    const first = seed.previousOwner ?? seed.owner;
-    const initial = {
-      at: at(createdDays(index), -1),
-      by: adminPrincipalId,
-      clientId: clientId(seed.key),
-      id: demoId('crm.assignment', seed.key),
-      toSalespersonId: rep(first),
-    };
-    if (seed.previousOwner === undefined || seed.reassignedDaysAgo === undefined) {
-      return [initial];
-    }
-    return [
-      initial,
-      {
-        ...defined({ reason: seed.reassignReason }),
-        at: at(seed.reassignedDaysAgo),
-        by: leadPrincipalId,
-        clientId: clientId(seed.key),
-        fromSalespersonId: rep(seed.previousOwner),
-        id: demoId('crm.assignment', `${seed.key}-2`),
-        toSalespersonId: rep(seed.owner),
-      },
-    ];
-  });
-
-  const events = CLIENT_SEEDS.flatMap((seed, index) => {
-    const id = clientId(seed.key);
-    const base = [
-      {
-        at: at(createdDays(index)),
-        by: adminPrincipalId,
-        clientId: id,
-        id: demoId(clientEventNamespace, `${seed.key}-created`),
-        kind: 'client_created',
-        subject: seed.name,
-      },
-      ...seed.contacts.map((contact, position) => ({
-        at: at(createdDays(index) - 1 - position),
-        by: adminPrincipalId,
-        clientId: id,
-        id: demoId(clientEventNamespace, `${seed.key}-contact-${position}`),
-        kind: 'contact_added',
-        subject: contact.name,
-      })),
-    ];
-    if (seed.archivedDaysAgo !== undefined) {
-      base.push({
-        at: at(seed.archivedDaysAgo),
-        by: leadPrincipalId,
-        clientId: id,
-        id: demoId(clientEventNamespace, `${seed.key}-archived`),
-        kind: 'client_archived',
-        subject: seed.name,
-      });
-    }
-    return base;
-  });
-  // A couple of realistic later edits.
-  const edits = [
-    { days: 60, fields: ['phone', 'note'], key: 'pekarna-mala', who: adminPrincipalId },
-    { days: 20, fields: ['address'], key: 'catering-vsetin', who: leadPrincipalId },
-  ].map((edit) => ({
-    at: at(edit.days),
-    by: edit.who,
-    clientId: clientId(edit.key),
-    fields: edit.fields,
-    id: demoId(clientEventNamespace, `${edit.key}-edit-${edit.days}`),
-    kind: 'client_updated',
-    subject: CLIENT_SEEDS.find((seed) => seed.key === edit.key)?.name ?? edit.key,
-  }));
-
-  return { assignmentHistory, contacts, events: [...events, ...edits], items };
-};

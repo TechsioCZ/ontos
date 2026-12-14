@@ -34,6 +34,7 @@ import type {
   TagWithCounts,
 } from '../../shared/apis/records.ts';
 import { taggingStates } from '../database/schema.ts';
+import { writeTagStaffEntries } from './tag-staff-index.service.ts';
 
 const recordRow = sql`row`;
 const withCause = <E extends object>(error: E, cause: unknown) =>
@@ -373,7 +374,7 @@ export const persistenceService = Effect.fn('Tagging.persistenceService')(
       const state = yield* Schema.decodeUnknownEffect(TaggingStateSchema)(row.state);
       return { revision: row.revision, state };
     }, Effect.mapError(unavailable));
-    const save = Effect.fn('Tagging.save')(function* save(expectedRevision: number, state: TaggingState) {
+    const saveRow = Effect.fn('Tagging.saveRow')(function* saveRow(expectedRevision: number, state: TaggingState) {
       const encoded = yield* Schema.encodeEffect(TaggingStateSchema)(state).pipe(
         Effect.mapError((cause) => unavailable(cause)),
       );
@@ -409,6 +410,16 @@ export const persistenceService = Effect.fn('Tagging.persistenceService')(
       }
       return expectedRevision + 1;
     });
+    /** Saves the company's Tagging row and, in the same transaction, the staff entries of the tags it changed. */
+    const save = Effect.fn('Tagging.save')(function* save(
+      expectedRevision: number,
+      before: TaggingState,
+      state: TaggingState,
+    ) {
+      const revision = yield* saveRow(expectedRevision, state);
+      yield* writeTagStaffEntries(transaction, scope, { after: state, before, revision });
+      return revision;
+    });
     const apply = Effect.fn('Tagging.apply')(function* apply(
       command: TaggingCommand,
       expectedRevision: number,
@@ -435,7 +446,7 @@ export const persistenceService = Effect.fn('Tagging.persistenceService')(
         now,
         resourceId,
       });
-      const revision = yield* save(expectedRevision, change.state);
+      const revision = yield* save(expectedRevision, snapshot.state, change.state);
       return { affectedAssignments: change.affectedAssignments, revision, tagId: change.tagId };
     });
     /** The records read's whole transaction step: the raw state row; decoding runs after commit. */

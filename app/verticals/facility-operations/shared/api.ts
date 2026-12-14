@@ -10,13 +10,12 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { AssetsSearchApi } from './apis/assets-search.ts';
-import { DevicesSearchApi } from './apis/devices-search.ts';
-import { DocumentsSearchApi } from './apis/documents-search.ts';
-import { MetersSearchApi } from './apis/meters-search.ts';
+import { AssetDetailApi } from './apis/asset-detail.ts';
+import { DeviceDetailApi } from './apis/device-detail.ts';
+import { DocumentDetailApi } from './apis/document-detail.ts';
+import { MeterDetailApi } from './apis/meter-detail.ts';
 import { OverviewApi } from './apis/overview.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 import { UpdatePersonalAgendaActionApi } from './apis/update-personal-agenda-action.ts';
 // </generated-governed-http-api-imports>
 
@@ -44,13 +43,12 @@ export const facilityOperationsApi = HttpApi.make('FacilityOperationsApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(AssetsSearchApi)
-  .addHttpApi(DevicesSearchApi)
-  .addHttpApi(DocumentsSearchApi)
-  .addHttpApi(MetersSearchApi)
+  .addHttpApi(AssetDetailApi)
+  .addHttpApi(DeviceDetailApi)
+  .addHttpApi(DocumentDetailApi)
+  .addHttpApi(MeterDetailApi)
   .addHttpApi(OverviewApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   .addHttpApi(UpdatePersonalAgendaActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

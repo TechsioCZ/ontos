@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug confirm-gtin
 import type { ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema } from '../../shared/actions/confirm-gtin.ts';
@@ -46,7 +47,8 @@ export const confirmGtinAction: ActionRegistration<
   typeof GtinActionErrorSchema,
   Readonly<Record<string, never>>,
   'commerce.catalog',
-  ConfirmGtinServices
+  ConfirmGtinServices,
+  CoreSearchStaffWriters
 > = defineAction(
   {
     accessDeclaration: {

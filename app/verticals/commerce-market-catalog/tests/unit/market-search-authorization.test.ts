@@ -30,8 +30,8 @@ import { sql } from 'drizzle-orm';
 import { loadMarkets, marketsRead } from '../../src/search/markets.provider.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
 
-const unexpectedProjectionPage = () =>
-  Effect.die('This candidate-search fixture must not run a registered projection page');
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const companyId = '22222222-2222-4222-8222-222222222222';
@@ -192,7 +192,7 @@ for (const sample of cases) {
             );
             return runtime.search(input, selectedScope, authorization);
           },
-          searchPage: unexpectedProjectionPage,
+          searchPage: noSearchPage,
         }),
       );
       expect(result.map((item) => item.ref.resourceId)).toEqual(sample.expected);
@@ -227,7 +227,7 @@ it.effect('rejects an ALLOWED answer without its LIST predicate before owner or 
     const failure = yield* harness.runtime.runRead(request).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.die('An incomplete LIST answer must not read the index'),
-        searchPage: unexpectedProjectionPage,
+        searchPage: noSearchPage,
       }),
       Effect.flip,
     );
@@ -245,7 +245,7 @@ for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
       const failure = yield* harness.runtime.runRead(request).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.die('A refused gate must not observe the index'),
-          searchPage: unexpectedProjectionPage,
+          searchPage: noSearchPage,
         }),
         Effect.flip,
       );
@@ -273,7 +273,7 @@ it.effect('refuses missing LIST/field answers and undeclared field restrictions 
       }).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.die('Incomplete authority must not read the index'),
-          searchPage: unexpectedProjectionPage,
+          searchPage: noSearchPage,
         }),
         Effect.flip,
       );
@@ -282,7 +282,7 @@ it.effect('refuses missing LIST/field answers and undeclared field restrictions 
     const noPredicate = yield* loadMarkets(scope, request.input, {}).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.die('The loader must not default to an unfiltered index query'),
-        searchPage: unexpectedProjectionPage,
+        searchPage: noSearchPage,
       }),
       Effect.flip,
     );
@@ -377,7 +377,7 @@ it.effect('uses the registered search declaration and its exact LIST answer in t
           expect(authorization?.listAccess).toBe(filter);
           return runtime.search(input, selectedScope, authorization);
         },
-        searchPage: unexpectedProjectionPage,
+        searchPage: noSearchPage,
       }),
     );
     expect(result.map((item) => item.ref.resourceId)).toEqual([secondId]);
@@ -413,7 +413,7 @@ it.effect('does not substitute another capability grant for the registered searc
     const failure = yield* harness.runtime.runRead(request).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.die('An unrelated capability must not authorize index access'),
-        searchPage: unexpectedProjectionPage,
+        searchPage: noSearchPage,
       }),
       Effect.flip,
     );

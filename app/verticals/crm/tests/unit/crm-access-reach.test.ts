@@ -24,7 +24,7 @@ import { crmRecordsGrants, finishCrmRecords } from '../../src/services/persisten
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { CrmStateSchema } from '../../shared/domain/state.ts';
-import { scope, state } from './search-fixtures.ts';
+import { scope, state } from './crm-fixtures.ts';
 
 const principal = (id: string) => PrincipalIdSchema.make(id);
 const salesperson = (id: string) => EntityIdSchema.make(id);

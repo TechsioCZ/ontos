@@ -7,16 +7,7 @@ import { outboxWorkerEntry as commerceCustomerContextOutboxWorkerEntry } from '@
 import { outboxWorkerEntry as commerceMarketCatalogOutboxWorkerEntry } from '@app/commerce-market-catalog/outbox-worker-host';
 import { outboxWorkerEntry as inventoryOutboxWorkerEntry } from '@app/inventory/outbox-worker-host';
 import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outbox-worker-host';
-import { outboxWorkerEntry as propertyPortfolioOutboxWorkerEntry } from '@app/property-portfolio/outbox-worker-host';
-import { outboxWorkerEntry as propertyLeasingOutboxWorkerEntry } from '@app/property-leasing/outbox-worker-host';
-import { outboxWorkerEntry as legalAgreementsOutboxWorkerEntry } from '@app/legal-agreements/outbox-worker-host';
-import { outboxWorkerEntry as workTasksOutboxWorkerEntry } from '@app/work-tasks/outbox-worker-host';
-import { outboxWorkerEntry as workforceOutboxWorkerEntry } from '@app/workforce/outbox-worker-host';
-import { outboxWorkerEntry as salesPipelineOutboxWorkerEntry } from '@app/sales-pipeline/outbox-worker-host';
-import { outboxWorkerEntry as merchandiseOutboxWorkerEntry } from '@app/merchandise/outbox-worker-host';
-import { outboxWorkerEntry as facilityOperationsOutboxWorkerEntry } from '@app/facility-operations/outbox-worker-host';
 import { outboxWorkerEntry as financeBillingOutboxWorkerEntry } from '@app/finance-billing/outbox-worker-host';
-import { outboxWorkerEntry as crmOutboxWorkerEntry } from '@app/crm/outbox-worker-host';
 import { outboxWorkerEntry as projectsOutboxWorkerEntry } from '@app/projects/outbox-worker-host';
 import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commerce-order/outbox-worker-host';
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
@@ -32,16 +23,7 @@ startOutboxWorkerHost({
     commerceMarketCatalogOutboxWorkerEntry,
     inventoryOutboxWorkerEntry,
     privacyOutboxWorkerEntry,
-    propertyPortfolioOutboxWorkerEntry,
-    propertyLeasingOutboxWorkerEntry,
-    legalAgreementsOutboxWorkerEntry,
-    workTasksOutboxWorkerEntry,
-    workforceOutboxWorkerEntry,
-    salesPipelineOutboxWorkerEntry,
-    merchandiseOutboxWorkerEntry,
-    facilityOperationsOutboxWorkerEntry,
     financeBillingOutboxWorkerEntry,
-    crmOutboxWorkerEntry,
     projectsOutboxWorkerEntry,
     commerceOrderOutboxWorkerEntry,
     paymentOutboxWorkerEntry,

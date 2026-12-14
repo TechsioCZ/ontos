@@ -45,14 +45,16 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { PortfolioStaffFirstBuildLive } from '../src/services/portfolio-staff-index.service.ts';
+import { propertyPortfolioStaffSearchDeployment } from '../src/staff-search.registrations.ts';
+
 // <generated-governed-http-handler-imports>
+import { assetDetailReadApiLive } from './asset-detail-read-server.ts';
+import { propertyDetailReadApiLive } from './property-detail-read-server.ts';
+import { unitDetailReadApiLive } from './unit-detail-read-server.ts';
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { assetsReadApiLive } from './assets-search-server.ts';
-import { propertiesReadApiLive } from './properties-search-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
-import { searchLabelsReadApiLive } from './search-labels-read-server.ts';
-import { unitsReadApiLive } from './units-search-server.ts';
 // </generated-governed-http-handler-imports>
 
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
@@ -144,6 +146,20 @@ const governedReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, pro
   ),
 );
 
+/**
+ * Property Portfolio's OntOS Search staff writers: its command writes the Properties, Units and Assets entries it changed in its own transaction,
+ * and the first builds fill the units Core provisioned, each as Property Portfolio's own writer only.
+ */
+const staffWritersLive = CoreSearchStaffWritersLive({
+  registrations: propertyPortfolioStaffSearchDeployment,
+  writerModuleKey: 'property.portfolio',
+});
+
+/** The first builds of the staff units for every Tenant Core provisioned them in; they serve no route. */
+const staffFirstBuildLive = GovernedReadLayer.mergeAll(...PortfolioStaffFirstBuildLive).pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, staffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(propertyPortfolioApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -155,12 +171,10 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  assetsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  propertiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  searchLabelsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  unitsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  assetDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  propertyDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  unitDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -175,8 +189,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
-  // The search-labels read checks current resource authority in `finish` with ContextAccess.
-  GovernedReadLayer.provide(GovernedContextAccessLive),
+  GovernedReadLayer.provide(staffWritersLive),
+  GovernedReadLayer.provide(staffFirstBuildLive),
 );
 
 const operationAttributes = (operationContext: OperationContext) => ({

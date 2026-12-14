@@ -1,7 +1,7 @@
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { Array as EffectArray, DateTime, Effect, Layer, Option, Order, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../../../packages/core-runtime/src/db/client.ts';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
   readDemoNewsletterChoice,

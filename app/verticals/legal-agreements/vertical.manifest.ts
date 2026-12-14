@@ -7,12 +7,11 @@ import { legalAgreementsMcpContribution } from './shared/mcp/contribution.ts';
 // <generated-module-manifest-imports>
 import { contractResourceDescriptor } from './shared/resources/contract.ts';
 import { documentResourceDescriptor } from './shared/resources/document.ts';
+import { legalAgreementsStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { RecordsPage } from './src/routes/[lang]/smlouvy/page.tsx';
 // </generated-module-manifest-imports>
 
 import { legalAgreementsRuntimeManifest } from './vertical.runtime-declaration.ts';
-
-const OWNER_MODULE_KEY = legalAgreementsRuntimeManifest.module.id;
 
 export const legalAgreementsManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...legalAgreementsRuntimeManifest,
@@ -47,20 +46,8 @@ export const legalAgreementsManifest: OntosModuleManifestInput = defineOntosModu
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'legal.agreements.contracts',
-        owningModuleId: OWNER_MODULE_KEY,
-        requestFilters: ['includeArchived'],
-        resourceType: 'legal.agreements.contract',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'legal.agreements.documents',
-        owningModuleId: OWNER_MODULE_KEY,
-        resourceType: 'legal.agreements.document',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...legalAgreementsStaffSearchRegistrations],
   },
 });

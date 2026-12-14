@@ -32,6 +32,16 @@ import { balanceProcesses, PROCESS_PORT_STRIDE } from '../../zerops/http-process
 import { HostRefusals, HostRefusalsLive } from '../../zerops/host-refusal-log.mts';
 import { SupersedeDrains, SupersedeDrainsLive } from '../../zerops/supersede-drain.mts';
 
+/** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
+const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
+/** One process in each set, as on a host with one core. */
+const oneProcessEach = () => ({
+  owners: balanceProcesses(1),
+  search: balanceProcesses(1),
+  searchPorts: new Set<number>(),
+  shell: balanceProcesses(1),
+});
+
 const unit = Effect.gen(function* unitAnswer() {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.url.startsWith('/slow')) {
@@ -79,12 +89,12 @@ const program = Effect.gen(function* stopSignalHost() {
   const published = yield* Ref.make(true);
   const drain = yield* SupersedeDrains;
   const app = hostApplication(
-    new Map([['crm', unitPort - PROCESS_PORT_STRIDE]]),
+    new Map([['crm', unitServedOn(unitPort)]]),
     published,
     Effect.succeed(Option.none<string>()),
     yield* HostRefusals,
     drain,
-    { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+    oneProcessEach(),
   );
   // The public server exactly as the host makes it: kept-alive connections and its stop bounds included.
   const publicServer = withKeepAlive(createServer)();

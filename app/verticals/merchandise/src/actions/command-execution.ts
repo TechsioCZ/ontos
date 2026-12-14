@@ -6,17 +6,13 @@ import type {
   ActionServicePreparationContext,
 } from '@app/core-runtime';
 import { DateTime, Effect, Predicate, Schema } from 'effect';
-import { MerchandiseScopeMismatch, MerchandisePermissionDenied } from '../../shared/actions/apply-command.ts';
+import { MerchandisePermissionDenied } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseCommandPayload } from '../../shared/actions/apply-command.ts';
 import { AKROS_LEGAL_ENTITY_ID } from '../../shared/actions/command-guard.ts';
-import { OutboxPayloadSchema } from '../../shared/outbox/demo-merchandise-search-refresh-requested-v1.ts';
-import { createApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxMessage } from './apply-command-demo-merchandise-search-refresh-requested-v1.outbox-message.ts';
-import { merchandiseSearchRefreshTarget } from '../services/merchandise-search-projection.ts';
+import { merchandiseStaffTarget } from '../services/merchandise-staff-index.service.ts';
 import { persistenceService, prepareCommandTax, prepareMerchandiseCommand } from '../services/persistence.service.ts';
 
-const MODULE = 'demo.merchandise';
-const SEARCH_REFRESH_EVENT = 'demo.merchandise.search-refresh-requested.v1';
-export const domainEvents = { [SEARCH_REFRESH_EVENT]: OutboxPayloadSchema } as const;
+export const domainEvents = {} as const;
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 /** What the handler and its permission preflight need from the Action host. */
@@ -25,28 +21,19 @@ export const handleApplyCommand = Effect.fn('Merchandise.handleApplyCommand')(fu
   payload: MerchandiseCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
+  // A demo reset replaces the company: every record before it is withdrawn or written again after it.
+  const reset = Predicate.isTagged(payload.command, 'ResetDemoData');
+  const before = reset ? yield* context.services.staffIds : undefined;
   const result = yield* context.services.apply(payload.command, payload.expectedRevision, context.actionInvocationId);
-  if (context.scope.legalEntityId === undefined) {
-    return yield* new MerchandiseScopeMismatch({
-      code: 'merchandise_scope_mismatch',
-      reason: 'Merchandise search update requires company scope',
-    });
-  }
-  const target = merchandiseSearchRefreshTarget(payload.command, result.entityIds, context.scope.legalEntityId);
-  if (target.rebuild || target.productIds.length > 0 || target.orderIds.length > 0) {
-    const event = yield* context.addDomainEvent({
-      eventType: SEARCH_REFRESH_EVENT,
-      payloadJson: target,
-      producerModuleKey: MODULE,
-      subjectModuleKey: 'core.identity',
-      subjectResourceId: context.scope.tenantId,
-      subjectResourceType: 'tenant',
-    });
-    yield* context.addOutboxMessage(
-      event,
-      createApplyCommandDemoMerchandiseSearchRefreshRequestedV1OutboxMessage(target),
-    );
-  }
+  const after = reset ? yield* context.services.staffIds : merchandiseStaffTarget(payload.command, result.entityIds);
+  yield* context.services.writeStaffEntries(
+    before === undefined
+      ? after
+      : {
+          orderIds: [...before.orderIds, ...after.orderIds],
+          productIds: [...before.productIds, ...after.productIds],
+        },
+  );
   return result;
 });
 

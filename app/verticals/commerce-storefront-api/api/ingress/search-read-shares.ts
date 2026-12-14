@@ -11,7 +11,7 @@
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Option } from 'effect';
+import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Predicate } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
 const SEARCH_READ_SHARE_MILLIS = 5000;
@@ -28,6 +28,10 @@ const SWEEP_SIZE = 1024;
  */
 const REFRESH_AHEAD_MILLIS = 1000;
 
+/** An answer the edge could not get (a 5xx problem), as opposed to a refusal. */
+const isOutage = <Failure>(failure: Failure): boolean =>
+  Predicate.hasProperty(failure, 'status') && Predicate.isNumber(failure.status) && failure.status >= 500;
+
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
@@ -39,11 +43,12 @@ interface Held<Value> {
 /**
  * Shared answers by key. An answer is asked once at a time per key: while no answer is held, concurrent requests
  * wait for the one being asked (and ask themselves only when it failed); while one is held, the first request in its
- * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer. A failure is never kept.
+ * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer; when that ask fails, it keeps the held
+ * answer too, until its end, when the ask met an outage (a refusal is answered). A failure is never kept.
  */
 const makeShelf = <Value>() => {
   const held = new Map<string, Held<Value>>();
-  const asking = new Map<string, Deferred.Deferred<Option.Option<Value>>>();
+  const asking = new Map<string, Deferred.Deferred<boolean>>();
   const keep = (key: string, value: Value, endsAtMillis: number, nowMillis: number) => {
     if (held.size >= SWEEP_SIZE) {
       for (const [candidate, entry] of held) {
@@ -65,15 +70,18 @@ const makeShelf = <Value>() => {
     ask: Effect.Effect<Value, Failure, Requirements>,
     endOf: (value: Value) => number,
   ) => {
-    const answered = Deferred.makeUnsafe<Option.Option<Value>>();
+    const answered = Deferred.makeUnsafe<boolean>();
     asking.set(key, answered);
     return ask.pipe(
       Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value), nowMillis))),
-      Effect.onExit((exit) =>
-        Effect.sync(() => asking.delete(key)).pipe(
-          Effect.andThen(Deferred.succeed(answered, Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none())),
-        ),
+      Effect.tapError((failure) =>
+        Effect.sync(() => {
+          if (!isOutage(failure)) {
+            held.delete(key);
+          }
+        }),
       ),
+      Effect.ensuring(Effect.sync(() => asking.delete(key)).pipe(Effect.andThen(Deferred.succeed(answered, true)))),
     );
   };
   return {
@@ -82,16 +90,33 @@ const makeShelf = <Value>() => {
       nowMillis: number,
       ask: Effect.Effect<Value, Failure, Requirements>,
       endOf: (value: Value) => number,
-    ) {
+      waited = false,
+    ): Effect.fn.Return<Value, Failure, Requirements> {
+      const now = Math.max(nowMillis, yield* Clock.currentTimeMillis);
       const entry = held.get(key);
-      if (entry !== undefined && nowMillis < entry.endsAtMillis) {
-        return nowMillis < entry.refreshAtMillis || asking.has(key)
-          ? entry.value
-          : yield* askAlone(key, nowMillis, ask, endOf);
-      }
       const pending = asking.get(key);
-      const shared = pending === undefined ? Option.none<Value>() : yield* Deferred.await(pending);
-      return Option.isSome(shared) ? shared.value : yield* askAlone(key, nowMillis, ask, endOf);
+      if (entry !== undefined && now < entry.endsAtMillis) {
+        if (waited || now < entry.refreshAtMillis || pending !== undefined) {
+          return entry.value;
+        }
+        return yield* askAlone(key, nowMillis, ask, endOf).pipe(
+          Effect.catchIf(isOutage, (failure) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.flatMap((time) =>
+                time < entry.endsAtMillis && held.get(key) === entry
+                  ? Effect.succeed(entry.value)
+                  : Effect.fail(failure),
+              ),
+            ),
+          ),
+        );
+      }
+      if (pending === undefined) {
+        return yield* askAlone(key, nowMillis, ask, endOf);
+      }
+      // A wake-up is not authorization: check the current answer and its deadline again.
+      yield* Deferred.await(pending);
+      return yield* share(key, nowMillis, ask, endOf, true);
     }),
   };
 };

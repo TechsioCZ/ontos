@@ -34,7 +34,7 @@ import {
 import type { GatewayAssertionRedemptionInput, OperationalScope } from '@app/core-runtime';
 import { defineOutboxWorkerEntry } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import {
   AccessDecisionGate,
   AccessDecisionLive,
@@ -463,7 +463,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         purpose: 'implementation-1096-registered-workload-gateway',
       });
       const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
-      const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.shellRuntime);
+      const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.ownerRequest);
       const tenantId = yield* crypto.uuidV4();
       const legalEntityId = yield* crypto.uuidV4();
       const holders = yield* Effect.forEach(['authorized', 'company-only'], (name) =>

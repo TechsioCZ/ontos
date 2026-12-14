@@ -34,4 +34,5 @@ export const stockLocationResourceDescriptor = {
   key: 'commerce.inventory.stock-location',
   label: 'Stock Location',
   owningModuleId: 'commerce.inventory',
+  recordPage: { none: 'Inventory has no Shell page for a stock location yet.' },
 } as const satisfies OntosResourceType;
