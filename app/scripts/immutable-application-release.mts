@@ -994,7 +994,11 @@ export const validateImmutableAssetRedirects = Effect.fn('ImmutableApplicationRe
 );
 
 export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.assetReadback')(
-  function* verifyRetainedPublicAssetEffect(plan: PublicAssetPlan, file: ReleaseFile) {
+  function* verifyRetainedPublicAssetEffect(
+    plan: PublicAssetPlan,
+    file: ReleaseFile,
+    options: { readonly freshNodeUpload?: boolean } = {},
+  ) {
     const client = yield* HttpClient.HttpClient;
     const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
     const url = `${plan.assetsOrigin}${encodedPath}`;
@@ -1002,7 +1006,10 @@ export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.
     let lastNotReady: ImmutableAssetNotReadyError | null = null;
     const attempt = Effect.scoped(
       Effect.gen(function* readRetainedPublicAssetAttempt() {
-        const response = yield* client.get(url);
+        const response = yield* client.get(
+          url,
+          options.freshNodeUpload === true ? { headers: { 'cache-control': 'no-cache' } } : undefined,
+        );
         if (response.status === 404) {
           yield* response.stream.pipe(Stream.runDrain);
           return false;
@@ -1078,11 +1085,14 @@ export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.
       }),
     );
     return yield* Effect.gen(function* awaitRetainedPublicAssetBytes() {
-      while (!(yield* attempt)) {
+      // A new workers.dev route can still be propagating after one readback window.
+      // Bound each request separately; a stalled body must never extend the window.
+      const read = options.freshNodeUpload === true ? attempt.pipe(Effect.timeout(Duration.seconds(30))) : attempt;
+      while (!(yield* read)) {
         yield* Effect.sleep(Duration.seconds(1));
       }
     }).pipe(
-      Effect.timeout(Duration.seconds(30)),
+      Effect.timeout(Duration.seconds(options.freshNodeUpload === true ? 120 : 30)),
       Effect.catchTag('TimeoutError', (cause) =>
         Effect.fail(lastNotReady === null ? cause : fail(lastNotReady.message, lastNotReady.cause)),
       ),
@@ -1754,18 +1764,21 @@ export const deployImmutableNodeAssets = Effect.fn('ImmutableNodeRelease.assets'
       Effect.timeout(Duration.seconds(30)),
       Effect.mapError(() => fail('Node immutable asset existence could not be checked')),
     );
-  const originalVersion =
-    existence.status === 200
-      ? yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName)
-      : undefined;
-  if (existence.status === 404) {
-    yield* deployImmutableAssets({ accountId, appDirectory: input.appDirectory, configFile, plan: input.plan, token });
-  } else if (existence.status !== 200) {
+  // A Worker serving only static assets has no script body (204). It still owns a
+  // deployment: pin its version before readback and never replace it on a retry.
+  const freshNodeUpload = existence.status === 404;
+  if (!freshNodeUpload && existence.status !== 200 && existence.status !== 204) {
     return yield* fail('Node immutable asset existence could not be checked');
+  }
+  const originalVersion = freshNodeUpload
+    ? undefined
+    : yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName);
+  if (freshNodeUpload) {
+    yield* deployImmutableAssets({ accountId, appDirectory: input.appDirectory, configFile, plan: input.plan, token });
   }
   yield* Effect.forEach(
     verified.assets.filter((file) => !['_headers', '_redirects', ASSETS_IGNORE_FILE].includes(file.path)),
-    (file) => verifyRetainedPublicAsset(input.plan, file),
+    (file) => verifyRetainedPublicAsset(input.plan, file, { freshNodeUpload }),
     { concurrency: 4, discard: true },
   );
   const assetsVersionId = yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName);
@@ -2353,6 +2366,23 @@ const nodePlanCommand = Command.make(
       );
     }),
 );
+/** The CLI and the production runner issue the same receipt under the publication lock. */
+export const retainImmutableNodeAssets = (
+  appDirectory: string,
+  plan: ImmutableNodeReleasePlan,
+  assetsReceiptFile: string,
+) =>
+  withApplicationCompositionPublicationLock(
+    Effect.gen(function* retainNodeAssets() {
+      const receipt = yield* deployImmutableNodeAssets({ appDirectory, plan });
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(
+        assetsReceiptFile,
+        yield* Schema.encodeEffect(Schema.fromJsonString(ImmutableNodeAssetReceiptSchema))(receipt),
+      );
+    }),
+  );
+
 const nodeAssetsCommand = Command.make(
   'node-assets',
   {
@@ -2364,13 +2394,8 @@ const nodeAssetsCommand = Command.make(
     Effect.gen(function* nodeAssetsCommandEffect() {
       const document = yield* readNodeDocument(planFile, NodePlanDocumentSchema);
       const plan = yield* Schema.decodeUnknownEffect(ImmutableNodeReleasePlanSchema)(document);
-      const receipt = yield* deployImmutableNodeAssets({ appDirectory, plan });
-      const fileSystem = yield* FileSystem.FileSystem;
-      yield* fileSystem.writeFileString(
-        assetsReceiptFile,
-        yield* Schema.encodeEffect(Schema.fromJsonString(ImmutableNodeAssetReceiptSchema))(receipt),
-      );
-    }).pipe(withApplicationCompositionPublicationLock),
+      return yield* retainImmutableNodeAssets(appDirectory, plan, assetsReceiptFile);
+    }),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 const nodeDeployCommand = Command.make(
   'node-deploy',

@@ -43,6 +43,7 @@ import {
   materializeImmutableNodePushYaml,
   readVerifiedNodeReleaseOutput,
   validateImmutableNodePublicArtifacts,
+  verifyRetainedPublicAsset,
   deployImmutableApplicationRelease,
   deployImmutableNodeAssets,
   deployImmutableNodeRelease,
@@ -3648,9 +3649,46 @@ it.effect('verifies Node Shell output using the actual SDK Shell envelope kind a
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-for (const existing of [false, true]) {
+it.effect('waits for a fresh Node upload to propagate beyond the normal readback window', () =>
+  Effect.gen(function* freshNodeReadback() {
+    const plan = yield* nodePlanFor();
+    const asset = file(NODE_BUILD_MARKER_FILE, text('exact marker'));
+    const firstRead = yield* Deferred.make<boolean>();
+    let reads = 0;
+    const client = HttpClient.make((request) => {
+      reads += 1;
+      if (reads <= 31) {
+        return Deferred.succeed(firstRead, true).pipe(
+          Effect.as(HttpClientResponse.fromWeb(request, new Response('not ready', { status: 404 }))),
+        );
+      }
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(new Uint8Array(asset.bytes), {
+            headers: {
+              'access-control-allow-origin': '*',
+              'cache-control': IMMUTABLE_CACHE_HEADER,
+              'x-content-type-options': 'nosniff',
+            },
+          }),
+        ),
+      );
+    });
+    const fiber = yield* verifyRetainedPublicAsset(plan, asset, { freshNodeUpload: true }).pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(firstRead);
+    yield* TestClock.adjust('31 seconds');
+    yield* Fiber.join(fiber);
+    expect(reads).toBe(32);
+  }),
+);
+
+for (const lookupStatus of [404, 200, 204]) {
   it.effect(
-    `retains exact Node public assets without overwriting an existing immutable Worker (existing=${existing})`,
+    `retains exact Node public assets without overwriting an existing immutable Worker (lookup=${lookupStatus})`,
     () =>
       Effect.gen(function* nativeNodeAssets() {
         const fs = yield* FileSystem.FileSystem;
@@ -3663,6 +3701,7 @@ for (const existing of [false, true]) {
           JSON.stringify({ devDependencies: { wrangler: WRANGLER_VERSION } }),
         );
         const uploads: OpsCommand[] = [];
+        let versionReads = 0;
         const shell = Layer.succeed(OpsShell, {
           run: (command) => {
             if (command.command === 'git') {
@@ -3685,6 +3724,7 @@ for (const existing of [false, true]) {
             );
           }
           if (destination.pathname.endsWith(NATIVE_DEPLOYMENTS_PATH)) {
+            versionReads += 1;
             return Effect.succeed(
               HttpClientResponse.fromWeb(
                 request,
@@ -3696,9 +3736,7 @@ for (const existing of [false, true]) {
             );
           }
           if (destination.hostname === 'api.cloudflare.com') {
-            return Effect.succeed(
-              HttpClientResponse.fromWeb(request, new Response(null, { status: existing ? 200 : 404 })),
-            );
+            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: lookupStatus })));
           }
           const asset = assets.find(({ path }) => new URL(path, plan.assetsOrigin).href === destination.href);
           return Effect.succeed(
@@ -3726,9 +3764,10 @@ for (const existing of [false, true]) {
           ),
         );
         const receipt = yield* deployImmutableNodeAssets({ appDirectory: directory, plan }).pipe(Effect.provide(layer));
+        expect(versionReads).toBe(lookupStatus === 404 ? 1 : 2);
         expect(receipt.assetsVersionId).toBe(ASSETS_VERSION_ID);
         expect(receipt.stage).toBe(PUBLIC_ASSET_STAGE);
-        expect(uploads.length).toBe(existing ? 0 : 1);
+        expect(uploads.length).toBe(lookupStatus === 404 ? 1 : 0);
         expect(uploads.every((command) => command.args.includes('deploy'))).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );

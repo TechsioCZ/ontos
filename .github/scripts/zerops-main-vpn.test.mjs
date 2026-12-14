@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import {
   migrationEnv,
+  nativeResult,
   revokeKey,
   savePublicKey,
   services,
@@ -36,6 +38,59 @@ test('only the exact main lease refresh can execute on a schedule', () => {
     { ZEROPS_PROJECT_ID: 'other' },
   ])
     assert.throws(() => validateCommand({ ...env, ...change }, refresh));
+});
+
+function nativeChild(report, code = 7) {
+  const script = `
+    console.log('private stdout');
+    console.error('private stderr');
+    if (process.argv[1]) require('node:fs').writeSync(3, process.argv[1]);
+    process.exitCode = ${code};
+  `;
+  return spawn(process.execPath, ['-e', script, report ?? ''], {
+    env: {},
+    stdio: report === undefined ? 'ignore' : ['ignore', 'ignore', 'ignore', 'pipe'],
+  });
+}
+
+test('only fixed asset stage messages cross fd 3 on failure, preserving the exit code', async (t) => {
+  const messages = [];
+  t.mock.method(console, 'error', (message) => messages.push(message));
+  for (const [report, stage] of [
+    ['ASSETS_BUILD', 'preparing the asset build'],
+    ['ASSETS_NODE_ASSETS\n', 'retaining or verifying immutable assets (node-assets)'],
+    ['ASSETS_UPLOAD', 'uploading assets'],
+    ['ASSETS_READBACK', 'reading back published assets'],
+    ['ASSETS_VERSION', 'checking the asset version'],
+    ['ASSETS_LOOKUP', 'looking up assets'],
+    ['ASSETS_ROUTING', 'checking asset routing'],
+    ['ASSETS_HEADERS', 'verifying asset response headers'],
+    ['ASSETS_BYTES', 'verifying asset bytes'],
+    ['ASSETS_TIMEOUT', 'waiting for assets (timed out)'],
+  ]) {
+    assert.equal(await nativeResult(nativeChild(report)), 7);
+    assert.deepEqual(messages.splice(0), [
+      `::error::MAIN native command failed while ${stage} (exit 7); output withheld.`,
+    ]);
+  }
+  assert.equal(await nativeResult(nativeChild('ASSETS_UPLOAD', 0)), 0);
+  assert.deepEqual(messages, []);
+});
+
+test('missing, unknown, multiple and oversized reports never become diagnostics', async (t) => {
+  const messages = [];
+  t.mock.method(console, 'error', (message) => messages.push(message));
+  for (const report of [
+    undefined,
+    '',
+    'constructor',
+    'ASSETS_BYTES\n::error::private',
+    'ASSETS_BUILD\nASSETS_UPLOAD',
+    'x'.repeat(8192),
+  ]) {
+    assert.equal(await nativeResult(nativeChild(report)), 7);
+    assert.deepEqual(messages.splice(0), ['::error::MAIN native command failed (exit 7); output withheld.']);
+  }
 });
 
 const publicKey = 'A'.repeat(43) + '=';
