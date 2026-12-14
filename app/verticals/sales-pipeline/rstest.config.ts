@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 import { defineConfig } from '@rstest/core';
 
 const swc = {
@@ -6,7 +8,7 @@ const swc = {
 
 export default defineConfig({
   projects: [
-    { include: ['tests/unit/**/*.test.ts'], name: 'unit', tools: { swc } },
+    { include: ['tests/unit/**/*.test.ts', 'tests/unit/**/*.test.tsx'], name: 'unit', tools: { swc } },
     {
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
@@ -15,7 +17,7 @@ export default defineConfig({
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
   testEnvironment: 'node',
   tools: { swc },
 });
