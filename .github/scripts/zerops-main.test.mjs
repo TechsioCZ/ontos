@@ -1,43 +1,68 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
-import { deploy } from './zerops-main.mjs';
+import { inspect } from './zerops-main.mjs';
+import { migratorKeys, prepare } from './zerops-main-plan.mjs';
 
+const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
+const read = (path) => readFileSync(new URL(`../../app/${path}`, import.meta.url), 'utf8');
+const recipes = parse(read('zerops.yaml')).zerops;
+const setups = recipes.map((r) => r.setup).filter((name) => !name.endsWith('-worker') && name !== 'cloudflared');
+const keys = migratorKeys(recipes, setups);
 const env = {
   GITHUB_REPOSITORY: 'TechsioCZ/ontos',
   GITHUB_EVENT_NAME: 'push',
   GITHUB_REF: 'refs/heads/main',
   GITHUB_SHA: 'a'.repeat(40),
   MAIN_ZEROPS_PROJECT_ID: 'P'.repeat(22),
-  MAIN_ZEROPS_TOKEN: 'test',
-  RUNNER_TEMP: '/tmp',
-};
-const setups = ['migrator', 'spicedb', 'party-registry', 'outbox-worker-host', 'shellsuperapp'];
-const plan = {
-  comparison: { mode: 'full', headRevision: env.GITHUB_SHA },
-  phases: setups.map((stageSetup) => ({ stageSetup })),
+  MAIN_ZEROPS_READ_TOKEN: 'test',
 };
 const projectId = env.MAIN_ZEROPS_PROJECT_ID;
+const intent = JSON.parse(read('topology/application-release-intent.json'));
+const topology = JSON.parse(read('topology/reference-topology.json'));
+const fresh = intent.modules.map(({ appId }) => topology.verticals.find((v) => v.id === appId));
+const unit = ({ id, path, package: packageName }) => ({ id, path, packageName });
+const selection = {
+  complete: fresh.map(unit),
+  fresh: fresh.map(unit),
+  retained: [],
+  shell: { mode: 'fresh', unit: unit(topology.shell) },
+};
+const impact = {
+  comparison: { mode: 'full', headRevision: env.GITHUB_SHA },
+  phases: [
+    { stageSetup: 'migrator' },
+    { stageSetup: 'spicedb' },
+    ...topology.verticals.map(({ id }) => ({ kind: 'provider', id, stageSetup: id })),
+    { stageSetup: 'outbox-worker-host' },
+    { kind: 'shell', id: topology.shell.id, stageSetup: 'shellsuperapp' },
+  ],
+};
+const plan = prepare(env.GITHUB_SHA, impact, selection, recipes);
+
+test('full build follows reviewed membership and never assumes publication baseline', () => {
+  assert.deepEqual(
+    plan.units.map((u) => u.id),
+    [...intent.modules.map((m) => m.appId), topology.shell.id],
+  );
+  assert.throws(() => prepare('b'.repeat(40), impact, selection, recipes));
+  assert.throws(() => prepare(env.GITHUB_SHA, impact, { ...selection, retained: fresh }, recipes));
+});
+
+test('collect every deployed migrator reference, including future keys', () => {
+  const referenced = [...new Set([...read('zerops.yaml').matchAll(/\$\{migrator_([A-Z0-9_]+)\}/g)].map((m) => m[1]))];
+  assert.deepEqual(keys, referenced.sort());
+  const next = structuredClone(recipes);
+  next.find((r) => r.setup === 'shellsuperapp').run.envVariables.EXTRA = '${migrator_FUTURE_KEY}';
+  assert.ok(migratorKeys(next, setups).includes('FUTURE_KEY'));
+});
 
 function fixture() {
   const project = { id: projectId, name: 'ontos-main', status: 'ACTIVE', tagList: ['main-autodeploy'] };
-  const list = ['db18', ...setups].map((setup, i) => ({
-    id: String(i).repeat(22),
-    name: setup.replaceAll('-', ''),
-    projectId,
-    isSystem: false,
-    status: i ? 'READY_TO_DEPLOY' : 'ACTIVE',
-    subdomainAccess: false,
-    userData: [],
-  }));
-  const keys = [
-    [],
-    [
-      'ASSORTMENT_DB_PASSWORD',
-      'PARTY_REGISTRY_DB_PASSWORD',
-      'PARTY_REGISTRY_WORKER_DB_PASSWORD',
-      'SHELL_GATEWAY_ISSUER_DB_PASSWORD',
-    ],
-    [
+  const required = {
+    migrator: keys,
+    spicedb: [
       'SPICEDB_DATABASE_PASSWORD',
       'SPICEDB_GRPC_PRESHARED_KEY',
       'SPICEDB_GRPC_TLS_CERT',
@@ -45,55 +70,58 @@ function fixture() {
       'SPICEDB_HTTP_TLS_CERT',
       'SPICEDB_HTTP_TLS_KEY',
     ],
-    ['ONTOS_GATEWAY_PUBLIC_JWKS'],
-    [],
-    ['BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'BETTER_AUTH_TRUSTED_ORIGINS', 'ONTOS_GATEWAY_PRIVATE_JWK'],
-  ];
-  list.forEach((service, i) => {
-    service.userData = keys[i].map((key) => ({ key }));
-  });
-  const pushed = [];
+    shellsuperapp: [
+      'BETTER_AUTH_SECRET',
+      'BETTER_AUTH_URL',
+      'BETTER_AUTH_TRUSTED_ORIGINS',
+      'ONTOS_GATEWAY_PRIVATE_JWK',
+    ],
+  };
+  const list = ['db18', ...plan.setups].map((setup, i) => ({
+    id: String(i).padStart(22, '0'),
+    name: setup.replaceAll('-', ''),
+    projectId,
+    isSystem: false,
+    status: setup === 'migrator' ? 'STOPPED' : i ? 'READY_TO_DEPLOY' : 'ACTIVE',
+    subdomainAccess: false,
+    userData: (required[setup] ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']).map((key) => ({ key, content: 'never-export' })),
+  }));
+  const file = { envFile: list.map((s) => `${s.name}_zeropsSubdomain="https://${s.name}.zerops.app"`).join('\n') };
   const get = async (path) => {
     if (path === `/project/${projectId}`) return project;
     if (path === `/project/${projectId}/service-stack?isSystem=false&limit=100`) return { list, total: list.length };
-    const id = pushed.at(-1).id;
-    assert.equal(path, `/service-stack/${id}`);
-    return {
-      projectId,
-      id,
-      status: 'ACTIVE',
-      activeAppVersion: { projectId, serviceStackId: id, status: 'ACTIVE', id: 'V'.repeat(22), source: 'CLI' },
-    };
+    assert.equal(path, `/project/${projectId}/env-file?name=&overrideEnvIsolation=none&userOnly=false&reveal=false`);
+    return file;
   };
-  const push = (args) => {
-    const flag = (name) => args[args.indexOf(name) + 1];
-    assert.equal(flag('--project-id'), projectId);
-    assert.equal(flag('--workspace-state'), 'clean');
-    assert.equal(flag('--version-name'), env.GITHUB_SHA);
-    assert.ok(args.includes('--deploy-git-folder') && !args.includes('--no-wait'));
-    pushed.push({ setup: flag('--setup'), id: flag('--service-id') });
-  };
-  return { project, list, pushed, get, push };
+  return { project, list, get, file };
 }
 
-test('no credentials, non-main event or wrong plan: no provider calls', async () => {
+test('missing config, wrong event or different SHA makes no provider request', async () => {
   let calls = 0;
-  const unexpected = () => {
-    calls++;
-  };
   for (const override of [
     { MAIN_ZEROPS_PROJECT_ID: '' },
-    { MAIN_ZEROPS_TOKEN: '', ZEROPS_TOKEN: 'other' },
+    { MAIN_ZEROPS_READ_TOKEN: '', ZEROPS_TOKEN: 'other' },
     { GITHUB_REF: 'refs/heads/other' },
     { GITHUB_EVENT_NAME: 'pull_request' },
     { GITHUB_SHA: 'b'.repeat(40) },
   ]) {
-    await assert.rejects(deploy({ ...env, ...override }, plan, unexpected, unexpected));
+    await assert.rejects(
+      inspect({ ...env, ...override }, plan, () => {
+        calls++;
+      }),
+    );
   }
   assert.equal(calls, 0);
 });
 
-test('reject the entire rollout before migrations even if only the last service is wrong', async () => {
+test('a stopped migrator is safe to inspect; never export provider secrets or infer a deployment', async () => {
+  const placement = await inspect(env, plan, fixture().get);
+  assert.equal(placement.targets.length, plan.units.length);
+  assert.equal(placement.targets.at(-1).baseUrl, 'https://shellsuperapp.zerops.app/');
+  assert.ok(!JSON.stringify(placement).includes('never-export'));
+});
+
+test('reject scope drift, active migrators, unsafe origins and each absent migrator key', async () => {
   for (const change of [
     (f) => {
       f.project.name = 'other';
@@ -114,23 +142,20 @@ test('reject the entire rollout before migrations even if only the last service 
     (f) => {
       f.list[1].subdomainAccess = true;
     },
+    (f) => {
+      f.list[1].status = 'ACTIVE';
+    },
+    (f) => {
+      f.file.envFile = f.file.envFile.replace('shellsuperapp.zerops.app', 'unrelated.example');
+    },
   ]) {
     const f = fixture();
     change(f);
-    await assert.rejects(deploy(env, plan, f.get, f.push));
-    assert.deepEqual(f.pushed, []);
+    await assert.rejects(inspect(env, plan, f.get));
   }
-});
-
-test('use project service IDs in plan order and stop on stale readback', async () => {
-  const f = fixture();
-  await deploy(env, plan, f.get, f.push);
-  assert.deepEqual(
-    f.pushed,
-    setups.map((setup, i) => ({ setup, id: f.list[i + 1].id })),
-  );
-  f.pushed.length = 0;
-  f.list[1].activeAppVersion = { id: 'V'.repeat(22) };
-  await assert.rejects(deploy(env, plan, f.get, f.push), /No new active version/);
-  assert.equal(f.pushed.length, 1);
+  for (const key of keys) {
+    const f = fixture();
+    f.list[1].userData = f.list[1].userData.filter((item) => item.key !== key);
+    await assert.rejects(inspect(env, plan, f.get), new RegExp(key));
+  }
 });

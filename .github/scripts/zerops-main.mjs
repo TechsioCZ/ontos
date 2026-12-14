@@ -1,21 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const nativeId = (value) => typeof value === 'string' && /^[a-zA-Z0-9]{22}$/.test(value);
-
-// Check service-local key names, never log or copy user data. Values still need operator verification.
+const internal = new Set(['migrator', 'spicedb', 'outbox-worker-host']);
 const requiredKeys = new Map([
-  [
-    'migrator',
-    [
-      'ASSORTMENT_DB_PASSWORD',
-      'PARTY_REGISTRY_DB_PASSWORD',
-      'PARTY_REGISTRY_WORKER_DB_PASSWORD',
-      'SHELL_GATEWAY_ISSUER_DB_PASSWORD',
-    ],
-  ],
   [
     'spicedb',
     [
@@ -34,10 +21,9 @@ const requiredKeys = new Map([
   ['outbox-worker-host', []],
 ]);
 
-// The project list is the sole source of service IDs. Never accept individual target overrides.
-function targets(projectId, inventory, setups) {
+function checkServices(projectId, inventory, plan) {
   const services = new Map(inventory.list.map((service) => [service.name, service]));
-  const names = setups.map((setup) => setup.replaceAll('-', ''));
+  const names = plan.setups.map((setup) => setup.replaceAll('-', ''));
   if (
     inventory.total !== inventory.list.length ||
     services.size !== inventory.total ||
@@ -54,52 +40,50 @@ function targets(projectId, inventory, setups) {
   if (database?.status !== 'ACTIVE' || database.subdomainAccess !== false) {
     throw new Error('Expected a private, active db18');
   }
-  return setups.map((setup, index) => {
-    const service = services.get(names[index]);
-    const internal = ['migrator', 'spicedb', 'outbox-worker-host'].includes(setup);
-    if (
-      !service ||
-      !['READY_TO_DEPLOY', 'ACTIVE'].includes(service.status) ||
-      (internal && service.subdomainAccess !== false)
-    ) {
+  if (!plan.migratorKeys.length) throw new Error('Missing migrator key inventory');
+  for (const setup of plan.setups) {
+    const service = services.get(setup.replaceAll('-', ''));
+    // Never start a stopped migrator here: that could execute an old version outside the lock.
+    const allowed = setup === 'migrator' ? ['READY_TO_DEPLOY', 'STOPPED'] : ['READY_TO_DEPLOY', 'ACTIVE'];
+    if (!service || !allowed.includes(service.status) || (internal.has(setup) && service.subdomainAccess !== false)) {
       throw new Error(`Missing, unavailable or exposed main service: ${setup}`);
     }
     const keys = new Set(service.userData?.map((item) => item.key));
-    for (const key of requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']) {
-      if (!keys.has(key)) throw new Error(`Missing ${key} on ${setup}`);
-    }
-    return { setup, id: service.id, previous: service.activeAppVersion?.id };
-  });
+    const required =
+      setup === 'migrator' ? plan.migratorKeys : (requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']);
+    const missing = required.filter((key) => !keys.has(key));
+    if (missing.length) throw new Error(`Missing on ${setup}: ${missing.join(', ')}`);
+  }
+  return services;
 }
 
-export async function deploy(env, plan, get, push) {
-  const { MAIN_ZEROPS_PROJECT_ID: projectId, MAIN_ZEROPS_TOKEN: token, GITHUB_SHA: sha } = env;
+// This runner has no workspace dependencies. Read only the automatic origins, never pass provider
+// bodies, private configuration, credentials or shell commands to the build job.
+function origin(envFile, name) {
+  const prefix = `${name}_zeropsSubdomain=`;
+  const lines = envFile.split('\n').filter((line) => line.startsWith(prefix));
+  const value = lines[0]
+    ?.slice(prefix.length)
+    .trim()
+    .replace(/^"(.*)"$/, '$1');
+  if (lines.length !== 1 || !/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+zerops\.app\/?$/.test(value)) {
+    throw new Error(`Missing or invalid automatic origin for ${name}`);
+  }
+  return `https://${value.replace(/^https:\/\//, '').replace(/\/$/, '')}/`;
+}
+
+export async function inspect(env, plan, get) {
+  const { MAIN_ZEROPS_PROJECT_ID: projectId, MAIN_ZEROPS_READ_TOKEN: token, GITHUB_SHA: sha } = env;
   if (
     env.GITHUB_REPOSITORY !== 'TechsioCZ/ontos' ||
     env.GITHUB_EVENT_NAME !== 'push' ||
     env.GITHUB_REF !== 'refs/heads/main' ||
     !/^[0-9a-f]{40}$/.test(sha) ||
+    sha !== plan.sha ||
     !nativeId(projectId) ||
     !token?.trim()
   ) {
-    throw new Error('Require a main push, MAIN_ZEROPS_PROJECT_ID and MAIN_ZEROPS_TOKEN');
-  }
-  const setups = plan.phases.map((phase) => phase.stageSetup);
-  if (
-    plan.comparison.mode !== 'full' ||
-    plan.comparison.headRevision !== sha ||
-    setups[0] !== 'migrator' ||
-    setups[1] !== 'spicedb' ||
-    setups.length < 5 ||
-    setups.at(-2) !== 'outbox-worker-host' ||
-    setups.at(-1) !== 'shellsuperapp' ||
-    setups
-      .slice(2, -2)
-      .some(
-        (name) => !/^[a-z][a-z0-9-]+$/.test(name) || name.endsWith('-worker') || ['cloudflared', 'db18'].includes(name),
-      )
-  ) {
-    throw new Error('Expected a full main Node plan for the pushed commit');
+    throw new Error('Require the planned main push, MAIN_ZEROPS_PROJECT_ID and MAIN_ZEROPS_READ_TOKEN');
   }
   const project = await get(`/project/${projectId}`);
   if (
@@ -112,68 +96,32 @@ export async function deploy(env, plan, get, push) {
     throw new Error('Expected the active, explicitly tagged ontos-main project');
   }
   const inventory = await get(`/project/${projectId}/service-stack?isSystem=false&limit=100`);
-  for (const { setup, id, previous } of targets(projectId, inventory, setups)) {
-    console.log(`Building and deploying ${setup} at ${sha}`);
-    push([
-      'push',
-      '--project-id',
-      projectId,
-      '--service-id',
-      id,
-      '--setup',
-      setup,
-      '--version-name',
-      sha,
-      '--zerops-yaml-path',
-      join(env.RUNNER_TEMP, 'main-plan/zerops.yaml'),
-      '--workspace-state',
-      'clean',
-      '--deploy-git-folder',
-      '--disable-logs',
-    ]);
-    const service = await get(`/service-stack/${id}`);
-    const version = service.activeAppVersion;
-    if (
-      service.id !== id ||
-      service.projectId !== projectId ||
-      service.status !== 'ACTIVE' ||
-      version?.status !== 'ACTIVE' ||
-      version.serviceStackId !== id ||
-      version.projectId !== projectId ||
-      !nativeId(version.id) ||
-      version.source !== 'CLI' ||
-      version.id === previous
-    ) {
-      throw new Error(`No new active version for ${setup}`);
-    }
+  const services = checkServices(projectId, inventory, plan);
+  const { envFile } = await get(
+    `/project/${projectId}/env-file?name=&overrideEnvIsolation=none&userOnly=false&reveal=false`,
+  );
+  const targets = plan.units.map(({ setup }) => {
+    const service = services.get(setup.replaceAll('-', ''));
+    return { setup, serviceId: service.id, baseUrl: origin(envFile, service.name) };
+  });
+  if (!targets.length || new Set(targets.map((t) => t.baseUrl)).size !== targets.length) {
+    throw new Error('Expected distinct registered origins for every release unit');
   }
+  return { sha, projectId, targets };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { RUNNER_TEMP, MAIN_ZEROPS_TOKEN, GITHUB_SHA, HOME, PATH } = process.env;
-  if (execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== GITHUB_SHA) {
-    throw new Error('Checkout is not the pushed revision');
-  }
-  const plan = JSON.parse(readFileSync(join(RUNNER_TEMP, 'main-plan/plan.json'), 'utf8'));
-  await deploy(
-    process.env,
-    plan,
-    async (path) => {
-      // Provider responses can contain user data. Never print them or forward credentials on redirects.
-      const response = await fetch(`https://api.app-prg1.zerops.io/api/rest/public${path}`, {
-        headers: { Authorization: `Bearer ${MAIN_ZEROPS_TOKEN}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) throw new Error(`Zerops read failed: HTTP ${response.status}`);
-      return response.json().catch(() => {
-        throw new Error('Invalid Zerops response');
-      });
-    },
-    (args) =>
-      execFileSync(join(RUNNER_TEMP, 'zcli'), args, {
-        env: { HOME, PATH, CI: 'true', ZEROPS_TOKEN: MAIN_ZEROPS_TOKEN },
-        stdio: 'ignore',
-      }),
-  );
+  const targets = await inspect(process.env, JSON.parse(process.env.MAIN_PLAN), async (path) => {
+    const response = await fetch(`https://api.app-prg1.zerops.io/api/rest/public${path}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${process.env.MAIN_ZEROPS_READ_TOKEN}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`Zerops read failed: HTTP ${response.status}`);
+    return response.json().catch(() => {
+      throw new Error('Invalid Zerops response');
+    });
+  });
+  console.log(JSON.stringify(targets));
 }

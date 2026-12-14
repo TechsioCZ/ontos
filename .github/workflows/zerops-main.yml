@@ -1,35 +1,74 @@
-name: Build and deploy main to Zerops
+name: Prepare main release for Zerops
 
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/zerops-main*.mjs'
+      - '.github/workflows/zerops-main.yml'
+      - 'app/zerops.yaml'
+      - 'app/topology/application-release-intent.json'
 
 permissions:
   contents: read
 
-# Queue pushes rather than replacing the pending run or interrupting migrations.
 concurrency:
-  group: zerops-main-delivery
-  queue: max
+  group: zerops-main-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   plan:
-    if: github.repository == 'TechsioCZ/ontos' && github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     outputs:
-      project: ${{ steps.target.outputs.project }}
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-app
+      - name: Test release safeguards without provider credentials
+        working-directory: app
+        run: |
+          mise exec -- node --test ../.github/scripts/zerops-main.test.mjs
+          mise exec -- node --input-type=module -e "import '../.github/scripts/zerops-main-build.mjs'"
+      - name: Select reviewed builds, not the whole topology
+        id: plan
+        working-directory: app
+        run: |
+          set -euo pipefail
+          env -u GITHUB_OUTPUT mise exec -- node scripts/plan-deployment-impact.mts --head "$GITHUB_SHA" --outbox-worker-mode host > "$RUNNER_TEMP/impact.json"
+          jq '[.phases[] | select(.kind == "provider" or .kind == "shell") | {id}]' "$RUNNER_TEMP/impact.json" > "$RUNNER_TEMP/units.json"
+          # Full build selection only. This is not a captured or inferred publication baseline.
+          mise exec -- node scripts/application-release-intent.mts --target zerops \
+            --intent-file topology/application-release-intent.json --impacted-units-file "$RUNNER_TEMP/units.json" \
+            --selection-file "$RUNNER_TEMP/selection.json"
+          mise exec -- node scripts/materialize-zerops-environment.mts --environment production \
+            --spicedb-endpoint spicedb:50051 --input zerops.yaml --output "$RUNNER_TEMP/zerops.yaml"
+          plan="$(mise exec -- node ../.github/scripts/zerops-main-plan.mjs)"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: plan
+    if: github.event_name == 'push' && github.repository == 'TechsioCZ/ontos' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    outputs:
+      project: ${{ steps.config.outputs.project }}
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Require explicit opt-in before requesting a deployment environment
-        id: target
+      - name: Require explicit main configuration before requesting the environment
+        id: config
         env:
           PROJECT_ID: ${{ vars.MAIN_ZEROPS_PROJECT_ID }}
+          SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
         run: |
-          if [[ ! "$PROJECT_ID" =~ ^[[:alnum:]]{22}$ ]]; then
-            echo '::error::Set MAIN_ZEROPS_PROJECT_ID only after preparing the isolated ontos-main project.'
+          if [[ ! "$PROJECT_ID" =~ ^[[:alnum:]]{22}$ || -z "$SUBDOMAIN" ]]; then
+            echo '::error::Missing MAIN_ZEROPS_PROJECT_ID or MAIN_WORKERS_DEV_SUBDOMAIN.'
             exit 1
           fi
           echo "project=$PROJECT_ID" >> "$GITHUB_OUTPUT"
@@ -47,56 +86,62 @@ jobs:
           done
           echo '::error::No successful Workspace gates run for this SHA.'
           exit 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check deployment safeguards offline
-        run: node --test .github/scripts/zerops-main.test.mjs
-      - uses: ./.github/actions/install-app
-      - name: Plan a full Node rollout with the combined worker host
-        working-directory: app
-        run: |
-          mkdir "$RUNNER_TEMP/main-plan"
-          mise exec -- node scripts/plan-deployment-impact.mts --head "$GITHUB_SHA" --outbox-worker-mode host \
-            > "$RUNNER_TEMP/main-plan/plan.json"
-          mise exec -- node scripts/materialize-zerops-environment.mts --environment production \
-            --spicedb-endpoint spicedb:50051 --input zerops.yaml --output "$RUNNER_TEMP/main-plan/zerops.yaml"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: main-plan-${{ github.sha }}
-          path: ${{ runner.temp }}/main-plan
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
 
-  deploy:
-    needs: plan
+  inspect:
+    needs: [plan, gate]
     runs-on: ubuntu-latest
-    timeout-minutes: 350
-    environment: ontos-main
+    timeout-minutes: 5
+    environment:
+      name: ontos-main
+      deployment: false
+    outputs:
+      placement: ${{ steps.inspect.outputs.placement }}
     steps:
-      # Keep dependency installation and its scripts off the credentialed runner.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: main-plan-${{ github.sha }}
-          path: ${{ runner.temp }}/main-plan
-      - name: Install verified zcli v1.1.4
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL https://github.com/zeropsio/zcli/releases/download/v1.1.4/zcli-linux-amd64 -o zcli
-          echo '293ddf0519c623f62bae2d20da3866014bcbfaeef8e28be70b088be44001163a  zcli' | sha256sum --check
-          chmod +x zcli
-      - name: Prevent an old rerun from rolling back main
-        if: github.run_attempt != '1'
+      - name: Reject stale pushes and reruns before provider reads
         env:
           GH_TOKEN: ${{ github.token }}
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-      - name: Validate the entire target, then build and deploy the pushed commit
+      - name: Inspect the tagged main project with read-only credentials
+        id: inspect
         env:
-          MAIN_ZEROPS_PROJECT_ID: ${{ needs.plan.outputs.project }}
-          MAIN_ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
-        run: node .github/scripts/zerops-main.mjs
+          MAIN_PLAN: ${{ needs.plan.outputs.plan }}
+          MAIN_ZEROPS_PROJECT_ID: ${{ needs.gate.outputs.project }}
+          MAIN_ZEROPS_READ_TOKEN: ${{ secrets.MAIN_ZEROPS_READ_TOKEN }}
+        run: |
+          placement="$(node .github/scripts/zerops-main.mjs)"
+          echo "placement=$placement" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [plan, inspect]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/install-app
+      - name: Build and verify immutable Node envelopes without deployment credentials
+        working-directory: app
+        env:
+          MAIN_PLAN: ${{ needs.plan.outputs.plan }}
+          MAIN_PLACEMENT: ${{ needs.inspect.outputs.placement }}
+          MAIN_WORKERS_DEV_SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
+        run: mise exec -- node ../.github/scripts/zerops-main-build.mjs
+
+  promotion:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse promotion without a native first-install and publication path
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          echo '::error::Local builds are not deployed receipts. Greenfield cutover, locked migration and publication are not wired. No provider writes performed.'
+          exit 1
