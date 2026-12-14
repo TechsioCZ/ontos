@@ -41,7 +41,7 @@ export function installationOrder(plan, placement) {
   return setups.filter((setup) => internal.includes(setup) || selected.has(setup));
 }
 
-export function assertInventory(plan, placement, live, list, fresh) {
+export function assertInventory(plan, placement, live, list, fresh, installing = false) {
   if (
     live.sha !== placement.sha ||
     live.projectId !== placement.projectId ||
@@ -58,9 +58,14 @@ export function assertInventory(plan, placement, live, list, fresh) {
     }
     if (setup === 'migrator') {
       if (!['READY_TO_DEPLOY', 'STOPPED'].includes(stack.status)) throw new Error('Migrator is not quiescent');
-    } else if ((fresh || !order.includes(setup)) && stack.status !== 'READY_TO_DEPLOY') {
-      throw new Error('Unaccounted executable in the isolated main project');
+      continue;
     }
+    if (stack.status === 'READY_TO_DEPLOY') continue;
+    // A retired module must stay inactive until a reviewed release selects it again.
+    const moduleSlot = !internal.includes(setup) && setup !== 'shellsuperapp';
+    if (fresh === false && moduleSlot && stack.status === 'STOPPED') continue;
+    if ((!fresh || installing) && order.includes(setup) && stack.status === 'ACTIVE') continue;
+    throw new Error('Unaccounted executable in the isolated main project');
   }
 }
 
@@ -121,16 +126,17 @@ export function internalRecipe(recipes, setup, sha, witness) {
   const recipe = structuredClone(matches[0]);
   recipe.build.buildCommands = [`test "$(git rev-parse HEAD)" = '${sha}'`, ...(recipe.build.buildCommands ?? [])];
   if (setup === 'migrator') {
-    const prefix = "sh -c 'cd app && ";
+    const prefix = `sh -c 'cd app && PATH="$PWD/.zerops/node/bin:$PATH" exec node `;
     if (
       !/^[a-f0-9]{64}$/.test(witness) ||
-      !recipe.run.start.startsWith(prefix) ||
-      !recipe.run.start.includes('exec node scripts/run-zerops-migrator.mjs')
+      recipe.run.envVariables?.ONTOS_MIGRATION_VERIFY_ONLY !== 'true' ||
+      recipe.run.start !== `${prefix}scripts/run-zerops-migrator.mjs'`
     ) {
-      throw new Error('Expected a locked native migrator');
+      throw new Error('Expected a verification-only native migrator');
     }
     recipe.build.buildCommands.push('cp .github/scripts/zerops-main-install-lock.mjs app/scripts/');
-    recipe.run.start = `${prefix}.zerops/node/bin/node scripts/zerops-main-install-lock.mjs ${witness} && ${recipe.run.start.slice(prefix.length)}`;
+    // Even a delayed provider start must never be able to enter the native DDL branch.
+    recipe.run.start = `sh -c 'cd app && .zerops/node/bin/node scripts/zerops-main-install-lock.mjs ${witness} && PATH="$PWD/.zerops/node/bin:$PATH" exec node scripts/run-zerops-migrator.mjs --verify-only'`;
   }
   return recipe;
 }

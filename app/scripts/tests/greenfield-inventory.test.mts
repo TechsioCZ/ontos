@@ -12,6 +12,8 @@ import {
   Services,
   SOURCE,
   allowsMainRun,
+  decodeEnrolledPlacement,
+  inspectEnrolledInventory,
   inspectInventory,
   matchesDatabase,
   matchesNamespace,
@@ -138,6 +140,25 @@ it('keeps the enrolled v1 proof digest across serialization changes', () => {
   assert.strictEqual(proof.digest, '2d2e88656719ee27dacfdc503a69f4301cde40344ee06ce726c9ccc291cf9ab3');
 });
 
+const deployCatalog = (list: ReturnType<typeof fixture>['inventory']['list']) => {
+  for (const s of list) {
+    if (['shellsuperapp', 'spicedb', 'catalog', 'outboxworkerhost'].includes(s.name)) {
+      s.status = 'ACTIVE';
+    }
+    if (s.name === 'migrator') {
+      s.status = 'STOPPED';
+    }
+  }
+  return {
+    modules: [
+      {
+        backend: { baseUrl: 'https://catalog-1e7a-4105.prg1.zerops.app/', transport: 'node-http' },
+        deployment: { appId: 'catalog' },
+      },
+    ],
+  };
+};
+
 it('complete dormant inventory at enrollment; subsequent lifecycle must match the published target', () => {
   const f = fixture();
   const { list } = f.inventory;
@@ -167,22 +188,7 @@ it('complete dormant inventory at enrollment; subsequent lifecycle must match th
   }
   assert.strictEqual(inspectInventory({ ...f, inventory: { ...f.inventory, total: list.length + 1 } }), undefined);
   assert.strictEqual(inspectInventory({ ...f, migrator: { projectId: MAIN_PROJECT, serviceId: shell.id } }), undefined);
-  for (const s of list) {
-    if (['shellsuperapp', 'spicedb', 'catalog', 'outboxworkerhost'].includes(s.name)) {
-      s.status = 'ACTIVE';
-    }
-    if (s.name === 'migrator') {
-      s.status = 'STOPPED';
-    }
-  }
-  const target = {
-    modules: [
-      {
-        backend: { baseUrl: 'https://catalog-1e7a-4105.prg1.zerops.app/', transport: 'node-http' },
-        deployment: { appId: 'catalog' },
-      },
-    ],
-  };
+  const target = deployCatalog(list);
   const after = inspectInventory({ ...f, fresh: false, target });
   assert.deepStrictEqual(after, before);
   assert.strictEqual(inspectInventory({ ...f, fresh: false, target: { modules: [] } }), undefined);
@@ -197,6 +203,130 @@ it('complete dormant inventory at enrollment; subsequent lifecycle must match th
   const changed = inspectInventory({ ...f, fresh: false });
   assert.isDefined(changed);
   assert.notStrictEqual(proofDocument(identity, source, changed).digest, proof.digest);
+});
+
+it('decodes only canonical, complete enrollment documents with unique native bindings', () => {
+  const services = inspectInventory(fixture());
+  assert.isDefined(services);
+  const { document } = proofDocument(identity, source, services);
+  assert.deepStrictEqual(decodeEnrolledPlacement(document), services);
+  const [first, second] = services;
+  assert.isDefined(first);
+  assert.isDefined(second);
+  for (const invalid of [
+    '{',
+    document.trim(),
+    document.replace(MAIN_PROJECT, 'X'.repeat(22)),
+    document.replace(first.id, second.id),
+    document.replace('catalog-1e7a-4105.', 'catalog-1e7a-65536.'),
+    document.replace('catalog-1e7a-', 'other-1e7a-'),
+    proofDocument(identity, source, services.toReversed()).document,
+    proofDocument(
+      identity,
+      source,
+      services.filter(({ name }) => name !== 'migrator'),
+    ).document,
+    proofDocument(
+      identity,
+      source,
+      services.map((s) => (s.name === 'db18' ? { ...s, origin: source } : s)),
+    ).document,
+  ]) {
+    assert.strictEqual(decodeEnrolledPlacement(invalid), undefined);
+  }
+});
+
+it('renews the approved fleet from enrollment even if a dormant checkout recipe changes', () => {
+  const f = fixture();
+  const services = inspectInventory(f);
+  assert.isDefined(services);
+  const proof = proofDocument(identity, source, services);
+  const placement = decodeEnrolledPlacement(proof.document);
+  assert.isDefined(placement);
+  const { env, inventory } = f;
+  const target = deployCatalog(inventory.list);
+  const proposed = inspectInventory({
+    ...f,
+    fresh: false,
+    recipes: {
+      zerops: recipes.zerops.map((r) =>
+        r.setup === 'communications' ? { ...r, run: { ports: [{ httpSupport: true, port: 6000 }] } } : r,
+      ),
+    },
+    target,
+  });
+  assert.isDefined(proposed);
+  assert.notStrictEqual(proofDocument(identity, source, proposed).digest, proof.digest);
+  const live = { env, inventory, placement, source, target };
+  const renewed = inspectEnrolledInventory(live);
+  assert.isDefined(renewed);
+  assert.deepStrictEqual(proofDocument(identity, source, renewed), proof);
+  const [catalog] = target.modules;
+  assert.isDefined(catalog);
+  catalog.backend.baseUrl = 'https://catalog-1e7a-6000.prg1.zerops.app/';
+  assert.strictEqual(inspectEnrolledInventory(live), undefined);
+});
+
+it('renewal still pins dormant identities, fleet membership, provider templates and service overrides', () => {
+  const f = fixture();
+  const placement = inspectInventory(f);
+  assert.isDefined(placement);
+  const { env, inventory } = f;
+  const { list, total } = inventory;
+  const live = { env, inventory, placement, source, target: deployCatalog(list) };
+  const dormant = list.find(({ name }) => name === 'communications');
+  assert.isDefined(dormant);
+  assert.strictEqual(
+    inspectEnrolledInventory({ ...live, env: env.replace('communications-1e7a-', 'unknown-1e7a-') }),
+    undefined,
+  );
+  assert.strictEqual(
+    inspectEnrolledInventory({ ...live, inventory: { list: list.slice(1), total: total - 1 } }),
+    undefined,
+  );
+  for (const change of [
+    { id: 'X'.repeat(22) },
+    { name: 'catalog' },
+    { status: 'ACTIVE' },
+    { activeAppVersion: { id: 'V'.repeat(22) } },
+    { userData: [{ key: 'DATABASE_URL' }] },
+  ]) {
+    const changed = list.map((s) => (s === dormant ? { ...s, ...change } : s));
+    assert.strictEqual(inspectEnrolledInventory({ ...live, inventory: { list: changed, total } }), undefined);
+  }
+});
+
+it('a stopped retired module may retain a version but must not run or satisfy a selected slot', () => {
+  const f = fixture();
+  const placement = inspectInventory(f);
+  assert.isDefined(placement);
+  const { list, total } = f.inventory;
+  const retired = list.find(({ name }) => name === 'symmyintegration');
+  assert.isDefined(retired);
+  retired.status = 'STOPPED';
+  assert.strictEqual(inspectInventory(f), undefined);
+  const target = deployCatalog(list);
+  const inventory = {
+    list: list.map((s) => (s === retired ? { ...s, activeAppVersion: { id: 'V'.repeat(22) } } : s)),
+    total,
+  };
+  const live = { env: f.env, inventory, placement, source, target };
+  assert.deepStrictEqual(inspectInventory({ ...f, fresh: false, inventory, target }), placement);
+  assert.deepStrictEqual(inspectEnrolledInventory(live), placement);
+  const slot = inventory.list.find(({ name }) => name === retired.name);
+  assert.isDefined(slot);
+  slot.status = 'ACTIVE';
+  assert.strictEqual(inspectEnrolledInventory(live), undefined);
+  assert.strictEqual(inspectInventory({ ...f, fresh: false, inventory, target }), undefined);
+  const origin = placement.find(({ name }) => name === retired.name)?.origin;
+  assert.isDefined(origin);
+  target.modules.push({
+    backend: { baseUrl: origin, transport: 'node-http' },
+    deployment: { appId: 'symmy-integration' },
+  });
+  assert.deepStrictEqual(inspectEnrolledInventory(live), placement);
+  slot.status = 'STOPPED';
+  assert.strictEqual(inspectEnrolledInventory(live), undefined);
 });
 
 it('db18 service-scoped generated values must bind both native connection identities and be unmasked', () => {

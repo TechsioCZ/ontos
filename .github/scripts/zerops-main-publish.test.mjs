@@ -61,7 +61,10 @@ function fixture(baseline = null) {
   });
   const ops = {
     activeVersion: version,
-    awaitFirstRoute: () => assert.equal(baseline, null),
+    awaitFirstRoute: (hash) => {
+      assert.equal(baseline, null);
+      assert.equal(hash, composition.shell.runtimeContract.sha256);
+    },
     runtimeSource: async () => source,
     planBuilds: async () => builds,
     read: (path) => {
@@ -86,6 +89,7 @@ function fixture(baseline = null) {
               },
         );
       }
+      if (command === 'select') files.set(flag('--selection-file'), { removed: [], fresh: units });
       if (command === 'node-candidate')
         files.set(flag('--candidate-file'), { baseline, modules: ['catalog', 'privacy'] });
       if (command === 'prepare') files.set(flag('--expected-composition-file'), composition);
@@ -219,18 +223,88 @@ test('a replaced internal service blocks publication and a failed public check c
   assert.ok(!commands().includes('--keep-superseded'));
 });
 
-test('first-route readiness tolerates pending TLS but never follows a redirect to another environment', async () => {
-  const statuses = [521, 525, 200];
+test('first route waits through TLS, a missing route and a different 200 Shell; never follows redirects', async () => {
+  const replies = [[521], [525], [404], [200, '{}'], [200, runtime]];
   const fetch = async (url, options) => {
-    assert.equal(new URL(url).origin, 'https://ontos-prod.web-revolution.cz');
+    assert.equal(url, 'https://ontos-prod.web-revolution.cz/.well-known/ontos-shell-runtime.json');
     assert.equal(options.redirect, 'manual');
-    return new Response('', { status: statuses.shift() });
+    const [status, body] = replies.shift();
+    return new Response(body, { status });
   };
-  await awaitFirstRoute(fetch, async () => {});
-  assert.deepEqual(statuses, []);
-  statuses.push(302);
-  await assert.rejects(
-    awaitFirstRoute(fetch, async () => {}),
-    /Unexpected first-route response/,
-  );
+  const ready = () => awaitFirstRoute(composition.shell.runtimeContract.sha256, fetch, async () => {});
+  await ready();
+  assert.deepEqual(replies, []);
+  replies.push([302]);
+  await assert.rejects(ready(), /Unexpected first-route response/);
+  replies.push([200, new Uint8Array(4 * 1024 * 1024 + 1)]);
+  await assert.rejects(ready(), /Oversized response/);
+});
+
+test('removing a released capability without adding another keeps the catalogue for publication and check', async () => {
+  const { env, ops } = fixture({ composition: { revision: 'd'.repeat(64) } });
+  const released = ['read', 'export'];
+  const build = ['read'];
+  const native = ops.runNative;
+  const actions = [];
+  ops.runNative = (config, script, command, ...args) => {
+    if (script === 'scripts/authorization-catalog-publish.mts') {
+      const flags = [command, ...args];
+      if (released.some((key) => !build.includes(key)) && !flags.includes('--keep-superseded')) {
+        throw new Error('removal would require a new release');
+      }
+      actions.push(flags.includes('--check') ? 'check' : 'publish');
+    }
+    native(config, script, command, ...args);
+  };
+  await release('prepare', env, ops);
+  await release('publish', env, ops);
+  assert.deepEqual(actions, ['publish', 'check']);
+});
+
+test('after a partial KV write only the frozen push is replayed, never preparation or installation', async () => {
+  const { env, ops, calls, commands } = fixture({ composition: { revision: 'd'.repeat(64) } });
+  await release('prepare', env, ops);
+  const native = ops.runNative;
+  let pointer;
+  ops.runNative = (config, script, command, ...args) => {
+    native(config, script, command, ...args);
+    if (command !== 'publish') return;
+    const target = ops.read(calls.at(-1).flag('--expected-composition-file'));
+    if (!pointer) {
+      pointer = structuredClone(target);
+      throw new Error('Core rollback');
+    }
+    assert.deepEqual(target, pointer);
+  };
+  await release('publish', env, ops);
+  assert.deepEqual(commands().slice(4, 8), ['node-candidate', 'publish', 'publish', 'capture-approved-snapshot']);
+  assert.deepEqual(calls[5].args, calls[6].args);
+});
+
+test('a changed input blocks replay and a repeated failure never reaches smoke or catalogue publication', async () => {
+  for (const change of [
+    'selection',
+    'baseline',
+    'installation',
+    'candidate',
+    'deployed-candidate',
+    'expected-composition',
+    'catalog.receipt',
+    null,
+  ]) {
+    const { env, ops, files, commands } = fixture();
+    await release('prepare', env, ops);
+    const native = ops.runNative;
+    ops.runNative = (config, script, command, ...args) => {
+      native(config, script, command, ...args);
+      if (command !== 'publish') return;
+      if (change) {
+        const path = `/runner/${change}.json`;
+        files.set(path, { ...files.get(path), changed: true });
+      }
+      throw new Error('Core rollback');
+    };
+    await assert.rejects(release('publish', env, ops), change ? /inputs changed/ : /Core rollback/);
+    assert.deepEqual(commands().slice(5), change ? ['publish'] : ['publish', 'publish']);
+  }
 });

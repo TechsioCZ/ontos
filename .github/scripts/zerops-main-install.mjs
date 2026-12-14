@@ -6,6 +6,10 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { CoreDatabase } from '../../app/packages/core-runtime/src/db/client.ts';
+import { loadSelectedDatabaseIdentityConnections } from '../../app/packages/core-runtime/src/db/config.ts';
+import { DATABASE_IDENTITIES } from '../../app/packages/core-runtime/src/db/database-identities.ts';
+import { coreRelations } from '../../app/packages/core-runtime/src/db/schema.ts';
+import { parseSpiceDbDatabaseBootstrapConfig } from '../../app/packages/core-runtime/src/install/spicedb-database-config.ts';
 import {
   applicationCompositionRevision,
   decodeActiveApplicationCompositionSnapshot,
@@ -16,6 +20,7 @@ import {
   withApplicationCompositionPublicationLock,
 } from '../../app/scripts/application-composition-authority-publication.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../../app/scripts/application-composition-legacy-owners.mts';
+import { pendingMigrationRuntimeIdentityIds } from '../../app/scripts/application-migration-inventory.mts';
 import {
   applicationMigrationPublicationMode,
   materializeApplicationMigrationProvider,
@@ -23,8 +28,10 @@ import {
 import {
   assertMigrationVerificationOnly,
   assertSameApplicationMigrationTargets,
+  observeApplicationMigrationState,
   prepareApplicationMigrationPlan,
   readApplicationMigrationRequirements,
+  reconcileApplicationMigrationOwner,
 } from '../../app/scripts/application-migration-runtime.mts';
 import { readReviewedApplicationReleaseIntent } from '../../app/scripts/application-release-intent.mts';
 import {
@@ -36,6 +43,7 @@ import {
 } from '../../app/scripts/immutable-application-release.mts';
 import { materializeZeropsEnvironment } from '../../app/scripts/materialize-zerops-environment.mts';
 import { OpsShellLive, runCommand } from '../../app/scripts/ops/ops-shell.mts';
+import { quoteLiteral } from '../../app/scripts/postgres/database-login-roles.mts';
 import {
   configuredInitialCutover,
   readExpectedPublication,
@@ -52,10 +60,17 @@ import {
   internalRecipe,
   pushArgs,
 } from './zerops-main-install-contract.mjs';
-import { holderQuery, lockWitness } from './zerops-main-install-lock.mjs';
+import {
+  assertOwnerSession,
+  lockWitness,
+  ownerMigrations,
+  ownHolderQuery,
+  pinnedExecutor,
+} from './zerops-main-install-lock.mjs';
 
 const require = createRequire(new URL('../../app/package.json', import.meta.url));
-const { Effect, Layer, Option, Redacted } = require('effect');
+const { Effect, Exit, Layer, Option, Redacted } = require('effect');
+const { migrate: drizzleMigrate } = require('drizzle-orm/pg-core/effect');
 const { FetchHttpClient } = require('effect/http');
 const { Reactivity } = require('effect/reactivity');
 const { NodeRuntime, NodeServices } = require('@effect/platform-node');
@@ -104,7 +119,7 @@ function context() {
 const clean = ({ plan }) => requirePlannedSourceRevision(root, { sourceRevision: plan.sha }, 'Main source changed');
 
 // Always rediscover placement through the same masked, read-only gate. Do not retain provider bodies.
-const inspectLive = ({ env, plan, placement }, fresh) =>
+const inspectLive = ({ env, plan, placement, baseline }, installing = false) =>
   Effect.tryPromise(async () => {
     let list;
     const live = await inspect(env, plan, async (path) => {
@@ -118,7 +133,7 @@ const inspectLive = ({ env, plan, placement }, fresh) =>
       if (path.includes('/service-stack?')) list = body.list;
       return body;
     });
-    assertInventory(plan, placement, live, list, fresh);
+    assertInventory(plan, placement, live, list, baseline === null, installing);
   });
 
 const readBaseline = ({ file }) =>
@@ -188,7 +203,7 @@ const prepare = (ctx) =>
 
 const checkBeforeMigration = (ctx) =>
   Effect.gen(function* () {
-    yield* inspectLive(ctx, ctx.baseline === null);
+    yield* inspectLive(ctx);
     yield* configuredInitialCutover('production', {
       projectId: ctx.placement.projectId,
       serviceId: ctx.placement.services.migrator,
@@ -253,6 +268,152 @@ export function withMigratorShutdown(push, api, serviceId) {
   );
 }
 
+// CREATE DATABASE must run outside a transaction, but not outside the publication session.
+const prepareSpiceDb = (client) =>
+  Effect.gen(function* () {
+    const config = parseSpiceDbDatabaseBootstrapConfig({
+      DATABASE_ADMIN_URL: process.env.DATABASE_ADMIN_URL,
+      SPICEDB_DATABASE_PASSWORD: Redacted.make(process.env.SPICEDB_DATABASE_PASSWORD),
+    });
+    const roles = yield* client.unsafe("select 1 from pg_catalog.pg_roles where rolname = 'spicedb'");
+    yield* client.unsafe(
+      `${roles.length ? 'alter' : 'create'} role spicedb login password ${quoteLiteral(config.password)} nosuperuser nocreatedb nocreaterole noinherit nobypassrls`,
+    );
+    const [existing] = yield* client.unsafe(
+      "select pg_catalog.pg_get_userbyid(datdba) as owner from pg_catalog.pg_database where datname = 'spicedb'",
+    );
+    if (!existing) yield* client.unsafe('create database spicedb owner spicedb');
+    else if (existing.owner !== config.user) throw new Error('Unexpected SpiceDB database owner');
+  });
+
+const prepareRoles = (client, identities, bootstrapRuntimeRoles) =>
+  Effect.gen(function* () {
+    if (!identities.length) return;
+    const { admin, runtime } = yield* loadSelectedDatabaseIdentityConnections({ identityIds: identities });
+    const passwords = new Map();
+    for (const { id, role } of DATABASE_IDENTITIES) {
+      if (!identities.includes(id)) continue;
+      const url = new URL(runtime.get(id).connectionString);
+      const password = url.searchParams.getAll('password').at(-1) ?? decodeURIComponent(url.password);
+      if (!password) throw new Error('Missing selected database identity password');
+      passwords.set(role, Redacted.make(password));
+    }
+    yield* bootstrapRuntimeRoles(client, { database: admin.database, identities, passwords });
+  });
+
+const verifyOwner = (stream) =>
+  Effect.gen(function* () {
+    if (!stream.verifierPaths.length) throw new Error('Missing native owner verifier');
+    for (const path of stream.verifierPaths) {
+      yield* runCommand({ command: process.execPath, args: [path] }).pipe(Effect.timeout('120 seconds'));
+    }
+  });
+
+// Keep native ambiguous-commit handling: always inspect after an attempt, including interruption.
+// A committed but unacknowledged attempt still fails this release, even if recovery verification passes.
+export function attemptOwner(operation, attempted, targets, observe, verifyCommitted) {
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const result = yield* Effect.exit(restore(operation));
+      const reconciliation = yield* Effect.exit(
+        Effect.gen(function* () {
+          const observed = yield* observe;
+          yield* assertSameApplicationMigrationTargets(targets, observed.nativeTargets);
+          if (observed.observations.length !== 1) throw new Error('Expected exactly one owner migration outcome');
+          return yield* reconcileApplicationMigrationOwner(attempted, observed.observations[0], verifyCommitted);
+        }),
+      );
+      if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
+      if (Exit.isFailure(reconciliation)) return yield* Effect.failCause(reconciliation.cause);
+      if (reconciliation.value !== 'committed') throw new Error('Missing committed owner journal and schema');
+    }),
+  );
+}
+
+export const migrateOwner = (executor, stream, targets, witness) =>
+  Effect.gen(function* () {
+    const files = yield* Effect.tryPromise(() => ownerMigrations(stream));
+    const client = executor.$client;
+    // Include journal creation and upgrades in the same owner transaction as the SQL and journal writes.
+    yield* client.withTransaction(
+      Effect.gen(function* () {
+        assertOwnerSession(yield* client.unsafe(ownHolderQuery), witness, targets);
+        yield* drizzleMigrate(files, executor.session, {
+          migrationsFolder: stream.migrationDirectory,
+          migrationsSchema: 'drizzle',
+          migrationsTable: stream.journalName,
+        });
+      }),
+    );
+  });
+
+// MAIN has a single private db18 target. Never open a second DDL path for a different database
+// or an unrecognised preparation script. Only the read-only verifiers run in child processes.
+const contacts = 'verticals/party-registry/scripts/prepare-contacts-migration.mts';
+const loadOwnerGateways = (streams) =>
+  Effect.gen(function* () {
+    if (
+      streams.some((stream) => stream.database !== 'primary' || stream.preparationScripts.some((p) => p !== contacts))
+    ) {
+      throw new Error('Unsupported MAIN migration target or preparation');
+    }
+    const { bootstrapRuntimeRoles } = yield* Effect.tryPromise(
+      () => import('../../app/scripts/postgres/runtime-role-bootstrap.mts'),
+    );
+    const preparations = new Map();
+    if (streams.some((stream) => stream.preparationScripts.includes(contacts))) {
+      const { prepareContactsMigration } = yield* Effect.tryPromise(
+        () => import('../../app/verticals/party-registry/scripts/prepare-contacts-migration.mts'),
+      );
+      preparations.set(contacts, prepareContactsMigration);
+    }
+    return { bootstrapRuntimeRoles, preparations };
+  });
+
+const migrateOwners = (requirements, current, executor, witness, gateways) =>
+  Effect.gen(function* () {
+    const { nativeTargets, plan, streams } = current;
+    const client = executor.$client;
+    const check = Effect.gen(function* () {
+      assertOwnerSession(yield* client.unsafe(ownHolderQuery), witness, nativeTargets);
+    });
+    let needsInfrastructure = requirements.mode === 'all';
+    for (const owner of plan.owners) {
+      const stream = streams.find((entry) => entry.ownerId === owner.ownerId);
+      if (!stream) throw new Error('Missing native owner stream');
+      // On restart, verify every journaled predecessor before even preparing the next owner.
+      if (!owner.pendingMigrations.length) {
+        yield* verifyOwner(stream);
+        continue;
+      }
+      yield* check;
+      if (needsInfrastructure) {
+        yield* prepareSpiceDb(client);
+        needsInfrastructure = false;
+      }
+      const identities = pendingMigrationRuntimeIdentityIds(stream, owner.pendingMigrations);
+      const grants = prepareRoles(client, identities, gateways.bootstrapRuntimeRoles);
+      yield* grants;
+      for (const script of stream.preparationScripts) yield* gateways.preparations.get(script)(client);
+      const fresh = yield* prepareApplicationMigrationPlan(requirements);
+      yield* assertSameApplicationMigrationTargets(nativeTargets, fresh.nativeTargets);
+      const attempted = fresh.plan.owners.find((entry) => entry.ownerId === owner.ownerId);
+      if (!attempted) throw new Error('Missing native owner observation');
+      if (!attempted.pendingMigrations.length) {
+        yield* verifyOwner(stream);
+        continue;
+      }
+      yield* attemptOwner(
+        migrateOwner(executor, stream, nativeTargets, witness),
+        attempted,
+        nativeTargets,
+        observeApplicationMigrationState([stream]),
+        check.pipe(Effect.andThen(grants), Effect.andThen(verifyOwner(stream))),
+      );
+    }
+    yield* check;
+  });
+
 const migrate = (ctx) =>
   Effect.gen(function* () {
     const requirements = yield* readApplicationMigrationRequirements(intentFile);
@@ -267,24 +428,37 @@ const migrate = (ctx) =>
     if (mode === 'none') {
       yield* withApplicationCompositionPublicationLock(check, ctx.guard);
     } else {
+      // Resolve the migration-only imports and reject unsupported paths before sealing the baseline.
+      const gateways = mode === 'migrate' ? yield* loadOwnerGateways(before.streams) : null;
       const yaml = yield* materializeApplicationMigrationProvider(ctx.source, {
         intentFile,
-        verifyOnly: mode === 'verify-only',
+        verifyOnly: true,
       });
+      const database = yield* CoreDatabase;
+      const executor = yield* pinnedExecutor(database.executor.$client, coreRelations);
       const deployment = Effect.gen(function* () {
         yield* check;
-        const db = yield* CoreDatabase;
-        const witness = lockWitness(yield* db.executor.$client.unsafe(holderQuery));
+        const client = executor.$client;
+        const witness = lockWitness(yield* client.unsafe(ownHolderQuery));
+        const current = yield* prepareApplicationMigrationPlan(requirements);
+        yield* assertSameApplicationMigrationTargets(before.nativeTargets, current.nativeTargets);
+        if (mode === 'migrate') {
+          yield* clean(ctx);
+          yield* migrateOwners(requirements, current, executor, witness, gateways);
+        } else yield* assertMigrationVerificationOnly(current.plan);
         const receipt = yield* pushInternal(ctx, 'migrator', yaml, witness);
         const after = yield* prepareApplicationMigrationPlan(requirements);
         yield* assertSameApplicationMigrationTargets(before.nativeTargets, after.nativeTargets);
         yield* assertMigrationVerificationOnly(after.plan);
+        if (lockWitness(yield* client.unsafe(ownHolderQuery)) !== witness) throw new Error('Publication lock lost');
         return receipt;
       });
-      record.migrator = yield* runApplicationCompositionMigration(deployment, check, ctx.guard, mode);
+      record.migrator = yield* runApplicationCompositionMigration(deployment, check, ctx.guard, mode).pipe(
+        Effect.provideService(CoreDatabase, { executor }),
+      );
     }
     write(ctx.file('migration.json'), record);
-  });
+  }).pipe(Effect.scoped);
 
 const installNode = (ctx, setup) =>
   Effect.gen(function* () {
@@ -345,7 +519,7 @@ const installServices = (ctx) =>
       const path = file(`install-${setup}.json`);
       installed[setup] = yield* withApplicationCompositionPublicationLock(
         Effect.gen(function* () {
-          yield* inspectLive(ctx, false);
+          yield* inspectLive(ctx, true);
           if (existsSync(path)) {
             const receipt = read(path);
             assertReceipt(receipt, placement, setup);
@@ -363,7 +537,7 @@ const installServices = (ctx) =>
     yield* withApplicationCompositionPublicationLock(
       Effect.gen(function* () {
         yield* clean(ctx);
-        yield* inspectLive(ctx, false);
+        yield* inspectLive(ctx, true);
         for (const [setup, receipt] of Object.entries(installed)) {
           const current = yield* api.activeAppVersion(placement.projectId, placement.services[setup]);
           if (!isDeepStrictEqual(current, receipt.nativeVersion)) throw new Error('Installed service version changed');
@@ -405,9 +579,9 @@ if (import.meta.main) {
   let phase = 'checking main placement';
   const operation = Effect.gen(function* () {
     yield* clean(ctx);
-    yield* inspectLive(ctx, false);
     phase = 'validating the prepared release';
     const prepared = yield* prepare(ctx);
+    yield* inspectLive(prepared, command === 'services');
     phase = command === 'migrate' ? 'migrating and verifying shutdown' : 'installing services';
     yield* command === 'migrate' ? migrate(prepared) : installServices(prepared);
     yield* Effect.logInfo(`Completed ${command} at ${ctx.plan.sha}`);

@@ -48,8 +48,12 @@ async function probe(fetch, path, status, limit) {
     headers: { 'cache-control': 'no-cache' },
   });
   if (response.status !== status || !response.body) throw new ReleaseError(`Unexpected HTTP status for ${path}`);
+  return readBody(response.body, path, limit);
+}
+
+async function readBody(body, path, limit) {
   const chunks = [];
-  for await (const chunk of response.body) {
+  for await (const chunk of body) {
     limit -= chunk.byteLength;
     if (limit < 0) throw new ReleaseError(`Oversized response for ${path}`);
     chunks.push(chunk);
@@ -76,21 +80,30 @@ export async function smoke(composition, fetch = globalThis.fetch) {
 
 // The provider accepts the first custom route only after Shell has an active HTTP port.
 // Wait for managed TLS here, without repeating migration, installation or publication.
-export async function awaitFirstRoute(fetch = globalThis.fetch, pause = delay) {
+export async function awaitFirstRoute(expectedHash, fetch = globalThis.fetch, pause = delay) {
+  const path = '/.well-known/ontos-shell-runtime.json';
   const deadline = Date.now() + 15 * 60_000;
   do {
-    const response = await fetch(origin + '/.well-known/ontos-shell-runtime.json', {
+    const response = await fetch(origin + path, {
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
       headers: { 'cache-control': 'no-cache' },
     }).catch(() => undefined);
-    await response?.body?.cancel();
-    if (response?.status === 200) return;
-    if (response && response.status !== 404 && response.status < 500)
-      throw new ReleaseError('Unexpected first-route response');
+    if (response?.status === 200 && response.body) {
+      const runtime = await readBody(response.body, path, 4 * 1024 * 1024).catch((error) => {
+        if (error instanceof ReleaseError) throw error;
+        // TLS or transport may still fail while streaming the response.
+        return undefined;
+      });
+      if (runtime && createHash('sha256').update(runtime).digest('hex') === expectedHash) return;
+    } else {
+      await response?.body?.cancel();
+      if (response && response.status !== 404 && response.status < 500)
+        throw new ReleaseError('Unexpected first-route response');
+    }
     await pause(15_000);
   } while (Date.now() < deadline);
-  throw new ReleaseError('PROD DNS or TLS not ready');
+  throw new ReleaseError('Approved PROD Shell not reachable');
 }
 
 const io = {
@@ -224,8 +237,29 @@ export async function release(mode, env, ops = io) {
     }
     expected = ops.read(file('expected-composition'));
     checkInstalled = () => verifyInstallation(ops, file, placement, plan, expected.revision);
+    const inputs = [
+      'baseline',
+      'selection',
+      'candidate',
+      'deployed-candidate',
+      'expected-composition',
+      'installation',
+      ...plan.units.map(({ id }) => `${id}.receipt`),
+    ];
+    const readInputs = () => inputs.map((name) => ops.read(file(name)));
+    const frozen = structuredClone(readInputs());
+    const publish = () => run(publisher, 'publish', ...publication, '--snapshot-file', file('published'));
     await checkInstalled();
-    run(publisher, 'publish', ...publication, '--snapshot-file', file('published'));
+    try {
+      publish();
+    } catch (error) {
+      // A KV write may have succeeded before Core rolled back. Retry only this invocation,
+      // through all native guards, without preparing, installing or recapturing a baseline.
+      if (env.GITHUB_EVENT_NAME !== 'push') throw error;
+      await checkInstalled();
+      if (!isDeepStrictEqual(readInputs(), frozen)) throw new ReleaseError('MAIN publication inputs changed');
+      publish();
+    }
   }
   // KV readback inside publish precedes the Core commit. Check both again after the lock is released.
   capture('approved');
@@ -236,13 +270,14 @@ export async function release(mode, env, ops = io) {
   ) {
     throw new ReleaseError('Wrong approved composition or stale observation');
   }
-  if (mode === 'publish' && ops.read(file('baseline')) === null) await ops.awaitFirstRoute();
+  if (mode === 'publish' && ops.read(file('baseline')) === null)
+    await ops.awaitFirstRoute(approved.composition.shell.runtimeContract.sha256);
   await ops.smoke(approved.composition);
   if (checkInstalled) {
     await checkInstalled();
     // The pinned checkout carries the same catalog as the stopped migrator. Do not start it again.
     run('scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live');
-    run('scripts/authorization-catalog-publish.mts', '--check');
+    run('scripts/authorization-catalog-publish.mts', '--check', '--keep-superseded');
   }
   return approved.composition.revision;
 }

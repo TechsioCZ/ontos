@@ -50,7 +50,9 @@ function checkServices(projectId, inventory, plan) {
   for (const setup of plan.setups) {
     const service = services.get(setup.replaceAll('-', ''));
     // Never start a stopped migrator here: that could execute an old version outside the lock.
+    // A retired module remains registered and stopped. Reintroducing it requires a fresh push.
     const allowed = setup === 'migrator' ? ['READY_TO_DEPLOY', 'STOPPED'] : ['READY_TO_DEPLOY', 'ACTIVE'];
+    if (!internal.has(setup) && setup !== 'shellsuperapp') allowed.push('STOPPED');
     if (!service || !allowed.includes(service.status) || (internal.has(setup) && service.subdomainAccess !== false)) {
       throw new Error(`Missing, unavailable or exposed main service: ${setup}`);
     }
