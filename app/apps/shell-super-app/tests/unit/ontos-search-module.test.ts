@@ -1591,6 +1591,10 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
       : { ...caller, purpose: input.purpose, query: input.query };
   };
   return {
+    searchWithSharedTrace: (principal: OperationalScope, beforeRead: Effect.Effect<void>) =>
+      fast.search({ ...request({ query: QUERY }, principal), correlationId: 'missing' }, (cold) =>
+        beforeRead.pipe(Effect.andThen(governed(cold, fast.sink, principal))),
+      ),
     /** The answer the governed read alone gives now, keeping nothing. */
     cold: (input: Parameters<typeof request>[0]) => governed(request(input), NO_SINK),
     /** The answer through the fast path for a session that saved another company than the read decides in. */
@@ -1687,5 +1691,42 @@ it.effect('a connection never answers from the kept admission of its person or o
       'product-visible',
     ]);
     expect(world.state.decisions).toBe(3);
+  }),
+);
+
+it.effect('concurrent cold searches with the same trace keep only their own grants and evidence scope', () =>
+  Effect.gen(function* separateAdmissions() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const other = shellTestScope({ legalEntityId: firstEntity, principalId: colleague, tenantId });
+    const started = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const first = yield* world
+      .searchWithSharedTrace(
+        scope,
+        Deferred.succeed(started, true).pipe(Effect.andThen(Deferred.await(release)), Effect.asVoid),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    const waiting = yield* Deferred.make<boolean>();
+    const resume = yield* Deferred.make<boolean>();
+    const second = yield* world
+      .searchWithSharedTrace(
+        other,
+        Deferred.succeed(waiting, true).pipe(Effect.andThen(Deferred.await(resume)), Effect.asVoid),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(waiting);
+    yield* Deferred.succeed(release, true);
+    const visible = yield* Fiber.join(first);
+    expect(hitIds(resultsOf(visible))).toEqual(['party-mine', 'product-visible']);
+    world.state.answers = {};
+    yield* Deferred.succeed(resume, true);
+    expect(resultsOf(yield* Fiber.join(second))).toEqual([]);
+    expect(resultsOf(yield* world.searchWithSharedTrace(other, Effect.void))).toEqual([]);
+    expect(yield* world.searchWithSharedTrace(scope, Effect.void)).toEqual(visible);
+    expect(world.state.decisions).toBe(2);
+    expect(world.state.evidence.map(({ scope: decided }) => decided.principalId)).toEqual([colleague, me]);
   }),
 );

@@ -10,7 +10,7 @@ import type {
   StaffSearchEvidenceRow,
 } from '@app/core-runtime/search/foundation/staff-access-fence';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Deferred, Duration, Effect, Exit, Option, Schema, Struct } from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Exit, Option, Schema, Struct } from 'effect';
 
 import { OntosSearchSuggestionsReadInputSchema } from '../../shared/browser-api.ts';
 import type {
@@ -52,9 +52,13 @@ interface MemoEntry {
 interface PendingAdmission {
   readonly fence: StaffAccessFence;
   readonly key: string;
-  /** The company the memo key names; an admission decided in another one is not kept under it. */
-  readonly legalEntityId: string | undefined;
 }
+
+// A trace can be absent or reused across callers. Carry the fence only within this governed read's Effect context.
+const CurrentAdmission = Context.Reference<Option.Option<PendingAdmission>>(
+  '@app/shell-super-app/api/ontos-search/fast-path/CurrentAdmission',
+  { defaultValue: Option.none },
+);
 
 /** One search request of the Shell as the governed reads service receives it. */
 export type OntosSearchFastRequest = (OntosSearchReadInput | OntosSearchSuggestionsReadInput) & {
@@ -142,7 +146,6 @@ type FastPathArguments = readonly [fence: OntosSearchAccessFence, pages: OntosSe
 
 export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArguments): OntosSearchFastPath => {
   const entries = new Map<string, MemoEntry>();
-  const pending = new Map<string, PendingAdmission>();
   const inFlight = new Map<string, Deferred.Deferred<boolean>>();
 
   const remember = (key: string, entry: MemoEntry) => {
@@ -157,19 +160,17 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
   };
 
   const sink: OntosSearchAdmissionSink = {
-    admitted: (scope, caller) =>
-      Effect.sync(() => {
-        const admission = pending.get(scope.correlationId);
-        pending.delete(scope.correlationId);
-        // Kept only when decided in the company its key names, with every scope fence Ready.
-        if (admission?.fence.ready === true && admission.legalEntityId === scope.legalEntityId) {
-          remember(admission.key, {
-            basis: { digest: admission.fence.digest, endsAt: endOf(admission.fence) },
-            caller,
-            scope,
-          });
-        }
-      }),
+    admitted: Effect.fn('OntosSearchFastPath.admitted')(function* recordAdmission(scope, caller) {
+      const pending = yield* CurrentAdmission;
+      if (Option.isNone(pending)) {
+        return;
+      }
+      const { fence, key } = pending.value;
+      // A cold read may select a different company than the session saved. Never reuse that decision here.
+      if (fence.ready && key === memoKey(scope, caller.compositionRevision)) {
+        remember(key, { basis: { digest: fence.digest, endsAt: endOf(fence) }, caller, scope });
+      }
+    }),
   };
 
   /**
@@ -184,16 +185,11 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
     const latch = yield* Deferred.make<boolean>();
     inFlight.set(key, latch);
     return yield* accessFence.read({ ...request.principal, correlationId: request.correlationId }).pipe(
-      Effect.tap((fence) =>
-        Effect.sync(() =>
-          pending.set(request.correlationId, { fence, key, legalEntityId: request.principal.legalEntityId }),
-        ),
-      ),
-      Effect.ignore,
-      Effect.andThen(governedRead(request)),
+      Effect.map((fence) => ({ fence, key })),
+      Effect.option,
+      Effect.flatMap((observed) => governedRead(request).pipe(Effect.updateService(CurrentAdmission, () => observed))),
       Effect.ensuring(
         Effect.sync(() => {
-          pending.delete(request.correlationId);
           if (inFlight.get(key) === latch) {
             inFlight.delete(key);
           }
