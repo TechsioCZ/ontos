@@ -6,6 +6,7 @@
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
  *   node scripts/search-dev-proof/search-everything.mts work
+ *   node scripts/search-dev-proof/search-everything.mts staff-proof <new-private-file>
  *   node scripts/search-dev-proof/search-everything.mts commerce
  *   node scripts/search-dev-proof/search-everything.mts codes
  *   node scripts/search-dev-proof/search-everything.mts property
@@ -30,7 +31,9 @@ import { Argument, Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
+import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
+  CurrentSessionSchema,
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
@@ -112,12 +115,13 @@ import type { StaffSession } from '../search-local/session.mts';
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import { PROOF_ACCOUNT_KEYS, loadConfig, loadNamedAccounts } from './config.mts';
 import type { DevProofConfig, ProofAccountKey } from './config.mts';
-import { decodeAnswer, exchange, shellPost, statusField } from './http.mts';
+import { decodeAnswer, exchange, shellGet, shellPost, statusField } from './http.mts';
 import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive, check, record } from './report.mts';
 import { seedRun } from './seed.mts';
 import { explainedReaders, signInAccount, signInAll } from './staff.mts';
 import type { StaffBrowser } from './staff.mts';
+import { taskProof, witnesses as taskWitnesses, writeTaskProof } from './task-proof.mts';
 
 const PHASE = 'staff-search';
 const PHASE_STOREFRONT = 'storefront';
@@ -561,8 +565,8 @@ const readersOf = (config: ProofRun['config'], signed: Signed, resourceType: str
     return yield* explainedReaders(config, owner, { resourceId, resourceType });
   });
 
-/** demo-owner creates a Task titled by the run word through Work Tasks' own Action; its id, empty when none came back. */
-const createTask = (session: StaffSession, taskWord: string) =>
+/** demo-owner creates a Task titled by the run word through Work Tasks' own Action and keeps its receipt. */
+const createTaskReceipt = (session: StaffSession, taskWord: string) =>
   Effect.gen(function* task() {
     const work = 'work-tasks';
     const created = yield* governedAction({
@@ -580,7 +584,73 @@ const createTask = (session: StaffSession, taskWord: string) =>
     });
     const taskId = created.task?.ref.resourceId ?? '';
     yield* record(check(SEED, `create task "${taskWord}"`, taskId === '' ? 'FAIL' : 'PASS', { fields: { taskId } }));
-    return taskId;
+    return yield* required(Option.fromUndefinedOr(created.task), 'created Task receipt');
+  });
+
+const createTask = (session: StaffSession, taskWord: string) =>
+  createTaskReceipt(session, taskWord).pipe(Effect.map((task) => task.ref.resourceId));
+
+const exportTaskProof = (path: string, { config, session, signed, word }: ProofRun) =>
+  Effect.gen(function* exportFixture() {
+    const { legalEntityId, tenantId } = config.demoTenant;
+    const query = word('ukol');
+    const owner = yield* required(Option.fromUndefinedOr(signed.owner), OWNER_SIGNED_IN);
+    const callers = yield* Effect.all(
+      taskWitnesses.map((key) =>
+        Effect.gen(function* verifyCaller() {
+          const { account, browser } = yield* required(Option.fromUndefinedOr(signed[key]), `${key} signed in`);
+          const current = yield* required(
+            decodeAnswer(CurrentSessionSchema, yield* shellGet(browser, '/auth/session')),
+            `${key} session`,
+          );
+          if (
+            current.state !== 'authenticated' ||
+            current.identity.impersonating ||
+            current.identity.tenantId !== tenantId ||
+            current.identity.legalEntityId !== legalEntityId ||
+            current.identity.email !== account.email ||
+            current.identity.principalId !== account.principalId ||
+            (key === 'owner' && (session.tenantId !== tenantId || session.principalId !== account.principalId))
+          ) {
+            return yield* new ProofInputMissing({ message: `${key} identity and company coverage` });
+          }
+          return {
+            email: account.email,
+            key,
+            legalEntityId: current.identity.legalEntityId,
+            principalId: account.principalId,
+          };
+        }),
+      ),
+    );
+    const task = yield* createTaskReceipt(session, query);
+    const decisions = yield* Effect.all(
+      callers.map(({ principalId, ...caller }) =>
+        Effect.gen(function* explainTask() {
+          const question = {
+            capabilityKey: 'work.tasks.task.read',
+            mode: 'run',
+            scope: { kind: 'company', legalEntityId },
+            target: { moduleKey: task.ref.moduleId, recordKey: task.ref.resourceId },
+          };
+          const answer = yield* shellPost(
+            owner.browser,
+            '/shell/access/explain',
+            caller.key === 'owner' ? question : { ...question, subjectPrincipalId: principalId },
+          );
+          const { outcome, reasonCodes } = yield* required(
+            decodeAnswer(ExplainAccessResponseSchema, answer),
+            `${caller.key} Task access`,
+          );
+          return { ...caller, outcome, reasonCodes };
+        }),
+      ),
+    );
+    const proof = yield* required(
+      taskProof(config.demoTenant, task, query, decisions),
+      'unassigned Task with verified owner access and restricted denial',
+    );
+    yield* writeTaskProof(path, proof);
   });
 
 /**
@@ -1909,6 +1979,9 @@ const cli = Command.make('search-everything').pipe(
   Command.withSubcommands([
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
+    Command.make('staff-proof', { path: Argument.String('path') }, ({ path }) =>
+      proofRun.pipe(Effect.flatMap((run) => exportTaskProof(path, run))),
+    ),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
     Command.make('merchandise', {}, () => proofRun.pipe(Effect.flatMap(merchandiseProof))),
     Command.make('commerce', {}, () => proofRun.pipe(Effect.flatMap(commerceProof))),
