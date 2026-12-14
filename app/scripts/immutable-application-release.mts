@@ -1087,7 +1087,10 @@ export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.
     return yield* Effect.gen(function* awaitRetainedPublicAssetBytes() {
       // A new workers.dev route can still be propagating after one readback window.
       // Bound each request separately; a stalled body must never extend the window.
-      const read = options.freshNodeUpload === true ? attempt.pipe(Effect.timeout(Duration.seconds(30))) : attempt;
+      const read =
+        options.freshNodeUpload === true
+          ? attempt.pipe(Effect.timeoutOrElse({ duration: Duration.seconds(30), orElse: () => Effect.succeed(false) }))
+          : attempt;
       while (!(yield* read)) {
         yield* Effect.sleep(Duration.seconds(1));
       }
