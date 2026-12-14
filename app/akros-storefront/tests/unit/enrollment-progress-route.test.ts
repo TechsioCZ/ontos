@@ -177,15 +177,27 @@ it("admits a verified customer after an explicit account read-admission failure"
   }
 });
 
-it.each([1, 3])(
-  "never retries an ambiguous gateway transport failure (%s pending failures)",
+it("recovers a safe account read after one reset connection", async () => {
+  brokenShell = await serveBrokenShell(1);
+  vi.stubEnv("ONTOS_SHELL_URL", brokenShell.origin);
+  const response = await call(GET, new Request(url, { headers: { cookie } }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ state: "ADMITTED" });
+  expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([RELAY_PATH, RELAY_PATH]);
+});
+
+it.each([2, 3])(
+  "stops a reset account read after one replay (%s consecutive resets)",
   async (failures: number) => {
     brokenShell = await serveBrokenShell(failures);
     vi.stubEnv("ONTOS_SHELL_URL", brokenShell.origin);
     const response = await call(GET, new Request(url, { headers: { cookie } }));
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");
-    expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([RELAY_PATH]);
+    expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([
+      RELAY_PATH,
+      RELAY_PATH,
+    ]);
   },
 );
 
