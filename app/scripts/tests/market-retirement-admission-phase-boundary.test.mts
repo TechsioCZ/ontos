@@ -26,6 +26,7 @@ import {
   Schema,
 } from 'effect';
 import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
@@ -271,6 +272,8 @@ const ownerTable = (scope: OperationalScope, initialRows: readonly AdmissionRow[
  * requirement names, and the original requester's own verified admission.
  */
 const ownerFixture = Effect.fn('MarketRetirementAdmissionPhaseBoundary.ownerFixture')(function* ownerFixture() {
+  // The scripted evidence and exact wire assertions describe an assessment at this instant.
+  yield* TestClock.setTime(Date.parse(effectiveAt));
   const owner = yield* makeOwnerApplicationCompositionFixture({
     additionalOwners: [
       {
