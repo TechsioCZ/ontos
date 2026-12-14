@@ -330,12 +330,10 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
     });
     return yield* extraction.pipe(
       Effect.timeoutOrElse({ duration: limits.maxElapsedMs, orElse: () => Effect.fail(fail('read_deadline')) }),
-      Effect.catchTag('MalformedCsvCell', ({ locus }) =>
-        Effect.succeed({ kind: 'failed', locus, reason: 'malformed_csv' } as const),
-      ),
-      Effect.catchTag('RepresentationExtractionFailure', ({ reason }) =>
-        Effect.succeed({ kind: 'failed', reason } as const),
-      ),
+      Effect.catchTags({
+        MalformedCsvCell: ({ locus }) => Effect.succeed({ kind: 'failed', locus, reason: 'malformed_csv' } as const),
+        RepresentationExtractionFailure: ({ reason }) => Effect.succeed({ kind: 'failed', reason } as const),
+      }),
     );
   },
 );
