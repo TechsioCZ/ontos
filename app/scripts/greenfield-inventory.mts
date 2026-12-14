@@ -6,7 +6,7 @@ import { Array as EffectArray, Order, Result, Schema } from 'effect';
 export const MAIN_PROJECT = 'UaSxKjiwQJAAjdugIQq5ZQ';
 export const SOURCE = 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL';
 const READ_TOKEN = 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN';
-export const MAIN_NAMESPACE = '0f24634146d14506b6f2333b6069600d';
+export const MAIN_NAMESPACE = 'd17bf3a33cc44b6089c8010c53c40579';
 const privateServices = new Set(['db18', 'migrator', 'spicedb', 'outboxworkerhost']);
 const nativeId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{22}$/u));
 export const Project = Schema.Struct({
