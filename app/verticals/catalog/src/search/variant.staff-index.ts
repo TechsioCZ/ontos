@@ -255,11 +255,7 @@ export const upsertVariantStaffIndexEntry = Effect.fn('VariantStaffIndex.upsert'
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneVariantStaffIndexEntry = Effect.fn('VariantStaffIndex.tombstone')(
   function* tombstoneVariantStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -267,11 +263,7 @@ export const tombstoneVariantStaffIndexEntry = Effect.fn('VariantStaffIndex.tomb
   },
 );
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginVariantStaffIndexRebuild = Effect.fn('VariantStaffIndex.beginRebuild')(
   function* beginVariantStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -292,11 +284,7 @@ export const backfillVariantStaffIndexEntry = Effect.fn('VariantStaffIndex.backf
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipVariantStaffIndexRebuild = Effect.fn('VariantStaffIndex.flipRebuild')(
   function* flipVariantStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
