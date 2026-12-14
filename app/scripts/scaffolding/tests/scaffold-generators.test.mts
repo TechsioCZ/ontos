@@ -2857,6 +2857,39 @@ export const ownerCode = true;
 );
 
 it.live(
+  'replays CRLF Action boundaries while refusing misplaced headers and foreign owner markers',
+  Effect.fn(function* replayCrlfActionBoundary() {
+    yield* withFixture(
+      Effect.fn(function* replayCrlfActionBoundaryFixture(fixture) {
+        const args = [scaffoldFlag.vertical, inventorySlug];
+        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, args);
+        const generated = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
+        const crlf = generated.replaceAll(/\r?\n/gu, '\r\n');
+        expect(crlf).toContain('\r\n');
+        yield* write(fixture.root, inventoryActionPrincipalFile, crlf);
+        const before = yield* snapshotTree(fixture.root);
+        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, args);
+        expect(yield* snapshotTree(fixture.root)).toEqual(before);
+        for (const invalid of [
+          `// developer prefix\r\n${crlf}`,
+          crlf.replace('MicroVertical Action Boundary v1', 'MicroVertical Action Boundary v99'),
+          crlf.replace('@ontos-action-boundary-owner inventory-stock', '@ontos-action-boundary-owner other-owner'),
+        ]) {
+          expect(invalid).not.toBe(crlf);
+          yield* write(fixture.root, inventoryActionPrincipalFile, invalid);
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalActionBoundary,
+            args,
+            /refusing to overwrite existing business file/u,
+          );
+        }
+      }),
+    );
+  }),
+);
+
+it.live(
   'governed generators reject legacy principal boundaries before writing files',
   Effect.fn(function* mergedScenario57() {
     yield* withFixture(
