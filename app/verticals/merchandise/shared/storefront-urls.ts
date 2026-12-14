@@ -21,3 +21,9 @@ const shop = (() => {
   }
 })();
 export const SHOP_STOREFRONT_ORIGIN = shop === '' ? undefined : shop;
+
+/** The product route looks up a slug, never an internal product id. */
+export const productHref = (origin: string | undefined, slug: string | null | undefined) =>
+  origin === undefined || slug === undefined || slug === null || slug === ''
+    ? undefined
+    : `${origin}/produkt/${encodeURIComponent(slug)}`;

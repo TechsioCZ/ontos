@@ -8,6 +8,7 @@ import { formatMoney, SectionCard } from '@app/admin-ui';
 import { useAtomValue } from '@app/core-runtime/ui/form';
 import { Match, Option } from 'effect';
 import { useState } from 'react';
+import { productHref } from '../../../../../shared/storefront-urls.ts';
 import { AvailabilityBadge } from './product-eshop.tsx';
 import type { PanelProps } from './product-eshop.tsx';
 import { ArchiveSection, PublicationSection, RestoreSection } from './product-eshop-sections.tsx';
@@ -81,10 +82,7 @@ const EshopPanelContent = (props: EshopPanelProps) => {
   const { form, save, takenSlug } = useEshopPanel(props);
   const setImages = useUpdateEshopImages();
   const { published } = form;
-  const storefrontHref =
-    props.storefrontOrigin === undefined
-      ? undefined
-      : `${props.storefrontOrigin}/produkt/${product.slug ?? product.id}`;
+  const storefrontHref = productHref(props.storefrontOrigin, product.slug);
   return (
     <>
       <ProductImageGallery

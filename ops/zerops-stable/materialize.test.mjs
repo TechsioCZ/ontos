@@ -136,7 +136,11 @@ test('DEV materializes only configured setups, preserving its AKROS catalog and 
     assert.equal(generated.storefront.run.envVariables[key], value);
   }
   const full = setupsOf(materializeStableZerops(canonicalText, example()).combined);
-  assert.deepEqual(generated.app, full.app, 'explicit identity metadata is not inferred from deployed fronts');
+  assert.equal(generated.app.run.envVariables.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID, config.variables.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+  assert.equal(generated.app.run.envVariables.ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID, undefined);
+  assert.equal(full.app.run.envVariables.ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID, full.shop.run.envVariables.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+  delete full.app.run.envVariables.ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID;
+  assert.deepEqual(generated.app, full.app, 'only the additional shop seller binding changes');
   for (const key of ['STOREFRONT_BRAND', 'ONTOS_STOREFRONT_APP_ID', 'ONTOS_STOREFRONT_LEGAL_ENTITY_ID', 'ONTOS_STOREFRONT_ERP_OFFERS']) {
     assert.equal(generated.storefront.run.envVariables[key], full.storefront.run.envVariables[key]);
   }
