@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import {
   migrationEnv,
   nativeResult,
+  probePostgres,
   revokeKey,
   savePublicKey,
   services,
@@ -265,6 +267,63 @@ function fixture() {
   };
   return { get, list, project, pg, vault, calls };
 }
+
+test('the read-only probe checks both responses and closes the pinned connection', async () => {
+  const { pg } = fixture();
+  const queries = [];
+  let config;
+  let ended = false;
+  class Client extends EventEmitter {
+    constructor(options) {
+      super();
+      config = options;
+    }
+    async connect() {}
+    async query(sql) {
+      queries.push(sql);
+      return { rows: [{ payload: 'x'.repeat(queries.length === 1 ? 1 : 65536) }] };
+    }
+    async end() {
+      ended = true;
+    }
+  }
+  await probePostgres('10.0.0.2', (key) => pg[key], Client);
+  assert.equal(config.host, '10.0.0.2');
+  assert.equal(config.port, 5432);
+  assert.equal(config.options, '-c default_transaction_read_only=on');
+  assert.deepEqual(queries, ["SELECT 'x' AS payload", "SELECT repeat('x', 65536) AS payload"]);
+  assert.ok(ended && config.stream.destroyed);
+});
+
+test('a truncated or stalled large response fails closed without exposing driver errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { pg } = fixture();
+  for (const stall of [false, true]) {
+    let stream;
+    let calls = 0;
+    class Client extends EventEmitter {
+      constructor(options) {
+        super();
+        stream = options.stream;
+      }
+      async connect() {}
+      async query() {
+        if (++calls === 1) return { rows: [{ payload: 'x' }] };
+        if (!stall) return { rows: [{ payload: 'x'.repeat(65535) }] };
+        const closed = once(stream, 'close');
+        t.mock.timers.tick(10000);
+        await closed.catch(() => {});
+        throw new Error(pg.superUserPassword);
+      }
+      async end() {}
+    }
+    await assert.rejects(probePostgres('10.0.0.2', (key) => pg[key], Client), {
+      message: 'PostgreSQL probe failed; output withheld',
+    });
+    assert.equal(calls, 2);
+    assert.ok(stream.destroyed);
+  }
+});
 
 test('vault filters keys before pagination and reports no matches for a wrong filter', async () => {
   const { get, list } = fixture();

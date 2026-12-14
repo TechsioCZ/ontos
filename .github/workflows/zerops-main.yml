@@ -202,6 +202,7 @@ jobs:
         run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs up
       - name: Prove the empty installation or revalidate its durable identity under lock
         id: proof
+        timeout-minutes: 5
         if: github.event_name == 'push'
         env: &operator
           ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}

@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createConnection, isIPv4 } from 'node:net';
+import { createRequire } from 'node:module';
+import { createConnection, isIPv4, Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -15,6 +16,7 @@ const release = 'https://github.com/zeropsio/zcli/releases/download/v1.1.4/zcli-
 const digest = '293ddf0519c623f62bae2d20da3866014bcbfaeef8e28be70b088be44001163a';
 const bin = `${process.env.RUNNER_TEMP}/ontos-main-vpn`;
 const device = 'ontosmain';
+const mtu = '1280';
 const link = `/sys/class/net/${device}`;
 const ram = `/dev/shm/ontos-main-vpn-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`;
 const config = `${ram}/${device}.conf`;
@@ -183,6 +185,42 @@ async function databaseAddress() {
   return address;
 }
 
+// A TCP handshake can succeed even when full-sized tunnel packets never arrive.
+export async function probePostgres(address, pg, Client) {
+  const stream = new Socket();
+  const client = new Client({
+    host: address,
+    port: 5432,
+    database: pg('dbName'),
+    user: pg('superUser'),
+    password: pg('superUserPassword'),
+    options: '-c default_transaction_read_only=on',
+    statement_timeout: 5000,
+    stream,
+  });
+  // Bound the entire exchange, including authentication and shutdown. A server
+  // statement timeout alone cannot interrupt a lost response.
+  const deadline = setTimeout(() => stream.destroy(new Error('Timeout')), 10000);
+  client.on('error', () => stream.destroy());
+  try {
+    phase = 'private PostgreSQL authentication';
+    await client.connect();
+    phase = 'private PostgreSQL small response';
+    const small = await client.query("SELECT 'x' AS payload");
+    requireValid(small.rows[0]?.payload === 'x');
+    phase = 'private PostgreSQL large response';
+    const large = await client.query("SELECT repeat('x', 65536) AS payload");
+    requireValid(large.rows[0]?.payload === 'x'.repeat(65536));
+    phase = 'private PostgreSQL disconnect';
+    await client.end();
+  } catch {
+    throw new SafeError('PostgreSQL probe failed; output withheld');
+  } finally {
+    clearTimeout(deadline);
+    stream.destroy();
+  }
+}
+
 function publicKey() {
   const privateKey = /^PrivateKey = ([A-Za-z0-9+/]{43}=)$/m.exec(readFileSync(config, 'utf8'))?.[1];
   requireValid(privateKey, 'No WireGuard configuration; check PROD VPN access and sudo permission');
@@ -276,7 +314,7 @@ async function up() {
     phase = 'PROD key registration (requires VPN access and token sudo permission)';
     mkdirSync(ram, { mode: 0o700 });
     // zcli reads ZEROPS_TOKEN directly. No login, default profile or token on argv.
-    run(`${bin}/zcli`, ['vpn', 'config', '--project-id', project, '--output', config], {
+    run(`${bin}/zcli`, ['vpn', 'config', '--mtu', mtu, '--project-id', project, '--output', config], {
       cwd: ram,
       env: {
         ...system,
@@ -292,16 +330,24 @@ async function up() {
     phase = 'WireGuard connection';
     sudo('wg-quick', 'up', config);
     rmSync(ram, { recursive: true });
+    phase = 'WireGuard inner MTU verification';
+    requireValid(readFileSync(`${link}/mtu`, 'utf8').trim() === mtu, 'Expected WireGuard MTU 1280');
     phase = 'private PostgreSQL DNS, route and TCP readiness';
+    let address;
     for (let attempt = 0; ; attempt++) {
       try {
-        await databaseAddress();
-        return;
+        address = await databaseAddress();
+        break;
       } catch (error) {
         if (attempt === 9) throw error;
         await sleep(2000);
       }
     }
+    phase = 'db18 generated variables';
+    const pg = await database(request);
+    phase = 'private PostgreSQL driver';
+    const { Client } = createRequire(new URL('../../app/packages/core-runtime/package.json', import.meta.url))('pg');
+    await probePostgres(address, pg, Client);
   } catch (error) {
     const failed = phase;
     await down();
