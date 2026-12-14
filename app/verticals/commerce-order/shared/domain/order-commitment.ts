@@ -81,23 +81,6 @@ export const OrderAcceptanceBundleSchema = Schema.Struct({
   storefrontId: OrderCommitmentIdSchema,
 });
 export type OrderAcceptanceBundle = typeof OrderAcceptanceBundleSchema.Type;
-type OrderAcceptanceBundleEncodedFields = typeof OrderAcceptanceBundleSchema.Encoded;
-/** Named persisted encoding keeps table declarations below the compiler's serialization limit. */
-export interface OrderAcceptanceBundleEncoded {
-  readonly approvalDecisionBundleHash: OrderAcceptanceBundleEncodedFields['approvalDecisionBundleHash'];
-  readonly approvalDecisionBundleVersion: OrderAcceptanceBundleEncodedFields['approvalDecisionBundleVersion'];
-  readonly approvalRequestRef: OrderAcceptanceBundleEncodedFields['approvalRequestRef'];
-  readonly bundleHash: OrderAcceptanceBundleEncodedFields['bundleHash'];
-  readonly bundleRef: OrderAcceptanceBundleEncodedFields['bundleRef'];
-  readonly bundleVersion: OrderAcceptanceBundleEncodedFields['bundleVersion'];
-  readonly buyerPrincipalId: OrderAcceptanceBundleEncodedFields['buyerPrincipalId'];
-  readonly finalization: OrderAcceptanceBundleEncodedFields['finalization'];
-  readonly legalEntityId: OrderAcceptanceBundleEncodedFields['legalEntityId'];
-  readonly orderCommitmentTime: OrderAcceptanceBundleEncodedFields['orderCommitmentTime'];
-  readonly preparedAt: OrderAcceptanceBundleEncodedFields['preparedAt'];
-  readonly proposal: OrderAcceptanceBundleEncodedFields['proposal'];
-  readonly storefrontId: OrderAcceptanceBundleEncodedFields['storefrontId'];
-}
 
 export const OrderCommitmentAttemptSchema = Schema.Struct({
   binding: OrderFinalBindingSchema,
