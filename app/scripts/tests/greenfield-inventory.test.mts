@@ -25,8 +25,8 @@ const recipes = Schema.decodeUnknownSync(DeploymentRecipes)(
   parse(readFileSync(new URL('../../zerops.yaml', import.meta.url), 'utf-8')),
 );
 const identity = { cluster: '100', database: 'main', oid: '42', user: 'admin' };
-const portPlaceholder = `\${port}`;
-const escapedPort = `\\${portPlaceholder}`;
+const escapedHostname = `\\\${hostname}`;
+const escapedPort = `\\\${port}`;
 const fixture = () => {
   const names = [
     'db18',
@@ -50,7 +50,7 @@ const fixture = () => {
   const env = [
     `${SOURCE}="${source}"`,
     'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN="masked"',
-    ...names.map((name) => `${name}_zeropsSubdomainString="https://${name}-1e7a-${escapedPort}.prg1.zerops.app"`),
+    `zeropsSubdomainString="https://${escapedHostname}-1e7a-${escapedPort}.prg1.zerops.app"`,
   ].join('\n');
   return { env, fresh: true, inventory: { list, total: list.length }, recipes, source };
 };
@@ -76,9 +76,9 @@ it('requires the one tagged project and the pinned namespace, not just a success
   assert.ok(!matchesNamespace(source, namespace, { ...active, result: [{ name: 'legacy' }] }, true));
 });
 
-it('only the exact native port template and single HTTP port determine the registered origin', () => {
+it('only the exact native project template and single HTTP port determine the registered origin', () => {
   const f = fixture();
-  for (const env of [f.env, f.env.replaceAll(escapedPort, portPlaceholder)]) {
+  for (const env of [f.env, f.env.replaceAll('\\${', '${')]) {
     const services = inspectInventory({ ...f, env });
     assert.strictEqual(
       services?.find((s) => s.name === 'shellsuperapp')?.origin,
@@ -91,11 +91,12 @@ it('only the exact native port template and single HTTP port determine the regis
   }
   for (const env of [
     f.env.replaceAll('zeropsSubdomainString', 'zeropsSubdomain'),
-    f.env.replace('shellsuperapp-1e7a-', 'other-1e7a-'),
+    f.env.replace(escapedHostname, 'shellsuperapp'),
+    f.env.replace('zeropsSubdomainString', 'shellsuperapp_zeropsSubdomainString'),
     f.env.replaceAll('1e7a', 'other'),
     f.env.replaceAll(escapedPort, '3020'),
     f.env.replaceAll('.prg1.', '.prg2.'),
-    `${f.env}\n${f.env}`,
+    `${f.env}\nzeropsSubdomainString=duplicate`,
   ]) {
     assert.strictEqual(inspectInventory({ ...f, env }), undefined);
   }
@@ -276,10 +277,7 @@ it('renewal still pins dormant identities, fleet membership, provider templates 
   const live = { env, inventory, placement, source, target: deployCatalog(list) };
   const dormant = list.find(({ name }) => name === 'communications');
   assert.isDefined(dormant);
-  assert.strictEqual(
-    inspectEnrolledInventory({ ...live, env: env.replace('communications-1e7a-', 'unknown-1e7a-') }),
-    undefined,
-  );
+  assert.strictEqual(inspectEnrolledInventory({ ...live, env: env.replace(escapedHostname, 'unknown') }), undefined);
   assert.strictEqual(
     inspectEnrolledInventory({ ...live, inventory: { list: list.slice(1), total: total - 1 } }),
     undefined,

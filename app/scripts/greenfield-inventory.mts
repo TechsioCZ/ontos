@@ -112,9 +112,12 @@ export const matchesDatabase = (env: string, admin: URL, runtime: URL, database:
   );
 };
 
+// Zerops registers one project template, even before a service has a deployed port.
+const hostnamePlaceholder = `\${hostname}`;
 const portPlaceholder = `\${port}`;
-const originTemplate = (name: string) => `https://${name}-1e7a-${portPlaceholder}.prg1.zerops.app`;
-const originFor = (name: string, port: number) => `${originTemplate(name).replace(portPlaceholder, String(port))}/`;
+const originTemplate = `https://${hostnamePlaceholder}-1e7a-${portPlaceholder}.prg1.zerops.app`;
+const originFor = (name: string, port: number) =>
+  `${originTemplate.replace(hostnamePlaceholder, name).replace(portPlaceholder, String(port))}/`;
 
 const Binding = Schema.Struct({
   id: nativeId,
@@ -203,11 +206,6 @@ interface Fleet {
   readonly target?: GreenfieldTarget;
 }
 
-const matchesTemplate = (name: string, env: string) => {
-  const template = variable(env, `${name}_zeropsSubdomainString`)?.replace(`\\${portPlaceholder}`, portPlaceholder);
-  return template === originTemplate(name);
-};
-
 const inspectFleet = (
   { env, inventory, migrator, source, target }: Fleet,
   placement: readonly ServiceBinding[],
@@ -220,6 +218,7 @@ const inspectFleet = (
     total !== list.length ||
     total !== placement.length ||
     new Set(list.map(({ name }) => name)).size !== total ||
+    variable(env, 'zeropsSubdomainString')?.replaceAll('\\${', '${') !== originTemplate ||
     variable(env, SOURCE) !== source ||
     (variable(env, READ_TOKEN) ?? '') === '' ||
     (migrator && (migrator.projectId !== MAIN_PROJECT || registered.get('migrator')?.id !== migrator.serviceId))
@@ -229,9 +228,6 @@ const inspectFleet = (
   for (const service of list) {
     const { name } = service;
     if (registered.get(name)?.id !== service.id || !validService(service, fresh)) {
-      return undefined;
-    }
-    if (!privateServices.has(name) && !matchesTemplate(name, env)) {
       return undefined;
     }
   }

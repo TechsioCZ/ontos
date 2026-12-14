@@ -43,7 +43,7 @@ const names = [
 const env = [
   `${SOURCE}=${source}`,
   'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN=masked',
-  ...names.map((name) => `${name}_zeropsSubdomainString=https://${name}-1e7a-\${port}.prg1.zerops.app`),
+  `zeropsSubdomainString=https://\${hostname}-1e7a-\${port}.prg1.zerops.app`,
 ].join('\n');
 const deployment = (buildMarker: string) => {
   const original = makeOutboxWorkerComposition([{ appId: 'catalog', buildMarker, moduleId: 'catalog.products' }]);
