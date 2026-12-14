@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -53,19 +55,28 @@ export async function planBuilds(
 // A verified local envelope is build evidence only, never a deployment or publication receipt.
 async function build(env, plan, placement) {
   const builds = await planBuilds(env, plan, placement);
-  const shell = placement.targets.find((t) => t.setup === 'shellsuperapp');
+  const pending = builds.slice();
   const modules = [];
   let shellArtifacts;
-  for (const { unit, appDirectory, release, environment } of builds) {
-    execFileSync('pnpm', ['--filter', unit.packageName, '--fail-if-no-match', 'run', 'build'], {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        ...environment,
-        MODERN_PUBLIC_SITE_URL: new URL(shell.baseUrl).origin,
-        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production',
-      },
-    });
+  // Two independent compiler lanes, with no deployment credentials in either process.
+  async function compile() {
+    while (pending.length) {
+      const { unit, environment } = pending.shift();
+      const child = spawn('pnpm', ['--filter', unit.packageName, '--fail-if-no-match', 'run', 'build'], {
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          ...environment,
+          MODERN_PUBLIC_SITE_URL: 'https://ontos-prod.web-revolution.cz',
+          ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production',
+        },
+      });
+      const [code] = await once(child, 'exit');
+      if (code !== 0) throw new Error(`Failed to compile ${unit.id}`);
+    }
+  }
+  await Promise.all([compile(), compile()]);
+  for (const { unit, appDirectory, release } of builds) {
     const { artifacts, assets } = await run(readVerifiedNodeReleaseOutput(appDirectory, release));
     const pinned = ({ url, sha256 }) => {
       const file = assets.find((asset) => new URL(asset.path, release.assetsOrigin).href === url);
@@ -94,5 +105,33 @@ async function build(env, plan, placement) {
   console.log(`Local composition content: ${content.revision} (not published)`);
 }
 
-if (import.meta.main)
-  await build(process.env, JSON.parse(process.env.MAIN_PLAN), JSON.parse(process.env.MAIN_PLACEMENT));
+// The native CLI locks publication, verifies the clean workspace and checks the public bytes
+// before writing a receipt. A local build alone can never authorize a backend push.
+async function retainAssets(env, plan, placement) {
+  for (const { unit, appDirectory, release, environment } of await planBuilds(env, plan, placement)) {
+    const planFile = resolve(env.RUNNER_TEMP, `${unit.id}.plan.json`);
+    writeFileSync(planFile, JSON.stringify({ ...release, buildEnvironment: environment }), { mode: 0o600 });
+    const result = spawnSync(
+      process.execPath,
+      [
+        'scripts/immutable-application-release.mts',
+        'node-assets',
+        '--app-directory',
+        appDirectory,
+        '--plan-file',
+        planFile,
+        '--assets-receipt-file',
+        resolve(env.RUNNER_TEMP, `${unit.id}.assets.json`),
+      ],
+      { stdio: 'ignore' },
+    );
+    if (result.status !== 0) throw new Error(`Failed to retain or verify ${unit.id} assets`);
+    console.log(`Verified immutable public assets: ${unit.id}`);
+  }
+}
+
+if (import.meta.main) {
+  const operation = { build, assets: retainAssets }[process.argv[2]];
+  if (!operation) throw new Error('Expected build or assets');
+  await operation(process.env, JSON.parse(process.env.MAIN_PLAN), JSON.parse(process.env.MAIN_PLACEMENT));
+}
