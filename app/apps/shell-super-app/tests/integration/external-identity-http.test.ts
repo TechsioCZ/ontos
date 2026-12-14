@@ -38,19 +38,7 @@ import {
   staffAuthenticationNamespaceRegistration,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import {
-  Clock,
-  ConfigProvider,
-  Context,
-  DateTime,
-  Effect,
-  Layer,
-  Option,
-  Predicate,
-  Redacted,
-  Result,
-  Schema,
-} from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { expect, it } from 'effect-rstest';
@@ -464,6 +452,17 @@ const makeServer = (
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
     };
     const dependencies = Layer.mergeAll(
+      enrolledModuleCredentials(
+        channel === undefined
+          ? []
+          : [
+              {
+                appId: edgeAppId,
+                providerKeyId: edgeProviderKeyId,
+                release: { buildMarker: edgeBuildMarker, compositionRevision },
+              },
+            ],
+      ),
       Layer.succeed(ActionRuntime, scopedActionRuntime),
       Layer.succeed(ApiKeyService, apiKeyService),
       Layer.succeed(ExternalIdentityHttpConfigurationService, deploymentConfiguration),
@@ -485,19 +484,6 @@ const makeServer = (
         validateSelection: (_tenant, selected) => Effect.succeed({ legalEntityId: selected, legalName: 'Seller' }),
       }),
       Layer.succeed(AccessDecisionGate, makeShellTestAccessGate({ selectableLegalEntityIds: [legalEntityId] })),
-      Layer.succeed(
-        ConfigProvider.ConfigProvider,
-        ConfigProvider.fromEnvRecord({
-          ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify([
-            {
-              compositionRevision,
-              providerKeyId: edgeProviderKeyId,
-              sourceAppId: edgeAppId,
-              sourceBuildMarker: edgeBuildMarker,
-            },
-          ]),
-        }),
-      ),
       makeInstalledModuleCatalogLayer(
         Effect.sync(() => {
           authorityCalls += 1;
@@ -516,7 +502,7 @@ const makeServer = (
       server: HttpRouter.toWebHandler(
         HttpApiBuilder.layer(ExternalIdentityApi).pipe(
           Layer.provide(externalIdentityStandaloneGroupLive),
-          Layer.provide(externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(enrolledModuleCredentials([])))),
+          Layer.provide(externalIdentityWorkloadAuthorizationLive),
           Layer.provide(noInternalWorkloadPrincipals),
           Layer.provide(dependencies),
           Layer.provide(HttpServer.layerServices),
