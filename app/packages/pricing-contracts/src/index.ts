@@ -32,7 +32,7 @@ export * from './domain/price-source-ref.ts';
 export * from './domain/pricing-commercial-scope.ts';
 export * from './domain/pricing-decision.ts';
 export * from './domain/pricing-owner-handoff.ts';
-export * from './domain/promotion-contribution.ts';
+export * from './domain/promotion-application-set.ts';
 export * from './domain/quotation.ts';
 export * from './domain/quantity-tier.ts';
 export * from './domain/quantity-tier-aggregation.ts';

@@ -21,6 +21,7 @@ import {
 } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { tenantStatesAllowingAccess } from '../../modules/module-state-gate.ts';
+import { catalogReleaseLines } from '../catalog/release.ts';
 import { configureBasesOf } from '../changes/authority.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -754,6 +755,13 @@ const newestEntryByKey = (
   return [...newest.values()];
 };
 
+const decodeCatalogRows = (rows: readonly EntryRow[]) =>
+  Effect.forEach(
+    rows,
+    (entry) => decodeStored(decodeCatalogEntry(entry.entryJson), `catalog entry ${entry.capabilityKey}`),
+    { concurrency: 1 },
+  );
+
 const makeIntentLoaderOver = (
   transactions: AccessTransactions,
   operationAt?: DateTime.Utc,
@@ -842,6 +850,42 @@ const makeIntentLoaderOver = (
     });
   });
 
+  /** The releases among the named ones, oldest first, with the entry rows they carry. */
+  const readReleaseRows = Effect.fn('TenantIntentLoader.readReleaseRows')(function* readReleaseRowsEffect(
+    transaction: CoreTransaction,
+    ids: readonly string[],
+    capabilityKeys?: readonly string[],
+  ) {
+    return yield* Effect.all(
+      [
+        transaction
+          .select({
+            catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
+            publishedAt: accessCatalogSnapshots.publishedAt,
+          })
+          .from(accessCatalogSnapshots)
+          .where(inArray(accessCatalogSnapshots.catalogSnapshotId, [...ids]))
+          .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId)),
+        transaction
+          .select({
+            capabilityKey: accessCatalogEntries.capabilityKey,
+            catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
+            entryJson: accessCatalogEntries.entryJson,
+          })
+          .from(accessCatalogEntries)
+          .where(
+            and(
+              inArray(accessCatalogEntries.catalogSnapshotId, [...ids]),
+              capabilityKeys === undefined
+                ? undefined
+                : inArray(accessCatalogEntries.capabilityKey, [...new Set(capabilityKeys)]),
+            ),
+          ),
+      ],
+      { concurrency: 1 },
+    );
+  });
+
   /**
    * The catalog entries the pinned revisions reference, newest release first per key (O1); with
    * capability keys, only those capabilities' entries.
@@ -855,39 +899,58 @@ const makeIntentLoaderOver = (
     if (ids.length === 0) {
       return [];
     }
-    const [releases, entries] = yield* Effect.all(
-      [
-        transaction
-          .select({
-            catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
-            publishedAt: accessCatalogSnapshots.publishedAt,
-          })
-          .from(accessCatalogSnapshots)
-          .where(inArray(accessCatalogSnapshots.catalogSnapshotId, ids))
-          .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId)),
-        transaction
-          .select({
-            capabilityKey: accessCatalogEntries.capabilityKey,
-            catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-            entryJson: accessCatalogEntries.entryJson,
-          })
-          .from(accessCatalogEntries)
-          .where(
-            and(
-              inArray(accessCatalogEntries.catalogSnapshotId, ids),
-              capabilityKeys === undefined
-                ? undefined
-                : inArray(accessCatalogEntries.capabilityKey, [...new Set(capabilityKeys)]),
-            ),
-          ),
-      ],
-      { concurrency: 1 },
+    const [releases, entries] = yield* readReleaseRows(transaction, ids, capabilityKeys);
+    return yield* decodeCatalogRows(newestEntryByKey(entries, releases));
+  });
+
+  /**
+   * The declarations the tenant's role cells rest on, from every release a role revision of the tenant
+   * was saved against. The newest entry per key is the current meaning of a capability; the earlier ones
+   * keep a cell a role carried over valid after a release narrowed or retired it.
+   */
+  const readTenantCatalog = Effect.fn('TenantIntentLoader.readTenantCatalog')(function* readTenantCatalogEffect(
+    transaction: CoreTransaction,
+    tenantId: string,
+  ) {
+    const pinned = yield* transaction
+      .selectDistinct({ catalogSnapshotId: accessRoleRevisions.catalogSnapshotId })
+      .from(accessRoleRevisions)
+      .where(eq(accessRoleRevisions.tenantId, tenantId));
+    if (pinned.length === 0) {
+      return { catalogEntries: [], releaseCatalogEntries: [], retainedCatalogEntries: [] };
+    }
+    const [releases, rows] = yield* readReleaseRows(
+      transaction,
+      pinned.map(({ catalogSnapshotId }) => catalogSnapshotId),
     );
-    return yield* Effect.forEach(
-      newestEntryByKey(entries, releases),
-      (entry) => decodeStored(decodeCatalogEntry(entry.entryJson), `catalog entry ${entry.capabilityKey}`),
-      { concurrency: 1 },
-    );
+    const decoded = yield* decodeCatalogRows(rows);
+    const paired = rows.flatMap((row, index) => {
+      const entry = decoded[index];
+      return entry === undefined ? [] : [{ entry, row }];
+    });
+    const newest = new Set(newestEntryByKey(rows, releases));
+    const catalogEntries: (typeof decoded)[number][] = [];
+    const retainedCatalogEntries: (typeof decoded)[number][] = [];
+    const byRelease = new Map<string, (typeof decoded)[number][]>();
+    // The same declaration repeats across releases; one copy of each distinct meaning is enough.
+    const seen = new Set<string>();
+    for (const { entry, row } of paired) {
+      byRelease.set(row.catalogSnapshotId, [...(byRelease.get(row.catalogSnapshotId) ?? []), entry]);
+      if (newest.has(row)) {
+        catalogEntries.push(entry);
+        continue;
+      }
+      const [line] = catalogReleaseLines([entry]);
+      if (line !== undefined && !seen.has(line)) {
+        seen.add(line);
+        retainedCatalogEntries.push(entry);
+      }
+    }
+    const releaseCatalogEntries = pinned.map(({ catalogSnapshotId }) => ({
+      catalogSnapshotId,
+      entries: byRelease.get(catalogSnapshotId) ?? [],
+    }));
+    return { catalogEntries, releaseCatalogEntries, retainedCatalogEntries };
   });
 
   /** One candidate with its raw identifiers decoded into the branded ones a decision carries. */
@@ -1301,10 +1364,7 @@ const makeIntentLoaderOver = (
       (row) => readScopeProjection(transaction, tenantId, row, installations, at),
       { concurrency: 1 },
     );
-    const catalogEntries = yield* readCatalogEntries(
-      transaction,
-      scopes.flatMap(({ roleRevisions }) => roleRevisions.map(({ catalogSnapshotId }) => catalogSnapshotId)),
-    );
+    const catalog = yield* readTenantCatalog(transaction, tenantId);
     const scopeOfEntity = new Map(
       scopeRows.flatMap(({ legalEntityId, scopeId }) =>
         legalEntityId === null ? [] : [[legalEntityId, scopeId] as const],
@@ -1329,7 +1389,7 @@ const makeIntentLoaderOver = (
       { concurrency: 1 },
     );
     return {
-      catalogEntries,
+      ...catalog,
       coverage: 'complete',
       legalEntities,
       members: activeMembers(tenantMemberships, at),
@@ -1464,7 +1524,7 @@ export const makeTenantIntentLoader = (database: AccessIntentDatabase): TenantIn
  * and memberships its own transaction sees — including changes that transaction has not committed. It
  * opens nothing of its own, and its snapshot is the caller's (`AccessTransactions`).
  */
-export const makeJoinedTenantIntentLoader = (transaction: CoreTransaction): TenantIntentLoaderService =>
+export const joinedTenantIntentLoader = (transaction: CoreTransaction): TenantIntentLoaderService =>
   makeIntentLoaderOver(callerTransactions(transaction));
 
 export class TenantIntentLoader extends Context.Service<TenantIntentLoader, TenantIntentLoaderService>()(

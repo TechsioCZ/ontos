@@ -1283,6 +1283,13 @@ const validateDsrFinalResponseCoverage = (caseRecord: DsrCase, response: DsrResp
   return Option.isSome(response.deliveryEvidenceRef) ? undefined : 'A final DSR Response requires delivery evidence';
 };
 
+/** Whether the response still rests on exactly the decisions now current for the obligations it answers. */
+export const dsrResponseCoversCurrentDecisions = (
+  caseRecord: DsrCase,
+  decisions: readonly DsrSubstantiveDecision[],
+  response: DsrResponse,
+): boolean => resolveDsrResponseDecisionCoverage(caseRecord, decisions, response).ok;
+
 /**
  * Validates the exact obligation subset represented by a response. A response
  * scope is made of retained obligation refs, never caller-invented content

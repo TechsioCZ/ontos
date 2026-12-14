@@ -30,6 +30,7 @@ import { ProviderObservationInputSchema } from '../domain/history/provider-obser
 import { containDefect, logDefect } from '../domain/handoff/defect-containment.ts';
 import type { HandoffLogCode } from '../domain/handoff/defect-containment.ts';
 import { attemptIdOf } from '../domain/intake/identity.ts';
+import { templateScopeOf } from '../domain/intake/decide-request.ts';
 import { decodeIntakeInput } from '../domain/intake/intake-input.ts';
 import { MessageTypeCatalog } from '../domain/intake/message-type-catalog.ts';
 import { SourceOccurrenceAuthority } from '../domain/intake/source-authority.ts';
@@ -511,20 +512,24 @@ const renderGate = (
 };
 
 /**
- * The pinned revision, or why it may not be used NOW, over one consistent snapshot read in this scope: its identity, the
- * digest of its content, its unsafe invalidation and the Current language mode (#1398, #1399, #1631). It is asked before the
- * owner calls and again after them, and it never offers another revision or language.
+ * The pinned revision, or why it may not be used NOW, over one consistent snapshot read of the original request scope and
+ * its Tenant-wide fallback: its identity, the digest of its content, its unsafe invalidation, and the Current language mode
+ * with the Current Czech revision of that scope (#1398, #1399, #1631). It is asked before the owner calls and again after
+ * them, and it never offers another revision or language.
  */
 const languageGate = Effect.fn('Communications.languageGate')(function* checkLanguage(
   invoker: ScopedRoutineInvoker,
   language: typeof SelectedLanguageDecisionSchema.Type,
+  request: typeof CommunicationRequestSchema.Type,
 ) {
+  const requestScope = templateScopeOf(request);
   const templates = yield* readTemplatePortOverRoutines(
     invoker,
-    { channel: language.pin.channel, messageType: language.pin.messageType, scope: language.pin.scope },
+    { channel: language.pin.channel, messageType: language.pin.messageType, scope: requestScope },
     language.pin.revisionId,
   ).pipe(Effect.mapError((cause) => storeUnavailable('The approved template revisions could not be read', cause)));
-  return yield* verifyLanguageForHandoff(templates, languagePolicyPortOverRoutines(invoker), language).pipe(
+  const policies = languagePolicyPortOverRoutines(invoker);
+  return yield* verifyLanguageForHandoff(templates, policies, language, requestScope).pipe(
     Effect.flatMap((result) =>
       result.outcome === 'proceed'
         ? pinnedTemplateText(templates, language.pin).pipe(
@@ -594,7 +599,7 @@ const localGates = Effect.fn('Communications.localGates')(function* gates(
   if (Option.isNone(pins)) {
     return { reasons: [own('PIN_UNREADABLE', 'STORED_PIN_INVALID', true)] } satisfies LocalGate;
   }
-  const pinned = yield* languageGate(invoker, pins.value.language);
+  const pinned = yield* languageGate(invoker, pins.value.language, pins.value.request);
   const revision = Result.isFailure(pinned) ? pinned : renderGate(type.value, pins.value.language, pinned.success);
   return Result.isFailure(revision)
     ? ({ reasons: [revision.failure] } satisfies LocalGate)
@@ -840,6 +845,8 @@ type Prepared =
       readonly kind: 'BOUND';
       /** The stored pin with the verified digest, which the call permit checks once more. */
       readonly pinned: typeof SelectedLanguageDecisionSchema.Type;
+      /** The stored request, whose scope that check asks about. */
+      readonly request: typeof CommunicationRequestSchema.Type;
     }
   /** The transport proved it submits nothing, and that answer is already committed with the attempt. */
   | {
@@ -1260,7 +1267,7 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
     readonly leaseMs: number;
   },
 ) {
-  const current = yield* languageGate(invoker, attempt.pinned);
+  const current = yield* languageGate(invoker, attempt.pinned, attempt.request);
   if (Result.isFailure(current)) {
     // not authorized: the redelivered evaluation records the real stop
     return endingWith(yield* refuseCall(invoker, attempt, { intentId, refusal: 'TEMPLATE_GATE' }));
@@ -1319,7 +1326,8 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   const { attemptId, intentId, language, revision } = preparation.content;
   // held to the digest the release was asked for, also for a pin that was stored without one
   const pinned = { ...language, pin: { ...language.pin, contentDigest: revision.contentDigest } };
-  const current = yield* languageGate(invoker, pinned);
+  const { request } = preparation.content;
+  const current = yield* languageGate(invoker, pinned, request);
   if (Result.isFailure(current)) {
     return (yield* stopIntent(invoker, document, [current.failure])) satisfies Prepared;
   }
@@ -1372,7 +1380,7 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
       return yield* storeUnavailable('The provider binding of the begun attempt was refused');
     }
     const checked = { endpoint: preparation.boundEndpoint, pins: preparation.pins };
-    return { attemptId, authorization, bound, checked, kind: 'BOUND', pinned } satisfies Prepared;
+    return { attemptId, authorization, bound, checked, kind: 'BOUND', pinned, request } satisfies Prepared;
   }
   // no request is possible: the attempt never stays PREPARED, which would read as an unknown effect
   return {

@@ -258,13 +258,14 @@ export const recoveryReconciliation = commercePortalAuthSchema.table(
  * Commerce-owned issuance-time evidence for password-reset requests, kept out of Better Auth's
  * shared `verification` table so this vertical can own its own keys.
  *
- * `tokenDigest` is the primary key: one row per live token. Better Auth keeps every unexpired reset
- * token it issued valid, so keying by identifier would let a second request overwrite the first
- * token's binding and leave that still-acceptable token with no ledger row to reconcile against.
+ * `tokenDigest` is the primary key: one row per live token. Until one of them completes a reset,
+ * every unexpired reset token Better Auth issued stays valid, so keying by identifier would let a
+ * second request overwrite the first token's binding and leave that still-acceptable token with no
+ * ledger row to reconcile against.
  * `identifierDigest` is indexed rather than unique for the same reason. Re-registering the *same*
  * token upserts its own row, which keeps a retried issuance idempotent. A terminal row — `expired`
- * by the sweep, `consumed` by a successful reset — clears `providerSubjectId` and `email`,
- * retaining only that it existed.
+ * by the sweep or by a reset completed with another link, `consumed` by a successful reset —
+ * clears `providerSubjectId` and `email`, retaining only that it existed.
  *
  * `dispatched` is the one non-terminal state that is not `pending`: the row was claimed in its own
  * transaction immediately before the provider was asked to spend the token, and the provider's

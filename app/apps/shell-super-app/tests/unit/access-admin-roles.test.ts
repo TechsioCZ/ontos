@@ -227,6 +227,7 @@ const fixture = (input: FixtureInput = {}) => {
 
   const store: AccessChangesStoreService = {
     loadPublishedCatalog: () => Effect.succeed(Option.some(input.catalog ?? catalog)),
+    loadReleaseHistory: () => Effect.succeed([input.catalog ?? catalog]),
     loadTenantChanges: () => Effect.succeed(changesState(roles)),
     publishCatalog: unusedStoreCall,
     recordAdoption: unusedStoreCall,

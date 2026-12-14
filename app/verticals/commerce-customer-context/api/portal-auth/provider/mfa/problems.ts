@@ -63,7 +63,7 @@ export const commercePortalAuthMfaChallengeExpiredProblem = CommercePortalAuthMf
   type: 'https://ontos.dev/problems/commerce-portal-auth-mfa-challenge-expired',
 });
 
-const commercePortalAuthMfaRejectedProblem = CommercePortalAuthMfaAuthenticationProblemSchema.make({
+export const commercePortalAuthMfaRejectedProblem = CommercePortalAuthMfaAuthenticationProblemSchema.make({
   code: 'mfa_rejected',
   detail: 'The MFA request was rejected.',
   status: problemStatus.authentication,

@@ -14,6 +14,7 @@ import {
   projectSymmyCustomerIntakeRequests,
   settleSymmyCustomerIntake,
   customerIntakePreparationMatches,
+  symmyIntakeDenialError,
   requireSymmyCustomerIntakePrivacy,
 } from '../../src/services/symmy-customer-intake-privacy.ts';
 import type { SymmyCustomerIntakePrivacyCalls } from '../../src/services/symmy-customer-intake-privacy.ts';
@@ -399,6 +400,13 @@ it.effect('names the customer record a contact describes, so Privacy can check i
     ]);
   }),
 );
+
+it('keeps a Privacy authority that is not current retryable and every other denial a refusal', () => {
+  // The reasons the eligibility answer denies with: only the first says nothing about the use itself.
+  expect(symmyIntakeDenialError('AUTHORITY_NOT_CURRENT')).toMatchObject({ code: 'unavailable' });
+  expect(symmyIntakeDenialError('PROCESSING_NOT_ALLOWED')).toMatchObject({ code: 'route_denied' });
+  expect(symmyIntakeDenialError('PROTECTED_MATERIAL')).toMatchObject({ code: 'route_denied' });
+});
 
 const attempt = {
   invocationId: '10000000-0000-4000-8000-000000000090',

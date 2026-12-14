@@ -2,6 +2,7 @@ import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
+import { Accordion } from '@techsio/ui-kit/molecules/accordion';
 import { Dialog } from '@techsio/ui-kit/molecules/dialog';
 import { useState } from 'react';
 
@@ -11,11 +12,79 @@ import type {
   PeopleFeedback,
   PeoplePendingChange,
   PeoplePersonView,
+  PeopleProvenanceChangeView,
+  PeopleProvenanceView,
   PeopleViewModel,
 } from './people-view-model.ts';
 
 const prefix = 'shell.accessAdmin.people';
 const emptyLabel = 'shell.accessAdmin.common.none';
+
+const ProvenanceChange = ({
+  change,
+  titleKey,
+}: {
+  readonly change: PeopleProvenanceChangeView;
+  readonly titleKey: string;
+}) => {
+  const { t } = useModernI18n();
+  return (
+    <>
+      <dt>{t(titleKey)}</dt>
+      <dd>
+        {change.state === 'unknown' ? (
+          t(`${prefix}.provenance.unknown`)
+        ) : (
+          <dl className="grid gap-100">
+            <dt>{t(`${prefix}.provenance.executor`)}</dt>
+            <dd>
+              {change.executor} · {t(`${prefix}.provenance.executorKind.${change.executorKind}`)} ·{' '}
+              {t(`${prefix}.provenance.authMethod.${change.authMethod}`)}
+            </dd>
+            {change.impersonator === null ? null : (
+              <>
+                <dt>{t(`${prefix}.provenance.impersonator`)}</dt>
+                <dd>{change.impersonator}</dd>
+              </>
+            )}
+            <dt>{t(`${prefix}.provenance.requester`)}</dt>
+            <dd>{change.requester ?? t(`${prefix}.provenance.noRequester`)}</dd>
+            <dt>{t(`${prefix}.provenance.module`)}</dt>
+            <dd>{change.module}</dd>
+            <dt>{t(`${prefix}.provenance.recordedAt`)}</dt>
+            <dd>{change.recordedAtLabel}</dd>
+          </dl>
+        )}
+      </dd>
+    </>
+  );
+};
+
+/** Who an access row is attributed to and who really changed it: evidence for an audit, never an approval. */
+const Provenance = ({ provenance }: { readonly provenance: PeopleProvenanceView | null }) => {
+  const { t } = useModernI18n();
+  return provenance === null ? null : (
+    <Accordion collapsible>
+      <Accordion.Item value="provenance">
+        <Accordion.Header>
+          <Accordion.Title>{t(`${prefix}.provenance.title`)}</Accordion.Title>
+          <Accordion.Indicator />
+        </Accordion.Header>
+        <Accordion.Content>
+          <dl className="grid gap-100">
+            <dt>{t(`${prefix}.provenance.attributedTo`)}</dt>
+            <dd>{provenance.attributedTo}</dd>
+            <ProvenanceChange change={provenance.created} titleKey={`${prefix}.provenance.created`} />
+            {provenance.ended === null ? null : (
+              <ProvenanceChange change={provenance.ended} titleKey={`${prefix}.provenance.ended`} />
+            )}
+          </dl>
+          <p>{t(`${prefix}.provenance.evidenceOnly`)}</p>
+        </Accordion.Content>
+      </Accordion.Item>
+    </Accordion>
+  );
+};
 
 const PersonDetails = ({
   busy,
@@ -50,6 +119,7 @@ const PersonDetails = ({
                   ? t(`${prefix}.noExpiry`)
                   : t('shell.accessAdmin.deadline.expiresAt', { date: membership.expiryLabel })}
               </span>
+              <Provenance provenance={membership.provenance} />
             </li>
           ))}
         </ul>
@@ -85,6 +155,7 @@ const PersonDetails = ({
                   ? t(`${prefix}.noExpiry`)
                   : t('shell.accessAdmin.deadline.expiresAt', { date: assignment.expiryLabel })}
               </p>
+              <Provenance provenance={assignment.provenance} />
               {assignment.delegatedLimits === null ? null : (
                 <div>
                   <p>{t(`${prefix}.delegationCeiling`)}</p>

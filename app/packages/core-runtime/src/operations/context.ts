@@ -55,6 +55,8 @@ export interface OperationalScopeRequest {
   /** Receiver audience used to bind an external admission to this call. */
   readonly audience?: string;
   readonly correlationId: string;
+  /** The Action key being run. A principal bound to one Action runs only that Action, never a Read. */
+  readonly operationKey?: string;
   readonly traceId?: string;
 }
 
@@ -214,6 +216,18 @@ const validateRequestedScope = (
     return new OperationContextDenied({
       code: 'operation_context_denied',
       reason: 'An active legal entity is required for this operation',
+    });
+  }
+  if (legalEntityScope !== 'forbidden' && principal.tenantContextOnly === true) {
+    return new OperationContextDenied({
+      code: 'operation_context_denied',
+      reason: 'This assertion authorizes only operations that take no legal entity',
+    });
+  }
+  if (principal.tenantActionKey !== undefined && principal.tenantActionKey !== request.operationKey) {
+    return new OperationContextDenied({
+      code: 'operation_context_denied',
+      reason: 'This assertion authorizes only the Action it was issued for',
     });
   }
   if (principal.authMethod === 'system' && !isTrustedSystemPrincipalContext(principal)) {

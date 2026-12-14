@@ -1,0 +1,132 @@
+import { expect, it } from 'effect-rstest';
+
+import { projectionIssueOf } from '../../src/access/changes/prospective-projection.ts';
+import {
+  CAP_MARGINS,
+  CAP_NOTE,
+  CAP_PAY,
+  DELEGATION,
+  NEXT_REVISION,
+  REVISION,
+  ROLE,
+  UNTIL,
+  assignment,
+  catalog,
+  catalogEntries,
+  ceiling,
+  cell,
+  delegation,
+  revision,
+  scopeIntent,
+  tenantIntent,
+} from './access-compiler-fixtures.ts';
+
+/*
+ * Adopting a capability grows a role for every holder it has. A holder bounded by a delegation may not
+ * grow, and the decision must learn that before it writes the revision.
+ */
+const edit = {
+  addedCells: [cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+  cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' }), cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+  removedCells: [],
+  roleId: ROLE,
+  sourceRevisionId: REVISION,
+  targetRevisionId: NEXT_REVISION,
+};
+
+const intentHeldBy = (assignments: Parameters<typeof scopeIntent>[0]) =>
+  tenantIntent({
+    scopes: [
+      scopeIntent({
+        roleRevisions: [revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+        ...assignments,
+      }),
+    ],
+  });
+
+it('passes a growth every holder of the role may receive', () => {
+  expect(projectionIssueOf({ catalog: catalog(catalogEntries()), edits: [edit], intent: intentHeldBy({}) })).toBe(
+    undefined,
+  );
+});
+
+it('refuses a growth a delegated holder would exceed its frozen limits with', () => {
+  const intent = intentHeldBy({
+    assignments: [
+      assignment({
+        delegated: { capabilityKeys: [CAP_PAY], delegationId: DELEGATION, until: UNTIL },
+        validUntil: UNTIL,
+      }),
+    ],
+    delegations: [delegation({ capabilityKeys: [CAP_PAY] })],
+  });
+  expect(projectionIssueOf({ catalog: catalog(catalogEntries()), edits: [edit], intent })).toContain(
+    'access_projection_delegation_containment',
+  );
+});
+
+/*
+ * T3-2: a tenant an operator accepted as frozen already fails the compiler under the newest release (a
+ * delegated role whose money cell has no ceiling once the capability gained an amount input). A save
+ * that only takes authority away must not be refused for that, so an administrator can revoke; a save
+ * that adds or changes a cell is still refused.
+ */
+const frozenTenant = () => {
+  const withoutAmountInput = catalogEntries().map((entry) => {
+    const { amountInput: _amountInput, ...rest } = entry;
+    return entry.key === CAP_PAY ? rest : entry;
+  });
+  return tenantIntent({
+    catalogEntries: withoutAmountInput,
+    scopes: [
+      scopeIntent({
+        assignments: [
+          assignment({
+            delegated: {
+              amountCeiling: ceiling(100),
+              capabilityKeys: [CAP_PAY, CAP_NOTE],
+              delegationId: DELEGATION,
+              until: UNTIL,
+            },
+            validUntil: UNTIL,
+          }),
+        ],
+        delegations: [delegation({ amountCeiling: ceiling(100), capabilityKeys: [CAP_PAY, CAP_NOTE] })],
+        roleRevisions: [
+          revision({
+            cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' }), cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+          }),
+        ],
+      }),
+    ],
+  });
+};
+
+it('lets a save that only removes authority through a tenant the newest release already freezes (T3-2)', () => {
+  const removal = {
+    addedCells: [],
+    cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })],
+    removedCells: [cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+    roleId: ROLE,
+    sourceRevisionId: REVISION,
+    targetRevisionId: NEXT_REVISION,
+  };
+  const newest = catalog(catalogEntries());
+  expect(projectionIssueOf({ catalog: newest, edits: [removal], intent: frozenTenant() })).toBe(undefined);
+  // The control: a save that adds a cell is judged against the intent as it stands and is still refused.
+  const growth = {
+    addedCells: [cell({ capabilityKey: CAP_MARGINS, mode: 'run' })],
+    cells: [
+      cell({ capabilityKey: CAP_PAY, mode: 'run' }),
+      cell({ capabilityKey: CAP_NOTE, mode: 'run' }),
+      cell({ capabilityKey: CAP_MARGINS, mode: 'run' }),
+    ],
+    removedCells: [],
+    roleId: ROLE,
+    sourceRevisionId: REVISION,
+    targetRevisionId: NEXT_REVISION,
+  };
+  expect(projectionIssueOf({ catalog: newest, edits: [growth], intent: frozenTenant() })).toContain(
+    'access_projection_delegation_containment',
+  );
+});

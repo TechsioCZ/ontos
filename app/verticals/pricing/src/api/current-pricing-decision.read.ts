@@ -23,7 +23,10 @@ import {
   PricingDecisionSubjectSchema,
   projectCurrentPricingDecisionResponse,
 } from '@app/pricing-contracts/current-pricing-decision';
-import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
+import type {
+  CurrentPricingDecisionRequest,
+  CurrentPricingDecisionResponse,
+} from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingDecisionCustomerContextSubjectAuthorityFromEnvironment } from '../integrations/customer-context-subject-authority.ts';
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationForScope } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
@@ -148,6 +151,8 @@ export const resolveCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRe
       },
     } satisfies CurrentPricingDecisionSubjectAuthorityInput;
     const verifiedAuthority = yield* verifySubjectAuthority(authorityInput).pipe(
+      // A stale Purchase Context revision is Pricing's own stale answer, not an outage to retry unchanged.
+      Effect.catchTag('CurrentPricingDecisionSubjectAuthorityStale', () => Effect.undefined),
       Effect.mapError((failure) =>
         Match.value(failure).pipe(
           Match.tag('CurrentPricingDecisionSubjectAuthorityRejected', scopeDenied),
@@ -157,6 +162,14 @@ export const resolveCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRe
         ),
       ),
     );
+    if (verifiedAuthority === undefined) {
+      return {
+        candidate: { occurrenceIds: input.decision.lines.map(({ occurrenceId }) => occurrenceId) },
+        outcome: 'PRICING_STALE' as const,
+        projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1' as const,
+        retryable: true as const,
+      } satisfies CurrentPricingDecisionResponse;
+    }
     if (!verifiedAuthorityMatches(verifiedAuthority, authorityInput)) {
       return yield* subjectAuthorityUnavailable();
     }

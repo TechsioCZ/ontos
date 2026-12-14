@@ -1,3 +1,4 @@
+import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import { DateTime, Schema } from 'effect';
 import {
   PrivacyApplicabilityAuthoritySchema,
@@ -11,8 +12,10 @@ import { SourceProcessingContextSchema } from '../../shared/domain/source-proces
 /** Explicit internal source contract fixture; no statement about Symmy or production lawfulness. */
 export const makeSourceProcessingFixture = (ids: {
   authMethod?: string;
+  consumerModuleId?: SourceProcessingEligibilityRequest['consumerModuleId'];
   evaluatedAt?: string;
   legalEntityId: string;
+  operation?: string;
   principalId: string;
   purposeId?: string;
   subjectId?: string;
@@ -22,7 +25,7 @@ export const makeSourceProcessingFixture = (ids: {
   const evaluatedAt = ids.evaluatedAt ?? '2026-11-07T12:00:00.000Z';
   const from = '2026-11-01T00:00:00.000Z';
   const until = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), { days: 30 }));
-  const consumerModuleId = 'party.registry' as const;
+  const consumerModuleId = ids.consumerModuleId ?? 'party.registry';
   const privacyModuleId = 'privacy.core' as const;
   const dataCategory = 'party:name';
   const processingScopeType = 'privacy.processing-scope';
@@ -30,7 +33,7 @@ export const makeSourceProcessingFixture = (ids: {
   const versionId = ids.versionId ?? '10000000-0000-4000-8000-000000000011';
   const request = {
     consumerModuleId,
-    operation: 'CREATE',
+    operation: ids.operation ?? 'CREATE',
     source: {
       issuer: 'internal:ebs-fixture',
       namespace: 'clients',
@@ -96,12 +99,12 @@ export const makeSourceProcessingFixture = (ids: {
     mandatoryDimensions: ['CATEGORY'],
     policyKey: 'source:internal-test',
     policyVersion: '1',
-    scopeKey: `${intendedScope.processingScopeRef.scopeType}:${intendedScope.processingScopeRef.scopeId}:CREATE`,
+    scopeKey: `${intendedScope.processingScopeRef.scopeType}:${intendedScope.processingScopeRef.scopeId}:${request.operation}`,
     sourceEvidenceRefs: ['fixture:policy:explicit'],
   });
   const applicabilityScope = Schema.decodeUnknownSync(PrivacyApplicabilityScopeSchema)({
     facts,
-    operation: 'CREATE',
+    operation: request.operation,
     processingScopeRef: intendedScope.processingScopeRef,
   });
   const decision = resolvePrivacyApplicability({

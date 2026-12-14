@@ -92,8 +92,9 @@ export const StorefrontContentCursorSchema = Schema.String.check(
 
 /**
  * One page of the uses the Tenant determined. Keep the first page's `changePosition`, follow `nextCursor` and then read
- * the change feed after the kept position. `complete` is true only on a last page of a traversal no change interrupted;
- * only then may a held use nobody names be dropped.
+ * the change feed after the kept position. `complete` is true only on a last page of a traversal no change interrupted
+ * and that left no use out for want of a decision (a use about a Variant); only then may a held use nobody names be
+ * dropped.
  */
 export const StorefrontContentPageSchema = Schema.Struct({
   changePosition: ChangePositionSchema,

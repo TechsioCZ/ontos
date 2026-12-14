@@ -46,11 +46,18 @@ export {
   requireLiveActiveApplicationCompositionLease,
   validateActiveApplicationCompositionSnapshot,
 } from '../modules/active-application-composition.ts';
-export { ApplicationCompositionSchema } from '../modules/application-composition.ts';
+export {
+  ApplicationCompositionModuleSchema,
+  ApplicationCompositionSchema,
+} from '../modules/application-composition.ts';
 export { defineOntosModuleManifest, OntosModuleIdSchema } from '../modules/manifest.ts';
 export { defineOntosMcpContribution, OntosMcpHidden } from '../modules/mcp-contribution.ts';
 export { defineTenantModuleEntrypoint } from '../modules/module-entrypoint.ts';
-export { defineScopedRoutine } from '../db/scoped-routine.ts';
+export { defineScopedRoutine, ScopedRoutineInvocationError } from '../db/scoped-routine.ts';
+export {
+  ActionAuthorizationPreflightDatabase,
+  ActionAuthorizationPreflightDatabaseLive,
+} from '../actions/owner-proof-preflight.ts';
 export { findPostgresFailure, isPostgresUniqueViolation } from '../database/postgres-failure.ts';
 export { DatabaseTransactionFailure, decodeDatabaseDriverFailure } from '../database/driver-failure.ts';
 export {
@@ -67,8 +74,10 @@ export {
 } from '../permissions/context-access.ts';
 export { PrincipalEligibility, PrincipalRefSchema } from '../permissions/principal-ref.ts';
 export {
+  ReadHandlerExecutionError,
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPermissionUnavailable,
   ReadPolicyDenied,
@@ -94,12 +103,23 @@ export type { DatabasePoolDeadlines, DatabasePoolSettings } from '../db/pool-con
 export { PARTY_REGISTRY_REQUEST_IDENTITY, PARTY_REGISTRY_WORKER_IDENTITY } from '../db/database-identity-manifest.ts';
 export { CorePersistenceLive } from '../runtime-infrastructure.ts';
 export { CoreSearchIngestion, CoreSearchIngestionLive } from '../search/ingestion.ts';
-export { CoreSearchProjectionStoreLive } from '../search/persistence.ts';
+export { CoreSearchProjectionStoreLive, makeCoreSearchProjectionStoreLive } from '../search/persistence.ts';
 export {
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  coreSearchGenerationDigest,
+  coreSearchGenerationPageFingerprint,
+  CoreSearchApplyChangeSchema,
+  CoreSearchGenerationProgressSchema,
   CoreSearchProjectionDocumentSchema,
+  CoreSearchProjectionInvalid,
   CoreSearchProjectionMutationSchema,
+  CoreSearchProjectionReplacementSchema,
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
+  CoreSearchProjectionUnitSchema,
   CoreSearchResourceRefSchema,
+  resolveCoreSearchStructuredProfile,
+  validateCoreSearchStructuredDocument,
 } from '../search/projection.ts';
 export { CoreSearchWorkerSnapshot, CoreSearchWorkerSnapshotLive } from '../search/worker-snapshot.ts';
 // A worker that builds an owner's OntOS Search staff unit loads the owner manifest, whose search provider reads use it.

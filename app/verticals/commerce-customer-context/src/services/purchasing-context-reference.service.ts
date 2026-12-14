@@ -24,6 +24,7 @@ const MarketIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('MarketId')))
 const PrincipalIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('PrincipalId')));
 const ProfileIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('ProfileId')));
 const CounterpartyIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('CounterpartyId')));
+const GuestSessionIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('GuestSessionId')));
 
 /** What the reference may be used as. `MARKET` is only the storefront part a customer's context is issued from. */
 const AudienceSchema = Schema.Literals(['MARKET', 'GUEST', 'RETAIL', 'COUNTERPARTY']);
@@ -41,6 +42,8 @@ const PurchasingContextFactsSchema = Schema.Struct({
   expiresAt: Schema.NumberFromString,
   /** `1` when `currencyCode` was the visitor's explicit choice, absent when it is the policy default. */
   explicitCurrency: Schema.optionalKey(Schema.Literal('1')),
+  /** The owner's Guest session of a `GUEST` context; absent for the display-only one. */
+  guestSessionId: Schema.optionalKey(GuestSessionIdSchema),
   issuedAt: Schema.NumberFromString,
   marketId: MarketIdSchema,
   nonce: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{22}$/u)),
@@ -95,6 +98,7 @@ const FIELDS = [
   'nonce',
   'explicitCurrency',
   'supportedCurrencies',
+  'guestSessionId',
 ] as const;
 
 const authenticator = (key: PurchasingContextKey, binding: PurchasingContextBinding, body: string): Uint8Array =>

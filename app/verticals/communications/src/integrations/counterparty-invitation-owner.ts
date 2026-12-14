@@ -36,14 +36,14 @@ import type {
   ProtectedReleaseService,
 } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
-import { safeCauseOf } from '../domain/intake/safe-cause.ts';
+import { failedBecause } from '../domain/intake/safe-cause.ts';
 import type { SourceOccurrenceAuthorityService } from '../domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../domain/intake/source-authority-errors.ts';
 import { RecipientAuthorityUnavailable } from '../domain/recipient/current-gate-errors.ts';
 import { RecipientGateVerdict } from '../domain/recipient/current-gate.ts';
 import type { RecipientCurrentGateService, RecipientGateQuery } from '../domain/recipient/current-gate.ts';
 import type { BoundEndpoint, OriginalContactBinding, RecipientScope } from '../domain/recipient/original-binding.ts';
-import { delegatedToCustomerContext } from './customer-context-delegation.ts';
+import { delegatedToCustomerContext } from './owner-delegation.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
 import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from './owner-reading.ts';
@@ -136,9 +136,6 @@ const subjectOf = ({
     scope.storefrontRef === undefined ? question : { ...question, storefrontId: scope.storefrontRef.resourceId },
   );
 };
-
-const failedBecause = <Failure extends object>(failure: Failure, cause: unknown): Failure =>
-  Object.defineProperty(failure, 'cause', { enumerable: false, value: safeCauseOf(cause) });
 
 const unanswered = (cause?: unknown) =>
   cause === undefined ? new OwnerAnswerUnavailable() : failedBecause(new OwnerAnswerUnavailable(), cause);

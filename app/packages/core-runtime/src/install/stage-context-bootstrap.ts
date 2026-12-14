@@ -1,4 +1,4 @@
-import { and, eq, ne, or } from 'drizzle-orm';
+import { and, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import { Config, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
@@ -18,6 +18,7 @@ import { parseDatabaseConfig } from '../db/config.ts';
 import {
   accessAssignments,
   accessMemberships,
+  accessWorkloadBindings,
   legalEntities,
   principalAuthBindings,
   principals,
@@ -69,7 +70,7 @@ export { installedModuleKeysOf } from './installation-runtime.ts';
 export type { InstallationRuntime } from './installation-runtime.ts';
 
 /** The one module a stage tenant has always installed; its declarations come from the composition. */
-const STAGE_MODULE_KEY = 'party.registry';
+export const STAGE_MODULE_KEY = 'party.registry';
 
 /** The identity rows one stage tenant needs before its access can be bootstrapped. */
 export interface StageTenantIdentity {
@@ -584,6 +585,106 @@ export const stageBootstrapRefusal = (
 const fullAccessHoldersOf = (tenant: StageTenantBootstrap): readonly StageAccountIdentity[] =>
   tenant.accounts.filter((account) => !account.owner && account.roles.includes(STAGE_ACCOUNT_ROLE_FULL_ACCESS));
 
+/**
+ * The binding writer leaves an existing row as it is, so a binding someone revoked stays revoked and the
+ * insert changes nothing. A run that still declares it is refused: it must not report a workload it did
+ * not bind.
+ */
+const requireActiveWorkloadBindings = (
+  executor: CoreDatabaseExecutor,
+  scope: OperationalScope,
+  declared: NonNullable<StageTenantIdentity['workloads']>,
+): Effect.Effect<void, StageContextBootstrapError> =>
+  runTenantTransaction(
+    executor,
+    Effect.fn('StageContextBootstrap.requireActiveWorkloadBindings')(
+      function* requireActiveWorkloadBindingsEffect(transaction) {
+        yield* installOperationalScope(transaction, scope).pipe(Effect.mapError(bootstrapFailureFromCause));
+        const active = yield* transaction
+          .select({ principalId: accessWorkloadBindings.principalId, workloadKey: accessWorkloadBindings.workloadKey })
+          .from(accessWorkloadBindings)
+          .where(and(eq(accessWorkloadBindings.tenantId, scope.tenantId), eq(accessWorkloadBindings.status, 'active')))
+          .pipe(Effect.mapError(bootstrapFailureFromCause));
+        const bound = new Set(active.map(({ principalId, workloadKey }) => `${principalId}:${workloadKey}`));
+        // The database answers a UUID in lower case; the operator file may name it in either.
+        const unbound = declared.find(
+          ({ principalId, workloadKey }) => !bound.has(`${principalId.toLowerCase()}:${workloadKey}`),
+        );
+        if (unbound !== undefined) {
+          return yield* failure(
+            `The declared workload ${unbound.workloadKey} of tenant ${scope.tenantId} has a revoked binding; a stage run never revives it, so remove it from the accounts file`,
+          );
+        }
+        return yield* Effect.void;
+      },
+    ),
+  );
+
+/**
+ * The owner's authority writers leave existing rows as they are, so ownership or an assignment that an
+ * administrator revoked, or that ended by its own date, stays ended and the rerun changes nothing. A run
+ * that cannot find the owner's current ownership and an assignment in every bootstrapped scope is refused:
+ * it must not report an owner who has no access.
+ */
+const requireCurrentOwnerAuthority = (
+  executor: CoreDatabaseExecutor,
+  scope: OperationalScope,
+  input: {
+    readonly at: Date;
+    readonly ownerPrincipalId: string;
+    readonly scopeIds: readonly string[];
+    readonly tenantId: string;
+  },
+): Effect.Effect<void, StageContextBootstrapError> =>
+  runTenantTransaction(
+    executor,
+    Effect.fn('StageContextBootstrap.requireCurrentOwnerAuthority')(
+      function* requireCurrentOwnerAuthorityEffect(transaction) {
+        yield* installOperationalScope(transaction, scope).pipe(Effect.mapError(bootstrapFailureFromCause));
+        const [ownership, assignments] = yield* Effect.all(
+          [
+            transaction
+              .select({ scopeId: accessMemberships.scopeId })
+              .from(accessMemberships)
+              .where(
+                and(
+                  eq(accessMemberships.tenantId, input.tenantId),
+                  eq(accessMemberships.principalId, input.ownerPrincipalId),
+                  eq(accessMemberships.kind, 'owner'),
+                  eq(accessMemberships.status, 'active'),
+                  or(isNull(accessMemberships.validUntil), gt(accessMemberships.validUntil, input.at)),
+                ),
+              ),
+            transaction
+              .select({ scopeId: accessAssignments.scopeId })
+              .from(accessAssignments)
+              .where(
+                and(
+                  eq(accessAssignments.tenantId, input.tenantId),
+                  eq(accessAssignments.principalId, input.ownerPrincipalId),
+                  eq(accessAssignments.status, 'active'),
+                  or(isNull(accessAssignments.validUntil), gt(accessAssignments.validUntil, input.at)),
+                ),
+              ),
+          ],
+          { concurrency: 1 },
+        ).pipe(Effect.mapError(bootstrapFailureFromCause));
+        const assigned = new Set(assignments.map(({ scopeId }) => scopeId));
+        const missing = input.scopeIds.find((scopeId) => !assigned.has(scopeId));
+        if (ownership.length === 0 || missing !== undefined) {
+          return yield* failure(
+            `The owner ${input.ownerPrincipalId} of tenant ${input.tenantId} has no current access: ${
+              ownership.length === 0
+                ? 'the ownership of the tenant has ended'
+                : `no current assignment in scope ${missing}`
+            }. A stage run never revives ended authority, so restore it through the access administration`,
+          );
+        }
+        return yield* Effect.void;
+      },
+    ),
+  );
+
 /** Creates one tenant's identity rows, its owner's authority and the roles of its further accounts. */
 const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(function* reconcileTenantEffect(
   executor: CoreDatabaseExecutor,
@@ -623,6 +724,12 @@ const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(funct
       scope: ownerScope,
     })
     .pipe(Effect.mapError((cause) => failure(`${cause.code}: ${cause.reason}`, cause)));
+  yield* requireCurrentOwnerAuthority(executor, ownerScope, {
+    at,
+    ownerPrincipalId: bootstrapped.ownerPrincipalId,
+    scopeIds: bootstrapped.scopes.map(({ scopeId }) => scopeId),
+    tenantId: bootstrapped.tenantId,
+  });
   // The operator-declared workloads are registered through Core's own registry, so a workload Action
   // admits exactly the principals the operator named and nothing else (O73). A tenant with none
   // registers none, and the gate refuses every workload on its carriers.
@@ -646,6 +753,7 @@ const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(funct
         workloadKey: WorkloadKeySchema.make(workloadKey),
       })),
     }).pipe(Effect.mapError((cause) => failure(`${cause.code}: ${cause.reason}`, cause)));
+    yield* requireActiveWorkloadBindings(executor, ownerScope, declaredWorkloads);
   }
   const authority = {
     roleId: bootstrapped.roleId,

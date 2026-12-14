@@ -12,7 +12,6 @@ import {
   PricingSourceEvidenceVerifiedAbsentSchema,
   PricingSourceEvidenceVerifiedPresentSchema,
 } from '@app/pricing-contracts/domain/source-revision-evidence';
-import { PromotionContributionOutcomeSchema } from '@app/pricing-contracts/domain/promotion-contribution';
 import type { OwnerVerifiableSetCompletenessEvidenceEncoded } from '@app/shared-contracts';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -549,54 +548,26 @@ describe('Pricing external owner evidence validation #786', () => {
       if (promotion.outcome !== 'PROMOTION_NOT_APPLICABLE') {
         throw new Error('fixture requires non-applicability');
       }
-      const outcome = yield* Schema.decodeEffect(PromotionContributionOutcomeSchema)({
-        _tag: 'PROMOTION_CONTRIBUTION_NOT_APPLICABLE',
-        ownerEvidence: promotion.ownerEvidence,
-        reason: promotion.reason,
-        request: {
-          applicationRequestRef: promotion.acceptedRequest.applicationRequestRef,
-          candidate: {
-            candidateRef: promotion.acceptedRequest.candidateRef,
-            decision: scenario.compositionRequest.decision,
-          },
-          currencyCompatibility: selectedPromotionComposition.currentnessEvidence.currencySupport,
-          exactPredicateRef: promotion.acceptedRequest.exactPredicateRef,
-          prePromotionBasis: {
-            completedPricingAllocationRefs: selectedPromotionComposition.completedPricingAllocationRefs,
-            currencyCode: scenario.compositionRequest.decision.currencyCode,
-            lines: selectedPromotionComposition.lines.map((line) => ({
-              amount: line.prePromotionValue,
-              catalogSelection: line.catalogSelection,
-              occurrenceId: line.occurrenceId,
-            })),
-            monetaryBoundary: 'PRE_TAX',
-            pricingCompositionRef: selectedPromotionComposition.currentnessEvidence.pricingCompositionRef,
-            pricingCompositionRevision: selectedPromotionComposition.currentnessEvidence.pricingCompositionRevision,
-            stage: 'AFTER_PRICE_TIER_FEES_AND_ALL_PRICING_DISCOUNTS',
-          },
-          subjectEvidence: promotion.acceptedRequest.subjectEvidence,
-        },
-      });
       const source = sourceResult({
         completeness: promotion.ownerEvidence.completenessEvidence,
-        effectiveAt: outcome.request.candidate.decision.operationTime,
+        effectiveAt: selectedPromotionComposition.decision.operationTime,
         family: 'PROMOTION',
         ownerModuleId: 'commerce.promotion',
         ownerRootRef: 'promotion-root:786',
-        predicateRef: outcome.request.exactPredicateRef,
-        requestedAt: outcome.request.candidate.decision.operationTime,
+        predicateRef: selectedPromotionComposition.currentnessEvidence.exactPredicateRef,
+        requestedAt: selectedPromotionComposition.decision.operationTime,
         tag: 'VERIFIED_ABSENT',
-        tenantId: outcome.request.candidate.decision.tenantId,
+        tenantId: selectedPromotionComposition.decision.tenantId,
       });
       const service = makePricingExternalOwnerEvidenceValidationService();
       const result = yield* service.validatePromotion({
+        composition: selectedPromotionComposition,
         expectedOwnerRootRef: 'promotion-root:786',
-        expectedPredicateRef: outcome.request.exactPredicateRef,
-        outcome,
-        requestedAt: outcome.request.candidate.decision.operationTime,
+        expectedPredicateRef: selectedPromotionComposition.currentnessEvidence.exactPredicateRef,
+        requestedAt: selectedPromotionComposition.decision.operationTime,
         sourceEvidence: source,
       });
-      expect(result.ownerPayload).toBe(outcome);
+      expect(result.ownerPayload).toBe(selectedPromotionComposition);
       expect(result.sourceEvidence).toBe(source);
 
       if (!Schema.is(PricingSourceEvidenceVerifiedAbsentSchema)(source)) {
@@ -615,10 +586,10 @@ describe('Pricing external owner evidence validation #786', () => {
       };
       const failure = yield* service
         .validatePromotion({
+          composition: selectedPromotionComposition,
           expectedOwnerRootRef: 'promotion-root:786',
-          expectedPredicateRef: outcome.request.exactPredicateRef,
-          outcome,
-          requestedAt: outcome.request.candidate.decision.operationTime,
+          expectedPredicateRef: selectedPromotionComposition.currentnessEvidence.exactPredicateRef,
+          requestedAt: selectedPromotionComposition.decision.operationTime,
           sourceEvidence: substituted,
         })
         .pipe(Effect.flip);
@@ -691,38 +662,13 @@ describe('Pricing external owner evidence validation #786', () => {
       if (promotion.outcome !== 'PROMOTION_NOT_APPLICABLE') {
         throw new Error('fixture requires non-applicable Promotion');
       }
-      const promotionOutcome = yield* Schema.decodeEffect(PromotionContributionOutcomeSchema)({
-        _tag: 'PROMOTION_CONTRIBUTION_NOT_APPLICABLE',
-        ownerEvidence: promotion.ownerEvidence,
-        reason: promotion.reason,
-        request: {
-          applicationRequestRef: promotion.acceptedRequest.applicationRequestRef,
-          candidate: { candidateRef: promotion.acceptedRequest.candidateRef, decision },
-          currencyCompatibility: selectedPromotionComposition.currentnessEvidence.currencySupport,
-          exactPredicateRef: promotion.acceptedRequest.exactPredicateRef,
-          prePromotionBasis: {
-            completedPricingAllocationRefs: selectedPromotionComposition.completedPricingAllocationRefs,
-            currencyCode: decision.currencyCode,
-            lines: selectedPromotionComposition.lines.map((promotionLine) => ({
-              amount: promotionLine.prePromotionValue,
-              catalogSelection: promotionLine.catalogSelection,
-              occurrenceId: promotionLine.occurrenceId,
-            })),
-            monetaryBoundary: 'PRE_TAX',
-            pricingCompositionRef: selectedPromotionComposition.currentnessEvidence.pricingCompositionRef,
-            pricingCompositionRevision: selectedPromotionComposition.currentnessEvidence.pricingCompositionRevision,
-            stage: 'AFTER_PRICE_TIER_FEES_AND_ALL_PRICING_DISCOUNTS',
-          },
-          subjectEvidence: promotion.acceptedRequest.subjectEvidence,
-        },
-      });
       const promotionSource = sourceResult({
         completeness: promotion.ownerEvidence.completenessEvidence,
         effectiveAt: decision.operationTime,
         family: 'PROMOTION',
         ownerModuleId: 'commerce.promotion',
         ownerRootRef: 'promotion-root:retained-786',
-        predicateRef: promotionOutcome.request.exactPredicateRef,
+        predicateRef: selectedPromotionComposition.currentnessEvidence.exactPredicateRef,
         requestedAt,
         tag: 'VERIFIED_ABSENT',
         tenantId: decision.tenantId,
@@ -757,9 +703,9 @@ describe('Pricing external owner evidence validation #786', () => {
         sourceEvidence: groupSource,
       });
       const validatedPromotion = yield* service.validatePromotion({
+        composition: selectedPromotionComposition,
         expectedOwnerRootRef: 'promotion-root:retained-786',
-        expectedPredicateRef: promotionOutcome.request.exactPredicateRef,
-        outcome: promotionOutcome,
+        expectedPredicateRef: selectedPromotionComposition.currentnessEvidence.exactPredicateRef,
         requestedAt,
         sourceEvidence: promotionSource,
       });
@@ -769,7 +715,7 @@ describe('Pricing external owner evidence validation #786', () => {
         profileRef: profile,
       };
       const retained = yield* service.retainValidatedOwnerEvidence({
-        candidateRef: promotionOutcome.request.candidate.candidateRef,
+        candidateRef: selectedPromotionComposition.candidateRef,
         catalogSelections: [{ occurrenceId: line.occurrenceId, validation: catalog }],
         decision,
         market,
@@ -787,7 +733,7 @@ describe('Pricing external owner evidence validation #786', () => {
       expect('storefrontId' in retained.decision.commercialScope).toBe(false);
 
       const withoutPromotion = yield* service.retainValidatedOwnerEvidence({
-        candidateRef: promotionOutcome.request.candidate.candidateRef,
+        candidateRef: selectedPromotionComposition.candidateRef,
         catalogSelections: [{ occurrenceId: line.occurrenceId, validation: catalog }],
         decision,
         market,
@@ -818,7 +764,7 @@ describe('Pricing external owner evidence validation #786', () => {
       });
       const unavailableFailure = yield* service
         .retainValidatedOwnerEvidence({
-          candidateRef: promotionOutcome.request.candidate.candidateRef,
+          candidateRef: selectedPromotionComposition.candidateRef,
           catalogSelections: [{ occurrenceId: line.occurrenceId, validation: catalog }],
           decision,
           market,

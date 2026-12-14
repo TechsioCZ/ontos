@@ -1,7 +1,13 @@
 import { DateTime, Option } from 'effect';
 
 import type { PeopleSnapshot } from '../../[lang]/access/people/people-page-model.ts';
-import type { PeoplePersonView, PeopleScopeChoices, PeopleViewModel } from './people-view-model.ts';
+import type {
+  PeopleProvenanceChangeView,
+  PeopleProvenanceView,
+  PeoplePersonView,
+  PeopleScopeChoices,
+  PeopleViewModel,
+} from './people-view-model.ts';
 
 type Scope = PeopleSnapshot['options']['scopes'][number]['scope'];
 type Person = PeopleSnapshot['people']['items'][number];
@@ -37,6 +43,39 @@ const presentationLookups = (snapshot: PeopleSnapshot, labels: PresentationLabel
 const amountLabel = (ceiling: Person['delegations'][number]['amountCeiling'], locale: string): string | null =>
   ceiling === undefined ? null : `${ceiling.limitMinor.toLocaleString(locale)} ${ceiling.currency}`;
 
+type ProvenanceRead = NonNullable<Person['assignments'][number]['provenance']>;
+
+const provenanceChangeView = (
+  change: ProvenanceRead['created'],
+  lookup: ReturnType<typeof presentationLookups>,
+): PeopleProvenanceChangeView =>
+  change.state === 'unknown'
+    ? { state: 'unknown' }
+    : {
+        authMethod: change.authMethod,
+        executor: lookup.person(change.executorPrincipalId),
+        executorKind: change.executorKind,
+        impersonator:
+          change.impersonatorPrincipalId === undefined ? null : lookup.person(change.impersonatorPrincipalId),
+        module: change.sourceModuleKey,
+        recordedAtLabel: lookup.date(change.recordedAt),
+        requester: change.requesterPrincipalId === undefined ? null : lookup.person(change.requesterPrincipalId),
+        state: 'recorded',
+      };
+
+/** Present only for a reader holding the authority-metadata capability; absent means nothing is disclosed. */
+const provenanceView = (
+  provenance: Person['assignments'][number]['provenance'],
+  lookup: ReturnType<typeof presentationLookups>,
+): PeopleProvenanceView | null =>
+  provenance === undefined
+    ? null
+    : {
+        attributedTo: lookup.person(provenance.attributedToPrincipalId),
+        created: provenanceChangeView(provenance.created, lookup),
+        ended: provenance.ended === undefined ? null : provenanceChangeView(provenance.ended, lookup),
+      };
+
 const personView = (
   person: Person,
   snapshot: PeopleSnapshot,
@@ -57,6 +96,7 @@ const personView = (
             },
       expiryLabel: assignment.validUntil === null ? null : lookup.date(assignment.validUntil),
       id: assignment.incarnationId,
+      provenance: provenanceView(assignment.provenance, lookup),
       role: assignment.roleName,
       scope: lookup.scope(assignment.scope),
       status: assignment.status,
@@ -79,6 +119,7 @@ const personView = (
       expiryLabel: membership.validUntil === null ? null : lookup.date(membership.validUntil),
       id: `${peopleScopeKey(membership.scope)}-${index}`,
       kind: membership.kind,
+      provenance: provenanceView(membership.provenance, lookup),
       scope: lookup.scope(membership.scope),
       status: membership.status,
     })),

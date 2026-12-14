@@ -60,6 +60,7 @@
     "./testing/source-processing-native": "./tests/support/source-processing-native.ts",
     "./testing/organization-ico-native": "./tests/support/organization-ico-native.ts",
     "./testing/source-processing-governance-native": "./tests/support/source-processing-governance-native.ts",
+    "./testing/source-processing-end-operation-native": "./tests/support/source-processing-end-operation.ts",
     "./testing/organization-business-source-native": "./tests/support/organization-business-source-native.ts",
     "./testing/organization-business-profile-native": "./tests/support/organization-business-profile-native.ts",
     "./testing/organization-business-party-native": "./tests/support/organization-business-party-native.ts",

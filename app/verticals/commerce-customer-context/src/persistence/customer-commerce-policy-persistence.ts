@@ -280,6 +280,23 @@ const nativeQuantityAssignmentProfileFailure = (failure: ScopedRoutineInvocation
   return null;
 };
 
+/**
+ * A write that names a Market with a retirement reserved or committed is refused by the owner's guard. A retry of the
+ * same command cannot succeed while the reservation is held, and never once the retirement committed, so it is not an
+ * infrastructure outage to retry.
+ */
+const marketRetirementFrozenFailure = (failure: ScopedRoutineInvocationError) =>
+  failure.code === 'scoped_routine_invocation_failed' &&
+  failure.ownerModuleKey === MODULE_KEY &&
+  Option.getOrUndefined(failure.constraint) === 'market_retirement_reservation_conflict'
+    ? new CustomerCommercePolicyAdministrationRejected({
+        code: 'INVALID_LIFECYCLE_TRANSITION',
+        reason:
+          'The Market this change names has a retirement reserved or committed. A reserved retirement refuses the change until it is released; a committed one refuses it for good. The answer is the same in both states',
+        retryable: false,
+      })
+    : null;
+
 const invokeJson = <Result, const Parameters extends readonly ScopedRoutineParameter[]>(
   transaction: CustomerCommercePolicyScopedRoutineInvoker,
   routine: ScopedRoutineDefinition<typeof RoutineResultSchema, Parameters>,
@@ -292,6 +309,7 @@ const invokeJson = <Result, const Parameters extends readonly ScopedRoutineParam
         (routine.name === 'persist_commerce_quantity_rule_assignments'
           ? nativeQuantityAssignmentProfileFailure(cause)
           : undefined) ??
+        marketRetirementFrozenFailure(cause) ??
         persistenceUnavailable(`Customer Commerce Policy routine failed (${routine.routineKey})`, cause),
     ),
     Effect.flatMap((rows) => {

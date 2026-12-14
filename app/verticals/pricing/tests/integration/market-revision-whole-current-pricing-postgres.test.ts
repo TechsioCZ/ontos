@@ -29,7 +29,7 @@ import { makeCurrentPricingDecisionWholeComposition } from '../../src/integratio
 import { makePricingCurrentDecisionMarketOwnerFinalFenceGateway } from '../../src/integrations/current-pricing-decision-owner-final-fence.ts';
 import { makePricingMaterialEvidenceOwnerFinalFenceFromGateways } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../../src/integrations/material-evidence-owner-final-fence.ts';
-import { makePromotionModuleNotInstalledFinalFenceGateway } from '../../src/integrations/promotion-module-not-installed-final-fence.ts';
+import { makePricingPromotionOwnerFinalFenceGateway } from '../../src/integrations/promotion-owner-final-fence.ts';
 import { OwnerGatewayConnectionError } from '../../src/integrations/owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from '../../src/integrations/owner-gateway-connection.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
@@ -750,6 +750,7 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
         execute: () => Effect.die('Guest precondition must not query a profile Price Group'),
       },
       market: { acquire: marketAcquire, execute },
+      promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
       validation,
     },
   );
@@ -833,7 +834,6 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
           ];
         }).pipe(Effect.orDie),
     },
-    promotionEvaluation: { evaluate: () => Effect.die('No Promotion contribution was selected') },
     tierReader: {
       loadCurrent: () =>
         Effect.succeed({
@@ -855,7 +855,10 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
         execute,
       }),
       'commerce.pricing': fixedPreconditionGateway(pricingDeclarations, owner.compositionRevision, nativeClock),
-      'commerce.promotion': makePromotionModuleNotInstalledFinalFenceGateway(Effect.succeed(owner.snapshot)),
+      'commerce.promotion': makePricingPromotionOwnerFinalFenceGateway(
+        Effect.succeed(owner.snapshot),
+        () => () => Effect.die('Promotion replay is not expected'),
+      ),
     },
     owner.compositionRevision,
   );

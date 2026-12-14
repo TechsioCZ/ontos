@@ -46,6 +46,7 @@ import {
   commercePortalAuthMfaNotFreshProblem,
   commercePortalAuthMfaProblemForFailure,
   commercePortalAuthMfaRateLimitedProblem,
+  commercePortalAuthMfaRejectedProblem,
   commercePortalAuthMfaSchemaErrorLive,
   commercePortalAuthMfaTrustDeviceProblem,
   commercePortalAuthMfaUnavailableProblem,
@@ -161,10 +162,11 @@ const prepareMfaCall = Effect.fn('CommercePortalAuthMfaHttp.prepare')(function* 
   return call;
 });
 
-/** The decoded Better Auth session identity this gate needs: nothing beyond the two ids. */
+/** The decoded Better Auth session facts these gates need: the two ids and the enrollment flag. */
 export interface CommercePortalAuthMfaSessionSnapshot {
   readonly session: { readonly id: string };
-  readonly user: { readonly id: string };
+  /** Owned by the two-factor plugin; absent or null on an account that never enrolled. */
+  readonly user: { readonly id: string; readonly twoFactorEnabled?: Option.Option<boolean> };
 }
 
 /**
@@ -202,6 +204,12 @@ export interface CommercePortalAuthMfaCurrentSession {
  */
 export interface CommercePortalAuthMfaFreshnessReader {
   readonly readCurrentSession: (headers: Headers) => Effect.Effect<Option.Option<CommercePortalAuthMfaCurrentSession>>;
+  /**
+   * Whether the request holds a live session of an account that has not enrolled a second factor.
+   * `unreadable` is its own answer: unlike the freshness read, a failure here must not pass for
+   * "no session", because no session is what a sign-in challenge legitimately looks like.
+   */
+  readonly readEnrollment: (headers: Headers) => Effect.Effect<'enrolled-or-signed-out' | 'unenrolled' | 'unreadable'>;
 }
 
 export class CommercePortalAuthMfaFreshnessReaderService extends Context.Service<
@@ -213,7 +221,7 @@ const CurrentSessionSchema = Schema.Union([
   Schema.Null,
   Schema.Struct({
     session: Schema.Struct({ id: Schema.String }),
-    user: Schema.Struct({ id: Schema.String }),
+    user: Schema.Struct({ id: Schema.String, twoFactorEnabled: Schema.OptionFromOptionalNullOr(Schema.Boolean) }),
   }),
 ]);
 
@@ -270,6 +278,15 @@ export type CommercePortalAuthMfaFreshnessLifecycle = Pick<
   'evidenceForSession'
 >;
 
+/** The exact current session of the request's own cookies, never a cached or refreshed one. */
+const readProviderSession = (api: CommercePortalAuthMfaSessionReadApi, headers: Headers) =>
+  api.getSession({
+    asResponse: false,
+    headers,
+    query: { disableCookieCache: true, disableRefresh: true },
+    returnHeaders: true,
+  });
+
 /**
  * Better Auth resolves the cookie to a session identity; the owner's lifecycle answers when that
  * session was last authenticated, because the provider has no column for it.
@@ -283,12 +300,7 @@ export const commercePortalAuthMfaFreshnessReaderFromApi = (
 ): CommercePortalAuthMfaFreshnessReader => ({
   readCurrentSession: (headers: Headers) =>
     Effect.gen(function* readCurrentSessionEffect() {
-      const current = yield* api.getSession({
-        asResponse: false,
-        headers,
-        query: { disableCookieCache: true, disableRefresh: true },
-        returnHeaders: true,
-      });
+      const current = yield* readProviderSession(api, headers);
       if (Option.isNone(current)) {
         return Option.none<CommercePortalAuthMfaCurrentSession>();
       }
@@ -308,6 +320,22 @@ export const commercePortalAuthMfaFreshnessReaderFromApi = (
             reason: failure.reason,
           }).pipe(Effect.as(Option.none())),
         onSuccess: (current: Option.Option<CommercePortalAuthMfaCurrentSession>) => Effect.succeed(current),
+      }),
+    ),
+  readEnrollment: (headers: Headers) =>
+    readProviderSession(api, headers).pipe(
+      Effect.matchEffect({
+        onFailure: (failure) =>
+          Effect.annotateLogs(Effect.logWarning('Commerce portal MFA session enrollment read failed'), {
+            reason: failure.reason,
+          }).pipe(Effect.as('unreadable' as const)),
+        onSuccess: (current) =>
+          Effect.succeed(
+            Option.isSome(current) &&
+              !Option.exists(current.value.user.twoFactorEnabled ?? Option.none(), (enabled) => enabled)
+              ? ('unenrolled' as const)
+              : ('enrolled-or-signed-out' as const),
+          ),
       }),
     ),
 });
@@ -367,6 +395,30 @@ const requireFreshMfaAuthentication = Effect.fn('CommercePortalAuthMfaHttp.requi
 );
 
 /**
+ * Preparation for `send-otp`, `verify-otp` and `verify-totp`. Better Auth treats these as dual
+ * purpose: with a live session of an unenrolled account, a successful verification enrolls the
+ * factor, with no fresh authentication. `confirm-enable` is the only way to enroll here, so such a
+ * session is refused. Sign-in challenges (no session) and enrolled sessions pass.
+ */
+const prepareMfaChallengeCall = Effect.fn('CommercePortalAuthMfaHttp.prepareChallenge')(
+  function* prepareMfaChallengeCallEffect(
+    request: HttpServerRequest.HttpServerRequest,
+    payload: { readonly trustDevice?: boolean },
+  ) {
+    const call = yield* prepareMfaCall(request, payload);
+    const reader = yield* CommercePortalAuthMfaFreshnessReaderService;
+    const enrollment = yield* reader.readEnrollment(call.headers);
+    if (enrollment === 'unreadable') {
+      return yield* Effect.fail(commercePortalAuthMfaUnavailableProblem);
+    }
+    if (enrollment === 'unenrolled') {
+      return yield* Effect.fail(commercePortalAuthMfaRejectedProblem);
+    }
+    return call;
+  },
+);
+
+/**
  * Shared preparation for the administrative routes: origin gate before the budget (matching
  * `prepareMfaCall`), the owner-enforced freshness gate, then the same durable per-subject budget.
  * None of these routes accept `trustDevice`.
@@ -405,7 +457,7 @@ const sendOtp = Effect.fn('CommercePortalAuthMfaHttp.sendOtp')(function* sendOtp
   payload: CommercePortalAuthMfaSendOtpBody,
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  const call = yield* prepareMfaCall(request, payload);
+  const call = yield* prepareMfaChallengeCall(request, payload);
   return yield* forwardMfaOutcome(
     call.service.sendTwoFactorOTP({ body: { trustDevice: false }, headers: call.headers }),
   );
@@ -415,7 +467,7 @@ const verifyTotp = Effect.fn('CommercePortalAuthMfaHttp.verifyTotp')(function* v
   payload: CommercePortalAuthMfaVerifyTotpBody,
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  const call = yield* prepareMfaCall(request, payload);
+  const call = yield* prepareMfaChallengeCall(request, payload);
   return yield* forwardMfaOutcome(
     call.service.verifyTOTP({
       body: { code: payload.code, trustDevice: false },
@@ -429,7 +481,7 @@ const verifyOtp = Effect.fn('CommercePortalAuthMfaHttp.verifyOtp')(function* ver
   payload: CommercePortalAuthMfaVerifyOtpBody,
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  const call = yield* prepareMfaCall(request, payload);
+  const call = yield* prepareMfaChallengeCall(request, payload);
   return yield* forwardMfaOutcome(
     call.service.verifyTwoFactorOTP({
       body: { code: payload.code, trustDevice: false },

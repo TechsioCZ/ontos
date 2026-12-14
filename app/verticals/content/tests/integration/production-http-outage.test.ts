@@ -46,9 +46,13 @@ describe('the published reads while a dependency is down', () => {
     () =>
       Effect.gen(function* outage() {
         const { database, spiceDb } = yield* relayedEnvironment;
-        const [{ makeContentApiRuntime }, { publishedTenant }] = yield* Effect.promise(
+        const [{ makeContentApiRuntime }, { publishedTenant }, { referenceConsumer }] = yield* Effect.promise(
           async () =>
-            await Promise.all([import('../../api/index.ts'), import('../support/published.fixture.ts')] as const),
+            await Promise.all([
+              import('../../api/index.ts'),
+              import('../support/published.fixture.ts'),
+              import('../support/reference-consumer.ts'),
+            ] as const),
         );
         const content = yield* publishedTenant(makeContentApiRuntime);
         const { askChanges, askPublished, askSet, editor, publishedVariant, select, storefront } = content;
@@ -89,10 +93,23 @@ describe('the published reads while a dependency is down', () => {
         expect(database.relayed()).toBeGreaterThan(0);
         expect(spiceDb.relayed()).toBeGreaterThan(0);
 
+        const consumer = referenceConsumer(content);
+        yield* consumer.bootstrap();
+        const stored = consumer.save();
+
         yield* database.cut;
         expectUnavailable(yield* everyRead(storefront));
         expectUnavailable(yield* everyRead(editor));
+        // A consumer restarted now keeps what it stored, serves none of it and claims no complete set.
+        const restarted = referenceConsumer(content, stored);
+        yield* restarted.sync();
+        expect(yield* restarted.bootstrap()).toEqual({ proved: false });
+        expect(restarted.held()).toEqual(['about-us||cs']);
+        expect(restarted.served('about-us')).toBeUndefined();
+        expect(restarted.complete()).toBe(false);
         yield* database.restore;
+        yield* restarted.sync();
+        expect(restarted.served('about-us')?.title).toBe(TITLE);
         expect((yield* everyRead(storefront)).map(said)).toEqual(storefrontBefore.map(said));
 
         yield* spiceDb.cut;

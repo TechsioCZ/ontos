@@ -20,6 +20,9 @@ import {
   getCurrentPaymentTermRoutine,
   getPaymentTermHistoryRoutine,
   listCurrentPaymentTermsRoutine,
+  claimPaymentTermsForRetirementRoutine,
+  lockPaymentTermForRetirementRoutine,
+  markRetirementSettledRoutine,
   reconcilePaymentTermRoutine,
   resolvePaymentTermReferenceRoutine,
   retirePaymentTermRoutine,
@@ -34,6 +37,9 @@ const MetadataRevisionSchema = Schema.Finite.check(
   Schema.isInt(),
   Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }),
 );
+const RetirementClaimSchema = Schema.Struct({
+  claimKey: Schema.OptionFromNullOr(Schema.String.pipe(Schema.brand('PaymentTermRetirementClaimKey'))),
+});
 const ReconciliationTargetSchema = Schema.Literals(['alias', 'canonical']);
 
 export type StoredPaymentTermSemantics = PaymentTermSemantics;
@@ -258,6 +264,11 @@ export const paymentTermSemanticFingerprint = (
 };
 
 export interface PaymentTermCatalogPersistence {
+  /** Records the retirement attempt that may now settle these terms, once no retirement of them is in progress. */
+  readonly claimForRetirement: (
+    paymentTermIds: readonly string[],
+    claimKey: string,
+  ) => Effect.Effect<void, PaymentTermCatalogPersistenceUnavailable>;
   readonly correct: (
     input: CorrectStoredPaymentTermInput,
   ) => Effect.Effect<
@@ -280,6 +291,14 @@ export interface PaymentTermCatalogPersistence {
     limit: number,
     at: Date,
   ) => Effect.Effect<StoredPaymentTermPage, PaymentTermCatalogPersistenceUnavailable>;
+  /** Holds the term's row until the transaction ends and answers which attempt holds its claim. */
+  readonly lockForRetirement: (
+    paymentTermId: string,
+  ) => Effect.Effect<Option.Option<string>, PaymentTermCatalogPersistenceUnavailable>;
+  /** Records that the invocation's retirement is settled, while one of its attempts still holds the claim. */
+  readonly markRetirementSettled: (
+    actionInvocationId: string,
+  ) => Effect.Effect<void, PaymentTermCatalogPersistenceUnavailable>;
   readonly reconcile: (
     input: ReconcileStoredPaymentTermInput,
   ) => Effect.Effect<
@@ -306,7 +325,7 @@ const scopeUnavailable = () =>
   });
 
 export const paymentTermCatalogPersistenceForScope = (
-  transaction: ScopedTransaction,
+  transaction: Pick<ScopedTransaction, 'invoke'>,
   scope: OperationalScope,
 ): Effect.Effect<PaymentTermCatalogPersistence, OperationContextUnavailable> => {
   if (scope.legalEntityId === undefined) {
@@ -362,6 +381,32 @@ export const paymentTermCatalogPersistenceForScope = (
     },
   );
 
+  const lockForRetirement: PaymentTermCatalogPersistence['lockForRetirement'] = Effect.fn(
+    'PaymentTermCatalogPersistence.lockForRetirement',
+  )(function* lockPaymentTermForRetirement(paymentTermId) {
+    const rows = yield* transaction
+      .invoke(lockPaymentTermForRetirementRoutine, [paymentTermId])
+      .pipe(Effect.mapError(unavailable));
+    const claim = yield* decodePayload(RetirementClaimSchema, rows);
+    return claim.claimKey;
+  });
+
+  const claimForRetirement: PaymentTermCatalogPersistence['claimForRetirement'] = Effect.fn(
+    'PaymentTermCatalogPersistence.claimForRetirement',
+  )(function* claimPaymentTermsForRetirement(paymentTermIds, claimKey) {
+    yield* transaction
+      .invoke(claimPaymentTermsForRetirementRoutine, [{ claimKey, paymentTermIds }])
+      .pipe(Effect.mapError(unavailable));
+  });
+
+  const markRetirementSettled: PaymentTermCatalogPersistence['markRetirementSettled'] = Effect.fn(
+    'PaymentTermCatalogPersistence.markRetirementSettled',
+  )(function* markPaymentTermRetirementSettled(actionInvocationId) {
+    yield* transaction
+      .invoke(markRetirementSettledRoutine, [{ actionInvocationId }])
+      .pipe(Effect.mapError(unavailable));
+  });
+
   const getCurrent: PaymentTermCatalogPersistence['getCurrent'] = Effect.fn('PaymentTermCatalogPersistence.getCurrent')(
     function* getCurrentPaymentTerm(paymentTermId) {
       const rows = yield* transaction
@@ -410,11 +455,14 @@ export const paymentTermCatalogPersistenceForScope = (
 
   return Effect.succeed(
     Object.freeze({
+      claimForRetirement,
       correct,
       create,
       getCurrent,
       getHistory,
       listCurrent,
+      lockForRetirement,
+      markRetirementSettled,
       reconcile,
       resolveReference,
       retire,

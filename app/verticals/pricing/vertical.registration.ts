@@ -9,6 +9,7 @@ import { currentPricingDecisionRead } from './src/api/current-pricing-decision.r
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
 import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.action.ts';
 import { definePriceAction } from './src/actions/define-price.action.ts';
+import { externalPriceSourcePolicyRead } from './src/api/external-price-source-policy.read.ts';
 import { manageCommitmentConfirmationAction } from './src/actions/manage-commitment-confirmation.action.ts';
 import { manageContractualDiscountAction } from './src/actions/manage-contractual-discount.action.ts';
 import { manageExternalPriceSourcePolicyAction } from './src/actions/manage-external-price-source-policy.action.ts';
@@ -58,6 +59,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
       'current-pricing-decision': () => import('@app/pricing-contracts/current-pricing-decision/client'),
       'current-supported-currencies': () => import('@app/pricing-contracts/current-supported-currencies/client'),
       'exact-price-resolution': () => import('./src/api/exact-price-resolution-client.ts'),
+      'external-price-source-policy': () => import('./src/api/external-price-source-policy-client.ts'),
       'price-definition': () => import('@app/pricing-contracts/price-definition/client'),
       'price-group-source-prices': () => import('./src/api/price-group-source-prices-client.ts'),
       'price-result-lookup': () => import('./src/api/price-result-lookup-client.ts'),
@@ -96,6 +98,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-reads>
     currentPricingDecisionRead,
     currentSupportedCurrenciesRead,
+    externalPriceSourcePolicyRead,
     priceDefinitionRead,
     priceGroupSourcePricesRead,
     priceScheduleRead,

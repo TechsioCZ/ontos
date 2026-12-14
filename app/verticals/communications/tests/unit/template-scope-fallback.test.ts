@@ -139,10 +139,10 @@ describe('A Legal Entity request without an own revision falls to the Tenant-wid
           }),
         );
         expect(decision).toMatchObject({ language: 'cs', pin: { revisionId: tenantWide.revisionId, scope: tenant } });
-        // the stored decision carries the chosen scope, so the retry-time gate reads exactly that scope
-        expect(yield* verifyLanguageForHandoff(memory.port, policies.port, decision)).toMatchObject({
-          outcome: 'proceed',
-        });
+        // the retry-time gate is asked about the original request scope and keeps the Tenant-wide pin
+        expect(
+          yield* verifyLanguageForHandoff(memory.port, policies.port, decision, companyScope(companyA)),
+        ).toMatchObject({ decision, outcome: 'proceed' });
       }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

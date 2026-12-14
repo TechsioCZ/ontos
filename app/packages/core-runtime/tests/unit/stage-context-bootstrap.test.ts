@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { ConfigProvider, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
@@ -7,6 +7,7 @@ import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoin
 import { parseStageAccountsFile } from '../../src/install/stage-accounts-file.ts';
 import {
   installedModuleKeysOf,
+  loadStageContextBootstrapConfiguration,
   stageBootstrapRefusal,
   stageScopeOf,
   stageTenantsFromAccountsFile,
@@ -196,5 +197,32 @@ it.effect('refuses a stage run with no tenant, no declaration set or no owner ac
     );
     expect(stageBootstrapRefusal({ retiredTenants: [], tenants }, options)).toBeUndefined();
     return yield* Effect.void;
+  }),
+);
+
+it.effect('names each missing credential of a stage run instead of reporting one generic result', () =>
+  Effect.gen(function* namesMissingCredentials() {
+    const environment = {
+      DATABASE_ADMIN_URL: 'postgresql://admin:fixture@localhost:5432/ontos',
+      SPICEDB_CA_CERT: 'fixture-certificate',
+      SPICEDB_ENDPOINT: 'spicedb:50051',
+      SPICEDB_PRESHARED_KEY: 'fixture-key',
+      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+    };
+    const reasonWithout = (missing: string) =>
+      loadStageContextBootstrapConfiguration().pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({
+            env: Object.fromEntries(Object.entries(environment).filter(([name]) => name !== missing)),
+          }),
+        ),
+        Effect.flip,
+        Effect.map(({ reason }) => reason),
+      );
+    for (const name of ['DATABASE_ADMIN_URL', 'SPICEDB_CA_CERT', 'SPICEDB_ENDPOINT', 'SPICEDB_PRESHARED_KEY']) {
+      expect(yield* reasonWithout(name)).toBe(`${name} is required`);
+    }
+    expect(yield* reasonWithout('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT')).toMatch(/only in stage/u);
   }),
 );

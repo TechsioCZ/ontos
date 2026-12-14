@@ -26,6 +26,7 @@ import { AccessTeamStore } from '../intent/teams.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../intent/tenant-intent-loader.ts';
 import type { AccessTeamMember, AccessTeamMemberId, AccessTeamWithMembers } from '../intent/teams.ts';
+import type { AccessWriteProvenance } from '../intent/write-provenance.ts';
 import type {
   AccessScope,
   AmountCeiling,
@@ -524,6 +525,14 @@ export interface AccessPeopleCommandsService {
     scope: OperationalScope,
   ) => Effect.Effect<readonly CatalogSnapshotEntry[], PeopleCommandFailure>;
   /**
+   * Who really changed the named access rows (`intent/write-provenance.ts`). The caller decides who may
+   * see it; a row without any has an unknown executor.
+   */
+  readonly readProvenance: (
+    scope: OperationalScope,
+    recordIds: readonly string[],
+  ) => Effect.Effect<readonly AccessWriteProvenance[], PeopleCommandFailure>;
+  /**
    * Projects the tenant's committed intent again. A write commits before it reconciles, so one whose
    * reconcile failed is already in intent: its retry is refused as stale, and the caller converges the
    * projection here instead of waiting for an unrelated write to do it.
@@ -622,6 +631,9 @@ export const makeAccessPeopleCommands = (dependencies: {
     });
   });
 
+  const readProvenance = (scope: OperationalScope, recordIds: readonly string[]) =>
+    peopleStore.loadWriteProvenance(scope, recordIds).pipe(Effect.mapError(storeFailureOf));
+
   const reconcile = (scope: OperationalScope) =>
     projection.reconcileTenant({ scope }).pipe(Effect.asVoid, Effect.mapError(storeFailureOf));
 
@@ -663,7 +675,7 @@ export const makeAccessPeopleCommands = (dependencies: {
       );
     }
     const catalog = yield* peopleStore
-      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId)
+      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId, chosen.role.id)
       .pipe(Effect.mapError(storeFailureOf));
     if (Option.isNone(catalog)) {
       return yield* refuse(
@@ -908,6 +920,7 @@ export const makeAccessPeopleCommands = (dependencies: {
     grantDelegation,
     read,
     readCatalog,
+    readProvenance,
     reconcile,
     revokeDelegation,
     setTeamMembership,

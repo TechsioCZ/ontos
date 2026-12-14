@@ -9,6 +9,7 @@ import {
 import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
+import { MediaRestoreHold } from '../media/restore-hold.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
 import { defineRead } from '../reads/definition.ts';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '../reads/errors.ts';
@@ -53,7 +54,7 @@ export const assetByteSourceRead = defineRead<
   'core.media',
   { readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction> },
   ReadHandlerNotFound | ReadHandlerUnavailable,
-  MediaByteSource
+  MediaByteSource | MediaRestoreHold
 >(
   {
     accessKind: 'detail',
@@ -76,6 +77,9 @@ export const assetByteSourceRead = defineRead<
   },
   {
     load: Effect.fn('AssetByteSource.read')(function* assetByteSourceHandler(input, context) {
+      // A tenant under a restore hold takes no byte in and reads none back, so no row is offered to the edge (#1792).
+      const restoreHold = yield* MediaRestoreHold;
+      yield* restoreHold.assertReleased(context.scope.tenantId).pipe(Effect.mapError(readFailureOf));
       const mediaAssetId = yield* resolveMediaAssetRef(input.mediaAssetRef, context.scope.tenantId).pipe(
         Effect.mapError(readFailureOf),
       );

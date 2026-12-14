@@ -39,6 +39,11 @@ export const customerReadCodes = [
   'PROFILE_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+export {
+  STOREFRONT_PRODUCT_VISIBILITY as PRODUCT_VISIBILITY,
+  STOREFRONT_PURCHASING_CONTEXT,
+} from './request-headers.ts';
+
 /** The refusals of the anonymous Product endpoints. */
 export const anonymousProductCodes = [
   'ASSORTMENT_VERIFICATION_UNAVAILABLE',
@@ -115,11 +120,9 @@ const accessChangeCodes = [
 export const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 export const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
-export const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
-export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
@@ -128,7 +131,7 @@ export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
 export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
-const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
+export const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
 
 /** The open owner issues an endpoint can wait on; each is read from GitHub, never decided here. */
 export const RETAIL_PORTAL_PROFILE_BINDING = 325;

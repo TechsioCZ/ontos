@@ -18,10 +18,32 @@ export interface PeopleChoice {
   readonly label: string;
 }
 
+/** One change of an access row: who ran it, or that Core recorded nothing and the runner is unknown. */
+export type PeopleProvenanceChangeView =
+  | { readonly state: 'unknown' }
+  | {
+      readonly authMethod: 'api_key' | 'session' | 'support_impersonation' | 'system';
+      readonly executor: string;
+      readonly executorKind: 'agent' | 'human' | 'integration' | 'service' | 'system' | 'unknown';
+      readonly impersonator: string | null;
+      readonly module: string;
+      readonly recordedAtLabel: string;
+      readonly requester: string | null;
+      readonly state: 'recorded';
+    };
+
+/** Who a row is attributed to and who really changed it, as separate facts (evidence only, never an approval). */
+export interface PeopleProvenanceView {
+  readonly attributedTo: string;
+  readonly created: PeopleProvenanceChangeView;
+  readonly ended: PeopleProvenanceChangeView | null;
+}
+
 export interface PeopleMembershipView {
   readonly expiryLabel: string | null;
   readonly id: string;
   readonly kind: 'member' | 'owner' | 'access_admin';
+  readonly provenance: PeopleProvenanceView | null;
   readonly scope: string;
   readonly status: 'active' | 'suspended' | 'revoked';
 }
@@ -35,6 +57,7 @@ export interface PeopleAssignmentView {
   } | null;
   readonly expiryLabel: string | null;
   readonly id: string;
+  readonly provenance: PeopleProvenanceView | null;
   readonly role: string;
   readonly scope: string;
   readonly status: 'active' | 'revoked' | 'expired';

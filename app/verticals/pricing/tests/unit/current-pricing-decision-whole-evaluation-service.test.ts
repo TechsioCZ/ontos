@@ -299,7 +299,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -393,7 +392,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: {
           loadCurrent: () =>
             Effect.fail(
@@ -474,7 +472,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -514,7 +511,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -636,12 +632,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
             }),
         },
         floorReader: { loadCurrent: () => Effect.fail(stopAtFloor) },
-        promotionEvaluation: {
-          evaluate: () => {
-            promotionCalls += 1;
-            return Effect.die('Promotion must not be called for an ordinary Pricing request');
-          },
-        },
         tierReader: {
           loadCurrent: () =>
             Effect.succeed({
@@ -674,15 +664,18 @@ describe('Current Pricing Decision whole evaluation source', () => {
         composition: {
           ...dependencies.composition,
           resolvePromotionRequirement: () =>
-            Effect.succeed({ kind: 'PROMOTION_SELECTED', source: { loadFresh: unexpected } }),
-        },
-        promotionEvaluation: {
-          evaluate: () => {
-            promotionCalls += 1;
-            return Effect.fail(
-              new PricingPromotionUnavailable({ reason: 'Selected Promotion owner is unavailable', retryable: true }),
-            );
-          },
+            Effect.succeed({
+              evaluate: Effect.suspend(() => {
+                promotionCalls += 1;
+                return Effect.fail(
+                  new PricingPromotionUnavailable({
+                    reason: 'Selected Promotion owner is unavailable',
+                    retryable: true,
+                  }),
+                );
+              }),
+              kind: 'PROMOTION_SELECTED',
+            }),
         },
       });
       const selectedResult = yield* selectedService.loadFresh(request, trustedScopeFor(request), 1);
@@ -760,7 +753,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
           externalOwnerEvidence: unavailableExternalOwnerEvidence,
           feeReader: { loadCurrent: unexpected },
           floorReader: { loadCurrent: unexpected },
-          promotionEvaluation: { evaluate: unexpected },
           tierReader: { loadCurrent: unexpected },
         });
 
@@ -1008,6 +1000,7 @@ for (const variant of [
               }),
             execute: marketContract1225,
           },
+          promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
           validation: makePricingExternalOwnerEvidenceValidationService(),
         },
       );
@@ -1143,7 +1136,6 @@ for (const variant of [
               })),
             ),
         },
-        promotionEvaluation: { evaluate: () => Effect.die('Ordinary candidate must not activate Promotion') },
         tierReader: {
           loadCurrent: (_request, _attempt, line, _price, aggregationGroup) =>
             Effect.sync(() => {
@@ -1270,7 +1262,6 @@ for (const materialChange of ['none', 'Price owner revision', 'Group definition 
           externalOwnerEvidence: unavailableExternalOwnerEvidence,
           feeReader: { loadCurrent: unexpected },
           floorReader: { loadCurrent: unexpected },
-          promotionEvaluation: { evaluate: unexpected },
           tierReader: {
             loadCurrent: (_request, _attempt, _line, _price, aggregationGroup) =>
               Effect.gen(function* observeAssignedTierGroup() {

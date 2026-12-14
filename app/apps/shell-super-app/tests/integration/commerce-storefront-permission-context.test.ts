@@ -662,6 +662,12 @@ const requiresTheMarketForProducts = Effect.fn(function* requiresTheMarket(
     422,
     'MARKET_UNAVAILABLE_FOR_SELECTION',
   );
+  // An anonymous visitor of the other company gets nothing the first company's rule shows (#1794).
+  const sibling = productRequests(world, yield* world.accessToken(client, world.siblingCompany));
+  for (const answer of [yield* sibling.list(), yield* sibling.detail(productId)]) {
+    yield* expectProblem(world, answer, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+    expect(answer.text).not.toContain(productId);
+  }
 });
 
 /**

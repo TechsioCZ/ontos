@@ -244,6 +244,7 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
             },
             customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
             market: { acquire: () => Effect.never, execute: () => Effect.never },
+            promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
             validation: makePricingExternalOwnerEvidenceValidationService(),
           },
         );
@@ -375,6 +376,7 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );
@@ -507,6 +509,7 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );

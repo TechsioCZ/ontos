@@ -579,6 +579,30 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
     }),
   );
 
+  it.live('gives each of two allowed subjects of one reference its own exact scope (#1790)', () =>
+    Effect.gen(function* twoScopes() {
+      const otherSource = { ...source, resourceId: 'fictional-provider-subject-2' };
+      const otherRef = PreVerificationBindingRefSchema.make('20000000-0000-4000-8000-0000000000b2');
+      const bindings = [
+        bindingOf({ validUntil: FAR }),
+        bindingOf({ bindingRef: otherRef, source: otherSource, validUntil: FAR }),
+      ];
+      for (const [ref, recipientRef] of [
+        [bindingRef, source],
+        [otherRef, otherSource],
+      ] as const) {
+        const answer = yield* askOver(scopeFrom('communications'), requestOf({ bindingRef: ref, recipientRef }), {
+          bindings,
+        });
+        expect(answer).toMatchObject({
+          evidence: { evaluatedScope: { subjectRef: { resourceId: ref } } },
+          facts: { bindingRef: ref, recipientRef },
+          outcome: 'ALLOWED',
+        });
+      }
+    }),
+  );
+
   it('refuses a subject locator where the reference belongs, and the reverse', () => {
     const decode = Schema.decodeUnknownExit(PreVerificationEligibilityRequestSchema, { onExcessProperty: 'error' });
     for (const swapped of [

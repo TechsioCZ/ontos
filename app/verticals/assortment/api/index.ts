@@ -78,6 +78,7 @@ import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
 import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
 import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
+import { storefrontPurchaseEligibilityReadApiLive } from './storefront-purchase-eligibility-read-server.ts';
 import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -276,6 +277,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontPurchaseEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     visibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>

@@ -107,6 +107,15 @@ it.live(
         const companyPartyId = randomUUID();
         const counterpartyId = randomUUID();
         const customerRoleId = randomUUID();
+        // A second, unrelated company of the same Tenant: its own Party organization, Counterparty and role.
+        const secondCompany = { counterpartyId: randomUUID(), partyId: randomUUID(), roleId: randomUUID() };
+        const secondCompanyProfileIds = new Set<string>();
+        const companyOf = (counterpartyResourceId: string) => {
+          if (counterpartyResourceId === counterpartyId) {
+            return { partyId: companyPartyId, roleId: customerRoleId };
+          }
+          return counterpartyResourceId === secondCompany.counterpartyId ? secondCompany : undefined;
+        };
         let privacyDenied = false;
         let eligibilityChecks = 0;
         const seenOperations: string[] = [];
@@ -116,18 +125,20 @@ it.live(
           Layer.succeed(ProfileCounterpartyRoleEligibilityResolverFactory, {
             make:
               () =>
-              ({ counterpartyResourceId, tenantId }) =>
-                Effect.succeed(
-                  counterpartyResourceId === counterpartyId && tenantId === fixture.tenantId
+              ({ counterpartyResourceId, tenantId }) => {
+                const company = companyOf(counterpartyResourceId);
+                return Effect.succeed(
+                  company !== undefined && tenantId === fixture.tenantId
                     ? {
                         managedLegalEntityId: fixture.legalEntityId,
                         outcome: 'ELIGIBLE' as const,
-                        partyResourceId: companyPartyId,
-                        roleResourceId: customerRoleId,
+                        partyResourceId: company.partyId,
+                        roleResourceId: company.roleId,
                         roleResourceRevision: '2026-11-07T00:00:00.000Z',
                       }
                     : { outcome: 'INDETERMINATE' as const },
-                ),
+                );
+              },
           }),
           Layer.succeed(CommerceOrganizationProfileIcoEligibility, {
             check: (scope, input, requirementKey) => {
@@ -157,7 +168,9 @@ it.live(
                 outcome: 'NOT_APPLICABLE',
                 partyRef: {
                   moduleId: 'party.registry',
-                  resourceId: companyPartyId,
+                  resourceId: secondCompanyProfileIds.has(input.profileRef.resourceId)
+                    ? secondCompany.partyId
+                    : companyPartyId,
                   resourceType: 'party.registry.party',
                   tenantId: fixture.tenantId,
                 },
@@ -358,6 +371,66 @@ it.live(
             Match.orElse(() => false),
           ),
         ).toBe(true);
+        // The second company records the very ICO the first one holds now: its own profile, ledger and receipt.
+        const secondProfileAck = yield* runAction({
+          payload: yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)({
+            effectiveAt: '2025-01-01T00:00:00.000Z',
+            subject: {
+              counterpartyRef: {
+                moduleId: 'party.registry',
+                resourceId: secondCompany.counterpartyId,
+                resourceType: 'party.registry.counterparty',
+                tenantId: fixture.tenantId,
+              },
+              kind: 'COUNTERPARTY',
+              sellingLegalEntityRef: {
+                moduleId: 'core.identity',
+                resourceId: fixture.legalEntityId,
+                resourceType: 'core.identity.legal-entity',
+                tenantId: fixture.tenantId,
+              },
+            },
+            trigger: 'AUTHORIZED_ONBOARDING',
+          }),
+          principal,
+          registration: createCounterpartyPurchasingProfileAction,
+          transport: transport(),
+        }).pipe(Effect.provideContext(context));
+        expect(secondProfileAck.outcome).toBe('PROFILE_CREATED');
+        expect(secondProfileAck.profileRef.resourceId).not.toBe(profileAck.profileRef.resourceId);
+        secondCompanyProfileIds.add(secondProfileAck.profileRef.resourceId);
+        const secondRequest = { profileRef: secondProfileAck.profileRef };
+        // The first company's value gives the second one nothing.
+        expect(
+          Match.value(yield* read(secondRequest)).pipe(
+            Match.tag('ABSENT', (value) => value.revision === 0 && value.history.length === 0),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        const sameIco = yield* change(
+          yield* Schema.decodeUnknownEffect(ChangeOrganizationCustomerProfileIcoPayloadSchema)({
+            ...set,
+            effectId: randomUUID(),
+            identifier: { identifierType: 'ICO', value: '27074358' },
+            originalInput: '27074358',
+            profileRef: secondProfileAck.profileRef,
+          }),
+        );
+        expect(sameIco).toMatchObject({
+          assertion: { normalizedValue: '27074358', profileRef: secondProfileAck.profileRef, revision: 1 },
+          outcome: 'APPLIED',
+        });
+        expect(
+          Match.value(yield* read(secondRequest)).pipe(
+            Match.tag('PRESENT', (value) => value.revision === 1 && value.history.length === 1),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(yield* read(request)).toEqual(current);
+        // Neither profile answers for the other's recorded effect.
+        expect(
+          yield* Effect.flip(read({ ...secondRequest, actionInvocationId: firstRow.actionInvocationId })),
+        ).toMatchObject({ code: 'read_handler_unavailable' });
         const end = yield* Schema.decodeUnknownEffect(ChangeOrganizationCustomerProfileIcoPayloadSchema)({
           countryCode: 'CZ',
           effectId: randomUUID(),
@@ -399,12 +472,14 @@ it.live(
         }
         expect(yield* Effect.flip(read(request, foreign.manager))).toMatchObject({ code: 'read_handler_unavailable' });
         const rows = yield* admin.select().from(customerProfileIcoAssertions);
-        expect(rows).toHaveLength(3);
-        expect(rows.filter((row) => row.isCurrent)).toHaveLength(0);
-        expect(rows.every((row) => row.customerProfileId === profileAck.profileRef.resourceId)).toBe(true);
+        expect(rows).toHaveLength(4);
+        // Ending the first company's value leaves the second company's own, equal value current.
+        expect(rows.filter((row) => row.isCurrent).map((row) => [row.customerProfileId, row.normalizedValue])).toEqual([
+          [secondProfileAck.profileRef.resourceId, '27074358'],
+        ]);
+        expect(rows.filter((row) => row.customerProfileId === profileAck.profileRef.resourceId)).toHaveLength(3);
         const profiles = yield* admin.select().from(customerProfiles);
-        expect(profiles).toHaveLength(1);
-        expect(profiles[0]?.profileKind).toBe('COUNTERPARTY');
+        expect(profiles.map((profile) => profile.profileKind)).toEqual(['COUNTERPARTY', 'COUNTERPARTY']);
         for (const response of [original, corrected, ended, receipt, current, afterEnd]) {
           const output = JSON.stringify(response);
           expect(output).not.toContain('actorPrincipalId');

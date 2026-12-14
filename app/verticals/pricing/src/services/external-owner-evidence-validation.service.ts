@@ -36,11 +36,8 @@ import {
   PricingSourceEvidenceVerifiedAbsentSchema,
   PricingSourceEvidenceVerifiedPresentSchema,
 } from '@app/pricing-contracts/domain/source-revision-evidence';
-import type { PromotionContributionOutcome } from '@app/pricing-contracts/domain/promotion-contribution';
-import {
-  PromotionContributionDecisionSchema,
-  PromotionContributionOutcomeSchema,
-} from '@app/pricing-contracts/domain/promotion-contribution';
+import { PricingPromotionCompositionReadySchema } from '@app/pricing-contracts/domain/promotion-composition';
+import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
 import type {
   OwnerVerifiableSetCompletenessEvidence,
   OwnerVerifiableSetCompletenessEvidenceEncoded,
@@ -109,7 +106,7 @@ export interface PricingPriceGroupEvidenceValidationInput extends PricingExterna
 }
 
 export interface PricingPromotionEvidenceValidationInput extends PricingExternalOwnerEvidenceExpectation {
-  readonly outcome: PromotionContributionOutcome;
+  readonly composition: PricingPromotionCompositionReady;
   readonly sourceEvidence: PricingSourceEvidenceResult;
 }
 
@@ -129,7 +126,7 @@ export type PricingRetainedPromotionEvidenceInput =
   | { readonly kind: 'PROMOTION_NOT_SELECTED' }
   | {
       readonly kind: 'PROMOTION_SELECTED';
-      readonly validation: PricingExternalOwnerEvidenceAccepted<PromotionContributionOutcome>;
+      readonly validation: PricingExternalOwnerEvidenceAccepted<PricingPromotionCompositionReady>;
     };
 
 export interface PricingRetainedExternalOwnerEvidenceInput {
@@ -171,7 +168,7 @@ export interface PricingExternalOwnerEvidenceValidationService {
   readonly validatePromotion: (
     input: PricingPromotionEvidenceValidationInput,
   ) => Effect.Effect<
-    PricingExternalOwnerEvidenceAccepted<PromotionContributionOutcome>,
+    PricingExternalOwnerEvidenceAccepted<PricingPromotionCompositionReady>,
     PricingExternalOwnerEvidenceMismatch
   >;
 }
@@ -190,9 +187,9 @@ type Completeness = OwnerVerifiableSetCompletenessEvidence | OwnerVerifiableSetC
 const instant = (value: string | DateTime.Utc): string =>
   Schema.is(Schema.String)(value) ? value : DateTime.formatIso(value);
 
-const sameCompleteness = (left: Completeness, right: Completeness): boolean =>
+/** The owner set a completeness proof names, whenever it was observed. */
+const sameCompletenessSet = (left: Completeness, right: Completeness): boolean =>
   left.ownerRevision === right.ownerRevision &&
-  instant(left.observedAt) === instant(right.observedAt) &&
   (left.nextApplicabilityBoundary === undefined ? undefined : instant(left.nextApplicabilityBoundary)) ===
     (right.nextApplicabilityBoundary === undefined ? undefined : instant(right.nextApplicabilityBoundary)) &&
   left.scope.kind === right.scope.kind &&
@@ -307,18 +304,6 @@ const priceGroupExpectedProofClasses = (
     Match.exhaustive,
   );
 };
-
-const promotionExpectedProofClasses = (outcome: PromotionContributionOutcome): readonly ProofClass[] =>
-  Match.value(outcome).pipe(
-    Match.tag('PROMOTION_CONTRIBUTION_APPLIED', () => ['PRESENT'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_PARKED_NON_POSITIVE_BASIS', () => ['PRESENT'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_NOT_APPLICABLE', () => ['ABSENT'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_CONFLICT', () => ['CONFLICT'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_UNAVAILABLE', () => ['UNVERIFIABLE'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_UNVERIFIABLE', () => ['UNVERIFIABLE'] as const),
-    Match.tag('PROMOTION_CONTRIBUTION_INVALID', () => ['MISSING'] as const),
-    Match.exhaustive,
-  );
 
 const accepted = <OwnerPayload>(
   ownerPayload: OwnerPayload,
@@ -541,11 +526,8 @@ export const makePricingExternalOwnerEvidenceValidationService = (): PricingExte
         );
       }
       if (input.promotion.kind === 'PROMOTION_SELECTED') {
-        const promotionRequest = input.promotion.validation.ownerPayload.request;
-        if (
-          promotionRequest.candidate.candidateRef !== input.candidateRef ||
-          !sameDecision(promotionRequest.candidate.decision, input.decision)
-        ) {
+        const composition = input.promotion.validation.ownerPayload;
+        if (composition.candidateRef !== input.candidateRef || !sameDecision(composition.decision, input.decision)) {
           return yield* mismatch(
             owner,
             'CANDIDATE_CONTEXT_MISMATCH',
@@ -705,33 +687,36 @@ export const makePricingExternalOwnerEvidenceValidationService = (): PricingExte
   validatePromotion: Effect.fn('PricingExternalOwnerEvidenceValidation.validatePromotion')(
     function* validatePromotion(input) {
       const owner = PROMOTION_OWNER;
-      if (!Schema.is(PromotionContributionOutcomeSchema)(input.outcome)) {
-        return yield* mismatch(owner, 'MALFORMED_OWNER_PAYLOAD', 'Promotion contribution outcome is malformed');
+      const { composition } = input;
+      if (!Schema.is(PricingPromotionCompositionReadySchema)(composition)) {
+        return yield* mismatch(owner, 'MALFORMED_OWNER_PAYLOAD', 'Promotion composition is malformed');
       }
       const evidence = yield* decodeSourceEvidence(owner, input.sourceEvidence);
-      const { operationTime: effectiveAt, tenantId } = input.outcome.request.candidate.decision;
+      const { operationTime: effectiveAt, tenantId } = composition.decision;
       yield* validateScope(evidence, owner, 'PROMOTION', tenantId, effectiveAt, input);
-      if (input.outcome.request.exactPredicateRef !== input.expectedPredicateRef) {
+      if (composition.currentnessEvidence.exactPredicateRef !== input.expectedPredicateRef) {
         return yield* mismatch(
           owner,
           'OWNER_SCOPE_MISMATCH',
-          'Promotion outcome does not bind the requested predicate',
+          'Promotion composition does not bind the requested predicate',
         );
       }
-      yield* requireProofClass(owner, evidence, promotionExpectedProofClasses(input.outcome));
+      yield* requireProofClass(
+        owner,
+        evidence,
+        composition.promotion.outcome === 'PROMOTION_APPLIED' ? ['PRESENT'] : ['ABSENT'],
+      );
       const completeness = evidenceCompleteness(evidence);
-      if (
-        Schema.is(PromotionContributionDecisionSchema)(input.outcome) &&
-        (Option.isNone(completeness) ||
-          !sameCompleteness(input.outcome.ownerEvidence.completenessEvidence, completeness.value))
-      ) {
+      const retained = composition.promotion.ownerEvidence.completenessEvidence;
+      // Each owner replay observes again, so the observation instant is not part of the set identity.
+      if (Option.isNone(completeness) || !sameCompletenessSet(retained, completeness.value)) {
         return yield* mismatch(
           owner,
           'OWNER_EVIDENCE_MISMATCH',
-          'Promotion eligible-set evidence was not preserved losslessly',
+          'Promotion application-set evidence was not preserved losslessly',
         );
       }
-      return accepted(input.outcome, evidence);
+      return accepted(composition, evidence);
     },
   ),
 });

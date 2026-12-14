@@ -21,7 +21,7 @@ it.effect('admits an active human Principal of this tenant as an Owner and refus
     });
     expect(yield* service.check(principalId)).toBe('allowed');
     expect(yield* service.check('30000000-0000-4000-8000-000000000099')).toBe('denied');
-    expect(yield* service.candidates('elig')).toEqual([candidate]);
+    expect(yield* service.candidates('elig', { matchDisplayName: true })).toEqual([candidate]);
   }),
 );
 

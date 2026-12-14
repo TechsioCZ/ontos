@@ -1,4 +1,4 @@
-import { DateTime, Duration, Effect, Option, Stream } from 'effect';
+import { DateTime, Duration, Effect, Layer, Option, Stream } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { sha256Bytes } from '../crypto/sha256.ts';
 import { Hex } from 'effect/encoding';
@@ -6,6 +6,7 @@ import { HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientError, HttpClientResponse } from 'effect/http';
 
 import {
+  ObjectStorage,
   ObjectStorageChecksumUnsupported,
   ObjectStorageNetworkError,
   ObjectStorageObjectExists,
@@ -20,7 +21,7 @@ import type {
   ObjectStorageService,
   PutObjectRequest,
 } from './object-storage.ts';
-import { S3_MAXIMUM_PART_BYTES, S3_MINIMUM_PART_BYTES } from './s3-config.ts';
+import { S3_MAXIMUM_PART_BYTES, S3_MINIMUM_PART_BYTES, loadS3ObjectStorageConfig } from './s3-config.ts';
 import type { S3ObjectStorageConfigValue } from './s3-config.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from './s3-signing.ts';
 import type { MediaStorageKey } from './storage-key.ts';
@@ -587,3 +588,13 @@ export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* m
   };
   return service;
 });
+
+/**
+ * The adapter as a layer, configured from `CORE_MEDIA_S3_*` (process environment, then the root environment file). It
+ * fails to build when the configuration is missing or malformed, so an operator tool never runs against a guess; the
+ * Shell composes its own tolerant variant that falls back to an unconfigured store.
+ */
+export const s3ObjectStorageLayer = Layer.effect(
+  ObjectStorage,
+  loadS3ObjectStorageConfig().pipe(Effect.flatMap(makeS3ObjectStorage)),
+);

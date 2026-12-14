@@ -2,6 +2,7 @@
 // @ontos-action-owner payment.term-catalog
 // @ontos-action-slug retire-payment-term
 import type { ActionHandlerContext } from '@app/core-runtime';
+import type { ReservePaymentTermRetirementResult } from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
@@ -26,25 +27,19 @@ import {
   PaymentTermRetirementReservationUnavailable,
 } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
-import type {
-  PaymentTermCatalogPersistence,
-  paymentTermCatalogPersistenceForScope,
-} from '../persistence/payment-term-catalog-persistence.ts';
+import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-catalog-persistence.ts';
 import { paymentTermStaffSearchedPersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
 } from '../persistence/payment-term-catalog-persistence.ts';
 import {
-  PaymentTermRetirementPreparations,
-  planPaymentTermRetirement,
-  readPreparedPaymentTermRetirement,
+  PaymentTermRetirementAttempts,
+  paymentTermRetirementReservationPending,
+  pendingBecause,
   settlePaymentTermRetirementAttempt,
-} from '../services/payment-term-retirement-preparation.ts';
-import type {
-  PaymentTermRetirementPreparationFailure,
-  PreparedPaymentTermRetirement,
-} from '../services/payment-term-retirement-preparation.ts';
+} from '../integrations/customer-payment-term-retirement-settlement.ts';
+import { paymentTermNotFound, paymentTermRetirementBasis } from '../domain/payment-term-retirement-basis.ts';
 import { createRetirePaymentTermPaymentTermCatalogPaymentTermRetiredV1OutboxMessage } from './retire-payment-term.payment-term-catalog-payment-term-retired-v1.outbox-message.ts';
 
 export { RetirePaymentTermPayloadSchema } from '../../shared/actions/retire-payment-term.ts';
@@ -62,45 +57,145 @@ const ErrorSchema = Schema.Union([
   PaymentTermRetirementReservationRejected,
   PaymentTermRetirementReservationUnavailable,
 ]);
+export type RetirePaymentTermDomainError = typeof ErrorSchema.Type;
 const MODULE_KEY = 'payment.term-catalog' as const;
 const domainEvents = {
   'payment.term-catalog.payment-term-retired.v1': RetirePaymentTermResultSchema,
 } as const;
-export type RetirePaymentTermServices = PaymentTermCatalogPersistence & {
-  /** The Customer Context verdict this invocation obtained before its write transaction opened. */
-  readonly preparedRetirement: (
-    actionInvocationId: string,
-  ) => Effect.Effect<PreparedPaymentTermRetirement, PaymentTermRetirementPreparationFailure>;
-};
+export interface PaymentTermAffectedUseAuthority {
+  readonly verifyRetirementGovernance: (input: {
+    readonly claimedAssessment: PaymentTermAffectedUseAssessment;
+    readonly claimedDisposition: PaymentTermAffectedUseDisposition;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+  }) => Effect.Effect<
+    {
+      readonly assessment: PaymentTermAffectedUseAssessment;
+      readonly disposition: PaymentTermAffectedUseDisposition;
+    },
+    PaymentTermAffectedUseAssessmentRejected | PaymentTermAffectedUseAssessmentUnavailable
+  >;
+}
+export interface PaymentTermRetirementAuthority {
+  readonly commitRetirement: (input: {
+    readonly actionInvocationId: string;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+    readonly reason: string;
+    readonly reservationRef: string;
+  }) => Effect.Effect<
+    { readonly reservationRef: string },
+    PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+  >;
+  /** The live reservation covering any of the terms, or none; with a creation key, the one reserved under it. */
+  readonly lookupRetirement: (input: {
+    readonly actionInvocationId: string;
+    readonly creationKey?: string;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+    readonly reason: string;
+  }) => Effect.Effect<
+    Option.Option<ReservePaymentTermRetirementResult>,
+    PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+  >;
+  readonly releaseRetirement: (input: {
+    readonly actionInvocationId: string;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+    readonly reason: string;
+    readonly reservationRef: string;
+  }) => Effect.Effect<
+    { readonly reservationRef: string },
+    PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+  >;
+  readonly reserveRetirement: (input: {
+    readonly actionInvocationId: string;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+    readonly reason: string;
+  }) => Effect.Effect<
+    ReservePaymentTermRetirementResult,
+    PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+  >;
+}
+export type RetirePaymentTermServices = PaymentTermCatalogPersistence &
+  PaymentTermAffectedUseAuthority & {
+    /**
+     * The reservation fence inside the retirement transaction: the owner reservation this attempt took before the
+     * transaction covers these terms, and no later attempt has claimed the term since.
+     */
+    readonly confirmReservation: (input: {
+      readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+      readonly paymentTermRef: PaymentTermRef;
+    }) => Effect.Effect<void, PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable>;
+  };
 
 const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRetirePaymentTermServices')(
   function* makeRetirementServices(
-    transaction: Parameters<typeof paymentTermCatalogPersistenceForScope>[0],
-    scope: Parameters<typeof paymentTermCatalogPersistenceForScope>[1],
+    transaction: Parameters<typeof paymentTermStaffSearchedPersistenceForScope>[0],
+    scope: Parameters<typeof paymentTermStaffSearchedPersistenceForScope>[1],
   ) {
     const catalog = yield* paymentTermStaffSearchedPersistenceForScope(transaction, scope);
-    const preparations = yield* Effect.serviceOption(PaymentTermRetirementPreparations);
+    const attempts = yield* Effect.serviceOption(PaymentTermRetirementAttempts);
+    const currentAttempt = Option.isSome(attempts) ? attempts.value.get(scope) : Effect.succeedNone;
     const services: RetirePaymentTermServices = {
       ...catalog,
-      preparedRetirement: (actionInvocationId) => readPreparedPaymentTermRetirement(preparations, actionInvocationId),
+      confirmReservation: Effect.fn('RetirePaymentTermAction.confirmReservation')(function* confirm(input) {
+        const attempt = yield* currentAttempt;
+        if (Option.isNone(attempt)) {
+          return yield* paymentTermRetirementReservationPending('No retirement reservation was taken for this attempt');
+        }
+        const { claimKey, failure, reservation } = attempt.value;
+        if (Option.isSome(failure)) {
+          return yield* failure.value;
+        }
+        // The term stays locked from here to the end of the transaction, so a later attempt waits to claim it.
+        const claim = yield* catalog
+          .lockForRetirement(input.paymentTermRef.resourceId)
+          .pipe(Effect.mapError(pendingBecause('The Payment Term cannot be locked for retirement')));
+        const covers = Option.exists(reservation, ({ owned, paymentTermResourceIds }) => {
+          const reserved = new Set(paymentTermResourceIds);
+          return !owned || input.equivalentPaymentTermRefs.every(({ resourceId }) => reserved.has(resourceId));
+        });
+        if (!Option.contains(claim, claimKey) || !covers) {
+          return yield* paymentTermRetirementReservationPending(
+            'Another retirement attempt took this Payment Term over, or its identities changed',
+          );
+        }
+        return yield* Effect.void;
+      }),
+      // The verdict was asked before this transaction opened: no Customer Context call is made inside it.
+      verifyRetirementGovernance: () =>
+        currentAttempt.pipe(
+          Effect.flatMap((attempt) =>
+            Option.match(attempt.pipe(Option.flatMap(({ governance }) => governance)), {
+              onNone: () =>
+                Effect.fail(
+                  new PaymentTermAffectedUseAssessmentUnavailable({
+                    code: 'payment_term_affected_use_assessment_unavailable',
+                    reason: 'The Payment Term affected use was not assessed before its write transaction',
+                  }),
+                ),
+              onSome: (governance) => governance,
+            }),
+          ),
+        ),
     };
     return services;
   },
 );
 type Definition = PaymentTermDefinition;
-
 const retirementIsBlockedByUse = (
   assessment: PaymentTermAffectedUseAssessment,
   disposition: PaymentTermAffectedUseDisposition,
 ) =>
   (assessment.currentCustomerEntitlementCount > 0 || assessment.openPurchaseCount > 0) &&
   disposition.kind === 'REJECT_IF_IN_USE';
-
-const notFound = (paymentTermRef: PaymentTermRef) =>
-  new PaymentTermNotFound({
-    code: 'payment_term_not_found',
-    reason: `Payment Term ${paymentTermRef.resourceId} does not exist in the trusted scope`,
-  });
 
 const resultFromDefinition = (
   definition: Definition,
@@ -140,15 +235,22 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
   payload: RetirePaymentTermPayload,
   context: ActionHandlerContext<typeof domainEvents, RetirePaymentTermServices>,
 ) {
-  // Re-validated inside the write transaction; the Customer Context reservation and governance verdict
-  // were obtained before it opened (see payment-term-retirement-preparation.ts).
-  const [{ history }, verifiedGovernance] = yield* Effect.all(
-    [
-      planPaymentTermRetirement(payload, context.scope.tenantId, context.services),
-      context.services.preparedRetirement(context.actionInvocationId),
-    ],
-    { concurrency: 1 },
+  const { equivalentPaymentTermRefs, history } = yield* paymentTermRetirementBasis(
+    payload,
+    context.services,
+    context.scope.tenantId,
   );
+  yield* context.services.confirmReservation({
+    equivalentPaymentTermRefs,
+    paymentTermRef: payload.paymentTermRef,
+  });
+  const verifiedGovernance = yield* context.services.verifyRetirementGovernance({
+    claimedAssessment: payload.affectedUseAssessment,
+    claimedDisposition: payload.affectedUseDisposition,
+    effectiveAt: payload.effectiveAt,
+    equivalentPaymentTermRefs,
+    paymentTermRef: payload.paymentTermRef,
+  });
   const affectedUseAssessment = verifiedGovernance.assessment;
   const affectedUseDisposition = verifiedGovernance.disposition;
   const recordRetirementDataAccess = () =>
@@ -199,7 +301,7 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
     reason: payload.reason,
   });
   return yield* Match.value(outcome).pipe(
-    Match.tag('not_found', () => Effect.fail(notFound(payload.paymentTermRef))),
+    Match.tag('not_found', () => Effect.fail(paymentTermNotFound(payload.paymentTermRef))),
     Match.tag('revision_conflict', ({ actualMetadataRevision }) =>
       Effect.fail(
         new PaymentTermRevisionConflict({
@@ -222,7 +324,7 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
         }
         const retiredOption = yield* context.services.getCurrent(payload.paymentTermRef.resourceId);
         if (Option.isNone(retiredOption)) {
-          return yield* notFound(payload.paymentTermRef);
+          return yield* paymentTermNotFound(payload.paymentTermRef);
         }
         const retired = retiredOption.value;
         const result = resultFromDefinition(retired, retiredEffectiveAt, false);
@@ -308,6 +410,5 @@ export const retirePaymentTermAction = defineAction(
   handleRetirePaymentTerm,
   makeRetirePaymentTermServices,
   undefined,
-  // The Customer Context reservation is committed or released only after this transaction settled.
   settlePaymentTermRetirementAttempt,
 );

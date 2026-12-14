@@ -30,7 +30,7 @@
       "name": "Workspace Unit and Component Tests (4/4)",
       "node-artifacts": true,
       "fetch_depth": 512,
-      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-search-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-search-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:component --pool.maxWorkers 1\n",
+      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-search-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/promotion-contracts --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-search-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/promotion-contracts --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:component --pool.maxWorkers 1\n",
       "after-check": "tooling"
     }
   ],
@@ -75,7 +75,9 @@
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
         "./apps/shell-super-app#18/24",
         "./apps/shell-super-app#22/24",
-        "./verticals/commerce-search"
+        "./verticals/commerce-search",
+        "root:scripts/integration/access-approvals-shell-execution.test.mts",
+        "root:scripts/integration/catalog-cart-population-currentness.test.mts"
       ]
     },
     {
@@ -101,7 +103,8 @@
         "root:scripts/integration/auth-communications-contract.test.mts",
         "root:scripts/integration/invitation-communication-outcome-reading.test.mts",
         "./apps/shell-super-app#19/24",
-        "./apps/shell-super-app#23/24"
+        "./apps/shell-super-app#23/24",
+        "root:scripts/integration/communications-privacy-owner-outcome-native.test.mts"
       ]
     },
     {
@@ -156,7 +159,8 @@
         "root:scripts/integration/symmy-c14-assortment-owner-conformance.test.mts",
         "root:scripts/integration/communications-worker-host.test.mts",
         "./apps/shell-super-app#20/24",
-        "./apps/shell-super-app#21/24"
+        "./apps/shell-super-app#21/24",
+        "root:scripts/integration/outbox-dedicated-worker-restart.test.mts"
       ]
     },
     {
@@ -181,7 +185,8 @@
         "./verticals/assortment#1/4",
         "./verticals/commerce-market-catalog#2/4",
         "./verticals/commerce-customer-context#39/56",
-        "root:scripts/integration/access-approvals-owner-runner.test.mts"
+        "root:scripts/integration/access-approvals-owner-runner.test.mts",
+        "root:scripts/integration/payment-term-retirement-recovery.test.mts"
       ],
       "proof-packages": [
         "@app/shell-super-app",
@@ -247,7 +252,9 @@
         "./verticals/commerce-customer-context#33/56",
         "./verticals/commerce-customer-context#43/56",
         "./verticals/assortment#2/4",
-        "root:scripts/integration/trusted-gateway-scope.test.mts"
+        "root:scripts/integration/trusted-gateway-scope.test.mts",
+        "root:scripts/integration/symmy-c14-source-commit-window.test.mts",
+        "root:scripts/integration/symmy-privacy-composition-drain-native.test.mts"
       ]
     },
     {
@@ -317,7 +324,8 @@
         "./verticals/commerce-customer-context#14/56",
         "./verticals/commerce-customer-context#53/56",
         "./verticals/assortment#4/4",
-        "root:scripts/integration/communications-owner-admission.test.mts"
+        "root:scripts/integration/communications-owner-admission.test.mts",
+        "root:scripts/integration/symmy-variant-identity.test.mts"
       ]
     },
     {

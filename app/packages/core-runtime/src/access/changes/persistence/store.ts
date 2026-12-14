@@ -38,6 +38,11 @@ export interface CatalogPublication {
 }
 
 export interface PublishCatalogInput {
+  /**
+   * The release this one succeeds. Under the publication lock the store refuses the write when another
+   * release became current meanwhile, so two promotions never fork the catalog's history.
+   */
+  readonly expectedCurrentId?: CatalogSnapshotId;
   /** The release as the module's published declarations produced it; entries are the catalog only. */
   readonly snapshot: CatalogSnapshot;
 }
@@ -121,6 +126,13 @@ export interface AccessChangesStoreService {
   readonly loadPublishedCatalog: (
     transaction?: CoreTransaction,
   ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessChangesStoreError>;
+  /**
+   * Releases in publication order, oldest first. With ids, only those releases and each one's
+   * predecessor: what a change of declarations is read from.
+   */
+  readonly loadReleaseHistory: (
+    snapshotIds?: readonly string[],
+  ) => Effect.Effect<readonly CatalogSnapshot[], AccessChangesStoreError>;
   /** One tenant's intent, visible only under that tenant's installed scope. */
   readonly loadTenantChanges: (scope: OperationalScope) => Effect.Effect<AccessChangesState, AccessChangesStoreError>;
   /** Publishes one release; a retry of the same digest is a no-op, a different one is refused. */

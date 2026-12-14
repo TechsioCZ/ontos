@@ -56,6 +56,8 @@ import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import { ModuleKeySchema, RecordKeySchema } from '../access/ids.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
+import { governByRelease } from '../access/enforcement/released-field-paths.ts';
+import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { computeCanonicalValueHash } from '../actions/repository.ts';
@@ -188,6 +190,11 @@ export interface ReadRuntimeOptions {
   readonly onStage?: (stage: ReadRuntimeStage) => void;
   readonly ownerAuthorizationOverlay?: (typeof OwnerAuthorizationOverlay)['Service'];
   readonly ownerRegistration?: VerticalRuntimeRegistration;
+  /**
+   * The published field groups the redaction also follows (T1-2). A composition without it governs the
+   * deployed descriptor's paths only.
+   */
+  readonly releasedFieldPaths?: ReleasedFieldPathsService;
   readonly shellSystemReads?: ShellSystemReadRegistrations;
 }
 
@@ -1532,9 +1539,9 @@ const readRuntimeFromDependencies = <
       readTarget: Option.Option<AccessRecordTarget>,
       ownedTransaction: CoreTransaction | undefined,
     ): Effect.fn.Return<readonly (readonly string[])[], ReadPermissionUnavailable> {
-      const groups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
+      const declaredGroups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
       const parent = descriptor.accessDeclaration;
-      if (groups.length === 0) {
+      if (declaredGroups.length === 0) {
         return NO_FIELD_PATHS;
       }
       if (accessDecision === undefined || parent === undefined) {
@@ -1545,6 +1552,22 @@ const readRuntimeFromDependencies = <
           reason: 'The declared read field groups could not be decided',
         });
       }
+      // The published release also governs what it named before this deploy (T1-2): a path the code
+      // dropped or moved stays projected out until a release without it is published.
+      const groups =
+        options.releasedFieldPaths === undefined
+          ? declaredGroups
+          : yield* options.releasedFieldPaths.governed(declaredGroups, ownedTransaction).pipe(
+              Effect.mapError((cause) =>
+                preserveFailureCause(
+                  new ReadPermissionUnavailable({
+                    code: 'read_permission_unavailable',
+                    reason: 'The published read field groups could not be read',
+                  }),
+                  cause,
+                ),
+              ),
+            );
       const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
       const parentRead = parentReadOf(readTarget, parent);
       const answers = yield* Effect.forEach(
@@ -2427,6 +2450,10 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
     ownerAuthorizationOverlay: Option.isSome(ownerAuthorizationOverlay)
       ? ownerAuthorizationOverlay.value
       : failClosedOwnerAuthorizationOverlay,
+    releasedFieldPaths: {
+      governed: (groups: readonly AccessFieldGroup[], transaction?: CoreDbExecutor) =>
+        governByRelease(transaction ?? database.executor, groups),
+    } satisfies ReleasedFieldPathsService,
     scopeResolver,
   };
 });
@@ -2443,6 +2470,7 @@ export const ReadRuntimeLive = Layer.effect(
         gateway,
         moduleCallRoute,
         ownerAuthorizationOverlay,
+        releasedFieldPaths,
         scopeResolver,
       }) =>
         readRuntimeFromDependencies(
@@ -2451,7 +2479,7 @@ export const ReadRuntimeLive = Layer.effect(
           scopeResolver,
           contextAccess,
           withOptional(
-            { accessDecision, ownerAuthorizationOverlay },
+            { accessDecision, ownerAuthorizationOverlay, releasedFieldPaths },
             'moduleCallRoute',
             Option.getOrUndefined(moduleCallRoute),
           ),
@@ -2480,12 +2508,13 @@ export const makeReadRuntimeLive = (
         gateway,
         moduleCallRoute,
         ownerAuthorizationOverlay,
+        releasedFieldPaths,
         scopeResolver,
       } = yield* readRuntimeDependencies;
       const shellSystemReads =
         hosting !== undefined && 'shellSystemReads' in hosting ? hosting.shellSystemReads : undefined;
       const baseOptions: ReadRuntimeOptions = withOptional(
-        { accessDecision, applicationComposition, expectedDeployment, ownerAuthorizationOverlay },
+        { accessDecision, applicationComposition, expectedDeployment, ownerAuthorizationOverlay, releasedFieldPaths },
         'moduleCallRoute',
         Option.getOrUndefined(moduleCallRoute),
       );

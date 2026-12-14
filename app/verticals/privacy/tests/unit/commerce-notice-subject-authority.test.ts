@@ -11,6 +11,7 @@ import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.t
 import {
   CommerceCustomerContextNoticeSubjectAuthorityService,
   CommerceCustomerContextNoticeSubjectAuthorityServiceLive,
+  CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
 } from '../../src/integrations/commerce-customer-context/commerce-customer-context-notice-subject-authority.service.ts';
 import {
   PrivacySubjectPartyCredentials,
@@ -317,5 +318,23 @@ it.effect('rejects unsupported credential kinds before acquiring any foreign-own
       expect(Result.isFailure(proof.result)).toBe(true);
       expect(proof.calls).toEqual([]);
     }
+  }),
+);
+
+it.effect('answers unavailable from the unbound provider, whatever the Subject and scope, and reads no owner', () =>
+  Effect.gen(function* unboundProvider() {
+    let ownerReads = 0;
+    const service = yield* CommerceCustomerContextNoticeSubjectAuthorityService.pipe(
+      Effect.provide(CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive),
+    );
+    const ports = service.forScope({
+      scope,
+      subjects: { listSubjects: () => Effect.sync(() => (ownerReads += 1)).pipe(Effect.as([subject])) },
+    });
+    for (const target of [request, { ...request, retailProfileId: 'profile:other' }]) {
+      const failure = yield* ports.resolve(target).pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: 'privacy_notice_acknowledgement_unavailable' });
+    }
+    expect(ownerReads).toBe(0);
   }),
 );

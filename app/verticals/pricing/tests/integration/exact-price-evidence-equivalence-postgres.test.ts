@@ -1323,7 +1323,6 @@ const nativeWhole1279 = Effect.fn('test.1279.nativeWhole')(function* nativeWhole
     floorReader: {
       loadCurrent: (...args) => Context.get(context, CurrentPricingDecisionZeroFloorSetReader).loadCurrent(...args),
     },
-    promotionEvaluation: { evaluate: () => Effect.die('No Promotion selected in native1279') },
     tierReader: {
       loadCurrent: (...args) => Context.get(context, CurrentPricingDecisionTierSetReader).loadCurrent(...args),
     },

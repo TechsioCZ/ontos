@@ -13,10 +13,8 @@
         "agents": "Agenti"
       },
       "common": {
-        "after": "Po",
         "afterState": "Po změně",
         "back": "Zpět",
-        "before": "Před",
         "beforeState": "Před změnou",
         "cancel": "Zrušit",
         "close": "Zavřít",
@@ -266,7 +264,35 @@
         "confirmRemove": "Odebrat roli? Přístup zanikne okamžitě.",
         "assigned": "Role byla přiřazena.",
         "removed": "Role byla odebrána.",
-        "selfReduction": "Odebrat vlastní oprávnění je vždy možné."
+        "selfReduction": "Odebrat vlastní oprávnění je vždy možné.",
+        "provenance": {
+          "title": "Kdo to změnil",
+          "attributedTo": "Přičteno osobě",
+          "created": "Vytvořil(o)",
+          "ended": "Ukončil(o)",
+          "unknown": "Nezaznamenáno: kdo tuto změnu provedl, není známo.",
+          "executor": "Provedl",
+          "impersonator": "Pracovník podpory jednající za provádějícího",
+          "requester": "Požádal",
+          "noRequester": "Nikdo není zaznamenán jako žadatel",
+          "module": "Zdrojový modul",
+          "recordedAt": "Zaznamenáno",
+          "evidenceOnly": "Jde o doklad, kdo řádek změnil. Není to schválení ani souhlas.",
+          "executorKind": {
+            "human": "osoba",
+            "service": "služba",
+            "integration": "integrace",
+            "agent": "softwarový agent",
+            "system": "systémová úloha",
+            "unknown": "neznámý aktér"
+          },
+          "authMethod": {
+            "session": "přihlášený",
+            "api_key": "klíč API",
+            "system": "systém",
+            "support_impersonation": "přístup podpory"
+          }
+        }
       },
       "changes": {
         "title": "Novinky v oprávněních",
@@ -287,7 +313,8 @@
           "renamed": "Přejmenování",
           "split": "Rozdělení",
           "removed": "Odebrání",
-          "risk_changed": "Změna rizika"
+          "risk_changed": "Změna rizika",
+          "declaration_changed": "Změna deklarace"
         },
         "provenance": "Původ",
         "sourceCatalog": "Snímek katalogu",
@@ -316,7 +343,8 @@
           "already_removed": "Oprávnění už bylo odebrané.",
           "capability_not_published": "Oprávnění už není v publikovaném katalogu.",
           "cell_revoked_later": "Buňka byla později odvolána.",
-          "role_missing": "Role už neexistuje."
+          "role_missing": "Role už neexistuje.",
+          "declaration_unsupported": "Aktuální vydání už tuto buňku nepodporuje."
         },
         "undoneTerminal": "Vrácenou položku už nelze znovu přijmout ani odmítnout. Nová změna vznikne jako nová položka.",
         "noRevocationRestore": "Vrácení nikdy neobnoví odebrané oprávnění.",
@@ -327,6 +355,8 @@
         "previewDecline": "Zobrazit náhled odmítnutí",
         "previewUndo": "Zobrazit náhled vrácení",
         "selectItem": "Vybrat položku {{item}}",
+        "chooseRoles": "Přijmout do těchto rolí",
+        "chooseOneRole": "Vyberte alespoň jednu roli, do které se má položka přijmout.",
         "loadMore": "Načíst další",
         "affectedPeopleCount_one": "{{count}} dotčený člověk",
         "affectedPeopleCount_few": "{{count}} dotčení lidé",
@@ -334,7 +364,23 @@
         "affectedPeopleCount_other": "{{count}} dotčených lidí",
         "adopted": "Položka byla přijata.",
         "declined": "Položka byla odmítnuta.",
-        "undone": "Položka byla vrácena."
+        "undone": "Položka byla vrácena.",
+        "declaration": {
+          "title": "Co vydání změnilo v deklaraci",
+          "property": "Vlastnost",
+          "permission": "Oprávnění",
+          "kind": "Druh",
+          "risk": "Riziko",
+          "modes": "Režimy",
+          "selectors": "Rozsah záznamů",
+          "fieldClass": "Třída polí",
+          "amountInput": "Vstup částky",
+          "parentKey": "Nadřazené oprávnění",
+          "ephemeral": "Krátkodobé potvrzení",
+          "yes": "Ano"
+        },
+        "acknowledgeOnly": "Přijetí jen zaznamená, že jste změnu zkontrolovali. Žádnou roli nezmění; oprávnění rolí upravíte v obrazovce Role.",
+        "noSuggestedRole": "Žádná role se nenabízí, proto položku nelze přijmout. Po kontrole ji odmítněte; oprávnění případně přidělíte v obrazovce Role."
       },
       "approvals": {
         "title": "Ke schválení",
@@ -365,7 +411,7 @@
         "redactedCount_many": "{{count}} zakrytého údaje",
         "redactedCount_other": "{{count}} zakrytých údajů",
         "ownAuthority": "Příkaz se provede vaším oprávněním, ne oprávněním žadatele.",
-        "executeDisabled": "Tlačítko zůstává vypnuté, dokud není doložené jednorázové provedení příkazu.",
+        "executeDisabled": "Tato akce není zapojená do provedení po schválení, proto tlačítko zůstává vypnuté.",
         "frozenCommandHelp": "Obsah příkazu se zafixoval při vzniku návrhu a při provedení se znovu ověří jeho otisk.",
         "recordPreview": "Náhled záznamu",
         "requester": "Žadatel",
@@ -380,8 +426,9 @@
           "withdraw": "Stáhnout návrh",
           "execute": "Schválit a provést mými právy"
         },
+        "executeNeedsApproval": "Příkaz lze provést až po schválení.",
         "executeHelp": "Příkaz provede vaše identita a vaše oprávnění. Žadatel ani agent ho provést nemůže.",
-        "executeUnavailable": "Provedení zatím není dostupné. Bez doloženého jednorázového provedení se nespouští.",
+        "executeUnavailable": "Toto nasazení Akci tohoto schválení neprovádí, proto provedení zůstává vypnuté.",
         "executionFailed": "Příkaz se nepodařilo provést. Zkontrolujte stav návrhu a zkuste to znovu.",
         "executed": "Příkaz byl proveden.",
         "approved": "Návrh byl schválen.",
@@ -391,7 +438,7 @@
         "requesterCannotApprove": "Vlastní návrh schválit nemůžete.",
         "humanOnly": "Schvalovat a provádět může jen člověk.",
         "concurrentChange": "Návrh mezitím změnil stav. Načtěte ho znovu.",
-        "readOnly": "Zatím jen náhled. Provedení se odemkne až po doložení jednorázového provedení."
+        "readOnly": "Jen náhled. Toto nasazení Akci tohoto schválení neprovádí."
       },
       "why": {
         "title": "Proč?",

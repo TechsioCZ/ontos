@@ -17,6 +17,43 @@ export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
+    privileges: ['select', 'insert'],
+    reason: 'Access write provenance is append-only evidence',
+    table: 'core.access_write_provenance',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: 'An access proposal is decided by compare-and-set and never deleted',
+    table: 'core.access_proposals',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'The frozen command of an approval is never changed after it is proposed',
+    table: 'core.access_frozen_commands',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'An execution mandate is append-only authority evidence',
+    table: 'core.access_mandates',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'The grants named by an execution mandate are append-only authority evidence',
+    table: 'core.access_mandate_grants',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_entries',
+  },
+  {
     privileges: ['select'],
     reason: 'Only Catalog Product mutation triggers may advance the inventory epoch',
     table: 'catalog.product_inventory_epochs',

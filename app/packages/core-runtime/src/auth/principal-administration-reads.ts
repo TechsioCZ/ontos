@@ -59,6 +59,8 @@ interface IdentityReadServices {
   readonly listManaged: (input: {
     readonly limit: number;
     readonly offset: number;
+    /** The caller's read decision on the name; a name it may not read never orders the list (O25). */
+    readonly orderByDisplayName: boolean;
   }) => Effect.Effect<Schema.Schema.Type<typeof ManagedResult>, ReadHandlerUnavailable>;
   readonly listSelf: (input: {
     readonly limit: number;
@@ -72,7 +74,7 @@ const services = (
   principalId: string,
   authenticationNamespaceId?: string,
 ): IdentityReadServices => ({
-  listManaged: ({ limit, offset }) =>
+  listManaged: ({ limit, offset, orderByDisplayName }) =>
     transaction
       .select({
         authBindingId: principalAuthBindings.principalAuthBindingId,
@@ -99,7 +101,11 @@ const services = (
       .where(
         and(eq(principals.tenantId, tenantId), or(eq(principals.kind, 'service'), eq(principals.kind, 'integration'))),
       )
-      .orderBy(asc(principals.displayName), asc(principals.principalId), asc(principalAuthBindings.createdAt))
+      .orderBy(
+        ...(orderByDisplayName ? [asc(principals.displayName)] : []),
+        asc(principals.principalId),
+        asc(principalAuthBindings.createdAt),
+      )
       .limit(limit + 1)
       .offset(offset)
       .pipe(
@@ -329,13 +335,18 @@ export const managedPrincipalsRead = defineRead<
     resultSchema: ManagedResult,
     schemaVersion: '1',
   },
-  (input, context) =>
-    context.services.listManaged(input).pipe(
+  (input, context) => {
+    // The gate's own field answer; an absent answer is never a grant.
+    const orderByDisplayName =
+      context.deniedFieldPaths !== undefined &&
+      !context.deniedFieldPaths.some((path) => path.join('.') === 'items.displayName');
+    return context.services.listManaged({ ...input, orderByDisplayName }).pipe(
       Effect.map((result) => ({
         evidence: { resultCount: result.items.length },
         result,
       })),
-    ),
+    );
+  },
   (transaction, scope) => {
     if (scope.authMethod === 'system') {
       return isTrustedSystemPrincipalContext(scope)

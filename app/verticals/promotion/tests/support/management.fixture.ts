@@ -25,37 +25,59 @@ import { promotionRegistration } from '../../vertical.registration.ts';
 
 const digest = (value: string) => Hex.encode(sha256(utf8ToBytes(value)));
 
-/**
- * Uses the actual Codesmith deployment artifact; never fabricates owner Actions or public descriptors.
- * Only immutable, read-only values: no test may mutate them, so one evaluation serves the whole module.
- */
-const readPublishedComposition = Effect.fn('PromotionTest.publishedComposition')(function* composition() {
+const readPublishedModule = Effect.fn('PromotionTest.publishedModule')(function* publishedModule(
+  manifestPath: URL,
+  requiredShellAbi: ApplicationComposition['modules'][number]['requiredShellAbi'],
+) {
   const fs = yield* FileSystem.FileSystem;
-  const document = yield* fs.readFileString(
-    new URL('../../dist/public/.well-known/ontos-module-manifest.json', import.meta.url).pathname,
-  );
+  const document = yield* fs.readFileString(manifestPath.pathname);
   const contract = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
     document,
   );
-  const base = yield* makeApplicationCompositionSnapshotFixture([]);
+  const origin = `https://${contract.deployment.appId}.native-tests.example`;
   const module: ApplicationComposition['modules'][number] = {
     allowedContributions: [],
-    backend: { baseUrl: 'https://promotion.native-tests.example/', transport: 'node-http' },
-    contract: {
-      sha256: digest(document),
-      url: 'https://promotion.native-tests.example/.well-known/ontos-module-manifest.json',
-    },
+    backend: { baseUrl: `${origin}/`, transport: 'node-http' },
+    contract: { sha256: digest(document), url: `${origin}/.well-known/ontos-module-manifest.json` },
     contractDocument: document,
     dependencies: [],
     deployment: contract.deployment,
     federation: { execution: 'server' },
     moduleId: contract.manifest.module.id,
     publicContract: { id: contract.manifest.module.id, sha256: digest(document), version: contract.schemaVersion },
-    requiredCoreCapabilities: [],
-    requiredShellAbi: base.composition.shell.contributionAbi,
+    requiredCoreCapabilities: contract.manifest.requirements?.coreCapabilities ?? [],
+    requiredShellAbi,
     sharedSingletons: [],
   };
-  const input = { ...base.composition, modules: [module] };
+  return { contract, module };
+});
+
+/**
+ * Uses the actual Codesmith deployment artifact; never fabricates owner Actions or public descriptors.
+ * Only immutable, read-only values: no test may mutate them, so one evaluation serves the whole module.
+ */
+const readPublishedComposition = Effect.fn('PromotionTest.publishedComposition')(function* composition() {
+  const base = yield* makeApplicationCompositionSnapshotFixture([]);
+  const { contributionAbi } = base.composition.shell;
+  const promotion = yield* readPublishedModule(
+    new URL('../../dist/public/.well-known/ontos-module-manifest.json', import.meta.url),
+    contributionAbi,
+  );
+  // Pricing is Promotion's declared module caller, so a delegated call needs its approved release. Every suite
+  // publishes this one composition: the authority row is shared, and a second shape would drain the first.
+  const pricing = yield* readPublishedModule(
+    new URL('../../../pricing/dist/public/.well-known/ontos-module-manifest.json', import.meta.url),
+    contributionAbi,
+  );
+  const modules = [promotion.module, pricing.module];
+  const coreCapabilities = [
+    ...new Map(
+      modules
+        .flatMap(({ requiredCoreCapabilities }) => requiredCoreCapabilities)
+        .map((entry) => [entry.id, entry] as const),
+    ).values(),
+  ];
+  const input = { ...base.composition, modules, shell: { ...base.composition.shell, coreCapabilities } };
   const snapshot = yield* validateActiveApplicationCompositionSnapshot({
     composition: { ...input, revision: yield* applicationCompositionContentRevision(input) },
     observedAt: base.observedAt,
@@ -78,7 +100,7 @@ const readPublishedComposition = Effect.fn('PromotionTest.publishedComposition')
     ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: spice.deploymentEnvironment,
   };
   const connections = yield* loadDatabaseConnectionPair();
-  return { connections, contract, snapshot, spiceEnvironment };
+  return { connections, contract: promotion.contract, pricing: pricing.contract, snapshot, spiceEnvironment };
 });
 
 /** Memoized for the whole test module; the first caller evaluates it, every later caller reads its result. */

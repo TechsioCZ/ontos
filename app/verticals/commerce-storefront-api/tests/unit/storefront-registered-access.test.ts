@@ -17,6 +17,7 @@ const sellerId = client.sellingLegalEntityId;
 const attemptId = '99999999-9999-4999-8999-999999999999';
 const czech = '11111111-1111-4111-8111-111111111111';
 const slovak = '22222222-2222-4222-8222-222222222222';
+const guestSessionRef = 'ccc:guest-session:33333333-3333-4333-8333-333333333333';
 
 const tuple = (marketId: string) => ({
   channel: 'B2C',
@@ -60,6 +61,14 @@ const owners: Owners = ({ body, pathname }) => {
     return JSON.stringify(body).includes(czech)
       ? json(200, issuedContext)
       : json(200, { outcome: 'CURRENCY_UNAVAILABLE' });
+  }
+  if (pathname.endsWith('/actions/issue-guest-session')) {
+    return json(200, {
+      expiresAt: '2026-12-11T10:00:00.000Z',
+      guestSessionRef,
+      issuedAt: '2026-12-10T10:00:00.000Z',
+      revision: 1,
+    });
   }
   return pathname.endsWith('/api/portal-auth/enrollment/start')
     ? json(200, {
@@ -136,6 +145,44 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
       ]).toStrictEqual([403, { code: 'ORIGIN_NOT_ALLOWED' }]);
       expect(answer.headers['access-control-allow-origin']).toBeUndefined();
       expect(wire.calls).toStrictEqual([]);
+    }),
+  );
+
+  it.live('holds a Guest session to the same allowlist: no owner for another origin, CORS for a listed one', () =>
+    Effect.gen(function* guestSessionOrigin() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const issue = (origin: string) =>
+        wire.send({
+          channel: 'B2C',
+          headers: { 'idempotency-key': 'guest-1', origin },
+          method: 'POST',
+          path: '/guest-sessions',
+        });
+      const refused = yield* issue('https://evil.example');
+      expect(refused.status).toBe(403);
+      expect(refused.headers['access-control-allow-origin']).toBeUndefined();
+      expect(wire.calls).toStrictEqual([]);
+
+      const admitted = yield* issue(STOREFRONT_ORIGIN);
+      expect(admitted.status).toBe(201);
+      expect(admitted.headers['access-control-allow-origin']).toBe(STOREFRONT_ORIGIN);
+    }),
+  );
+
+  it.live('reads no Guest session on the Market list, whose display currencies name no purchase', () =>
+    Effect.gen(function* marketsWithoutGuestSession() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send({
+        channel: 'B2C',
+        headers: { 'ontos-guest-session': 'not-a-session' },
+        method: 'GET',
+        path: '/markets',
+      });
+      expect(answer.status).toBe(200);
+      expect(ownerCalled(wire.calls, '/reads/storefront-purchasing-context').map(({ body }) => body)).toStrictEqual([
+        { channel: 'B2C', marketId: czech },
+        { channel: 'B2C', marketId: slovak },
+      ]);
     }),
   );
 
@@ -369,7 +416,7 @@ describe('CORS preflight of a published route (ADR-0039)', () => {
     expect(answer?.status).toBe(204);
     expect(answer?.headers).toMatchObject({
       'access-control-allow-headers':
-        'authorization, content-type, idempotency-key, if-match, ontos-channel, ontos-customer-session, traceparent, x-correlation-id',
+        'authorization, content-type, idempotency-key, if-match, ontos-channel, ontos-customer-session, ontos-guest-session, traceparent, x-correlation-id',
       'access-control-allow-methods': 'POST',
       'access-control-allow-origin': 'https://any-shop.example',
       'access-control-max-age': '600',

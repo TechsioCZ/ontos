@@ -260,7 +260,7 @@ describe('Market retirement admission fence contracts', () => {
       committedResult: result,
       pendingSettlement: true,
       resolution: 'RECOVER_ORIGINAL_EFFECT',
-      retryCommand: false,
+      retryCommand: true,
       sourceActionInvocationId,
       status: 503,
     });

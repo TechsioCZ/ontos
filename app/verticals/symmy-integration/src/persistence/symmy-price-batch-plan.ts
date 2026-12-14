@@ -16,6 +16,7 @@ import {
   namesOnlyTenant,
   priceContextOf,
   priceOperation,
+  qualifiedPriceRecord,
   refusedItem,
 } from './symmy-price-list-plan.ts';
 import type { Digest, PriceContext } from './symmy-price-list-plan.ts';
@@ -75,7 +76,16 @@ const buildDefine = Effect.fn('SymmyPriceBatchPlan.define')(function* buildDefin
   const { context, digest, importedAt, index, price, priceGroupRef } = facts;
   const { legalEntityId, priceSource, source, sourceSystem } = context;
   const [{ occurrenceId, priceId }, record] = yield* Effect.all(
-    [itemIdentity(facts), digest(`price-batch-record\u0000${priceIdentity(priceGroupRef, price)}`)],
+    [
+      itemIdentity(facts),
+      qualifiedPriceRecord(
+        context,
+        price.productRef.tenantId,
+        digest,
+        'price-batch-record',
+        priceIdentity(priceGroupRef, price),
+      ),
+    ],
     { concurrency: 2 },
   );
   const recordId = `symmy-price:${record}`;

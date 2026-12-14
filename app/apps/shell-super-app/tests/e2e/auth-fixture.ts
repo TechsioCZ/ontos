@@ -29,7 +29,7 @@ import { APP_ENV_PATH, APP_WORKSPACE_ROOT } from '@app/core-runtime/workspace-en
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { betterAuth } from 'better-auth';
 import { and, eq, inArray, ne } from 'drizzle-orm';
-import { Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Config, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { AccessChangesStore } from '../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
@@ -252,7 +252,12 @@ export const createAuthenticationFixture = Effect.fn('createAuthenticationFixtur
       });
     }
     const catalog = yield* loadAccessCatalog();
-    const access = yield* Layer.build(accessRuntime(coreDatabase, spiceDb));
+    // Only the administrative identity publishes the access catalog, which a tenant's bootstrap does first.
+    const adminConnectionString = Redacted.value(yield* Config.Redacted('DATABASE_ADMIN_URL'));
+    const adminClient = yield* makeTestPgClient(adminConnectionString, { connectTimeout, startupParameters });
+    const access = yield* Layer.build(
+      accessRuntime(yield* makeTestDatabaseFromClient(adminClient, coreRelations), spiceDb),
+    );
     const { adapter, executor: authDatabase } = yield* acquireOutlivingCleanup(makeAuthDatabase({ connectionString }));
     const authentication = betterAuth({
       baseURL,

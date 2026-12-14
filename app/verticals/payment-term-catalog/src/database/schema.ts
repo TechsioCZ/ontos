@@ -9,6 +9,7 @@ import {
   integer,
   jsonb,
   pgSchema,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -22,6 +23,7 @@ export const PAYMENT_TERM_CATALOG_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
   'payment_term_aliases',
   'payment_term_lifecycle_events',
+  'payment_term_retirement_claims',
   'payment_term_revisions',
   'payment_term_source_acceptance_lineage',
   'payment_term_source_authorities',
@@ -88,6 +90,41 @@ export const paymentTerms = paymentTermCatalogSchema.table.withRLS(
       sql`(${table.lifecycleState} = 'ACTIVE' and ${table.retiredEffectiveAt} is null and ${table.retirementReason} is null and ${table.retiredByActionInvocationId} is null and ${table.retiredByPrincipalId} is null) or (${table.lifecycleState} = 'RETIRED' and ${table.retiredEffectiveAt} is not null and ${table.retirementReason} is not null and ${table.retirementReason} = btrim(${table.retirementReason}) and length(${table.retirementReason}) between 1 and 1000 and ${table.retiredByActionInvocationId} is not null and ${table.retiredByPrincipalId} is not null)`,
     ),
     ...tenantLegalEntityRlsPolicies('payment_term_catalog_terms_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * Which retirement attempt may settle a term. The reservation is taken at its owner before the retirement
+ * transaction, so a later attempt records itself here, under the term's lock, before it releases an earlier one.
+ */
+export const paymentTermRetirementClaims = paymentTermCatalogSchema.table.withRLS(
+  'payment_term_retirement_claims',
+  {
+    paymentTermId: uuid('payment_term_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    claimKey: text('claim_key').notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.paymentTermId],
+      name: 'payment_term_catalog_retirement_claims_pk',
+    }),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.paymentTermId],
+      foreignColumns: [paymentTerms.tenantId, paymentTerms.legalEntityId, paymentTerms.paymentTermId],
+      name: 'payment_term_catalog_retirement_claims_term_fk',
+    }).onDelete('restrict'),
+    check(
+      'payment_term_catalog_retirement_claims_key_ck',
+      sql`${table.claimKey} = btrim(${table.claimKey}) and length(${table.claimKey}) between 1 and 200`,
+    ),
+    ...tenantLegalEntityRlsPolicies(
+      'payment_term_catalog_retirement_claims_scope',
+      table.tenantId,
+      table.legalEntityId,
+    ),
   ],
 );
 
@@ -464,6 +501,7 @@ export const paymentTermSourceAcceptanceLineage = paymentTermCatalogSchema.table
 const paymentTermCatalogDatabaseSchema = {
   paymentTermAliases,
   paymentTermLifecycleEvents,
+  paymentTermRetirementClaims,
   paymentTermRevisions,
   paymentTermSourceAcceptanceLineage,
   paymentTermSourceAuthorities,
@@ -476,6 +514,7 @@ export const PAYMENT_TERM_CATALOG_TABLES = [
   gatewayAssertionRedemptions,
   paymentTermAliases,
   paymentTermLifecycleEvents,
+  paymentTermRetirementClaims,
   paymentTermRevisions,
   paymentTermSourceAcceptanceLineage,
   paymentTermSourceAuthorities,

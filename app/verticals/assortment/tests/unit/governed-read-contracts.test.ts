@@ -27,6 +27,7 @@ import { configurationRead } from '../../src/api/configuration.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
+import { storefrontPurchaseEligibilityRead } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { visibilityRead } from '../../src/api/visibility.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
@@ -157,6 +158,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     sealGuestDiscoveryCoverageRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
+    storefrontPurchaseEligibilityRead,
     verifyGuestDiscoveryCoverageRead,
     visibilityRead,
   ];
@@ -171,6 +173,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
       'commerce.assortment.api.seal-guest-discovery-coverage',
       'commerce.assortment.api.storefront-product-listing',
       'commerce.assortment.api.storefront-product-visibility',
+      'commerce.assortment.api.storefront-purchase-eligibility',
       'commerce.assortment.api.verify-guest-discovery-coverage',
       'commerce.assortment.api.visibility',
     ].map((readKey) => [readKey, 'required']),
@@ -185,6 +188,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'seal-guest-discovery-coverage',
     'storefront-product-listing',
     'storefront-product-visibility',
+    'storefront-purchase-eligibility',
     'verify-guest-discovery-coverage',
     'visibility',
   ]);
@@ -194,6 +198,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
+    ['storefront-purchase-eligibility', storefrontPurchaseEligibilityRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
   ]);
 });

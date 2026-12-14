@@ -497,6 +497,16 @@ const created = Schema.decodeUnknownSync(CreatePartyResultSchema)({
     tenantId,
   },
 });
+const matchedExisting = (suppliedFactsDiffer: boolean) =>
+  Schema.decodeUnknownSync(CreatePartyResultSchema)(
+    suppliedFactsDiffer
+      ? {
+          ...Schema.encodeSync(CreatePartyResultSchema)(created),
+          outcome: 'MATCHED_EXISTING',
+          suppliedFactsDiffer: true,
+        }
+      : { ...Schema.encodeSync(CreatePartyResultSchema)(created), outcome: 'MATCHED_EXISTING' },
+  );
 const input = (): SymmyEffectAdapterInput => ({
   canExecuteNewEffects: true,
   context,
@@ -1094,6 +1104,64 @@ describe('governed internal Party adapter', () => {
       });
       // No receipt Read: the recovery needs no Privacy source processing context.
       expect(peer.receipt.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect.each(['saved reply', 'Party receipt'] as const)(
+    'settles a resent source customer whose supplied facts differ as a conflict, with no owner receipt, from the %s',
+    (route) =>
+      Effect.gen(function* replayDifferingFacts() {
+        reset();
+        peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+        if (route === 'saved reply') {
+          peer.create.succeed(matchedExisting(true));
+        } else {
+          alreadyCommittedWithoutReply();
+          peer.receipt.succeed(
+            Schema.decodeUnknownSync(PartySourceEffectReceiptResponseSchema)({
+              actionInvocationId: invocationId,
+              operation: 'CREATE',
+              outcome: 'COMMITTED',
+              result: matchedExisting(true),
+            }),
+          );
+        }
+        const receipts: unknown[] = [];
+        const adapter = yield* createAdapter;
+        const result = yield* adapter.recover({
+          ...(yield* withOriginalRequest(input())),
+          recordOwnerReceipt: (receipt) =>
+            Effect.sync(() => {
+              receipts.push(receipt);
+            }),
+        });
+        expect(result).toMatchObject({ outcome: { owner: 'party.registry', status: 'conflict' }, status: 'settled' });
+        expect(receipts).toEqual([]);
+      }).pipe(asSymmyWorker),
+  );
+
+  it.effect('settles a resent source customer whose supplied facts agree as accepted with no change', () =>
+    Effect.gen(function* replayAgreeingFacts() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+      peer.create.succeed(matchedExisting(false));
+      const receipts: unknown[] = [];
+      const adapter = yield* createAdapter;
+      const result = yield* adapter.recover({
+        ...(yield* withOriginalRequest(input())),
+        recordOwnerReceipt: (receipt) =>
+          Effect.sync(() => {
+            receipts.push(receipt);
+          }),
+      });
+      expect(result).toMatchObject({ outcome: { status: 'accepted_no_change' }, status: 'settled' });
+      expect(receipts).toEqual([
+        Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)({
+          _tag: 'PartyMatched',
+          actionInvocationId: invocationId,
+          partyRef: canonicalPartyRef,
+        }),
+      ]);
     }).pipe(asSymmyWorker),
   );
 

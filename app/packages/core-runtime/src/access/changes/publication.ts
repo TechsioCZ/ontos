@@ -17,6 +17,8 @@ import { accessChangesError } from './errors.ts';
  */
 export interface PublishedDescriptorInput {
   readonly declaration: AccessDeclarationInput;
+  /** The paths a field group governs; present exactly with `parentKey` (T1-2). */
+  readonly fields?: readonly string[];
   readonly moduleId: string;
   /**
    * The containing declaration of a field group, so the released entry names the read its access
@@ -55,6 +57,7 @@ export interface CatalogEntryInput {
   readonly amountInput?: string;
   readonly ephemeral?: true;
   readonly fieldClass?: string;
+  readonly fields?: readonly string[];
   readonly key: string;
   readonly kind: string;
   readonly lineage?: { readonly renamedFrom?: readonly string[]; readonly splitFrom?: string };
@@ -71,6 +74,7 @@ const projectEntry = (
   declaration: AccessDeclarationInput,
   moduleKey: ModuleKey,
   parentKey: string | undefined,
+  fields: readonly string[] | undefined,
 ): CatalogEntryInput => {
   const base = {
     key: declaration.key,
@@ -92,7 +96,7 @@ const projectEntry = (
     declaration.lineage === undefined ? withAmountInput : { ...withAmountInput, lineage: declaration.lineage };
   // A field group carries the declaration its access rides; the snapshot schema refuses a parent on
   // anything else and a field group without one, so nothing here decides that rule twice (O87).
-  return withOptional(withLineage, 'parentKey', parentKey);
+  return withOptional(withOptional(withLineage, 'parentKey', parentKey), 'fields', fields);
 };
 
 /** One catalog entry, validated against the model's snapshot schema (O1, O5). */
@@ -105,7 +109,7 @@ const decodePublishedEntry = (
   descriptor: PublishedDescriptorInput,
   moduleKey: ModuleKey,
 ): Result.Result<CatalogSnapshotEntry, AccessChangesError> =>
-  decodeCatalogEntry(projectEntry(descriptor.declaration, moduleKey, descriptor.parentKey));
+  decodeCatalogEntry(projectEntry(descriptor.declaration, moduleKey, descriptor.parentKey, descriptor.fields));
 
 const unpublishedDescriptor = (descriptor: PublishedDescriptorInput): UnpublishedDescriptor =>
   Object.freeze({ capabilityKey: descriptor.declaration.key, moduleId: descriptor.moduleId });

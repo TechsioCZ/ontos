@@ -384,3 +384,83 @@ it.effect('carries an ephemeral proof so a consumer never re-derives a policy in
     ).toBe(true);
   }),
 );
+
+/*
+ * T1-2: which paths a field group governs is part of what a release says. A path added to, removed
+ * from or moved between groups under the same key, class and modes changes who sees the field, so it
+ * must change the digest and show up as a declaration change, never as a silent same-key release.
+ */
+const detailWithGroups = (groups: readonly AccessFieldGroupInput[]): AccessCatalogDescriptor => ({
+  accessDeclaration: readDeclaration('billing.invoices.invoice.detail'),
+  accessFieldGroups: groups,
+  entrypoint: readEntrypoint('billing.invoices', 'billing.invoices.invoice.detail'),
+});
+const groupWith = (key: string, fields: readonly string[]): AccessFieldGroupInput => ({
+  ...marginsGroup(key),
+  fields,
+});
+const releaseOfDetail = (groups: readonly AccessFieldGroupInput[]) =>
+  Result.getOrThrow(
+    releaseOf({
+      installedModuleKeys: ['billing.invoices'],
+      modules: [moduleOf('billing.invoices', [detailWithGroups(groups)])],
+    }),
+  );
+const MARGINS = 'billing.invoices.invoice.detail.margins';
+const COSTS = 'billing.invoices.invoice.detail.costs';
+
+it.effect('carries the governed paths of a field group in the release entry', () =>
+  Effect.sync(() => {
+    const release = releaseOfDetail([groupWith(MARGINS, ['margins.net', 'margins.gross'])]);
+    expect(release.entries.find(({ key }) => key === MARGINS)?.fields).toEqual(['margins.net', 'margins.gross']);
+    // Only a field group governs paths; the read it rides carries none.
+    expect(release.entries.find(({ key }) => key === 'billing.invoices.invoice.detail')?.fields).toBeUndefined();
+  }),
+);
+
+it.effect('changes the release digest when a path is added to, removed from or moved between groups', () =>
+  Effect.sync(() => {
+    const before = releaseOfDetail([groupWith(MARGINS, ['margins.gross']), groupWith(COSTS, ['costs.unit'])]);
+    const added = releaseOfDetail([
+      groupWith(MARGINS, ['margins.gross', 'margins.net']),
+      groupWith(COSTS, ['costs.unit']),
+    ]);
+    const removed = releaseOfDetail([groupWith(MARGINS, ['margins.gross']), groupWith(COSTS, ['costs.other'])]);
+    const moved = releaseOfDetail([
+      groupWith(MARGINS, ['margins.gross', 'costs.unit']),
+      groupWith(COSTS, ['costs.other']),
+    ]);
+    const digests = [before, added, removed, moved].map(({ digest }) => digest);
+    expect(new Set(digests).size).toBe(4);
+    // The order a module lists its paths in is not content.
+    const reordered = releaseOfDetail([
+      groupWith(MARGINS, ['margins.net', 'margins.gross']),
+      groupWith(COSTS, ['costs.unit']),
+    ]);
+    expect(reordered.digest).toBe(
+      releaseOfDetail([groupWith(MARGINS, ['margins.gross', 'margins.net']), groupWith(COSTS, ['costs.unit'])]).digest,
+    );
+  }),
+);
+
+it('requires a field group entry to name its fields and refuses them on any other entry', () => {
+  const group = {
+    fieldClass: 'margins',
+    key: MARGINS,
+    kind: 'field_read',
+    modes: ['run'],
+    moduleKey: 'billing.invoices',
+    parentKey: 'billing.invoices.invoice.detail',
+    placement: { group: 'invoices', level: 'extended' },
+    risk: 'sensitive',
+    selectors: [],
+  };
+  const decode = Schema.decodeUnknownResult(CatalogSnapshotEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
+  expect(Result.isFailure(decode(group))).toBe(true);
+  expect(Result.isSuccess(decode({ ...group, fields: ['margins.gross'] }))).toBe(true);
+  expect(Result.isFailure(decode({ ...group, fields: [] }))).toBe(true);
+  const { parentKey: _parentKey, ...withoutParent } = group;
+  const read = { ...withoutParent, key: 'billing.invoices.invoice.detail', kind: 'read' };
+  expect(Result.isSuccess(decode(read))).toBe(true);
+  expect(Result.isFailure(decode({ ...read, fields: ['margins.gross'] }))).toBe(true);
+});

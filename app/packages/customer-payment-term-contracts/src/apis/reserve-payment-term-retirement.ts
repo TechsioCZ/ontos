@@ -12,10 +12,21 @@ const ReservationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
 const PaymentTermResourceIdSchema = PaymentTermRefSchema.fields.resourceId;
 const BoundedReasonSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed());
 
-export const PaymentTermRetirementReservationOperationSchema = Schema.Literals(['RESERVE', 'COMMIT', 'RELEASE']);
+export const PaymentTermRetirementReservationOperationSchema = Schema.Literals([
+  'RESERVE',
+  'COMMIT',
+  'RELEASE',
+  'LOOKUP',
+]);
+/** On RESERVE the key the caller reserves under; on LOOKUP it selects that invocation's live reservation. */
+const CreationKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isTrimmed()).pipe(
+  Schema.brand('PaymentTermRetirementCreationKey'),
+  Schema.decodeTo(Schema.String),
+);
 export type PaymentTermRetirementReservationOperation = typeof PaymentTermRetirementReservationOperationSchema.Type;
 
 export const ReservePaymentTermRetirementPayloadSchema = Schema.Struct({
+  creationKey: Schema.optionalKey(CreationKeySchema),
   effectiveAt: PaymentTermMillisecondInstantSchema,
   equivalentPaymentTermRefs: Schema.Array(PaymentTermRefSchema).check(Schema.isMaxLength(199)),
   operation: PaymentTermRetirementReservationOperationSchema,
@@ -26,6 +37,7 @@ export const ReservePaymentTermRetirementPayloadSchema = Schema.Struct({
 export type ReservePaymentTermRetirementPayload = typeof ReservePaymentTermRetirementPayloadSchema.Type;
 
 export const ReservePaymentTermRetirementResultSchema = Schema.Struct({
+  creationKey: Schema.optionalKey(CreationKeySchema),
   effectiveAt: PaymentTermMillisecondInstantSchema,
   lifecycle: Schema.Literals(['RESERVED', 'COMMITTED', 'RELEASED']),
   paymentTermResourceIds: Schema.Array(PaymentTermResourceIdSchema).check(
@@ -36,36 +48,37 @@ export const ReservePaymentTermRetirementResultSchema = Schema.Struct({
 });
 export type ReservePaymentTermRetirementResult = typeof ReservePaymentTermRetirementResultSchema.Type;
 
+/** The tags are the ones the owner Action server answers with, so a refusal reaches the caller with its status. */
 export const ReservePaymentTermRetirementAuthenticationProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementAuthenticationProblem',
+  'ReservePaymentTermRetirementActionAuthenticationProblem',
   401,
 );
 export const ReservePaymentTermRetirementInvalidProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementInvalidProblem',
+  'ReservePaymentTermRetirementActionInvalidProblem',
   400,
 );
 export const ReservePaymentTermRetirementForbiddenProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementForbiddenProblem',
+  'ReservePaymentTermRetirementActionForbiddenProblem',
   403,
 );
 export const ReservePaymentTermRetirementNotFoundProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementNotFoundProblem',
+  'ReservePaymentTermRetirementActionNotFoundProblem',
   404,
 );
 export const ReservePaymentTermRetirementConflictProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementConflictProblem',
+  'ReservePaymentTermRetirementActionConflictProblem',
   409,
 );
 export const ReservePaymentTermRetirementPolicyProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementPolicyProblem',
+  'ReservePaymentTermRetirementActionIneligibleProblem',
   422,
 );
 export const ReservePaymentTermRetirementUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
-  'ReservePaymentTermRetirementUnavailableProblem',
+  'ReservePaymentTermRetirementActionUnavailableProblem',
   503,
 );
 export const ReservePaymentTermRetirementInternalProblemSchema = makeProblemDetailsSchema(
-  'ReservePaymentTermRetirementInternalProblem',
+  'ReservePaymentTermRetirementActionInternalProblem',
   500,
 );
 export const ReservePaymentTermRetirementApi = HttpApi.make('ReservePaymentTermRetirementApi').add(

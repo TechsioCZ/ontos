@@ -5,6 +5,7 @@ export {
   symmyCustomerRecordSeed,
   symmyCustomerSourceRecordId,
 } from './customer-record.ts';
+export { symmyNamedSourceRecordId } from './source-record.ts';
 export {
   pinSymmyOwnerEffect,
   qualifySymmySourceRecord,

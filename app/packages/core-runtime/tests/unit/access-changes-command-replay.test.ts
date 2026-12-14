@@ -159,6 +159,7 @@ const memoryStore = (calls: string[]): AccessChangesStoreService => {
     });
   return {
     loadPublishedCatalog: () => Effect.succeed(Option.some(RELEASE)),
+    loadReleaseHistory: () => Effect.succeed([RELEASE]),
     loadTenantChanges: () => Effect.sync(() => state),
     publishCatalog: unused,
     recordAdoption: ({ plan }) => record(plan),

@@ -28,7 +28,7 @@ import type {
   OrdinaryCandidateScope,
 } from './decision-set-reader.ts';
 import { discoveryDisclosureUnavailable } from './discovery-disclosure.service.ts';
-import { readAssortmentGuestVisibilityPopulationV1 } from './guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityPopulationV1 } from './guest-candidates.ts';
 
 const GuestPolicyContextSchema = Schema.Struct({
   subject: AssortmentGuestPurchaseContextSchema,

@@ -99,6 +99,15 @@ it.effect('admits the requester recorded on a succeeded invocation with its stor
   }),
 );
 
+it.effect('keeps a person whose invocation ran in no company to company-free operations', () =>
+  Effect.gen(function* companyFreePerson() {
+    for (const principalKind of ['human', 'agent']) {
+      const { principal } = yield* admit([recordedSessionRow({ legalEntityId: null, principalKind })]);
+      expect(principal.tenantContextOnly).toBe(true);
+    }
+  }),
+);
+
 it.effect('admits a recorded API-key requester without any live key or session', () =>
   Effect.gen(function* apiKeyRequester() {
     const { principal, workload } = yield* admit([
@@ -114,6 +123,7 @@ it.effect('admits a recorded API-key requester without any live key or session',
     expect(principal.legalEntityId).toBeUndefined();
     // A service principal is a workload requester: only it may later name the company of tenant-context work.
     expect(workload).toBe(true);
+    expect(principal.tenantContextOnly).toBeUndefined();
   }),
 );
 
