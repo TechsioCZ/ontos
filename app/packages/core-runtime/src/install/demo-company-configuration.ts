@@ -304,9 +304,8 @@ export const configureDemoCompaniesFromTransaction = (
   tenantId: string,
 ) =>
   configureDemoCompanies(tenantId, persistenceFromTransaction(transaction)).pipe(
-    Effect.flatMap((result) =>
-      rebrandRentalDemoPrincipals(transaction, tenantId).pipe(
-        Effect.map(({ inspected }) => ({ ...result, previousPrincipalCount: inspected })),
-      ),
-    ),
+    Effect.zipWith(rebrandRentalDemoPrincipals(transaction, tenantId), (result, { inspected }) => ({
+      ...result,
+      previousPrincipalCount: inspected,
+    })),
   );
