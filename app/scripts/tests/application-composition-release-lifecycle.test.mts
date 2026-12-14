@@ -521,6 +521,16 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
   };
 };
 
+/**
+ * Savepoints other than the one a publication lock attempt runs in: each transition is its own transaction, so its
+ * COMMIT is real while the owner locks are still held.
+ */
+const nestedTransitions = (statements: readonly string[]) =>
+  statements.filter(
+    (statement, index) =>
+      statement.startsWith('SAVEPOINT') && statements[index + 1]?.startsWith('set local lock_timeout') !== true,
+  );
+
 const releasePrecondition = { baselineRevision: '1'.repeat(64), targetRevision: '2'.repeat(64) };
 
 it.effect('verify-only verifies committed SQL before completing a sealed retry', () =>
@@ -806,7 +816,7 @@ it.effect('commits draining and sealing before migration, then records completio
     expect(fixture.legacy.observations[0]?.evidenceReference).not.toBe(
       fixture.legacy.observations[1]?.evidenceReference,
     );
-    expect(fixture.statements.some((statement) => statement.startsWith('SAVEPOINT'))).toBe(false);
+    expect(nestedTransitions(fixture.statements)).toEqual([]);
   }),
 );
 
@@ -1017,7 +1027,7 @@ it.effect(
         if (legacyControl === 'retention-failed') {
           expect(fixture.legacy.retained).toEqual([]);
         }
-        expect(fixture.statements.some((statement) => statement.startsWith('SAVEPOINT'))).toBe(false);
+        expect(nestedTransitions(fixture.statements)).toEqual([]);
       }
     }),
 );
