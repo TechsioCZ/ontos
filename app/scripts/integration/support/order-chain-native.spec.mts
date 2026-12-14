@@ -121,7 +121,7 @@ const ownerCall = Effect.fn('OrderChain.ownerCall')(function* ownerCall<Result>(
   const json = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(answer.text).pipe(
     Effect.mapError((cause) => failure(`${input.stage}:json`, `${String(cause)} ${answer.text}`)),
   );
-  const value = yield* Schema.decodeUnknownEffect(input.result)(json).pipe(
+  const value = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(input.result))(json).pipe(
     Effect.mapError((cause) => failure(`${input.stage}:decode`, `${String(cause)} ${answer.text}`)),
   );
   return { json, value };
