@@ -793,7 +793,7 @@ const PLATFORM_TENANT_SLUG = 'ontos-platform';
  */
 export const mergeExtraAccounts = (base, text) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
-  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'members', 'modules'].includes(key));
+  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'members', 'modules', 'sharedFullAccess'].includes(key));
   if (unknown.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON has unknown keys ${unknown.join(', ')}`);
   if (extra.schemaVersion !== 1 || extra.kind !== EXTRA_ACCOUNTS_KIND) {
     fail(`DEV_EXTRA_ACCOUNTS_JSON must be schemaVersion 1 of kind ${EXTRA_ACCOUNTS_KIND}`);
@@ -842,6 +842,37 @@ export const mergeExtraAccounts = (base, text) => {
   once('a principal id', [...accounts.map(({ principalId }) => principalId), ...(base.retiredTenants ?? []).flatMap(({ principalIds }) => principalIds)]);
   once('an auth binding id', accounts.map(({ authBindingId }) => authBindingId));
   return merged;
+};
+
+/**
+ * A tour owner uses one login across companies. The native installer takes each email once per file:
+ * reconcile the home account first, then each target with its own owner and a distinct local Principal.
+ * No credential comes from the sharing request, and it can never transfer ownership.
+ */
+export const sharedAccessFiles = (accounts, text) => {
+  const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
+  const shares = extra.sharedFullAccess ?? {};
+  if (!isRecord(shares)) fail('sharedFullAccess must map tenant slugs to DEV owner emails');
+  return Object.entries(shares).map(([slug, email]) => {
+    const target = accounts.tenants.find((tenant) => tenant.slug === slug);
+    const source = extra.tenants.flatMap((tenant) => tenant.accounts).find((person) => person.email === email);
+    if (!target || !source?.grants?.owner || !source.grants.roles.includes('full_access')) {
+      fail('sharedFullAccess needs a known target and a full-access DEV owner');
+    }
+    if (target.accounts.some((person) => person.email === email)) fail('sharedFullAccess cannot duplicate a target account');
+    const owner = target.accounts.find((person) => person.grants.owner);
+    if (!owner) fail('sharedFullAccess target needs its owner');
+    const member = {
+      ...source,
+      principalId: seededId(target.tenantId, `shared-principal:${source.principalId}`),
+      authBindingId: seededId(target.tenantId, `shared-binding:${source.principalId}`),
+      grants: { owner: false, roles: ['full_access'] },
+    };
+    return {
+      schemaVersion: 2, retiredAccountEmails: [], retiredTenants: [],
+      tenants: [{ ...target, accounts: [owner, member], workloads: [] }],
+    };
+  });
 };
 
 /**
@@ -933,7 +964,7 @@ export const backupService = async ({ client, log, pollMs = 10_000, serviceId, t
  * commit and the verifying dry run, with exactly the environment the first install runs it with; then each extra
  * tenant's owner activates its modules (idempotent: active modules are skipped).
  */
-export const reconcileAccounts = async ({ activations = [], apply, accounts, config, deps, log }) => {
+export const reconcileAccounts = async ({ activations = [], shares = [], apply, accounts, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; start DEV before reconciling accounts`);
   for (const tenant of accounts.tenants) {
@@ -944,6 +975,10 @@ export const reconcileAccounts = async ({ activations = [], apply, accounts, con
   const plan = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts);
   log(`plan: create ${plan.created.join(', ') || 'nothing'}; keep ${plan.kept.length} existing accounts unchanged`);
   for (const { moduleKeys, slug } of activations) log(`modules ${slug} (after the commit): ${moduleKeys.join(', ')}`);
+  for (const file of shares) {
+    log(`shared full access: ${file.tenants[0].slug}`);
+    checkAccountsPlan(deps.remote(accountsRunScript(file, 'dry-run'), { capture: true }), file);
+  }
   if (!apply) {
     log('dry run only: rerun with --apply to back up db18 and commit');
     return { applied: false, ...plan };
@@ -958,6 +993,13 @@ export const reconcileAccounts = async ({ activations = [], apply, accounts, con
   for (const { email, moduleKeys, password, slug, tenantId } of activations) {
     log(`modules ${slug}: ${moduleKeys.join(', ')}`);
     deps.remote(modulesScript({ email, moduleKeys, password, tenantId }, true));
+  }
+  for (const file of shares) {
+    // Both logins must now exist, with the original passwords. Never create or reset one here.
+    const verify = () => checkAccountsPlan(deps.remote(accountsRunScript(file, 'dry-run'), { capture: true }), file, { committed: true });
+    verify();
+    deps.remote(accountsRunScript(file, 'commit'), { capture: true });
+    verify();
   }
   return { applied: true, backup, created: plan.created, kept: verified.kept.length };
 };
@@ -981,6 +1023,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'accounts') {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
     return reconcileAccounts({
+      shares: sharedAccessFiles(accounts, env.DEV_EXTRA_ACCOUNTS_JSON),
       activations: extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { catalog: loadCatalog() }),
       apply: values.apply,
       accounts,
