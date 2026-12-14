@@ -623,7 +623,7 @@ export const publishSnapshot = Effect.fn('ActiveApplicationComposition.publishSn
       const current = yield* readPublishedSnapshot;
       if (file !== undefined) {
         yield* verifyGreenfield(
-          { environment: environment ?? '', file, publishing: snapshot.composition },
+          { environment: environment ?? '', file, target: snapshot.composition },
           Effect.succeed(current),
         );
       }
@@ -1103,7 +1103,8 @@ export const configuredInitialCutover = (
   Effect.gen(function* verifyConfiguredInitialCutover() {
     const file = yield* greenfieldFile;
     if (file !== undefined) {
-      return yield* verifyGreenfield({ environment, file, ...(migrator ? { migrator } : {}) }, readPublishedSnapshot);
+      const input = migrator === undefined ? { environment, file } : { environment, file, migrator };
+      return yield* verifyGreenfield(input, readPublishedSnapshot);
     }
     const [inventoryFile, receiptFile] = yield* Effect.all([
       Config.String('ONTOS_INITIAL_COMPOSITION_EXECUTION_INVENTORY_FILE'),
@@ -1121,7 +1122,7 @@ export const configuredInitialCutover = (
         .from(applicationCompositionAuthority)
         .where(eq(applicationCompositionAuthority.authorityKey, 'active'))).length > 0;
     const input = { environment, inventoryFile, receiptFile };
-    yield* published ? verifyRetiredCompositionCutover(input) : verifyInitialCompositionCutover(input);
+    return yield* published ? verifyRetiredCompositionCutover(input) : verifyInitialCompositionCutover(input);
   });
 
 const quiesceInitialCutoverCommand = Command.make(
@@ -1141,9 +1142,11 @@ const proveGreenfieldCommand = Command.make(
     withApplicationCompositionPublicationLock(
       Effect.gen(function* proveGreenfield() {
         const file = yield* greenfieldFile;
-        if (file === undefined) return yield* providerFailure('An explicit ONTOS_GREENFIELD_PROOF_FILE is required')();
+        if (file === undefined) {
+          return yield* providerFailure('An explicit ONTOS_GREENFIELD_PROOF_FILE is required')();
+        }
         yield* verifyInitialApplicationCompositionPublicationEnvironment(Effect.void);
-        yield* verifyGreenfield({ environment, file, issue: true }, readPublishedSnapshot);
+        return yield* verifyGreenfield({ environment, file, issue: true }, readPublishedSnapshot);
       }),
     ),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
@@ -1154,8 +1157,9 @@ const verifyInitialCutoverCommand = Command.make(
   ({ environment }) =>
     Effect.gen(function* verifyCutover() {
       const file = yield* greenfieldFile;
-      if (file === undefined)
+      if (file === undefined) {
         return yield* verifyInitialApplicationCompositionPublicationEnvironment(configuredInitialCutover(environment));
+      }
       // The legacy preflight intentionally returns early for published installations; MAIN must not.
       return yield* withApplicationCompositionPublicationLock(
         verifyGreenfield({ environment, file }, readPublishedSnapshot).pipe(

@@ -33,7 +33,11 @@ function checkServices(projectId, inventory, plan) {
     new Set(names).size !== names.length ||
     new Set(inventory.list.map((service) => service.id)).size !== services.size ||
     inventory.list.some(
-      (service) => service.projectId !== projectId || service.isSystem !== false || !nativeId(service.id),
+      (service) =>
+        service.projectId !== projectId ||
+        service.isSystem !== false ||
+        !Array.isArray(service.userData) ||
+        !nativeId(service.id),
     )
   ) {
     throw new Error('Expected exactly the main service inventory in one project');
@@ -50,7 +54,7 @@ function checkServices(projectId, inventory, plan) {
     if (!service || !allowed.includes(service.status) || (internal.has(setup) && service.subdomainAccess !== false)) {
       throw new Error(`Missing, unavailable or exposed main service: ${setup}`);
     }
-    const keys = new Set(service.userData?.map((item) => item.key));
+    const keys = new Set(service.userData.map((item) => item.key));
     if (keys.has(sourceUrl) || keys.has(readToken)) throw new Error(`Unexpected composition override on ${setup}`);
     const required =
       setup === 'migrator' ? plan.migratorKeys : (requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']);

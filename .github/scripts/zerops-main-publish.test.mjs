@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { release, smoke } from './zerops-main-publish.mjs';
+import { awaitFirstRoute, release, smoke } from './zerops-main-publish.mjs';
 
 const account = 'a'.repeat(32);
 const source = `https://api.cloudflare.com/client/v4/accounts/${account}/storage/kv/namespaces/${'b'.repeat(32)}/values/active`;
@@ -14,7 +14,13 @@ const composition = {
 
 // Model the handoff entirely in memory. The native tools own schema, provider and authority checks.
 function fixture(baseline = null) {
-  const units = ['catalog', 'privacy', 'shell-super-app'].map((id) => ({ id }));
+  const units = ['catalog', 'privacy', 'shell-super-app'].map((id) => ({
+    id,
+    setup: id === 'shell-super-app' ? 'shellsuperapp' : id,
+  }));
+  const services = Object.fromEntries(
+    ['spicedb', 'outbox-worker-host', ...units.map((u) => u.setup)].map((s, i) => [s, String(i).repeat(22)]),
+  );
   const env = {
     GITHUB_REPOSITORY: 'TechsioCZ/ontos',
     GITHUB_REF: 'refs/heads/main',
@@ -23,18 +29,39 @@ function fixture(baseline = null) {
     RUNNER_TEMP: '/runner',
     MAIN_COMPOSITION_URL: source,
     CLOUDFLARE_ACCOUNT_ID: account,
-    MAIN_PLAN: JSON.stringify({ units }),
-    MAIN_PLACEMENT: JSON.stringify({ projectId: 'UaSxKjiwQJAAjdugIQq5ZQ' }),
+    MAIN_PLAN: JSON.stringify({ units, sha: '1'.repeat(40) }),
+    MAIN_PLACEMENT: JSON.stringify({ projectId: 'UaSxKjiwQJAAjdugIQq5ZQ', services, sha: '1'.repeat(40) }),
   };
   const files = new Map();
   const calls = [];
+  const { projectId, sha } = JSON.parse(env.MAIN_PLACEMENT);
+  const version = (serviceStackId) => ({
+    serviceStackId,
+    projectId,
+    status: 'ACTIVE',
+    sequence: 1,
+    id: 'V'.repeat(22),
+  });
+  const receipt = (setup) => ({
+    sourceEvidence: { kind: 'witnessed-clean-git-push', sourceRevision: sha },
+    nativeVersion: version(services[setup]),
+  });
+  files.set('/runner/installation.json', {
+    sha,
+    projectId,
+    targetRevision: revision,
+    spicedb: receipt('spicedb'),
+    outbox: receipt('outbox-worker-host'),
+  });
   const builds = units.map((unit) => {
     const plan = { appId: unit.id, serviceId: `${unit.id}-service`, sourceRevision: env.GITHUB_SHA };
     files.set(`/runner/${unit.id}.assets.json`, { plan, stage: 'public-assets-retained' });
-    files.set(`/runner/${unit.id}.receipt.json`, { plan, stage: 'node-backend-deployed' });
+    files.set(`/runner/${unit.id}.receipt.json`, { ...receipt(unit.setup), plan, stage: 'node-backend-deployed' });
     return { unit, release: plan };
   });
   const ops = {
+    activeVersion: version,
+    awaitFirstRoute: () => assert.equal(baseline, null),
     runtimeSource: async () => source,
     planBuilds: async () => builds,
     read: (path) => {
@@ -77,7 +104,10 @@ test('prepare proves absence and separates assets from deployed receipts; public
   assert.deepEqual(commands(), ['capture-approved-snapshot', 'select', 'node-candidate', 'prepare']);
   assert.equal(calls[1].flag('--target'), 'zerops');
   assert.equal(calls[1].flag('--baseline-file'), '/runner/baseline.json');
-  assert.deepEqual(files.get(calls[1].flag('--impacted-units-file')), JSON.parse(env.MAIN_PLAN).units);
+  assert.deepEqual(
+    files.get(calls[1].flag('--impacted-units-file')),
+    JSON.parse(env.MAIN_PLAN).units.map(({ id }) => ({ id })),
+  );
   const preflight = calls[2];
   assert.equal(preflight.flag('--phase'), 'preflight');
   assert.ok(!preflight.args.includes('--approved-baseline-file'));
@@ -85,7 +115,14 @@ test('prepare proves absence and separates assets from deployed receipts; public
   assert.equal(preflight.args.filter((v) => v === '--assets-receipt-file').length, 2);
   assert.ok(!preflight.args.includes('--receipt-file'));
   assert.equal(await release('publish', env, ops), revision);
-  assert.deepEqual(commands().slice(4), ['node-candidate', 'publish', 'capture-approved-snapshot', 'smoke']);
+  assert.deepEqual(commands().slice(4), [
+    'node-candidate',
+    'publish',
+    'capture-approved-snapshot',
+    'smoke',
+    '--keep-superseded',
+    '--check',
+  ]);
   const deployed = calls[4];
   assert.equal(deployed.flag('--phase'), 'deployed');
   assert.equal(deployed.flag('--shell-receipt-file'), '/runner/shell-super-app.receipt.json');
@@ -165,4 +202,35 @@ test('public smoke requires exact runtime bytes, rendered login and anonymous AP
     await assert.rejects(smoke(composition, fetch));
     replies.set(path, reply);
   }
+});
+
+test('a replaced internal service blocks publication and a failed public check cannot publish the access catalog', async () => {
+  const { env, ops, files, commands } = fixture();
+  await release('prepare', env, ops);
+  const installed = files.get('/runner/installation.json');
+  installed.outbox.nativeVersion.sequence++;
+  await assert.rejects(release('publish', env, ops), /changed after installation/);
+  assert.ok(!commands().includes('publish'));
+  installed.outbox.nativeVersion.sequence--;
+  ops.smoke = () => {
+    throw new Error('not live');
+  };
+  await assert.rejects(release('publish', env, ops), /not live/);
+  assert.ok(!commands().includes('--keep-superseded'));
+});
+
+test('first-route readiness tolerates pending TLS but never follows a redirect to another environment', async () => {
+  const statuses = [521, 525, 200];
+  const fetch = async (url, options) => {
+    assert.equal(new URL(url).origin, 'https://ontos-prod.web-revolution.cz');
+    assert.equal(options.redirect, 'manual');
+    return new Response('', { status: statuses.shift() });
+  };
+  await awaitFirstRoute(fetch, async () => {});
+  assert.deepEqual(statuses, []);
+  statuses.push(302);
+  await assert.rejects(
+    awaitFirstRoute(fetch, async () => {}),
+    /Unexpected first-route response/,
+  );
 });
