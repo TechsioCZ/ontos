@@ -393,7 +393,15 @@ export function validateCommand(env, [action, separator, ...command]) {
   }
 }
 
-const assetStages = new Map([
+const failureStages = new Map([
+  ['INSTALL_SOURCE', 'verifying the installation checkout'],
+  ['INSTALL_TARGET', 'validating the prepared release'],
+  ['INSTALL_INVENTORY', 'checking the live installation inventory'],
+  ['INSTALL_PLAN', 'planning the database migration'],
+  ['INSTALL_CUTOVER', 'checking the locked database baseline'],
+  ['INSTALL_OWNERS', 'migrating and verifying database owners'],
+  ['INSTALL_MIGRATOR', 'running or stopping the verification-only migrator'],
+  ['INSTALL_SERVICES', 'installing or verifying services'],
   ['ASSETS_BUILD', 'preparing the asset build'],
   ['ASSETS_NODE_ASSETS', 'retaining or verifying immutable assets (node-assets)'],
   ['ASSETS_UPLOAD', 'uploading assets'],
@@ -418,7 +426,7 @@ export async function nativeResult(child) {
   });
   // Unlike exit, close waits for the diagnostic pipe to drain.
   const [code] = await once(child, 'close');
-  const stage = assetStages.get(token?.replace(/\n$/, ''));
+  const stage = failureStages.get(token?.replace(/\n$/, ''));
   const exitCode = code ?? 1;
   if (exitCode) {
     const detail = stage ? ` while ${stage}` : '';
@@ -461,9 +469,21 @@ async function main(args) {
     command[1] === '../.github/scripts/zerops-main-build.mjs' &&
     command[2] === 'assets' &&
     pathToFileURL(command[1]).href === new URL('./zerops-main-build.mjs', import.meta.url).href;
-  const child = spawn(assets ? process.execPath : command[0], command.slice(1), {
-    env: { ...env, ...settings, PATH: `${bin}:${env.PATH}`, ONTOS_MAIN_ASSET_REPORT: assets ? '1' : '0' },
-    stdio: assets ? ['ignore', 'ignore', 'ignore', 'pipe'] : 'ignore',
+  const installer =
+    command.length === 3 &&
+    command[0] === 'node' &&
+    command[1] === '../.github/scripts/zerops-main-install.mjs' &&
+    ['migrate', 'services'].includes(command[2]) &&
+    pathToFileURL(command[1]).href === new URL('./zerops-main-install.mjs', import.meta.url).href;
+  const child = spawn(assets || installer ? process.execPath : command[0], command.slice(1), {
+    env: {
+      ...env,
+      ...settings,
+      PATH: `${bin}:${env.PATH}`,
+      ONTOS_MAIN_ASSET_REPORT: assets ? '1' : '0',
+      ONTOS_MAIN_INSTALL_REPORT: installer ? '1' : '0',
+    },
+    stdio: assets || installer ? ['ignore', 'ignore', 'ignore', 'pipe'] : 'ignore',
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal));
   process.exitCode = await nativeResult(child);

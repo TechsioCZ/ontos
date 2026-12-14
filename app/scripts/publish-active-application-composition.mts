@@ -1329,11 +1329,11 @@ const resumeDurableWorkCommand = Command.make(
   ({ expectedRevision }) => resumeApplicationCompositionDurableWork(expectedRevision),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 
-const captureApprovedSnapshotCommand = Command.make(
+export const captureApprovedSnapshotCommand = Command.make(
   'capture-approved-snapshot',
   {
-    allowAbsent: Flag.Boolean('allow-absent'),
-    baselineOnly: Flag.Boolean('baseline-only'),
+    allowAbsent: Flag.Boolean('allow-absent').pipe(Flag.withDefault(false)),
+    baselineOnly: Flag.Boolean('baseline-only').pipe(Flag.withDefault(false)),
     environment: Flag.Literals('environment', DeploymentEnvironmentSchema.literals),
     snapshotFile: Flag.String('snapshot-file'),
   },
@@ -1356,14 +1356,14 @@ const captureApprovedSnapshotCommand = Command.make(
     }),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 
-const prepareCommand = Command.make(
+export const prepareCommand = Command.make(
   'prepare',
   {
     candidateFile: Flag.String(CANDIDATE_FILE_FLAG),
     environment: Flag.String('environment'),
     expectedCompositionFile: Flag.String(EXPECTED_COMPOSITION_FILE_FLAG),
     intentFile: Flag.String(RELEASE_INTENT_FILE_FLAG).pipe(Flag.withDefault(DEFAULT_RELEASE_INTENT_FILE)),
-    observeBackends: Flag.Boolean('observe-backends'),
+    observeBackends: Flag.Boolean('observe-backends').pipe(Flag.withDefault(false)),
     selectionFile: Flag.String(RELEASE_SELECTION_FILE_FLAG),
   },
   ({ candidateFile, environment, expectedCompositionFile, intentFile, observeBackends, selectionFile }) =>

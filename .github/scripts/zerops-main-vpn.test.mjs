@@ -55,10 +55,11 @@ function nativeChild(report, code = 7) {
   });
 }
 
-test('only fixed asset stage messages cross fd 3 on failure, preserving the exit code', async (t) => {
+test('only fixed release stage messages cross fd 3 on failure, preserving the exit code', async (t) => {
   const messages = [];
   t.mock.method(console, 'error', (message) => messages.push(message));
   for (const [report, stage] of [
+    ['INSTALL_OWNERS', 'migrating and verifying database owners'],
     ['ASSETS_BUILD', 'preparing the asset build'],
     ['ASSETS_NODE_ASSETS\n', 'retaining or verifying immutable assets (node-assets)'],
     ['ASSETS_UPLOAD', 'uploading assets'],
