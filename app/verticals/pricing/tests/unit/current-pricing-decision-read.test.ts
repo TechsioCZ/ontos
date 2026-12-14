@@ -33,6 +33,7 @@ import type { CurrentPricingDecisionWholeEvaluationPort } from '../../src/servic
 import {
   CurrentPricingDecisionSubjectAuthority,
   CurrentPricingDecisionSubjectAuthorityRejected,
+  CurrentPricingDecisionSubjectAuthorityStale,
 } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
   PricingExternalOwnerEvidenceValidation,
@@ -256,6 +257,36 @@ describe('Current Pricing Decision governed read', () => {
         () => Effect.succeed(nonResolvedEvaluationFor(input)),
       );
       expect(unresolved).not.toHaveProperty('evaluatedAt');
+    }),
+  );
+
+  it.effect('answers a stale Purchase Context as Pricing\u2019s own stale outcome, never as an unavailable owner', () =>
+    Effect.gen(function* staleContextIsStale() {
+      const input = yield* request;
+      let evaluated = 0;
+      const answered = yield* resolveCurrentPricingDecision(
+        input,
+        trustedScopeFor(input),
+        () =>
+          Effect.fail(
+            new CurrentPricingDecisionSubjectAuthorityStale({
+              currentContextRevision: 'purchase-context:790:2',
+              reason: 'PURCHASE_CONTEXT_STALE',
+              retryable: false,
+            }),
+          ),
+        () => {
+          evaluated += 1;
+          return Effect.succeed(nonResolvedEvaluationFor(input));
+        },
+      );
+      expect(answered).toStrictEqual({
+        candidate: { occurrenceIds: input.decision.lines.map(({ occurrenceId }) => occurrenceId) },
+        outcome: 'PRICING_STALE',
+        projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+        retryable: true,
+      });
+      expect(evaluated).toBe(0);
     }),
   );
 

@@ -133,6 +133,7 @@ const item = (id: typeof TENANT_ITEM, roleIds: readonly (typeof TENANT_ROLE)[]):
   capabilityKey: CAPABILITY,
   catalogSnapshotId: CATALOG,
   createdAt: instant(2),
+  declaration: {},
   holders: roleIds.map((roleId) => ({
     assignmentIncarnationId: decode(AssignmentIncarnationIdSchema)(uuid(60 + indexOfRole(roleId))),
     holder: { _tag: 'Principal', principalId: holderOf(indexOfRole(roleId)) },

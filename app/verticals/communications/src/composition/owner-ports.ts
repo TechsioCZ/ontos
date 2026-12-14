@@ -1,11 +1,16 @@
 import { Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-owner.ts';
 import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts';
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
 import { sourceDeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
 import { unavailableAntiResurrectionProtectionsLayer } from '../domain/retention/anti-resurrection-protections.ts';
+import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-owner.ts';
+import {
+  catalogDocumentOwnerLayer,
+  catalogDocumentOwnerTransportLive,
+} from '../integrations/catalog-document-owner.ts';
+import type { CatalogDocumentOwnerTransport } from '../integrations/catalog-document-owner.ts';
 import {
   invitationAssessmentTransportLive,
   invitationReleaseTransportLive,
@@ -35,6 +40,8 @@ const GATE_CHECK_TIMEOUT = '10 seconds';
 
 /** How each owner is reached; the only thing a composition replaces, never what is asked or how an answer is read. */
 export interface CommunicationsOwnerTransports {
+  /** Catalog, the one document owner that publishes its decision (#1791); without it that owner is unavailable. */
+  readonly catalogDocument?: CatalogDocumentOwnerTransport | undefined;
   /** The invitation owner's assessment (#1405); without it that owner is unavailable. */
   readonly invitation?: CounterpartyInvitationAssessmentTransport | undefined;
   readonly portalAuth: PortalAuthOwnerTransport;
@@ -51,8 +58,8 @@ export interface CommunicationsOwnerTransports {
  *   their published Reads, chosen by the request's purpose; a source with no adapter is an unavailable owner;
  * - a Privacy scope is only what the source published on the recipient (#1752: intended use and subject locator); without
  *   it a recipient has no scope and is stopped as an unresolved Privacy context;
- * - Core Media publishes Current and download Reads, but admits only the caller `catalog`, and no document owner publishes the
- *   resolution of its document to a Media Asset or the approval of its disclosure, so every document question is unavailable;
+ * - Catalog alone publishes the decision about its documents, with the link the recipient opens (#1791); a document of any
+ *   other module has no owner adapter and is unavailable;
  * - Privacy publishes no protection store for Communications yet, so every Anti-Resurrection question is unavailable and the
  *   guard refuses (a path that re-materializes removed content must ask it; none exists today).
  */
@@ -66,7 +73,9 @@ export const communicationsOwnerPortsOver = (transports: CommunicationsOwnerTran
     ),
     sourceDeclaredProcessingScopeLayer,
     privacyProcessingEligibilityGateOver({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.privacy),
-    unavailableDocumentLinkOwnerLayer,
+    transports.catalogDocument === undefined
+      ? unavailableDocumentLinkOwnerLayer
+      : catalogDocumentOwnerLayer({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.catalogDocument),
     unavailableAntiResurrectionProtectionsLayer,
   );
 
@@ -75,6 +84,7 @@ export const communicationsProductionOwnerPortsLive = Layer.unwrap(
   Effect.gen(function* productionOwnerPorts() {
     const crypto = yield* SecureRandom.SecureRandom;
     return communicationsOwnerPortsOver({
+      catalogDocument: catalogDocumentOwnerTransportLive(crypto),
       invitation: invitationAssessmentTransportLive(crypto),
       portalAuth: portalAuthOwnerTransportLive(crypto),
       privacy: privacyOwnerTransportLive(crypto),

@@ -637,23 +637,30 @@ const recordReconciliationOwnerOutcomeRoutine = routine(
     { source: 'input', type: 'uuid' },
   ] as const,
 );
+const ownerVerificationParameters = [
+  ...scopeParameters,
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'text' },
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'text' },
+  { source: 'input', type: 'text' },
+  { source: 'input', type: 'integer' },
+  { source: 'input', type: 'bigint' },
+  { source: 'input', type: 'timestamptz' },
+  { source: 'input', type: 'text' },
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+] as const;
 const verifyReconciliationOwnerRoutine = routine(
   'reconcile_profile_reconciliation_owner',
   'profile.reconciliation-owner-verify',
-  [
-    ...scopeParameters,
-    { source: 'input', type: 'uuid' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'uuid' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'integer' },
-    { source: 'input', type: 'bigint' },
-    { source: 'input', type: 'timestamptz' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'uuid' },
-    { source: 'input', type: 'uuid' },
-  ] as const,
+  ownerVerificationParameters,
+);
+/** Purchase Approval and the Connector Registry correlations of a profile, both owned by this module. */
+const verifyCapabilityReconciliationOwnerRoutine = routine(
+  'verify_profile_capability_reconciliation_owner',
+  'profile.reconciliation-capability-owner-verify',
+  ownerVerificationParameters,
 );
 const readReconciliationRoutine = routine('read_profile_reconciliation', 'profile.reconciliation-read', [
   ...scopeParameters,
@@ -744,16 +751,6 @@ export const profileReconciliationOwnerVerifierForTransaction = (
   scope: ProfilePersistenceScope,
 ): ProfileReconciliationOwnerVerifierService => ({
   verify: (request, context) => {
-    if (request.desiredOutcome.owner === 'APPROVAL' || request.desiredOutcome.owner === 'CONNECTOR_CORRELATION') {
-      return Effect.succeed({
-        _tag: 'UNAVAILABLE' as const,
-        owner: request.desiredOutcome.owner,
-        reason:
-          request.desiredOutcome.owner === 'APPROVAL'
-            ? 'Approval reconciliation evidence is owned by the Purchase Approval capability'
-            : 'Connector correlation reconciliation evidence is owned by the Connector capability',
-      });
-    }
     if (
       context.tenantId !== scope.tenantId ||
       context.legalEntityId !== scope.legalEntityId ||
@@ -769,20 +766,26 @@ export const profileReconciliationOwnerVerifierForTransaction = (
         }),
       );
     }
+    const { owner } = request.desiredOutcome;
     return transaction
-      .invoke(verifyReconciliationOwnerRoutine, [
-        request.caseRef.resourceId,
-        request.desiredOutcome.owner,
-        request.survivorProfileRef.resourceId,
-        request.resultingState,
-        request.desiredOutcome.status,
-        request.expectedCaseRevision,
-        request.expectedEventVersion,
-        request.effectiveAt,
-        request.reason,
-        context.actionInvocationId,
-        context.actorPrincipalId,
-      ])
+      .invoke(
+        owner === 'APPROVAL' || owner === 'CONNECTOR_CORRELATION'
+          ? verifyCapabilityReconciliationOwnerRoutine
+          : verifyReconciliationOwnerRoutine,
+        [
+          request.caseRef.resourceId,
+          request.desiredOutcome.owner,
+          request.survivorProfileRef.resourceId,
+          request.resultingState,
+          request.desiredOutcome.status,
+          request.expectedCaseRevision,
+          request.expectedEventVersion,
+          request.effectiveAt,
+          request.reason,
+          context.actionInvocationId,
+          context.actorPrincipalId,
+        ],
+      )
       .pipe(
         Effect.mapError((cause) => {
           const failure = new ProfileReconciliationOwnerVerificationFailure({
@@ -816,8 +819,11 @@ export const profileReconciliationOwnerVerifierForTransaction = (
           }
           return {
             _tag: 'UNAVAILABLE',
-            owner: request.desiredOutcome.owner,
-            reason: 'This reconciliation owner is not backed by profile persistence',
+            owner,
+            reason:
+              owner === 'CONNECTOR_CORRELATION'
+                ? 'No Connector Registry decision exists for the correlation of a retiring profile'
+                : 'This reconciliation owner returned no evidence',
           };
         }),
       );

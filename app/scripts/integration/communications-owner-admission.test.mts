@@ -60,6 +60,9 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { bindGatewayPrincipalVerifier } from '../../packages/gateway-principal-verifier/src/server.ts';
+import { CatalogDocumentDisclosureRequestSchema } from '../../packages/catalog-customer-product-contracts/src/apis/catalog-document-disclosure.ts';
+import { RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { CounterpartyInvitationAssessmentRequestSchema } from '../../packages/counterparty-invitation-contracts/src/apis/counterparty-invitation-assessment.ts';
 import { CounterpartyInvitationReleaseRequestSchema } from '../../packages/counterparty-invitation-contracts/src/apis/counterparty-invitation-release.ts';
 import { COUNTERPARTY_INVITATION_COMMUNICATION as INVITATION } from '../../packages/counterparty-invitation-contracts/src/counterparty-invitation-communication.ts';
@@ -109,6 +112,11 @@ import {
 import { ultramodernDeliveryUnit as shellDeliveryUnit } from '../../apps/shell-super-app/shared/ultramodern-build.ts';
 import { systemWorkloadIdentity } from '../../packages/core-runtime/src/access/workloads/system-workload-enrollment.ts';
 import { providesRequiredOperationContracts } from '../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
+import {
+  catalogDocumentDisclosureRead,
+  runCatalogDocumentDisclosure,
+} from '../../verticals/catalog/src/api/catalog-document-disclosure.read.ts';
+import { CatalogDocumentAssetCheck } from '../../verticals/catalog/src/integrations/core-media-document-bytes.ts';
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../verticals/commerce-customer-context/api/portal-auth/authentication-namespace-registry.ts';
 import { PortalAuthIssuanceRefSchema } from '../../verticals/commerce-customer-context/shared/portal-auth-communications.ts';
 import { portalAuthIssuanceSourceRead } from '../../verticals/commerce-customer-context/src/api/portal-auth-issuance-source.read.ts';
@@ -199,7 +207,8 @@ import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization
  * the owners' Reads and bind Action on native PostgreSQL. The system principals hold exactly the set Core's enrolment
  * derivation gives for their job. LABELLED TEST SETUP: the principals and their bindings (an integration principal's binding
  * has NO supported production writer, OD-6: it is written here with Core's writer), the originating invocations and claimed
- * deliveries, Auth's issuance store double, and every Privacy value (FICTIONAL). NOT RUN: HTTP between the processes.
+ * deliveries, Auth's issuance store double, every Privacy value (FICTIONAL), and Catalog's one document assignment and Core
+ * Media's answer about its asset (Catalog's tables are not in this world). NOT RUN: HTTP between the processes.
  */
 
 const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
@@ -216,6 +225,8 @@ const BIND_SOURCE = 'privacy.core.pre-verification-subject-source';
 const PORTAL_RELAY_KEY = 'commerce.customer-context.portal-auth-communication-relay';
 const INVITATION_RELAY_KEY = 'commerce.customer-context.counterparty-invitation-communication-relay';
 const PARTY_ADDRESS_KEY = 'party.registry.invitation-original-address-read';
+// Catalog's document disclosure ask (#1791): the Communications handoff asks the document owner before it sends a document
+const DOCUMENT_DISCLOSURE_KEY = 'commerce.catalog.communications-document-disclosure';
 const HANDOFF_JOB = 'communications.core.message-handoff';
 const PREPARE_WORKER = OWNER_ASK_CONSUMERS.PREPARE_HANDOFF;
 const RECONCILE_WORKER = 'communications.core.reconcile-provider-evidence';
@@ -227,6 +238,8 @@ const ISSUANCE = Schema.decodeSync(PortalAuthIssuanceRefSchema)('pa-l2-1');
 const SUBJECT = 'fictional-provider-subject-l2';
 const PURPOSE = 'fictional.source.verify';
 const ACCOUNT_TYPE = 'fictional.portal-account';
+/** Core's decision of a call the workload binding admits. */
+const ALLOWED_BY_WORKLOAD = ['ALLOWED', 'allow.workload'];
 const FICTIONAL_REVISION = 'fictional-r1';
 const FAR_FUTURE = '2099-01-01T00:00:00.000Z';
 const INVITEE_POLICY = { ref: 'fictional-policy:invitee', version: FICTIONAL_REVISION };
@@ -235,13 +248,16 @@ const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
 const COMMUNICATIONS_MODULE = 'communications.core';
 const PRIVACY_MODULE = 'privacy.core';
 const PARTY_MODULE = 'party.registry';
+const CATALOG_MODULE = 'commerce.catalog';
 const CUSTOMER_CONTEXT_APP = 'commerce-customer-context';
 const COMMUNICATIONS_APP = 'communications';
 const PRIVACY_APP = 'privacy';
 const PARTY_APP = 'party-registry';
-const APP_IDS = [CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, PRIVACY_APP, PARTY_APP] as const;
+const CATALOG_APP = 'catalog';
+const APP_IDS = [CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, PRIVACY_APP, PARTY_APP, CATALOG_APP] as const;
 type AppId = (typeof APP_IDS)[number];
 const APPS = {
+  [CATALOG_APP]: { moduleId: CATALOG_MODULE, providerKey: 'l2-catalog-module-credential' },
   [COMMUNICATIONS_APP]: { moduleId: COMMUNICATIONS_MODULE, providerKey: 'l2-communications-module-credential' },
   [CUSTOMER_CONTEXT_APP]: {
     moduleId: CUSTOMER_CONTEXT_MODULE,
@@ -257,6 +273,11 @@ const OWNER_CALLS = {
     ask: 'AUTH_ISSUANCE_SOURCE',
     audience: CUSTOMER_CONTEXT_APP,
     declarationKey: 'commerce.customer-context.portal-auth-issuance-source.read',
+  },
+  documentDisclosure: {
+    ask: 'DOCUMENT_DISCLOSURE',
+    audience: CATALOG_APP,
+    declarationKey: 'commerce.catalog.catalog-document-disclosure.read',
   },
   eligibility: {
     ask: 'PRIVACY_PRE_VERIFICATION',
@@ -311,13 +332,13 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
   }),
 });
 
-/** Core's real access decision over the PostgreSQL principal kinds and workload bindings; the grant engine says "has". */
+/** Core's real access decision over the PostgreSQL principal kinds and workload bindings; consulting the grant engine fails. */
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
   Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
   Layer.succeed(DecisionCheck, {
-    checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),
+    checkBulk: () => Effect.die('The grant engine is not part of any decision in this suite'),
   }),
   AccessPrincipalKindSourceLive,
   AccessWorkloadBindingSourceLive,
@@ -493,6 +514,7 @@ const world = Effect.gen(function* admissionWorld() {
         INVITATION_ASSESS_KEY,
         INVITATION_RELEASE_KEY,
         PARTY_ADDRESS_KEY,
+        DOCUMENT_DISCLOSURE_KEY,
       ],
     ],
     [sourceRelay, [PORTAL_RELAY_KEY, REQUEST_SOURCE, BIND_SOURCE, ASSESS_KEY, PRIVACY_ASK_KEY]],
@@ -872,6 +894,9 @@ const world = Effect.gen(function* admissionWorld() {
   const privacyConfiguration = ConfigProvider.fromUnknown({
     ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies,
   });
+  /** The same policies after the Privacy owner changed one part of the exact scope or published a new revision. */
+  const privacyConfigurationWith = (from: string, to: string) =>
+    ConfigProvider.fromUnknown({ ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies.replaceAll(from, to) });
   const account = { moduleId: CUSTOMER_CONTEXT_MODULE, resourceId: SUBJECT, resourceType: ACCOUNT_TYPE } as const;
 
   // Auth's issuance store double holding one FICTIONAL verification issuance
@@ -946,7 +971,7 @@ const world = Effect.gen(function* admissionWorld() {
         transport: { ...transport(PRIVACY_MODULE), idempotencyKey: randomUUID() },
       });
     }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, privacyConfiguration));
-  const eligibility = (principal: TrustedPrincipalContext, bindingRef: string) =>
+  const eligibility = (principal: TrustedPrincipalContext, bindingRef: string, policySource = privacyConfiguration) =>
     Effect.gen(function* run() {
       const reads = yield* ReadRuntime;
       return yield* reads.runRead({
@@ -962,7 +987,7 @@ const world = Effect.gen(function* admissionWorld() {
         registration: preVerificationEligibilityRead,
         transport: transport(PRIVACY_MODULE),
       });
-    }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, privacyConfiguration));
+    }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, policySource));
 
   /** Core's gate of the Communications submit Action over the received principal. */
   const submitGate = (principal: TrustedPrincipalContext) =>
@@ -984,6 +1009,100 @@ const world = Effect.gen(function* admissionWorld() {
       });
       return [decision.outcome, ...decision.reasons.map(({ code }) => code)];
     }).pipe(Effect.provide(gate));
+
+  /** Core's gate of Catalog's document disclosure Read over the principal Catalog's verifier produced. */
+  const disclosureGate = (principal: TrustedPrincipalContext) =>
+    Effect.gen(function* decide() {
+      const decisions = yield* AccessDecisionGate;
+      const { descriptor } = catalogDocumentDisclosureRead;
+      const decision = yield* decisions.decide({
+        carrier: {
+          accessDeclaration: descriptor.accessDeclaration,
+          accessWorkload: descriptor.accessWorkload,
+          entrypoint: descriptor.entrypoint,
+          schemaVersion: descriptor.schemaVersion,
+        },
+        legalEntityScope: descriptor.legalEntityScope,
+        now: DateTime.toDateUtc(yield* DateTime.now),
+        scope: preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: 'l2-disclosure' }),
+      });
+      return [decision.outcome, ...decision.reasons.map(({ code }) => code)];
+    }).pipe(Effect.provide(gate));
+
+  /**
+   * Catalog's own decision (the real `run` of the Read) as the principal its verifier produced. LABELLED TEST SETUP: the
+   * Catalog tables are no part of this world, so the one active document assignment is a double, and Core Media's answer
+   * about the asset is `readable` (its real answer is the Shell's `core-media-e2e-document-download`).
+   */
+  const discloseDocument = Effect.fn('L2.discloseDocument')(function* discloseDocumentOf(
+    principal: TrustedPrincipalContext,
+    document: {
+      /** The document the ask names, when it is not the one Catalog holds. */
+      readonly askedDocumentId?: string;
+      readonly assetId: string;
+      readonly documentId: string;
+      readonly readable: boolean;
+    },
+  ) {
+    const scope = preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: 'l2-disclosure' });
+    const standIn = makeExecutionStandIn(
+      {},
+      {
+        answers: {},
+        operationAt: DateTime.makeUnsafe('2026-12-11T00:00:00.000Z'),
+        services: () => ({
+          assignment: (id: string) =>
+            Effect.succeed(
+              id === document.documentId
+                ? Option.some({
+                    ownerModuleId: 'core.media',
+                    ownerResourceId: document.assetId,
+                    ownerResourceType: 'core.media.asset',
+                    ownerTenantId: tenantId,
+                    resourceKind: 'DOCUMENT' as const,
+                    state: 'ACTIVE' as const,
+                  })
+                : Option.none(),
+            ),
+        }),
+      },
+    );
+    const request = yield* Schema.decodeUnknownEffect(CatalogDocumentDisclosureRequestSchema)({
+      attemptId: 'attempt-1',
+      documentRef: {
+        moduleId: CATALOG_MODULE,
+        resourceId: document.askedDocumentId ?? document.documentId,
+        resourceType: 'commerce.catalog.document-assignment',
+        tenantId,
+      },
+      recipientRef: {
+        moduleId: CUSTOMER_CONTEXT_MODULE,
+        resourceId: 'customer-1',
+        resourceType: 'commerce.customer-context.customer',
+        tenantId,
+      },
+    });
+    return yield* runCatalogDocumentDisclosure(request, {
+      access: {},
+      call: standIn.call,
+      execution: {
+        compositionRevision: snapshot.composition.revision,
+        identity: RequestExecutionSchema.make({ via: 'workload' }),
+        operationKey: 'commerce.catalog.api.catalog-document-disclosure',
+        owningModuleKey: CATALOG_MODULE,
+      },
+      readKey: 'commerce.catalog.api.catalog-document-disclosure',
+      scope,
+      transaction: standIn.transaction,
+    }).pipe(
+      Effect.provideService(CatalogDocumentAssetCheck, () => Effect.succeed(document.readable)),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_DOCUMENT_LINK_BASE_URL: 'https://shell.example.test/shell-super-app-api' }),
+      ),
+      Effect.provide(FetchHttpClient.layer),
+    );
+  });
 
   /** Party Registry's own runtime, over its own database role. */
   const partyExecutor = yield* testCoreDatabase.pipe(
@@ -1032,6 +1151,8 @@ const world = Effect.gen(function* admissionWorld() {
     composition,
     customerContext,
     deliver,
+    discloseDocument,
+    disclosureGate,
     eligibility,
     handoffAsk,
     handoffIdentity,
@@ -1046,6 +1167,7 @@ const world = Effect.gen(function* admissionWorld() {
     party,
     privacy,
     privacyConfiguration,
+    privacyConfigurationWith,
     received,
     record,
     release,
@@ -1099,7 +1221,9 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             PARTY_ADDRESS_KEY,
             PRIVACY_ASK_KEY,
             PRIVACY_SOURCE_PROCESSING_KEY,
+            DOCUMENT_DISCLOSURE_KEY,
           ].toSorted(),
+          // Catalog is installed, so the document disclosure ask has its receiver
           pending: [],
         });
         expect(w.sourceIdentity).toEqual({ bindable: [REQUEST_SOURCE, BIND_SOURCE].toSorted(), pending: [] });
@@ -1123,7 +1247,7 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
         const submitContext = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitSubject);
         const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
         expect(submitter.principalId).toBe(w.sourceSystem);
-        expect(yield* w.submitGate(submitter)).toEqual(['ALLOWED', 'allow.workload']);
+        expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
 
         // intake: Communications asks Auth and Privacy under the very assertion it received
         const intakeAssessment = yield* w.intakeAsk('assessment', submitContext.token);
@@ -1151,6 +1275,25 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
         const asked = yield* w.handoffAsk('eligibility', w.claimed.prepare);
         expect(yield* w.eligibility(yield* w.received(PRIVACY_APP, asked.token), bound.bindingRef)).toMatchObject({
           outcome: 'ALLOWED',
+        });
+
+        // #1790 A1: each ask is a new decision on the owner's policy as it is now, so a change never reuses ALLOWED
+        const askedAfter = Effect.fn('L2.askedAfterPolicyChange')(function* ask(from: string, to: string) {
+          const again = yield* w.handoffAsk('eligibility', w.claimed.prepare);
+          return yield* w.eligibility(
+            yield* w.received(PRIVACY_APP, again.token),
+            bound.bindingRef,
+            w.privacyConfigurationWith(from, to),
+          );
+        });
+        // another processing scope under the same revision: decided in that scope, nothing of the earlier one
+        const moved = JSON.stringify(yield* askedAfter('"fictional-scope"', '"fictional-scope-2"'));
+        expect(moved).toContain('privacy-restriction:absent:fictional-scope-2');
+        expect(moved).not.toContain('privacy-restriction:absent:fictional-scope"');
+        // a new policy revision: the intended use named before it is no longer ALLOWED
+        expect(yield* askedAfter(FICTIONAL_REVISION, `${FICTIONAL_REVISION}-next`)).toMatchObject({
+          eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' },
+          outcome: 'DENIED',
         });
 
         // the relay principal is an originator of the module: what the module credential may then do for it reaches no
@@ -1467,7 +1610,7 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         const submitContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk()));
         const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
         expect([companyOf(submitter), submitter.principalId]).toEqual([company, w.sourceSystem]);
-        expect(yield* w.submitGate(submitter)).toEqual(['ALLOWED', 'allow.workload']);
+        expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
 
         // no other company, Tenant, caller or route, from the very delivery that was just admitted
         yield* refusedByShell(
@@ -2042,5 +2185,60 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         return yield* Effect.void;
       }).pipe(Effect.scoped, Effect.provide(platform)),
     600_000,
+  );
+});
+
+describe('Catalog receives the document disclosure ask of the Communications handoff (#1791)', () => {
+  it.live(
+    'the Shell issues the ask to Catalog, Catalog verifies it, Core admits the workload and Catalog approves its own document',
+    () =>
+      Effect.gen(function* documentOwnerAsk() {
+        const w = yield* world;
+        const document = { assetId: randomUUID(), documentId: randomUUID() };
+
+        const asked = yield* w.handoffAsk('documentDisclosure', w.claimed.prepare);
+        const principal = yield* w.received(CATALOG_APP, asked.token);
+        // the workload the Read's barrier reads is the one the Shell signed for this exact delivery
+        expect(readVerifiedGatewayWorkload(principal)).toMatchObject({
+          sourceAppId: COMMUNICATIONS_APP,
+          sourceMode: 'worker',
+          workerKey: PREPARE_WORKER,
+          workloadKey: DOCUMENT_DISCLOSURE_KEY,
+        });
+        expect(principal.principalId).toBe(w.handoffSystem);
+        expect(yield* w.disclosureGate(principal)).toEqual(ALLOWED_BY_WORKLOAD);
+
+        expect(yield* w.discloseDocument(principal, { ...document, readable: true })).toMatchObject({
+          result: {
+            assetRef: { resourceId: document.assetId, tenantId: w.tenantId },
+            link: `https://shell.example.test/shell-super-app-api/core/media/assets/${document.assetId}/content`,
+            status: 'APPROVED',
+          },
+        });
+        // Core Media says it cannot read the asset now: nothing is approved
+        expect((yield* w.discloseDocument(principal, { ...document, readable: false })).result).toEqual({
+          status: 'MEDIA_UNAVAILABLE',
+        });
+        // a document Catalog does not hold is the refusal an ended one gets
+        expect(
+          (yield* w.discloseDocument(principal, { ...document, askedDocumentId: randomUUID(), readable: true })).result,
+        ).toEqual({ status: 'FORBIDDEN' });
+
+        // no other asker: another delivery of the Communications reconcile worker, and another module's credential
+        expect(yield* issuanceOf(w.handoffAsk('documentDisclosure', w.claimed.reconcile))).not.toBe('issued');
+        expect(
+          yield* issuanceOf(
+            w.issue(
+              PRIVACY_APP,
+              CATALOG_APP,
+              w.workerSubject(w.claimed.prepare, 'commerce.catalog.catalog-document-disclosure.read'),
+            ),
+          ),
+        ).not.toBe('issued');
+        // the relay principal, acting for itself, holds no such workload
+        const acting = yield* w.actingForRelay(CATALOG_APP);
+        expect(yield* w.disclosureGate(yield* w.received(CATALOG_APP, acting.token))).not.toEqual(ALLOWED_BY_WORKLOAD);
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    300_000,
   );
 });

@@ -123,6 +123,7 @@ export const paymentTermCatalog = 'payment-term-catalog';
 export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
+export const promotion = 'promotion';
 export const content = 'content';
 export const partyRegistry = 'party-registry';
 export const privacy = 'privacy';
@@ -135,7 +136,8 @@ export type Unit =
   | typeof partyRegistry
   | typeof paymentTermCatalog
   | typeof pricing
-  | typeof privacy;
+  | typeof privacy
+  | typeof promotion;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
@@ -149,6 +151,7 @@ const prefixes = {
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
   [privacy]: '/privacy-api',
+  [promotion]: '/promotion-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -281,18 +284,19 @@ const grantDedicatedIdentities = Effect.fn(function* grantDedicatedIdentities(ac
 
 /** Availability and Inventory as real processes. */
 export interface AvailabilityOption {
-  /** A module bundled in place of the Availability API entry; absent, the production entry runs. */
-  readonly apiModule?: string;
   /** The Inventory Customer Configuration the deployment setting names for Tenant A. */
   readonly customerConfigurationId: string;
-  /** Further settings of the Availability process, for a substituted entry. */
-  readonly environment?: Readonly<Record<string, string>>;
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;
 }
 
 /** Pricing as a real process, with the operator's setup for the display price (ADR-0036). */
 export interface PricingOption {
+  /**
+   * Promotion installed beside Pricing as a real process, so Pricing asks it on every price calculation (#1808). With
+   * `relay` its pair from Pricing is opted in too.
+   */
+  readonly promotion?: boolean;
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;
   /**
@@ -464,19 +468,21 @@ const withPricing = (
   }
   const { principalId, tenantId } = input.revalidator;
   const named = options.pricing.relay ? { sourceAudience: pricing } : {};
-  const units: readonly Unit[] = [...setup.units, pricing];
+  const promoted = options.pricing.promotion === true;
+  const promotionUnits: readonly Unit[] = promoted ? [promotion] : [];
+  const units: readonly Unit[] = [...setup.units, pricing, ...promotionUnits];
   return {
     ...setup,
     grants: [
       ...setup.grants,
       externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, pricing),
-      ...[customerContext, catalog, marketCatalog].map((destination) => ({
+      ...[customerContext, catalog, marketCatalog, ...promotionUnits].map((destination) => ({
         ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
         ...named,
       })),
     ],
-    installedApps: [...setup.installedApps, pricing],
-    moduleKeys: [...setup.moduleKeys, 'commerce.pricing'],
+    installedApps: [...setup.installedApps, pricing, ...(promoted ? [promotion] : [])],
+    moduleKeys: [...setup.moduleKeys, 'commerce.pricing', ...(promoted ? ['commerce.promotion'] : [])],
     units,
     verifiers: [input.revalidator],
   };
@@ -608,6 +614,14 @@ const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdmi
   yield* sql('grant usage, select on all sequences in schema pricing to ontos_runtime');
   yield* sql('grant execute on all functions in schema pricing to ontos_runtime');
   return yield* Effect.void;
+});
+
+/** Promotion's own migrations, which grant the runtime role what its owner needs. */
+const preparePromotion = Effect.fn(function* preparePromotion(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.pricing?.promotion !== true) {
+    return yield* Effect.void;
+  }
+  return yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${promotion}/drizzle`);
 });
 
 /** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
@@ -1026,6 +1040,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     revalidator,
   );
   yield* preparePricing(accessCase, worldOptions);
+  yield* preparePromotion(accessCase, worldOptions);
   const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
   yield* preparePrivacy(accessCase, worldOptions);
   yield* prepareContent(accessCase, worldOptions);
@@ -1350,6 +1365,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
             workloads: verificationWorkloads,
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
+          ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
           ...invitationSealOf(worldOptions),
         }
@@ -1357,7 +1373,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   };
   const stockEnvironment = () => ({
     ...ownerEnvironment,
-    ...worldOptions.availability?.environment,
     ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS: JSON.stringify([
       { customerConfigurationId: worldOptions.availability?.customerConfigurationId, tenantId: tenantA },
     ]),
@@ -1365,7 +1380,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   });
   const processes = new Map<Unit, Effect.Success<ReturnType<typeof startProductOwner>>>();
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
-  const substitutedApiOf = (unit: Unit) => (unit === availability ? worldOptions.availability?.apiModule : undefined);
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
   for (const unit of [...delegation.units, ...stock.units]) {
@@ -1377,7 +1391,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     processes.set(
       unit,
       yield* startProductOwner({
-        artifacts: yield* buildProductOwner(contract, substitutedApiOf(unit)),
+        artifacts: yield* buildProductOwner(contract),
         contract,
         environment: startedEnvironmentOf(unit),
         port,
@@ -1449,6 +1463,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     readonly correlationId?: string;
     /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
     readonly guestCookie?: string;
+    /** The Guest session Customer Context issued, presented on the price and availability of a purchase. */
+    readonly guestSession?: string | undefined;
     readonly idempotencyKey?: string;
     /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
     readonly ifMatch?: string | undefined;
@@ -1466,6 +1482,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (call.cookie !== undefined) {
       headers.set('ontos-customer-session', call.cookie);
+    }
+    if (call.guestSession !== undefined) {
+      headers.set('ontos-guest-session', call.guestSession);
     }
     if (call.idempotencyKey !== undefined) {
       headers.set('idempotency-key', call.idempotencyKey);
@@ -1590,16 +1609,16 @@ export const expectProblem = Effect.fn(function* expectProblem(
 const variant = (productId: string, variantId: string) => `products/${productId}/variants/${variantId}`;
 
 export const productRequests = (world: World, bearer: string) => {
-  const get = (path: string) => world.storefrontCall({ bearer, path });
+  const get = (path: string, guestSession?: string) => world.storefrontCall({ bearer, guestSession, path });
   return {
     /** The informational availability of one Variant, for the quantity and Unit the query states. */
-    availability: (productId: string, variantId: string, query: string) =>
-      get(`${variant(productId, variantId)}/availability?${query}`),
+    availability: (productId: string, variantId: string, query: string, guestSession?: string) =>
+      get(`${variant(productId, variantId)}/availability?${query}`, guestSession),
     detail: (productId: string, query = 'locale=en') => get(`products/${productId}?${query}`),
     list: (query = 'locale=en') => get(`products?${query}`),
     /** The display price of one Variant, for the quantity and Unit the query states. */
-    price: (productId: string, variantId: string, query: string) =>
-      get(`${variant(productId, variantId)}/price?${query}`),
+    price: (productId: string, variantId: string, query: string, guestSession?: string) =>
+      get(`${variant(productId, variantId)}/price?${query}`, guestSession),
   };
 };
 

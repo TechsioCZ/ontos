@@ -11,6 +11,7 @@ import type {
   SelectedLanguageDecision,
   SupportedLanguage,
 } from '../domain/language/vocabulary.ts';
+import type { TemplateScope } from '../../shared/template-revision.ts';
 import type { LanguagePolicyPortContract } from './language-policy-port.service.ts';
 import { readLanguagePolicySnapshot } from './language-policy-domain.service.ts';
 import type { TemplateReadPortContract } from './template-revision-port.service.ts';
@@ -71,13 +72,15 @@ export const decideMessageLanguage = Effect.fn('LanguageSelection.decide')(funct
 
 /**
  * The last stoppable handoff of a pinned decision. It verifies the pinned revision (#1398: an unsafe-invalidated
- * revision blocks), reads the Current mode and, for an English pin, the Current Czech revision, then lets the pure gate
- * decide. Only the stored decision goes in: a retry cannot select again, and a stop rewrites nothing.
+ * revision blocks), reads the Current mode and, for an English pin, the Current Czech revision of the original request
+ * scope (R-D7), then lets the pure gate decide. Only the stored decision and that scope go in: a retry cannot select
+ * again, and a stop rewrites nothing. `templates` must serve the request scope and its Tenant-wide fallback.
  */
 export const verifyLanguageForHandoff = Effect.fn('LanguageSelection.verifyHandoff')(function* verify(
   templates: TemplateReadPortContract,
   policies: LanguagePolicyPortContract,
   decision: SelectedLanguageDecision,
+  requestScope: TemplateScope,
 ) {
   yield* verifyTemplatePinForHandoff(templates, decision.pin);
   const policy = yield* readLanguagePolicySnapshot(policies);
@@ -85,9 +88,9 @@ export const verifyLanguageForHandoff = Effect.fn('LanguageSelection.verifyHando
     decision.language === 'en' && policy.kind === 'effective'
       ? yield* availabilityOf(
           templates,
-          { channel: decision.pin.channel, messageType: decision.pin.messageType, scope: decision.pin.scope },
+          { channel: decision.pin.channel, messageType: decision.pin.messageType, scope: requestScope },
           'cs',
         )
       : { kind: 'missing' };
-  return checkLanguageHandoff({ currentCzech, decision, policy }) satisfies LanguageHandoffCheck;
+  return checkLanguageHandoff({ currentCzech, decision, policy, requestScope }) satisfies LanguageHandoffCheck;
 });

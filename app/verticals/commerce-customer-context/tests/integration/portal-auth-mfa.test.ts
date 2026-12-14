@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 import { betterAuth } from 'better-auth/minimal';
+import { symmetricDecrypt } from 'better-auth/crypto';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { splitSetCookieHeader, applySetCookies, parseCookies } from 'better-auth/cookies';
 import type { Auth } from 'better-auth';
@@ -101,7 +102,7 @@ const EnableResponseSchema = Schema.Struct({
   method: Schema.Literal('totp'),
   totpURI: Schema.String,
 });
-const makeFixture = () => {
+const makeFixture = (sendOTP: NonNullable<OTPOptions['sendOTP']> = otpDeliveryCallback) => {
   const database = {
     account: [],
     session: [],
@@ -121,7 +122,7 @@ const makeFixture = () => {
     plugins: [
       createCommercePortalAuthTwoFactorPlugin({
         policy: COMMERCE_PORTAL_AUTH_MFA_POLICY,
-        sendOTP: otpDeliveryCallback,
+        sendOTP,
       }),
     ],
     secret: SECRET,
@@ -796,6 +797,100 @@ it.effect('bounds MFA routes on the owner budget and keeps every refusal problem
       const bystander = yield* send('application/json', bystanderCookie);
       expect(bystander.status).not.toBe(429);
       expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie), mfaBudgetKey(bystanderCookie)]);
+    }),
+  ),
+);
+
+const EnrollmentRowsSchema = Schema.Struct({
+  twoFactor: Schema.Tuple([Schema.Struct({ secret: Schema.String, verified: Schema.Boolean })]),
+  user: Schema.Tuple([Schema.Struct({ twoFactorEnabled: Schema.optionalKey(Schema.Boolean) })]),
+});
+
+/** A Commerce realm with one signed-in account holding a staged TOTP factor, behind the published MFA group. */
+const makeStagedFactorTransport = Effect.fn('CommercePortalAuthMfaIntegration.makeStagedFactorTransport')(
+  function* makeStagedFactorTransportEffect(email: string) {
+    const codes: string[] = [];
+    const { auth, database } = makeFixture(({ otp }) => {
+      codes.push(otp);
+      return Promise.resolve();
+    });
+    const signUp = yield* request(auth, '/sign-up/email', { email, name: 'MFA Gate User', password: PASSWORD });
+    expect(signUp.status).toBe(200);
+    const sessionCookie = browserHeadersFrom(signUp).get('cookie') ?? '';
+    const staged = yield* request(auth, '/two-factor/enable', { method: 'totp', password: PASSWORD }, sessionCookie);
+    expect(staged.status).toBe(200);
+    const rows = () => Schema.decodeUnknownEffect(EnrollmentRowsSchema)(database);
+    const totpCode = Effect.gen(function* currentTotpCode() {
+      const [factor] = (yield* rows()).twoFactor;
+      const secret = yield* Effect.promise(() => symmetricDecrypt({ data: factor.secret, key: SECRET }));
+      const generated = yield* Effect.promise(() => auth.api.generateTOTP({ body: { secret } }));
+      return generated.code;
+    });
+    const service = yield* makeCommercePortalAuthMfaService(
+      unauditedCommercePortalAuthRecorder,
+      unusedMfaRollback,
+    ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
+    const app = yield* makeMfaTransport(auth, service);
+    const send = (route: string, body: Schema.Json, cookie: string) =>
+      Effect.promise(() =>
+        app.handler(
+          new Request(`${ORIGIN}${BASE_PATH}${route}`, {
+            body: JSON.stringify(body),
+            headers: { 'content-type': 'application/json', cookie, origin: ORIGIN },
+            method: 'POST',
+          }),
+          mfaRequestContext,
+        ),
+      );
+    return { auth, codes, rows, send, sessionCookie, totpCode };
+  },
+);
+
+it.effect('refuses the challenge routes to a signed-in account that has not enrolled a second factor', () =>
+  Effect.scoped(
+    Effect.gen(function* mfaUnenrolledSession() {
+      const { codes, rows, send, sessionCookie, totpCode } =
+        yield* makeStagedFactorTransport('mfa-unenrolled@example.test');
+      for (const [route, body] of [
+        ['/two-factor/send-otp', {}],
+        ['/two-factor/verify-otp', { code: '000000' }],
+        ['/two-factor/verify-totp', { code: yield* totpCode }],
+      ] as const) {
+        const response = yield* send(route, body, sessionCookie);
+        expect(response.status).toBe(401);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ code: 'mfa_rejected' });
+        expect(response.headers.get('set-cookie')).toBeNull();
+      }
+      expect(codes).toStrictEqual([]);
+      const after = yield* rows();
+      expect(after.user[0].twoFactorEnabled ?? false).toBe(false);
+      expect(after.twoFactor[0].verified).toBe(false);
+    }),
+  ),
+);
+
+it.effect('keeps the challenge routes open to an enrolled session and to a pending sign-in challenge', () =>
+  Effect.scoped(
+    Effect.gen(function* mfaEnrolledCallers() {
+      const email = 'mfa-enrolled@example.test';
+      const { auth, codes, send, sessionCookie, totpCode } = yield* makeStagedFactorTransport(email);
+      const confirmed = yield* request(auth, '/two-factor/verify-totp', { code: yield* totpCode }, sessionCookie);
+      expect(confirmed.status).toBe(200);
+      const enrolledCookie = browserHeadersFrom(confirmed).get('cookie') ?? '';
+
+      const sendAndVerify = Effect.fn('CommercePortalAuthMfaIntegration.sendAndVerify')(function* sendAndVerifyEffect(
+        cookie: string,
+      ) {
+        expect((yield* send('/two-factor/send-otp', {}, cookie)).status).toBe(200);
+        expect((yield* send('/two-factor/verify-otp', { code: codes.at(-1) ?? '' }, cookie)).status).toBe(200);
+      });
+      yield* sendAndVerify(enrolledCookie);
+      expect((yield* send('/two-factor/verify-totp', { code: yield* totpCode }, enrolledCookie)).status).toBe(200);
+
+      yield* Effect.promise(() => auth.api.signOut({ headers: requestHeaders(enrolledCookie) }));
+      const signIn = yield* request(auth, '/sign-in/email', { email, password: PASSWORD });
+      const challengeCookie = browserHeadersFrom(signIn).get('cookie') ?? '';
+      yield* sendAndVerify(challengeCookie);
     }),
   ),
 );

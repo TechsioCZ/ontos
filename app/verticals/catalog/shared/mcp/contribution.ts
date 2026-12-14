@@ -558,6 +558,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Current catalog documents',
       },
     },
+    // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
+    'catalog-document-disclosure': OntosMcpHidden,
     'catalog-media-current': {
       title: {
         cs: 'Aktuální média katalogu',
@@ -786,6 +788,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'revise-product-unit-recovery': 'hidden',
     'revise-set-composition-recovery': 'hidden',
     'selection-evidence': 'hidden',
+    'selection-stock-meaning': 'hidden',
     'set-composition-current': {
       title: {
         cs: 'Aktuální složení sady',

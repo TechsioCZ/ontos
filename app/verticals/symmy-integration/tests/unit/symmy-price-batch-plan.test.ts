@@ -86,6 +86,7 @@ const build = (
   batch: ReturnType<typeof batchOf>,
   overrides: {
     readonly idempotencyKey?: string;
+    readonly legalEntityId?: string;
     readonly reviseFacts?: readonly ReturnType<typeof factsOf>[];
     readonly template?: SymmyFixtureExecutionPlan;
     readonly tenantId?: string;
@@ -96,7 +97,7 @@ const build = (
     batch,
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'price-key-1',
-    legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
+    legalEntityId: overrides.withoutLegalEntity === true ? undefined : (overrides.legalEntityId ?? legalEntityId),
     receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
     reviseFacts: overrides.reviseFacts ?? [factsOf()],
     template: overrides.template ?? template,
@@ -114,7 +115,22 @@ const reviseOf = (effect: Effect_ | undefined) =>
     Match.orElse(() => null),
   );
 
+const recordOf = (plan: Option.Option<SymmyFixtureExecutionPlan>) =>
+  Option.getOrThrow(plan).items[0]?.source.sourceRecordId;
+
 describe('Symmy price batch plan from the public body', () => {
+  it.effect('gives the price of two companies on one source route two source records, and a replay the same one', () =>
+    Effect.gen(function* qualifiesRecord() {
+      const batch = batchOf(define('7'));
+      const first = recordOf(yield* build(batch));
+      const replay = recordOf(yield* build(batch, { idempotencyKey: 'another-key' }));
+      const otherCompany = recordOf(yield* build(batch, { legalEntityId: '88888888-8888-4888-8888-888888888888' }));
+      expect(first).toBeDefined();
+      expect(replay).toBe(first);
+      expect(otherCompany).not.toBe(first);
+    }),
+  );
+
   it.effect('maps a DEFINE to a Price define that names the list of the request and the route legal entity', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(yield* build(batchOf(define('7'))));

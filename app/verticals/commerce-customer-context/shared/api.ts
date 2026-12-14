@@ -14,6 +14,7 @@ import { CommercePortalAuthStepUpApi } from './portal-auth/step-up-api.ts';
 import { CommercePortalAuthVerificationApi } from './portal-auth-verification.ts';
 
 // <generated-governed-http-api-imports>
+import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
@@ -32,7 +33,6 @@ import { ChangeCustomerProfileIcoActionApi } from './apis/change-customer-profil
 import { ChangeOrganizationCustomerProfileIcoActionApi } from './apis/change-organization-customer-profile-ico-action.ts';
 import { ChangePrincipalPurchaseLimitOverrideActionApi } from './apis/change-principal-purchase-limit-override-action.ts';
 import { ChangeRetailPaymentTermPreferenceActionApi } from './apis/change-retail-payment-term-preference-action.ts';
-import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { ClaimCounterpartyAccessInvitationActionApi } from './apis/claim-counterparty-access-invitation-action.ts';
 import { ClaimPortalEnrollmentTransitionActionApi } from './apis/claim-portal-enrollment-transition-action.ts';
 import { ClearDefaultBillingAddressActionApi } from './apis/clear-default-billing-address-action.ts';
@@ -97,6 +97,7 @@ import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-cont
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
+import { IssueGuestSessionActionApi } from './apis/issue-guest-session-action.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
 import { MarketBootstrapResolutionApi } from './apis/market-bootstrap-resolution.ts';
@@ -162,6 +163,7 @@ import { RevalidateOrderPurchaseApprovalActionApi } from './apis/revalidate-orde
 import { RevalidatePurchaseApprovalActionApi } from './apis/revalidate-purchase-approval-action.ts';
 import { RevokeCounterpartyAccessInvitationActionApi } from './apis/revoke-counterparty-access-invitation-action.ts';
 import { RevokeCounterpartyCommerceAccessActionApi } from './apis/revoke-counterparty-commerce-access-action.ts';
+import { RevokeGuestSessionActionApi } from './apis/revoke-guest-session-action.ts';
 import { RevokeRetailPortalPermissionActionApi } from './apis/revoke-retail-portal-permission-action.ts';
 import { RevokeRetailPortalProfileBindingActionApi } from './apis/revoke-retail-portal-profile-binding-action.ts';
 import { SavedAddressDefaultsApi } from './apis/saved-address-defaults.ts';
@@ -215,6 +217,7 @@ export * from './apis/purchase-currency-resolution.ts';
 type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 type CommerceCustomerContextApiGroups = GroupsOf<
+  | typeof IssueGuestSessionActionApi
   | typeof OrganizationCustomerProfileIcoApi
   | typeof OrganizationCustomerProfileIcoMigrationApi
   | typeof CustomerProfileOrganizationIcoFactsApi
@@ -371,6 +374,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof RevalidatePurchaseApprovalActionApi
   | typeof RevokeCounterpartyAccessInvitationActionApi
   | typeof RevokeCounterpartyCommerceAccessActionApi
+  | typeof RevokeGuestSessionActionApi
   | typeof RevokeRetailPortalPermissionActionApi
   | typeof RevokeRetailPortalProfileBindingActionApi
   | typeof SavedAddressDefaultsApi
@@ -401,6 +405,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CommercePortalAuthEnrollmentApi)
   .addHttpApi(CommercePortalAuthVerificationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(AddSavedAddressActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
@@ -419,7 +424,6 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ChangeOrganizationCustomerProfileIcoActionApi)
   .addHttpApi(ChangePrincipalPurchaseLimitOverrideActionApi)
   .addHttpApi(ChangeRetailPaymentTermPreferenceActionApi)
-  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(ClaimCounterpartyAccessInvitationActionApi)
   .addHttpApi(ClaimPortalEnrollmentTransitionActionApi)
   .addHttpApi(ClearDefaultBillingAddressActionApi)
@@ -484,6 +488,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
+  .addHttpApi(IssueGuestSessionActionApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)
   .addHttpApi(MarketBootstrapResolutionApi)
@@ -549,6 +554,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(RevalidatePurchaseApprovalActionApi)
   .addHttpApi(RevokeCounterpartyAccessInvitationActionApi)
   .addHttpApi(RevokeCounterpartyCommerceAccessActionApi)
+  .addHttpApi(RevokeGuestSessionActionApi)
   .addHttpApi(RevokeRetailPortalPermissionActionApi)
   .addHttpApi(RevokeRetailPortalProfileBindingActionApi)
   .addHttpApi(SavedAddressDefaultsApi)

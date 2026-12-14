@@ -156,19 +156,21 @@ describe('recovery of a consumer of published Content', () => {
       Effect.gen(function* moving() {
         const content = yield* publishedTenant(makeContentApiRuntime);
         const alpha = yield* selected(content, 'alpha', 'Alpha');
-        yield* selected(content, 'beta', 'Beta');
+        const beta = yield* selected(content, 'beta', 'Beta');
         yield* selected(content, 'gamma', 'Gamma');
         const consumer = referenceConsumer(content);
 
         const traversed = yield* consumer.bootstrap({
           // Behind the cursor: an entry already traversed changes, and one that sorts before it appears.
-          between: (page) =>
-            page === 1
-              ? republish(content, alpha, text('Alpha 2')).pipe(
-                  Effect.andThen(selected(content, 'aaa', 'Before the cursor')),
-                  Effect.asVoid,
-                )
-              : Effect.void,
+          between: Effect.fnUntraced(function* between(page) {
+            if (page === 1) {
+              yield* republish(content, alpha, text('Alpha 2'));
+              yield* selected(content, 'aaa', 'Before the cursor');
+            }
+            if (page === 2) {
+              yield* content.withdraw(beta);
+            }
+          }),
           limit: 1,
         });
 
@@ -176,7 +178,7 @@ describe('recovery of a consumer of published Content', () => {
         expect(['aaa', 'alpha', 'beta', 'gamma'].map((useKey) => titleOf(consumer.served(useKey)))).toEqual([
           'Before the cursor',
           'Alpha 2',
-          'Beta',
+          undefined,
           'Gamma',
         ]);
         // Nothing moves during the next traversal, so it proves its set complete.
@@ -238,6 +240,58 @@ describe('recovery of a consumer of published Content', () => {
         expect(yield* consumer.bootstrap()).toEqual({ proved: true });
         // The withdrawn one is still determined; the removed determination is gone.
         expect(consumer.held()).toEqual(['alpha||cs']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1460-R4/R5 resumes from its own store after a restart, serving nothing it has not read again',
+    () =>
+      Effect.gen(function* restart() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const alpha = yield* selected(content, 'alpha', 'Alpha');
+        const beta = yield* selected(content, 'beta', 'Beta');
+        yield* selected(content, 'gamma', 'Gamma');
+        const first = referenceConsumer(content);
+        yield* first.bootstrap();
+        expect(first.complete()).toBe(true);
+        const stored = first.save();
+
+        // Everything happens while the consumer is down, and it gets no signal of it.
+        yield* republish(content, alpha, text('Alpha 2'));
+        yield* content.withdraw(beta);
+        yield* content.select('UNSET', { expectedVersion: 1, useKey: 'gamma' });
+        const restarted = referenceConsumer(content, stored);
+        expect(restarted.held()).toEqual(['alpha||cs', 'beta||cs', 'gamma||cs']);
+        expect(restarted.complete()).toBe(false);
+        expect(['alpha', 'beta', 'gamma'].map((useKey) => restarted.served(useKey))).toEqual([
+          undefined,
+          undefined,
+          undefined,
+        ]);
+
+        yield* restarted.sync();
+        expect(['alpha', 'beta', 'gamma'].map((useKey) => titleOf(restarted.served(useKey)))).toEqual([
+          'Alpha 2',
+          undefined,
+          undefined,
+        ]);
+
+        // A traversal cut short stays incomplete across a restart, and deletes nothing.
+        yield* restarted.bootstrap({ limit: 1, pages: 1 });
+        const halfway = referenceConsumer(content, restarted.save());
+        yield* halfway.sync();
+        expect(halfway.complete()).toBe(false);
+        expect(halfway.held()).toEqual(['alpha||cs', 'beta||cs', 'gamma||cs']);
+        expect(yield* halfway.bootstrap()).toEqual({ proved: true });
+        expect(halfway.held()).toEqual(['alpha||cs', 'beta||cs']);
+
+        // The permission ends while the consumer is down: the stored copy gives it nothing back.
+        yield* content.endStorefrontClient;
+        const refused = referenceConsumer(content, stored);
+        yield* refused.sync();
+        expect(refused.held()).toEqual([]);
+        expect(refused.complete()).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

@@ -88,7 +88,7 @@ const recoveryBudgetKey = (subject: string, route: string): string =>
 /** A second customer of the same deployment, mid-recovery in the same window. */
 const bystanderEmail = (email: string): string => `bystander-${email}`;
 
-type ProviderAuth = Parameters<typeof makeCommercePortalAuthRecoveryProvider>[0];
+type ProviderAuth = Effect.Success<ReturnType<typeof makeCommercePortalAuth>>;
 type ProviderDatabase = (typeof CommercePortalAuthDatabase)['Service'];
 type RecoveryService = CommercePortalAuthRecoveryService['Service'];
 type RecoveryProvider = ReturnType<typeof makeCommercePortalAuthRecoveryProvider>;
@@ -860,6 +860,137 @@ const signInWith = (fixture: RecoveryFixture, password: string) =>
         }),
     }),
   );
+
+it.live('retires the other PostgreSQL reset links of the account once one of them completes a reset', () =>
+  Effect.scoped(
+    Effect.gen(function* postgresResetRetiresOtherLinks() {
+      const { fixture, store, tokenDigest } = yield* makeDispatchFixture('reset-siblings');
+      const recovery = yield* makeScriptedRecovery(fixture.provider, store);
+      expect((yield* fixture.provider.requestPasswordReset({ body: { email: fixture.email } })).status).toBe(true);
+      const [firstToken = '', secondToken = ''] = fixture.resetTokens;
+      const secondDigest = yield* recoveryDigest.hash(secondToken).pipe(Effect.map(bytesToHex));
+      yield* Effect.addFinalizer(() =>
+        fixture.database.executor
+          .delete(recoveryResetLedger)
+          .where(eq(recoveryResetLedger.tokenDigest, secondDigest))
+          .pipe(Effect.orDie),
+      );
+
+      const completed = yield* recovery.resetPassword({
+        newPassword: Redacted.make(REPLACEMENT_PASSWORD),
+        token: Redacted.make(secondToken),
+      });
+      expect(completed).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
+
+      const refused = yield* Effect.flip(
+        recovery.resetPassword({
+          newPassword: Redacted.make(ORIGINAL_PASSWORD),
+          token: Redacted.make(firstToken),
+        }),
+      );
+      expect(refused).toMatchObject({ code: 'INVALID_TOKEN' });
+      const [retired] = yield* resetLedgerRow(fixture, tokenDigest);
+      expect(retired).toMatchObject({ email: null, providerSubjectId: null, state: 'expired' });
+      const reconciliationRows = yield* fixture.database.executor
+        .select()
+        .from(recoveryReconciliation)
+        .where(eq(recoveryReconciliation.email, fixture.email));
+      expect(reconciliationRows).toHaveLength(0);
+      expect(Result.isSuccess(yield* signInWith(fixture, REPLACEMENT_PASSWORD))).toBe(true);
+    }),
+  ),
+);
+
+/** The cookies a Better Auth answer sets, as the `Cookie` header a browser would send back. */
+const cookieHeaderFrom = (answered: Headers): string =>
+  answered
+    .getSetCookie()
+    .map((cookie) => cookie.split(';')[0] ?? '')
+    .join('; ');
+
+it.live('ends a pending two-factor sign-in challenge of the account when a PostgreSQL reset completes', () =>
+  Effect.scoped(
+    Effect.gen(function* postgresResetEndsPendingChallenge() {
+      const { fixture, resetToken, store } = yield* makeDispatchFixture('reset-challenge');
+      const recovery = yield* makeScriptedRecovery(fixture.provider, store);
+      // Another account's pending challenge shares the table and must survive the reset.
+      const bystanderChallenge = {
+        expiresAt: DateTime.toDate(DateTime.add(yield* DateTime.now, { minutes: 10 })),
+        id: randomUUID(),
+        identifier: `2fa-bystander-${randomUUID()}`,
+        value: randomUUID(),
+      };
+      yield* fixture.database.executor.insert(verification).values(bystanderChallenge);
+      yield* Effect.addFinalizer(() =>
+        fixture.database.executor
+          .delete(verification)
+          .where(eq(verification.id, bystanderChallenge.id))
+          .pipe(Effect.orDie),
+      );
+
+      // A real challenge: the account has a second factor, so a password sign-in opens one and answers no session.
+      yield* fixture.database.executor.update(user).set({ twoFactorEnabled: true }).where(eq(user.id, fixture.userId));
+      const signedIn = yield* Effect.tryPromise({
+        catch: (cause) => cause,
+        try: () =>
+          fixture.auth.api.signInEmail({
+            body: { email: fixture.email, password: fixture.password },
+            headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+            returnHeaders: true,
+          }),
+      });
+      expect(signedIn.response).toMatchObject({ twoFactorRedirect: true });
+      const challengeCookie = cookieHeaderFrom(signedIn.headers);
+      const challengeRows = () =>
+        fixture.database.executor
+          .select({ id: verification.id, identifier: verification.identifier })
+          .from(verification)
+          .where(eq(verification.value, fixture.userId));
+      const [challenge] = yield* challengeRows();
+      expect(challenge).toBeDefined();
+      // Better Auth keeps an attempt counter under a second identifier; neither outlives the fixture.
+      yield* Effect.addFinalizer(() =>
+        fixture.database.executor
+          .delete(verification)
+          .where(
+            inArray(verification.identifier, [
+              challenge?.identifier ?? '',
+              `2fa-attempts-${challenge?.identifier ?? ''}`,
+            ]),
+          )
+          .pipe(Effect.orDie),
+      );
+      const sendCode = () =>
+        Effect.result(
+          Effect.tryPromise({
+            catch: (cause) => cause,
+            try: () =>
+              fixture.auth.api.sendTwoFactorOTP({
+                body: {},
+                headers: { cookie: challengeCookie, origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+              }),
+          }),
+        );
+      // The challenge answers before the reset: without this, its death below would prove nothing.
+      expect(Result.isSuccess(yield* sendCode())).toBe(true);
+
+      expect(
+        yield* recovery.resetPassword({
+          newPassword: Redacted.make(REPLACEMENT_PASSWORD),
+          token: Redacted.make(resetToken),
+        }),
+      ).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
+
+      expect(yield* challengeRows()).toHaveLength(0);
+      expect(Result.isFailure(yield* sendCode())).toBe(true);
+      const bystander = yield* fixture.database.executor
+        .select({ id: verification.id })
+        .from(verification)
+        .where(eq(verification.id, bystanderChallenge.id));
+      expect(bystander).toHaveLength(1);
+    }),
+  ),
+);
 
 it.live(
   'claims the PostgreSQL reset ledger before dispatch, so a provider that commits and loses its answer leaves a dispatched row and an unavailable outcome',

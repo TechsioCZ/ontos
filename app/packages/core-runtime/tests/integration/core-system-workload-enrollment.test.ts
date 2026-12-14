@@ -358,6 +358,20 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core system workload 
         expect((yield* resolveIntegrity(tenantId)).principalId).toBe(second.principalId);
         expect((yield* resolveIntegrity(foreignTenantId)).principalId).toBe(foreign.principalId);
         expect(yield* moduleStateRows(tenantId)).toEqual([]);
+
+        // The document owner download (#1791) enrolls its own Principal, bound to that key alone: it is not the
+        // integrity recorder, and the recorder's resolution is unchanged by it.
+        const owner = yield* enrollmentOf(
+          yield* change(yield* sessionOf(administrator), {
+            ...enroll,
+            workloadKey: 'core.media.catalog-document-download',
+          }),
+        );
+        expect(owner.principalId).not.toBe(second.principalId);
+        expect(yield* bindingsOf(tenantId, owner.principalId)).toEqual([
+          { status: 'active', workloadKey: 'core.media.catalog-document-download' },
+        ]);
+        expect((yield* resolveIntegrity(tenantId)).principalId).toBe(second.principalId);
       }),
   );
 });

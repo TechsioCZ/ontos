@@ -2,20 +2,23 @@
   "name": "@app/assortment-storefront-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Assortment-owned anonymous storefront Product visibility contracts and generated clients.",
+  "description": "Assortment-owned anonymous storefront visibility and purchase-eligibility contracts and generated clients.",
   "type": "module",
   "exports": {
     "./storefront-visibility": "./src/domain/storefront-visibility.ts",
     "./storefront-product-listing": "./src/apis/storefront-product-listing.ts",
     "./storefront-product-listing/client": "./src/api/storefront-product-listing-client.ts",
     "./storefront-product-visibility": "./src/apis/storefront-product-visibility.ts",
-    "./storefront-product-visibility/client": "./src/api/storefront-product-visibility-client.ts"
+    "./storefront-product-visibility/client": "./src/api/storefront-product-visibility-client.ts",
+    "./storefront-purchase-eligibility": "./src/apis/storefront-purchase-eligibility.ts",
+    "./storefront-purchase-eligibility/client": "./src/api/storefront-purchase-eligibility-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
@@ -29,7 +32,8 @@
     "appId": "assortment",
     "moduleApis": [
       "storefront-product-listing",
-      "storefront-product-visibility"
+      "storefront-product-visibility",
+      "storefront-purchase-eligibility"
     ],
     "moduleId": "commerce.assortment",
     "packageName": "@app/assortment"

@@ -35,7 +35,7 @@ import {
   guestDiscoveryNeedsClassification,
   produceDiscoveryDisclosure,
 } from '../services/discovery-disclosure.service.ts';
-import { readAssortmentGuestVisibilityPopulationV1 } from '../services/guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityPopulationV1 } from '../services/guest-candidates.ts';
 
 const moduleKey = 'commerce.assortment';
 const discoveryDisclosureEntrypoint = defineTenantModuleEntrypoint({

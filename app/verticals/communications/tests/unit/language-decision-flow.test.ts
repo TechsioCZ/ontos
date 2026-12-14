@@ -101,7 +101,12 @@ describe('Retry reuses the pinned decision (L-04, S10)', () => {
       )).revision;
       yield* t.approve(next.revisionId);
       // the recipient now prefers cs; the gate takes only the stored decision, so it cannot see that
-      const retried = yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned);
+      const retried = yield* verifyLanguageForHandoff(
+        tenant.templates.port,
+        tenant.policies.port,
+        pinned,
+        baseIdentity.scope,
+      );
       expect(retried).toEqual({ decision: pinned, outcome: 'proceed' });
       // only a new business request resolves again and gets revision 2 and the new language
       const fresh = selected(
@@ -123,7 +128,9 @@ describe('Retry reuses the pinned decision (L-04, S10)', () => {
       yield* seedLanguages(tenant.templates.port, ['cs', 'en']);
       const pinned = selected(yield* decideMessageLanguage(tenant.templates.port, tenant.policies.port, input()));
       yield* domainFor(tenant.templates.port).invalidate(pinned.pin.revisionId);
-      const blocked = yield* Effect.flip(verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned));
+      const blocked = yield* Effect.flip(
+        verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned, baseIdentity.scope),
+      );
       expect(blocked).toBeInstanceOf(TemplatePinBlocked);
       expect(blocked).toMatchObject({
         code: 'pinned_template_revision_invalidated_unsafe',
@@ -168,7 +175,7 @@ describe('Tenant mode A and B through the decision (L-13, AC-11)', () => {
         // the English intent decided under A is stopped before its last stoppable handoff; the value is not mutated (by
         // construction, as above)
         const underASnapshot = structuredClone(underA);
-        const gate = yield* verifyLanguageForHandoff(one.templates.port, one.policies.port, underA);
+        const gate = yield* verifyLanguageForHandoff(one.templates.port, one.policies.port, underA, baseIdentity.scope);
         expect(gate).toEqual({ currentMode: 'B', outcome: 'stop', reason: 'czech_revision_required_by_mode_b' });
         expect(underA).toEqual(underASnapshot);
         expect(underA).toMatchObject({ language: 'en', mode: 'A', policy: { versionNumber: 1 } });
@@ -182,7 +189,9 @@ describe('Tenant mode A and B through the decision (L-13, AC-11)', () => {
       const pinned = selected(yield* decideMessageLanguage(tenant.templates.port, tenant.policies.port, input()));
       for (const mode of ['B', 'A'] as const) {
         yield* setLanguageMode(tenant.policies.port, mode, actor);
-        expect(yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned)).toEqual({
+        expect(
+          yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned, baseIdentity.scope),
+        ).toEqual({
           decision: pinned,
           outcome: 'proceed',
         });
@@ -198,9 +207,10 @@ describe('Tenant mode A and B through the decision (L-13, AC-11)', () => {
       expect(pinned.language).toBe('cs');
       for (const mode of ['A', 'B'] as const) {
         yield* setLanguageMode(tenant.policies.port, mode, actor);
-        expect((yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned)).outcome).toBe(
-          'proceed',
-        );
+        expect(
+          (yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned, baseIdentity.scope))
+            .outcome,
+        ).toBe('proceed');
       }
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -214,7 +224,12 @@ describe('Tenant mode A and B through the decision (L-13, AC-11)', () => {
       // the Czech revision was seeded first
       const [czech] = tenant.templates.state.revisions;
       yield* t.deactivate(czech?.revisionId ?? '');
-      const gate = yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned);
+      const gate = yield* verifyLanguageForHandoff(
+        tenant.templates.port,
+        tenant.policies.port,
+        pinned,
+        baseIdentity.scope,
+      );
       expect(gate.outcome === 'stop' ? gate.reason : undefined).toBe('czech_revision_required_by_mode_b');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -230,7 +245,9 @@ describe('Tenant mode A and B through the decision (L-13, AC-11)', () => {
         const decision = yield* decideMessageLanguage(tenant.templates.port, tenant.policies.port, input());
         expect(decision).toMatchObject({ outcome: 'not-sent', reason: 'language_policy_unreadable' });
         expect(decision).not.toHaveProperty('mode');
-        expect(yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned)).toEqual({
+        expect(
+          yield* verifyLanguageForHandoff(tenant.templates.port, tenant.policies.port, pinned, baseIdentity.scope),
+        ).toEqual({
           outcome: 'stop',
           reason: 'language_policy_unreadable',
         });

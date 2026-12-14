@@ -1313,6 +1313,79 @@ it.effect(
     }),
 );
 
+/** The Shell's shared entries with the UI kit shared as one subpath at the given version. */
+const sharedAt = (kitVersion: string) => [
+  ...governedSharedSingletonPackages
+    .filter((name) => name !== '@techsio/ui-kit')
+    .map((name) => ({ name, requiredVersion: '1.0.0', singleton: true })),
+  { name: '@techsio/ui-kit/atoms/button', requiredVersion: kitVersion, singleton: true },
+];
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+it.effect(
+  'refuses a Shell UI-kit version a retained remote does not support and leaves the stored active release untouched',
+  () =>
+    Effect.gen(function* refusesKitSkewAgainstStoredRelease() {
+      const fixture = yield* candidateObservation;
+      // The remote was built against kit 1.0.0; the incoming Shell ships kit 2.0.0.
+      const manifest = artifact(new URL('mf-manifest.json', fixture.module.contract.url).href, {
+        exposes: [],
+        name: 'catalogFixture',
+        shared: sharedAt('1.0.0'),
+      });
+      const skewedShellManifest = artifact(fixture.shell.federationManifest.url, {
+        exposes: [],
+        name: 'shellSuperApp',
+        shared: sharedAt('2.0.0'),
+      });
+      const candidate = yield* Schema.decodeUnknownEffect(ApplicationCompositionPublicationCandidateSchema, {
+        onExcessProperty: 'error',
+      })({
+        ...fixture.candidate,
+        baseline: { retainedModuleAppIds: [], revision: fixture.snapshot.composition.revision, shellMode: 'fresh' },
+        modules: [
+          {
+            ...fixture.candidate.modules[0],
+            federationManifest: { sha256: digest(manifest.bytes), url: manifest.url },
+          },
+        ],
+        shell: {
+          ...fixture.candidate.shell,
+          federationManifest: { sha256: digest(skewedShellManifest.bytes), url: skewedShellManifest.url },
+        },
+      });
+      // The stored active release: the pointer at the provider and the authority row both name it.
+      const stored = yield* encodeActiveApplicationCompositionSnapshot(fixture.snapshot);
+      const { authority, authorityWrites, layer, proofRequests, requests, statements } = fixture.makeProvider(
+        (request) => {
+          if (request.url === manifest.url) {
+            return new Response(manifest.bytes);
+          }
+          if (request.url === skewedShellManifest.url) {
+            return new Response(skewedShellManifest.bytes);
+          }
+          return request.url === KV_URL ? new Response(stored) : new Response(null, { status: 404 });
+        },
+        [skewedShellManifest],
+        new Map(),
+        fixture.snapshot,
+      );
+
+      const failure = yield* observeCandidate('stage', candidate).pipe(
+        Effect.flatMap((observed) => publishSnapshot(observed, Option.none(), initialCutoverProof, candidate.baseline)),
+        Effect.provide(layer),
+        Effect.flip,
+      );
+
+      expect(JSON.stringify(failure)).toContain('requires incompatible shared singleton @techsio/ui-kit');
+      expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+      expect(authorityWrites).toEqual([]);
+      expect(authority()?.revision).toBe(fixture.snapshot.composition.revision);
+      expect(proofRequests).toEqual([]);
+      expect(statements.some((statement) => statement.startsWith(AUTHORITY_INSERT_SQL))).toBe(false);
+    }),
+);
+
 it.effect(
   'observes complete business membership and refuses unsupported public-operation versions despite matching deployment-document formats',
   () =>

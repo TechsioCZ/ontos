@@ -48,6 +48,15 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     return;
   }
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['select', 'insert'], table: 'core.access_write_provenance' },
+    // An approval decides a proposal once; its frozen command and mandate are never rewritten.
+    { privileges: ['select', 'insert', 'update'], table: 'core.access_proposals' },
+    { privileges: ['select', 'insert'], table: 'core.access_frozen_commands' },
+    { privileges: ['select', 'insert'], table: 'core.access_mandates' },
+    { privileges: ['select', 'insert'], table: 'core.access_mandate_grants' },
+    // Releases are published by the promotion step over the administrative identity; the runtime role only reads.
+    { privileges: ['select'], table: 'core.access_catalog_snapshots' },
+    { privileges: ['select'], table: 'core.access_catalog_entries' },
     { privileges: ['select'], table: 'catalog.product_inventory_epochs' },
     { privileges: ['select', 'insert', 'update', 'delete'], table: 'catalog.products' },
     { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },

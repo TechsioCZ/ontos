@@ -74,7 +74,9 @@ const recordedField = <Key extends string, Value>(key: Key, value: Option.Option
  * Reconstructs current authentication for a succeeded invocation: an active principal and a binding
  * that is still active and not revoked. The purpose-specific caller applies any replay age limit. The principal's
  * authentication is the one recorded then, never a live session that may have expired by now. A
- * support impersonation is never admitted: its recorded session has no lifetime to cap a replay by.
+ * support impersonation is never admitted: its recorded session has no lifetime to cap a replay by. A person's or
+ * agent's invocation that ran in no company stays limited to company-free operations: Core does not record whether
+ * its assertion carried `tenantContextOnly`, so replaying it must not widen it.
  */
 const currentPrincipalFromEvidence = (row: OriginatorEvidenceRow, tenantId: string) => {
   if (row.status !== TERMINAL_SUCCESS_STATUS) {
@@ -98,6 +100,8 @@ const currentPrincipalFromEvidence = (row: OriginatorEvidenceRow, tenantId: stri
   ) {
     return Effect.fail(delegationForbidden());
   }
+  const workload = isWorkloadKind(row.principalKind);
+  const companyFreePerson = workload || Option.isSome(row.legalEntityId) ? Option.none() : Option.some(true as const);
   return Schema.decodeUnknownEffect(TrustedPrincipalContextSchema, { onExcessProperty: 'error' })({
     authMethod,
     principalId,
@@ -107,8 +111,9 @@ const currentPrincipalFromEvidence = (row: OriginatorEvidenceRow, tenantId: stri
     ...recordedField('authenticationNamespaceId', row.bindingAuthenticationNamespaceId),
     ...recordedField('impersonatedByPrincipalId', row.impersonatedByPrincipalId),
     ...recordedField('legalEntityId', row.legalEntityId),
+    ...recordedField('tenantContextOnly', companyFreePerson),
   }).pipe(
-    Effect.map((principal): AdmittedOriginator => ({ principal, workload: isWorkloadKind(row.principalKind) })),
+    Effect.map((principal): AdmittedOriginator => ({ principal, workload })),
     Effect.mapError((cause) => delegationForbidden(cause)),
   );
 };

@@ -9,6 +9,7 @@ import {
   readSourceProtections,
   sourceProcessingEligibilityServices,
 } from '../../src/api/source-processing-eligibility.read.ts';
+import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
 import {
   AntiResurrectionProtectionSchema,
   createAntiResurrectionProtection,
@@ -20,6 +21,7 @@ import { sourceProcessingIntendedScope } from '../../shared/domain/privacy-sourc
 import { sourceProcessingAuthorizationRepositoryForScope } from '../../src/persistence/source-processing-authorization-postgres-repository.ts';
 import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
+import { noticeProvisionRepositoryForScope } from '../../src/persistence/notice-provision-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
 import {
   freshPrivacyLedgerScope,
@@ -28,6 +30,8 @@ import {
 } from '../support/privacy-ledger-scope.ts';
 import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
+import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 
 /**
  * The standing source authorization against Privacy's REAL ledgers in PostgreSQL, through the owner's own repositories
@@ -36,12 +40,224 @@ import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts
  */
 const layer = Layer.mergeAll(NodeCrypto.layer, privacyLedgerDatabaseLive);
 
+/**
+ * A complete, current exact source context for one request of the fixture route, with its own governed facts in the
+ * ledgers. It is what a configured fallback would look like once the route's standing grant is gone.
+ */
+const recordExactContext = Effect.fn('PrivacyTests.recordExactContext')(function* exactContext(
+  transaction: ScopedTransactionExecutor,
+  scope: PrivacyLedgerScope,
+  input: {
+    readonly purposeId: string;
+    readonly request: SourceProcessingEligibilityRequest;
+    readonly subjectId: string;
+    readonly versionId: string;
+  },
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextId = () => crypto.uuidV4();
+  const { principalId, tenantId } = scope;
+  const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
+  const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+  const facts = makeSourceProcessingFixture({
+    authMethod: scope.authMethod,
+    consumerModuleId: input.request.consumerModuleId,
+    legalEntityId,
+    operation: input.request.operation,
+    principalId,
+    purposeId: input.purposeId,
+    subjectId: input.subjectId,
+    tenantId,
+    versionId: input.versionId,
+  });
+  yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), facts.policy);
+  yield* repository.recordApplicability(
+    tenantId,
+    legalEntityId,
+    yield* nextId(),
+    facts.context.applicabilityAuthority.decisionRef,
+    facts.decision,
+  );
+  yield* repository.assignLegalBasis(
+    tenantId,
+    legalEntityId,
+    yield* nextId(),
+    Schema.decodeUnknownSync(PrivacyLegalBasisAssignmentSchema)({
+      actor: { principalId, tenantId },
+      applicabilityDecision: facts.decision,
+      assignmentRef: {
+        moduleId: 'privacy.core',
+        resourceId: yield* nextId(),
+        resourceType: 'privacy.core.legal-basis-assignment',
+        tenantId,
+      },
+      basis: 'CONTRACT',
+      basisVersion: 'internal-explicit-contract-fixture:1',
+      decision: 'APPROVED',
+      effectiveFrom: facts.from,
+      effectiveTo: facts.until,
+      provenance: {
+        decisionEvidenceRefs: ['internal-fixture:exact-context-decision'],
+        policyRef: facts.policy.policyKey,
+        policyVersion: facts.policy.policyVersion,
+        reason: 'Explicit native internal contract fixture; no production assertion',
+        recordedAt: facts.from,
+      },
+      scope: {
+        controllerRef: facts.context.intendedScope.controllerRef,
+        operation: facts.context.intendedScope.operation,
+        processingScopeRef: facts.context.intendedScope.processingScopeRef,
+        purposeRef: facts.context.applicabilityAuthority.authority.purposeRef,
+        purposeVersionId: input.versionId,
+      },
+    }),
+  );
+  return Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+    ...facts.context,
+    request: input.request,
+  });
+});
+
 const subjectRefOf = (tenantId: string) => (resourceId: string) => ({
   moduleId: 'privacy.core' as const,
   resourceId,
   resourceType: 'privacy.core.privacy-subject' as const,
   tenantId,
 });
+
+interface ConsentUse {
+  readonly controllerRef: string;
+  readonly processingScopeId: string;
+  readonly purposeId: string;
+  readonly subjectId: string;
+  readonly versionId: string;
+}
+const consentProofRef = (use: ConsentUse) => `fixture:consent-proof:${use.processingScopeId}:${use.subjectId}`;
+
+/** The notice evidence the owner demands before it records any Consent Decision of one processing scope. */
+const recordConsentNotice = Effect.fn('PrivacyTests.recordConsentNotice')(function* consentNotice(
+  transaction: ScopedTransactionExecutor,
+  scope: PrivacyLedgerScope,
+  use: ConsentUse,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextId = () => crypto.uuidV4();
+  const { tenantId } = scope;
+  const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
+  const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+  const provisions = yield* noticeProvisionRepositoryForScope(transaction, scope);
+  const at = '2026-11-01T00:00:01.000Z';
+  const interaction = `fixture:consent-interaction:${use.processingScopeId}:${use.subjectId}`;
+  const proofRef = consentProofRef(use);
+  const notice = yield* repository.createNoticeVersion(
+    { legalEntityId, tenantId },
+    {
+      actionInvocationId: yield* nextId(),
+      input: {
+        applicableScope: {
+          facts: [
+            { dimension: 'PRIVACY_SUBJECT', value: use.subjectId },
+            { dimension: 'CONTROLLER_SCOPE', value: use.controllerRef },
+            { dimension: 'PROCESSING_PURPOSE', value: use.purposeId },
+            { dimension: 'PROCESSING_PURPOSE_VERSION', value: use.versionId },
+          ],
+          operation: 'CONSENT_DECISION',
+          processingScopeRef: { scopeId: use.processingScopeId, scopeType: 'privacy.processing-scope' },
+        },
+        contentIdentity: `fixture:consent-notice:${use.processingScopeId}:${use.subjectId}`,
+        effectiveFrom: '2026-11-01T00:00:00Z',
+        evidenceArtifactRef: null,
+        language: 'en',
+        wording: 'Explicit internal consent fixture notice',
+      },
+      noticeId: yield* nextId(),
+    },
+  );
+  yield* provisions.record(tenantId, legalEntityId, yield* nextId(), {
+    actionRef: 'fixture:consent-action',
+    anonymousContextRef: null,
+    businessInteractionRef: interaction,
+    channel: 'web',
+    channelProof: {
+      anonymousContextRef: null,
+      authorityRef: 'fixture:channel-authority',
+      businessInteractionRef: interaction,
+      channel: 'web',
+      controllerRef: use.controllerRef,
+      evidenceRef: proofRef,
+      noticeVersionRef: notice.versionId,
+      observedAt: at,
+      privacySubjectRef: use.subjectId,
+      processingPurposeRef: use.purposeId,
+      processingScopeRef: use.processingScopeId,
+      proofKind: 'INTERACTIVE_ACKNOWLEDGEMENT',
+      providedLanguage: 'en',
+    },
+    controllerRef: use.controllerRef,
+    evidenceRef: proofRef,
+    failureReason: null,
+    noticeVersionRef: notice.versionId,
+    outcome: 'PROVEN_PROVISION',
+    privacySubjectRef: use.subjectId,
+    processingPurposeRef: use.purposeId,
+    processingScopeRef: use.processingScopeId,
+    providedLanguage: 'en',
+    provisionedAt: at,
+    provisionId: proofRef,
+    recordedAt: at,
+    supersedesProvisionRef: null,
+  });
+});
+
+const recordConsent = Effect.fn('PrivacyTests.recordConsent')(function* consentDecision(
+  transaction: ScopedTransactionExecutor,
+  scope: PrivacyLedgerScope,
+  use: ConsentUse,
+  decision: 'GRANTED' | 'REFUSED' | 'WITHDRAWN',
+  effectiveAt: string,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const decisionId = yield* crypto.uuidV4();
+  const { principalId, tenantId } = scope;
+  const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
+  const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+  const purposes = yield* processingPurposeRepositoryForScope(transaction, scope);
+  const purpose = Option.getOrThrow(yield* purposes.get(tenantId, legalEntityId, use.purposeId));
+  yield* repository.recordConsentDecision(tenantId, legalEntityId, decisionId, {
+    actorEvidence: {
+      actor: { principalId, tenantId },
+      attributedAt: effectiveAt,
+      authMethod: 'system',
+      impersonatedBy: null,
+    },
+    decision,
+    decisionId,
+    effectiveAt,
+    flowEvidenceRefs: [],
+    idempotencyKey: decisionId,
+    noticeEvidenceRefs: [consentProofRef(use)],
+    provenanceRefs: ['fixture:consent-provenance'],
+    recordedAt: effectiveAt,
+    scope: {
+      controllerRef: use.controllerRef,
+      materialDimensions: [],
+      privacySubjectRef: subjectRefOf(tenantId)(use.subjectId),
+      processingPurposeRef: purpose.purposeRef,
+      purposeMeaning: Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0))).meaning,
+      purposeVersionRef: use.versionId,
+      scopeRef: use.processingScopeId,
+    },
+  });
+});
+
+/** The Shell-signed calling module of one scope. */
+const signedBy = (appId: string, scope: PrivacyLedgerScope) =>
+  trustVerifiedGatewayPrincipalContext(scope, 'e'.repeat(64), undefined, {
+    appId,
+    buildMarker: 'fixture',
+    principalId: scope.principalId,
+  });
+const noGrantHistory: SourceProcessingEligibilityServices['authorizations'] = () => Effect.succeed([]);
 
 it.live('checks standing source-route authorization against the native Privacy ledgers', () =>
   Effect.gen(function* nativeSourceProcessing() {
@@ -77,9 +293,11 @@ it.live('checks standing source-route authorization against the native Privacy l
         const firstVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
         const facts = makeStandingSourceFixture({
           authorizationId: yield* nextId(),
+          basisId: yield* nextId(),
           legalEntityId,
           principalId,
           purposeId: purpose.purposeRef.resourceId,
+          responsibilityId: yield* nextId(),
           tenantId,
           versionId: firstVersion.versionId,
         });
@@ -154,11 +372,7 @@ it.live('checks standing source-route authorization against the native Privacy l
       subjectRefOfTenant(subjectOne),
     );
     // The integration acts with its own machine credential; no setting names a context, subject or occurrence.
-    const caller = trustVerifiedGatewayPrincipalContext(ledgerScope, 'e'.repeat(64), undefined, {
-      appId: 'party-registry',
-      buildMarker: 'fixture',
-      principalId,
-    });
+    const caller = signedBy('party-registry', ledgerScope);
     const read = (input: SourceProcessingEligibilityRequest = fixture.request) =>
       prepareOwner((transaction, scope) =>
         Effect.flatMap(sourceProcessingEligibilityServices(transaction, scope), (services) =>
@@ -262,13 +476,110 @@ it.live('checks standing source-route authorization against the native Privacy l
     expect(yield* read()).toMatchObject({ outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
     const other = fixture.requestFor('client:two', 'occurrence:carry-forward');
     expect((yield* read(other)).outcome).toBe('ALLOWED');
-    yield* prepareOwner((transaction, scope) =>
-      Effect.gen(function* revoke() {
-        const a = yield* sourceProcessingAuthorizationRepositoryForScope(transaction, scope);
-        yield* a.end(fixture.ended, 1, yield* nextId());
+
+    // The same use is refused for another Tenant, Legal Entity, principal or calling module.
+    const readAs = (reader: typeof caller) =>
+      inPrivacyLedger(reader, (transaction) =>
+        Effect.flatMap(sourceProcessingEligibilityServices(transaction, reader), (services) =>
+          evaluateSourceProcessingEligibility(other, reader, services, fixture.evaluatedAt),
+        ),
+      );
+    const foreignTenant = yield* freshPrivacyLedgerScope('api_key');
+    const foreignLegalEntityId = Option.getOrThrow(Option.fromUndefinedOr(foreignTenant.legalEntityId));
+    const outsiders = [
+      signedBy('party-registry', { ...foreignTenant, principalId }),
+      signedBy('party-registry', { ...ledgerScope, legalEntityId: foreignLegalEntityId }),
+      signedBy('party-registry', { ...ledgerScope, principalId: foreignTenant.principalId }),
+      signedBy('commerce-customer-context', ledgerScope),
+    ];
+    for (const outsider of outsiders) {
+      expect(yield* readAs(outsider)).toMatchObject({ outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' });
+    }
+
+    // A complete exact context for this very use exists. It would authorize a route that never had a standing grant,
+    // is never consulted while the route is governed, and does not take over once the grant ends.
+    const exact = yield* prepareOwner((transaction, scope) =>
+      recordExactContext(transaction, scope, {
+        purposeId: fixture.purpose.purposeRef.resourceId,
+        request: other,
+        subjectId: subjectTwo,
+        versionId: fixture.authorization.scopeTemplate.purposeVersionId,
       }),
     );
+    const readWithContext = (routeHistory: 'actual' | 'never-granted') =>
+      prepareOwner((transaction, scope) =>
+        Effect.flatMap(sourceProcessingEligibilityServices(transaction, scope), (services) =>
+          evaluateSourceProcessingEligibility(
+            other,
+            caller,
+            {
+              ...services,
+              authorizations: routeHistory === 'actual' ? services.authorizations : noGrantHistory,
+              contexts: [exact],
+            },
+            fixture.evaluatedAt,
+          ),
+        ),
+      );
+    expect(yield* readWithContext('never-granted')).toMatchObject({
+      authorityIncarnation: exact.authorityIncarnation,
+      outcome: 'ALLOWED',
+    });
+    expect(yield* readWithContext('actual')).toMatchObject({
+      authorityIncarnation: fixture.authorization.authorizationRef.resourceId,
+      outcome: 'ALLOWED',
+    });
+
+    // Ending is conditional on the exact Legal Entity and current revision.
+    const end = (scope: PrivacyLedgerScope, expectedRevision: number) =>
+      inPrivacyLedger(scope, (transaction) =>
+        Effect.gen(function* revoke() {
+          const a = yield* sourceProcessingAuthorizationRepositoryForScope(transaction, scope);
+          return yield* a.end(fixture.ended, expectedRevision, yield* nextId());
+        }),
+      );
+    const conflict = { code: 'privacy_operation_conflict' };
+    expect(yield* Effect.flip(end({ ...ledgerScope, legalEntityId: foreignLegalEntityId }, 1))).toMatchObject(conflict);
+    expect(yield* Effect.flip(end(ledgerScope, 2))).toMatchObject(conflict);
+    expect((yield* read(other)).outcome).toBe('ALLOWED');
+
+    // The route's basis is CONTRACT, yet a refusal or withdrawal recorded for this exact use still blocks it.
+    const consentUse = {
+      controllerRef: fixture.authorization.scopeTemplate.controllerRef,
+      processingScopeId: fixture.authorization.scopeTemplate.processingScopeRef.scopeId,
+      purposeId: fixture.purpose.purposeRef.resourceId,
+      subjectId: subjectTwo,
+      versionId: fixture.authorization.scopeTemplate.purposeVersionId,
+    };
+    yield* prepareOwner((transaction, scope) => recordConsentNotice(transaction, scope, consentUse));
+    const blocked = { outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
+    const consentOutcomes = [
+      ['REFUSED', '2026-11-02T00:00:00.000Z', blocked],
+      ['GRANTED', '2026-11-03T00:00:00.000Z', { outcome: 'ALLOWED' }],
+      ['WITHDRAWN', '2026-11-04T00:00:00.000Z', blocked],
+    ] as const;
+    for (const [decision, effectiveAt, expected] of consentOutcomes) {
+      yield* prepareOwner((transaction, scope) => recordConsent(transaction, scope, consentUse, decision, effectiveAt));
+      expect(yield* read(other)).toMatchObject(expected);
+    }
+    // Characterization, not an approval: the current answer to another subject's decision on the same processing
+    // scope. How a second customer of one grant records consent is not designed yet.
+    const secondCustomer = { ...consentUse, subjectId: subjectOne };
+    yield* prepareOwner((transaction, scope) => recordConsentNotice(transaction, scope, secondCustomer));
+    expect(
+      yield* Effect.flip(
+        prepareOwner((transaction, scope) =>
+          recordConsent(transaction, scope, secondCustomer, 'REFUSED', '2026-11-05T00:00:00.000Z'),
+        ),
+      ),
+    ).toMatchObject({
+      code: 'privacy_operation_conflict',
+      reason: 'Retained Consent history conflicts with the exact Privacy Subject binding',
+    });
+    yield* end(ledgerScope, 1);
+    expect(yield* Effect.flip(end(ledgerScope, 1))).toMatchObject(conflict);
     expect((yield* read(other)).outcome).toBe('DENIED');
+    expect(yield* readWithContext('actual')).toMatchObject({ outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' });
     fixture = yield* prepareOwner((transaction, scope) =>
       Effect.gen(function* replaceGrant() {
         const next = makeStandingSourceFixture({
@@ -307,7 +618,17 @@ it.live('checks standing source-route authorization against the native Privacy l
         return { ...next, assignment };
       }),
     );
-    // No record was re-admitted. Only the original subject with active interventions stays blocked.
+    // No record was re-admitted. The withdrawal recorded under the ended grant still governs its subject, and only a
+    // later GRANTED releases it, here recorded for the renewed grant's own processing scope.
+    expect(yield* read(other)).toMatchObject(blocked);
+    const renewedConsentUse = {
+      ...consentUse,
+      processingScopeId: fixture.authorization.scopeTemplate.processingScopeRef.scopeId,
+    };
+    yield* prepareOwner((transaction, scope) => recordConsentNotice(transaction, scope, renewedConsentUse));
+    yield* prepareOwner((transaction, scope) =>
+      recordConsent(transaction, scope, renewedConsentUse, 'GRANTED', '2026-11-05T00:00:00.000Z'),
+    );
     expect((yield* read(other)).outcome).toBe('ALLOWED');
     expect((yield* read()).outcome).toBe('DENIED');
     yield* intervention('OBJECTION', 'RESOLVED');
@@ -513,5 +834,147 @@ it.live('checks standing source-route authorization against the native Privacy l
       outcome: 'DENIED',
       reason: 'AUTHORITY_NOT_CURRENT',
     });
+  }).pipe(Effect.provide(layer)),
+);
+
+const provenParty: SourceProcessingEligibilityServices['subjectExists'] = () => Effect.succeed(true);
+
+it.live('keeps organization intake on its own exact context, subject, purpose and target', () =>
+  Effect.gen(function* organizationNegatives() {
+    const ledgerScope = yield* freshPrivacyLedgerScope('api_key');
+    const prepareOwner = <Value, Failure, Requirements>(
+      body: (
+        transaction: ScopedTransactionExecutor,
+        scope: PrivacyLedgerScope,
+      ) => Effect.Effect<Value, Failure, Requirements>,
+    ) => inPrivacyLedger(ledgerScope, (transaction) => body(transaction, ledgerScope));
+    const crypto = yield* SecureRandom.SecureRandom;
+    const nextId = () => crypto.uuidV4();
+    const { principalId, tenantId } = ledgerScope;
+    const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(ledgerScope.legalEntityId));
+    const subjectId = yield* nextId();
+    const otherSubjectId = yield* nextId();
+    const partyId = yield* nextId();
+    const route = makeStandingSourceFixture({
+      authorizationId: yield* nextId(),
+      legalEntityId,
+      principalId,
+      tenantId,
+    }).authorization.source;
+    const source = {
+      issuer: route.issuer,
+      namespace: route.namespace,
+      occurrenceId: 'occurrence:company',
+      recordId: 'company:one',
+      recordType: 'customer',
+      routeRef: route.routeRef,
+    };
+    const request = {
+      consumerModuleId: 'integration.symmy' as const,
+      operation: 'CUSTOMER_SOURCE_INTAKE',
+      organizationBusinessUse: 'COMPANY_NAME' as const,
+      source,
+      target: { kind: 'PARTY' as const, resourceId: partyId },
+    };
+    const governed = yield* prepareOwner((transaction, scope) =>
+      Effect.gen(function* organizationFacts() {
+        const purposes = yield* processingPurposeRepositoryForScope(transaction, scope);
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        const purpose = yield* purposes.create(tenantId, legalEntityId, yield* nextId(), {
+          businessCode: 'ORGANIZATION_INTAKE',
+          effectiveFrom: '2026-11-01T00:00:00.000Z',
+          governanceOwnerId: principalId,
+          meaning: 'Explicit internal organization intake fixture',
+        });
+        const version = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
+        for (const [id, recordId] of [
+          [subjectId, source.recordId],
+          [otherSubjectId, 'company:two'],
+        ] as const) {
+          const { occurrenceId: _occurrenceId, ...locator } = { ...source, recordId };
+          yield* repository.createSubject(
+            { legalEntityId, tenantId },
+            {
+              actionInvocationId: yield* nextId(),
+              subject: {
+                createdAt: '2026-11-01T00:00:00.000Z',
+                subject: { kind: 'SOURCE_ASSERTED', source: locator },
+                subjectRef: subjectRefOf(tenantId)(id),
+                updatedAt: '2026-11-01T00:00:00.000Z',
+              },
+            },
+          );
+        }
+        return { purposeId: purpose.purposeRef.resourceId, versionId: version.versionId };
+      }),
+    );
+    const exact = yield* prepareOwner((transaction, scope) =>
+      recordExactContext(transaction, scope, { ...governed, request, subjectId }),
+    );
+    const context = { ...exact, resourceRefs: [partyId] };
+    const caller = signedBy('symmy-integration', ledgerScope);
+    const { evaluatedAt } = makeSourceProcessingFixture({ legalEntityId, principalId, tenantId });
+    /** Party's organization proof is the one boundary replaced, and only for the positive control. */
+    const read = (
+      input: SourceProcessingEligibilityRequest,
+      contexts: SourceProcessingEligibilityServices['contexts'],
+      proof: 'actual' | 'proven' = 'actual',
+    ) =>
+      prepareOwner((transaction, scope) =>
+        Effect.flatMap(sourceProcessingEligibilityServices(transaction, scope), (services) =>
+          evaluateSourceProcessingEligibility(
+            input,
+            caller,
+            {
+              ...services,
+              contexts,
+              subjectExists: proof === 'proven' ? provenParty : services.subjectExists,
+            },
+            evaluatedAt,
+          ),
+        ),
+      );
+    expect(yield* read(request, [context], 'proven')).toMatchObject({ outcome: 'ALLOWED' });
+
+    const noContext = { outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' };
+    // Wrong subject: the context names the subject of another source record.
+    expect(
+      yield* read(request, [
+        { ...context, intendedScope: { ...context.intendedScope, subjectRef: subjectRefOf(tenantId)(otherSubjectId) } },
+      ]),
+    ).toMatchObject(noContext);
+    // Wrong purpose: a context pinning a version that is not the current one.
+    expect(
+      yield* read(request, [
+        { ...context, intendedScope: { ...context.intendedScope, purposeVersionId: yield* nextId() } },
+      ]),
+    ).toMatchObject({ outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
+    // Wrong target: another Party than the context covers.
+    expect(
+      yield* read({ ...request, target: { kind: 'PARTY', resourceId: yield* nextId() } }, [context]),
+    ).toMatchObject(noContext);
+    expect(yield* read(request, [{ ...context, resourceRefs: ['source:another'] }])).toMatchObject(noContext);
+
+    // Predecessor grant: neither an active nor an ended standing grant of the route stands in for the organization.
+    const grant = makeStandingSourceFixture({
+      authorizationId: yield* nextId(),
+      evaluatedAt,
+      legalEntityId,
+      principalId,
+      purposeId: governed.purposeId,
+      tenantId,
+      versionId: governed.versionId,
+    });
+    for (const authorization of [grant.authorization, grant.ended]) {
+      yield* prepareOwner((transaction, scope) =>
+        Effect.gen(function* storeGrant() {
+          const authorizations = yield* sourceProcessingAuthorizationRepositoryForScope(transaction, scope);
+          yield* authorization.lifecycle === 'ACTIVE'
+            ? authorizations.create(authorization, yield* nextId())
+            : authorizations.end(authorization, 1, yield* nextId());
+        }),
+      );
+      expect(yield* read(request, [], 'proven')).toMatchObject(noContext);
+    }
   }).pipe(Effect.provide(layer)),
 );

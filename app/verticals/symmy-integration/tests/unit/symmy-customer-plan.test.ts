@@ -35,7 +35,7 @@ const operations = {
     moduleId: 'commerce.customer-context',
   },
 } as const;
-const templateWith = (...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
+const templateWithIssuer = (issuerId: string, ...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
   Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
     items: [
       {
@@ -46,7 +46,7 @@ const templateWith = (...enrolled: readonly (typeof operations)[keyof typeof ope
         itemKey: 'customer',
         source: {
           entityKind: 'CUSTOMER',
-          issuerId: 'route-issuer',
+          issuerId,
           sourceNamespace: 'route-namespace',
           sourceRecordId: 'enrollment',
         },
@@ -54,6 +54,8 @@ const templateWith = (...enrolled: readonly (typeof operations)[keyof typeof ope
     ],
     sourceRouteId: routeId,
   });
+const templateWith = (...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
+  templateWithIssuer('route-issuer', ...enrolled);
 const fullTemplate = templateWith(...Object.values(operations));
 
 const postalAddress = { addressLine1: '17 Street', city: 'Prague', countryCode: 'CZ', postalCode: '11000' };
@@ -462,6 +464,47 @@ describe('Symmy customer plan from the public rows', () => {
       expect(other.items.map(occurrenceOf)).not.toEqual(first.items.map(occurrenceOf));
       expect(other.items.map(recordOf)).toEqual(first.items.map(recordOf));
       expect(JSON.stringify(other.items[0]?.effects[1])).not.toBe(JSON.stringify(first.items[0]?.effects[1]));
+    }),
+  );
+
+  it.effect('keeps two issuers that send the same customer id, e-mail and ICO apart', () =>
+    Effect.gen(function* keepsIssuersApart() {
+      const rows = rowsOf(
+        person({ contacts: [{ preferred: true, type: 'EMAIL', value: 'shared.mailbox@example.test' }] }),
+        organization({ officialIdentifiers: [{ identifierType: 'ICO', value: '27082440' }] }),
+      );
+      const first = Option.getOrThrow(
+        yield* build(rows, { template: templateWithIssuer('issuer-a', ...Object.values(operations)) }),
+      );
+      const second = Option.getOrThrow(
+        yield* build(rows, { template: templateWithIssuer('issuer-b', ...Object.values(operations)) }),
+      );
+      // The same record ids are qualified by the issuer, and a plan never names the other issuer.
+      expect(first.items.map(recordOf)).toEqual(second.items.map(recordOf));
+      expect(new Set(first.items.map(({ source }) => source.issuerId))).toEqual(new Set(['issuer-a']));
+      expect(new Set(second.items.map(({ source }) => source.issuerId))).toEqual(new Set(['issuer-b']));
+      expect(JSON.stringify(first)).not.toContain('issuer-b');
+      expect(JSON.stringify(second)).not.toContain('issuer-a');
+      for (const plan of [first, second]) {
+        const partyCreates = plan.items.flatMap(({ effects }) =>
+          effects.filter(({ operation }) => operation.entrypointKey === operations.create.entrypointKey),
+        );
+        expect(partyCreates).toHaveLength(2);
+        // Neither an e-mail nor an ICO is evidence the Party owner could correlate or merge on.
+        for (const create of partyCreates) {
+          expect(JSON.stringify(create.intent)).not.toContain('shared.mailbox@example.test');
+          expect(JSON.stringify(create.intent)).not.toContain('27082440');
+        }
+        // Every parent a dependent effect names is an item of the same plan.
+        const itemKeys = new Set<string>(plan.items.map(({ itemKey }) => itemKey));
+        const referenced = [
+          ...JSON.stringify(plan).matchAll(/"from\w+Effect":\{"effectKey":"[^"]+","itemKey":"(?<itemKey>[^"]+)"/gu),
+        ];
+        expect(referenced.length).toBeGreaterThan(0);
+        for (const match of referenced) {
+          expect(itemKeys.has(match.groups?.['itemKey'] ?? '')).toBe(true);
+        }
+      }
     }),
   );
 

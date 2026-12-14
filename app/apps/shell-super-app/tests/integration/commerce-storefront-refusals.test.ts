@@ -399,9 +399,9 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, and a
-  // visitor's enrollment start and read, and three Search questions.
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 18);
+  // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, the Guest
+  // session, a visitor's enrollment start and read, and three Search questions.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 19);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {

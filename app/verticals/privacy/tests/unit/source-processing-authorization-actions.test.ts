@@ -108,6 +108,7 @@ const ledgers = (authorization: SourceProcessingAuthorization) => {
       return `30000000-0000-4000-8000-${String(issued).padStart(12, '0')}`;
     }),
     profileSource: () => Effect.succeed(Option.none()),
+    staleScope: () => Effect.succeed(Option.none()),
   };
   return { admissions, candidates, services, subjects };
 };
@@ -273,6 +274,24 @@ describe('source processing subject admission', () => {
       expect(admissions).toEqual(before);
       expect(candidates).toEqual(candidatesBefore);
       expect(subjects.size).toBe(2);
+    }),
+  );
+  it.effect('writes nothing under a stale scope and keeps the Read outcome for its reason', () =>
+    Effect.gen(function* stale() {
+      const { admissions, candidates, services, subjects } = ledgers(fixture.authorization);
+      const refusedAs = (reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED') =>
+        handleAdmitSourceProcessingSubject(
+          { childSources: [customer('contact:one')], preparation, source: customer('client:one') },
+          admitContext(
+            { ...services, staleScope: () => Effect.succeed(Option.some(reason)) },
+            '30000000-0000-4000-8000-0000000000a1',
+          ),
+        ).pipe(Effect.flip);
+      expect(yield* refusedAs('AUTHORITY_NOT_CURRENT')).toMatchObject({
+        code: 'privacy_operation_persistence_unavailable',
+      });
+      expect(yield* refusedAs('PROCESSING_NOT_ALLOWED')).toBeInstanceOf(PrivacyActionRejected);
+      expect(subjects.size + admissions.size + candidates.size).toBe(0);
     }),
   );
   it.effect('refuses an ended authorization, an unlisted principal and a foreign route', () =>

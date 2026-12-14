@@ -2831,6 +2831,7 @@ export const {
   accessTeamMembers,
   accessTeams,
   accessWorkloadBindings,
+  accessWriteProvenance,
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;

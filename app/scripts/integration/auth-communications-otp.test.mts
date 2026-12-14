@@ -1,11 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { eq, inArray, like } from 'drizzle-orm';
-import { DateTime, Effect, Option, Redacted } from 'effect';
+import { DateTime, Effect, Exit, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
-import { user, verification } from '@app/commerce-customer-context/testing/portal-auth-communications';
+import {
+  COMMERCE_PORTAL_AUTH_MFA_POLICY,
+  user,
+  verification,
+} from '@app/commerce-customer-context/testing/portal-auth-communications';
 import {
   FICTIONAL_COPY,
   authWorld,
@@ -78,6 +82,26 @@ const onlyIntent = (world: AuthWorld, index = 0) => {
   });
 };
 const codeIn = (text: string) => /\b(?<code>\d{6})\b/u.exec(text)?.groups?.['code'] ?? '';
+const verifyCode = (realm: OtpRealm, headers: Headers, code: string) =>
+  Effect.tryPromise(async () => await realm.auth.api.verifyTwoFactorOTP({ body: { code }, headers }));
+/** The challenge rows Better Auth keeps the code under, as the test's own reading of the realm database. */
+const challengeRowsOf = (realm: OtpRealm, code: string | undefined) =>
+  realm.realm.database.executor
+    .select({ expiresAt: verification.expiresAt, identifier: verification.identifier })
+    .from(verification)
+    .where(like(verification.value, `${code ?? 'no-code'}:%`));
+/** The stored deadline of the code's challenge passes, well inside the nominal period of a code. */
+const expireChallenge = Effect.fn('OtpE2E.expireChallenge')(function* expire(
+  realm: OtpRealm,
+  code: string | undefined,
+) {
+  const [row] = yield* challengeRowsOf(realm, code);
+  const past = DateTime.toDate(DateTime.add(yield* DateTime.now, { seconds: -1 }));
+  yield* realm.realm.database.executor
+    .update(verification)
+    .set({ expiresAt: past })
+    .where(eq(verification.identifier, row?.identifier ?? ''));
+});
 
 describe('One-time code e-mail: real Auth source -> public Action -> durable decision/intent -> authorized Read (#1406)', () => {
   it.live(
@@ -357,6 +381,119 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
         expect(unbound.world.mailbox).toHaveLength(0);
         expect(unbound.world.privacyQueries).toHaveLength(0);
         expect((yield* (yield* historyReads(unbound.world)).list()).items[0]?.headline.status).toBe('SUPPRESSED');
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-04] the code that was sent completes the second step, and the deadline is the one Auth stored for its challenge',
+    () =>
+      Effect.gen(function* journey() {
+        const { challenge, realm, world } = yield* setup();
+        yield* sendCode(world, realm, challenge.headers);
+        const [stored] = yield* challengeRowsOf(realm, realm.issued[0]);
+        assert(stored !== undefined);
+        const issuance = Option.getOrThrow(yield* world.handoff.issuanceOf(issuanceRefOf(world)));
+        expect(issuance.expiresAt.epochMilliseconds).toBe(stored.expiresAt.getTime());
+        expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+        // only the code the recipient was sent is used from here on
+        const verified = yield* verifyCode(realm, challenge.headers, codeIn(textOf(world.mailbox[0])));
+        expect(verified.user.id).toBe(challenge.subjectId);
+        expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CONSUMED');
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    "[#1797 AC-04] of two pending sign-ins only the newer code is released, and another account's code is not touched",
+    () =>
+      Effect.gen(function* overlap() {
+        const { challenge, realm, world } = yield* setup();
+        const bystander = yield* makeOtpRealm(world);
+        const bystanderChallenge = yield* bystander.pendingChallenge;
+        yield* sendCode(world, bystander, bystanderChallenge.headers);
+        const secondSignIn = yield* realm.anotherPendingSignIn;
+        yield* sendCode(world, realm, challenge.headers);
+        yield* sendCode(world, realm, secondSignIn);
+        const [firstRow] = yield* challengeRowsOf(realm, realm.issued[0]);
+        const [secondRow] = yield* challengeRowsOf(realm, realm.issued[1]);
+        expect(firstRow?.identifier).not.toBe(secondRow?.identifier);
+
+        // the queue serves them late and out of order: the older one stops whatever its own challenge still holds
+        const [others, older, newer] = [
+          yield* onlyIntent(world, 0),
+          yield* onlyIntent(world, 1),
+          yield* onlyIntent(world, 2),
+        ];
+        expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
+        expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
+        expect((yield* step(world, world.messageHandoff, others)).kind).toBe('HANDED_OFF');
+        expect(world.mailbox.map(({ text, to }) => [Redacted.value(to), codeIn(Redacted.value(text))])).toEqual([
+          [realm.email, realm.issued[1]],
+          [bystander.email, bystander.issued[0]],
+        ]);
+        const { items } = yield* (yield* historyReads(world)).list();
+        expect(items.find(({ intentId }) => intentId === older)?.headline.reasonCodes[0]).toBe('SOURCE_SUPERSEDED');
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-04] a challenge exhausted by wrong codes, or whose stored deadline passed inside the nominal period, releases nothing',
+    () =>
+      Effect.gen(function* spentChallenge() {
+        const exhausted = yield* setup();
+        yield* sendCode(exhausted.world, exhausted.realm, exhausted.challenge.headers);
+        const wrong = exhausted.realm.issued[0] === '000000' ? '111111' : '000000';
+        for (let attempt = 0; attempt < COMMERCE_PORTAL_AUTH_MFA_POLICY.maxFailedAttempts; attempt += 1) {
+          const answer = yield* Effect.exit(verifyCode(exhausted.realm, exhausted.challenge.headers, wrong));
+          expect(Exit.isFailure(answer)).toBe(true);
+        }
+        const expired = yield* setup();
+        yield* sendCode(expired.world, expired.realm, expired.challenge.headers);
+        yield* expireChallenge(expired.realm, expired.realm.issued[0]);
+
+        for (const [{ realm, world }, reason] of [
+          [exhausted, 'SOURCE_CONSUMED'],
+          [expired, 'SOURCE_EXPIRED'],
+        ] as const) {
+          expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).not.toBe('HANDED_OFF');
+          expect(world.mailbox).toHaveLength(0);
+          expect(yield* world.attemptRows).toHaveLength(0);
+          expect(realm.issued).toHaveLength(1);
+          expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe(reason);
+        }
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-06] a code replaced or expired after the safe assessment is refused at the release, with the owner reason',
+    () =>
+      Effect.gen(function* changedBetween() {
+        const replaced = yield* setup();
+        yield* sendCode(replaced.world, replaced.realm, replaced.challenge.headers);
+        replaced.world.beforeRelease.current = sendCode(
+          replaced.world,
+          replaced.realm,
+          replaced.challenge.headers,
+        ).pipe(Effect.orDie);
+
+        const expired = yield* setup();
+        yield* sendCode(expired.world, expired.realm, expired.challenge.headers);
+        expired.world.beforeRelease.current = expireChallenge(expired.realm, expired.realm.issued[0]).pipe(
+          Effect.orDie,
+        );
+
+        for (const [{ world }, reason] of [
+          [replaced, 'SOURCE_SUPERSEDED'],
+          [expired, 'SOURCE_EXPIRED'],
+        ] as const) {
+          const intentId = yield* onlyIntent(world);
+          expect((yield* step(world, world.messageHandoff, intentId)).kind).not.toBe('HANDED_OFF');
+          // the assessment passed, the release was asked and refused: no address, no code, no provider call
+          expect(world.releaseAsked).toHaveLength(1);
+          expect(world.mailbox).toHaveLength(0);
+          expect(yield* world.attemptRows).toHaveLength(0);
+          const { items } = yield* (yield* historyReads(world)).list();
+          expect(items.find((item) => item.intentId === intentId)?.headline.reasonCodes).toEqual([reason]);
+        }
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 

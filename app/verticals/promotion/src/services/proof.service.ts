@@ -78,19 +78,24 @@ export const promotionProofPredicateRef = (request: PromotionEvaluationRequest) 
     ),
   );
 
-/** Called with ALL current Tenant Promotions under the issuance generation lock, including future matching offers. */
+const externalFactBoundaries = (external: PromotionExternalFacts): readonly DateTime.Utc[] => [
+  external.basisDecision.validUntil,
+  ...Option.toArray(Option.fromUndefinedOr(external.basisDecision.nextApplicabilityBoundary)),
+  external.merchandiseSource.validUntil,
+  ...(external.publication === undefined ? [] : [external.publication.validUntil]),
+  ...(external.delivery === undefined ? [] : [external.delivery.validUntil]),
+];
+
+/**
+ * Called with ALL current Tenant Promotions under the issuance generation lock, including future matching
+ * offers. Without owner facts only the offers' own times bound the answer.
+ */
 export const nextPromotionProofBoundary = (
   promotions: readonly PromotionLifecycleRecord[],
-  external: PromotionExternalFacts,
+  external: PromotionExternalFacts | undefined,
   at: DateTime.Utc,
 ): Option.Option<DateTime.Utc> => {
-  const externalBoundaries = [
-    external.basisDecision.validUntil,
-    ...Option.toArray(Option.fromUndefinedOr(external.basisDecision.nextApplicabilityBoundary)),
-    external.merchandiseSource.validUntil,
-    ...(external.publication === undefined ? [] : [external.publication.validUntil]),
-    ...(external.delivery === undefined ? [] : [external.delivery.validUntil]),
-  ];
+  const externalBoundaries = external === undefined ? [] : externalFactBoundaries(external);
   const boundaries = promotions.flatMap((record) =>
     record.status === 'PUBLISHED'
       ? [
@@ -115,6 +120,8 @@ export const nextPromotionProofBoundary = (
   return earliest;
 };
 
+export const promotionOwnerRevision = (generation: number): string => `promotion-tenant-generation:${generation}`;
+
 export const createPromotionCompletenessEvidence = Effect.fn('PromotionProof.completeness')(function* completeness(
   request: PromotionEvaluationRequest,
   generation: number,
@@ -124,7 +131,7 @@ export const createPromotionCompletenessEvidence = Effect.fn('PromotionProof.com
   const predicateRef = yield* promotionProofPredicateRef(request);
   const evidence = {
     observedAt: at,
-    ownerRevision: `promotion-tenant-generation:${generation}`,
+    ownerRevision: promotionOwnerRevision(generation),
     scope: {
       declaredScopeRef: `commerce.promotion:tenant:${request.purchase.tenantId}:all-material-facts`,
       kind: 'SAFELY_BROADER_SCOPE' as const,

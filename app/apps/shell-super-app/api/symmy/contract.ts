@@ -36,7 +36,7 @@ const stockRowProblemFields = {
 };
 export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStockInputProblem', 422, {
   ...stockRowProblemFields,
-  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'UNIT_NOT_ENROLLED']),
+  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'STOCK_ITEM_RETIRED', 'UNIT_NOT_ENROLLED']),
 });
 export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockDependencyNotReadyProblem',
@@ -59,6 +59,24 @@ export const SymmyStockSourceUnavailableProblemSchema = makeRetryableProblemDeta
   },
 );
 export const SymmyMethodNotAllowedProblemSchema = makeProblemDetailsSchema('SymmyMethodNotAllowedProblem', 405);
+/**
+ * The two write outcomes after which the caller must not send a different command. Neither is retryable, and neither
+ * names the owner invocation: the caller's own Idempotency-Key and body stay the identity of the original request.
+ */
+export const SymmyCommitUnresolvedProblemSchema = makeProblemDetailsSchema('SymmyCommitUnresolvedProblem', 503, {
+  // An opaque id the Shell logs with the admission it sent. It names no owner invocation; absent only where none exists.
+  correlationId: Schema.optionalKey(Schema.String),
+  resolution: Schema.Literal('RESOLVE_COMMIT'),
+  retryCommand: Schema.Literal(false),
+});
+/** A write that an approval, not a permission, stands in front of. Nothing was committed. */
+const SymmyApprovalRequiredProblemSchema = makeProblemDetailsSchema('SymmyApprovalRequiredProblem', 403);
+const SymmyAlreadyCommittedProblemSchema = makeProblemDetailsSchema('SymmyAlreadyCommittedProblem', 409, {
+  // An opaque id the Shell logs with the admission it sent. It names no owner invocation; absent only where none exists.
+  correlationId: Schema.optionalKey(Schema.String),
+  resolution: Schema.Literal('REFRESH_GOVERNED_READS'),
+  retryCommand: Schema.Literal(false),
+});
 
 export const symmyInvalidProblem = SymmyInvalidProblemSchema.make({
   detail: 'The integration request does not match the declared internal fixture contract.',
@@ -78,6 +96,57 @@ export const symmyUnavailableProblem = SymmyUnavailableProblemSchema.make({
   status: SymmyUnavailableProblemSchema.fields.status.literal,
   title: 'Integration unavailable',
   type: 'https://ontos.dev/problems/symmy-unavailable',
+});
+
+export const symmyCommitUnresolvedProblem = SymmyCommitUnresolvedProblemSchema.make({
+  detail:
+    'The request may already be committed. Do not send a different or changed command under its Idempotency-Key. Resend the same request with the same Idempotency-Key and body: it is answered from the original and is never applied twice. If it stays unresolved, give the correlationId to an operator.',
+  resolution: 'RESOLVE_COMMIT',
+  retryCommand: false,
+  status: SymmyCommitUnresolvedProblemSchema.fields.status.literal,
+  title: 'Integration commit unresolved',
+  type: 'https://ontos.dev/problems/symmy-commit-unresolved',
+});
+
+export const symmyAlreadyCommittedProblem = SymmyAlreadyCommittedProblemSchema.make({
+  detail: 'The request is already committed. Do not send the command again; refresh governed reads.',
+  resolution: 'REFRESH_GOVERNED_READS',
+  retryCommand: false,
+  status: SymmyAlreadyCommittedProblemSchema.fields.status.literal,
+  title: 'Integration request already committed',
+  type: 'https://ontos.dev/problems/symmy-already-committed',
+});
+
+/**
+ * A refusal of a write that carries an Idempotency-Key. This call wrote nothing, but the refusal cannot say whether an
+ * earlier call under the same key committed before the route or authority ended.
+ */
+export const symmyWriteRefusedProblem = GatewayForbiddenProblemSchema.make({
+  detail:
+    'The current principal cannot use this integration operation. This call wrote nothing, but an earlier call with the same Idempotency-Key may already have been committed. Once access is restored, resend the same request with the same Idempotency-Key and body to learn its outcome.',
+  status: GatewayForbiddenProblemSchema.fields.status.literal,
+  title: 'Gateway context forbidden',
+  type: 'https://ontos.dev/problems/gateway-forbidden',
+});
+
+/** The answer that tells a caller which call to quote: only the unresolved and committed answers carry it. */
+export const withSymmyCorrelation =
+  (callReference: string) =>
+  <Problem extends object>(problem: Problem) => {
+    if (Schema.is(SymmyCommitUnresolvedProblemSchema)(problem)) {
+      return SymmyCommitUnresolvedProblemSchema.make({ ...problem, correlationId: callReference });
+    }
+    if (Schema.is(SymmyAlreadyCommittedProblemSchema)(problem)) {
+      return SymmyAlreadyCommittedProblemSchema.make({ ...problem, correlationId: callReference });
+    }
+    return problem;
+  };
+
+export const symmyApprovalRequiredProblem = SymmyApprovalRequiredProblemSchema.make({
+  detail: 'This integration operation needs an approval before it can run. Nothing was committed.',
+  status: SymmyApprovalRequiredProblemSchema.fields.status.literal,
+  title: 'Integration approval required',
+  type: 'https://ontos.dev/problems/symmy-approval-required',
 });
 
 export const symmyMethodNotAllowedProblem = SymmyMethodNotAllowedProblemSchema.make({
@@ -261,7 +330,7 @@ const jobParams = Schema.Struct({ id: SymmyFixtureJobIdSchema });
 
 const fixtureItemResult = Schema.Struct({
   ...SymmyItemOutcomeSchema.fields,
-  outcome: Schema.Literals(['accepted', 'partial', 'not_accepted']),
+  outcome: Schema.Literals(['accepted', 'partial', 'not_accepted', 'indeterminate']),
 });
 const fixtureItems = Schema.NonEmptyArray(fixtureItemResult);
 export const SymmyFixtureReadSchema = Schema.Struct({ references: Schema.Array(Schema.String.check(Schema.isUUID())) });
@@ -284,15 +353,22 @@ export const SymmyFixtureJobStatusSchema = Schema.Union([
 ]);
 
 const base = { error: ingressProblems, query };
+const writeProblems = [
+  ...ingressProblems,
+  SymmyFixtureIntentConflictProblemSchema,
+  SymmyCommitUnresolvedProblemSchema,
+  SymmyAlreadyCommittedProblemSchema,
+  SymmyApprovalRequiredProblemSchema,
+];
 export const symmyReadOptions = { ...base, query: SymmyInternalReadQuerySchema, success: SymmyFixtureReadSchema };
 export const symmyWriteOptions = {
   ...base,
-  error: [...ingressProblems, SymmyIdempotencyRequiredProblemSchema, SymmyFixtureIntentConflictProblemSchema],
+  error: [...writeProblems, SymmyIdempotencyRequiredProblemSchema],
   headers: Schema.Struct({ 'idempotency-key': Schema.optionalKey(SymmyClientIdempotencyKeySchema) }),
 };
 export const symmySubmitOptions = {
   ...base,
-  error: [...ingressProblems, SymmyFixtureIntentConflictProblemSchema],
+  error: writeProblems,
   headers: Schema.Struct({ 'idempotency-key': SymmyClientIdempotencyKeySchema }),
   payload: SymmyInternalWritePayloadSchema,
   success: SymmyFixtureAdmissionSchema.pipe(HttpApiSchema.status(202)),

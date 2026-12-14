@@ -125,6 +125,8 @@ const inboxOver = (frozen: FrozenCommandRecord): AccessApprovalsInboxService => 
   }),
   frozenCommand: () => Effect.succeed(Option.some(frozen)),
   isAdministrator: () => Effect.succeed(false),
+  lookup: () => Effect.succeed(Option.none()),
+  mandateOf: () => Effect.succeed(Option.none()),
   open: () => Effect.succeed([]),
   scopes: () => Effect.succeed([]),
 });
@@ -204,6 +206,27 @@ it.effect('previews the frozen command without a single payload field, counting 
       frozenAt: DateTime.toDateUtc(DateTime.makeUnsafe(Date.UTC(2026, 10, 3, 9))),
       redactedFieldCount: 2,
       target: { recordKey: 'invoice-7' },
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.effect('previews the brand an approver decides on and counts the rest of create-brand as redacted', () =>
+  Effect.gen(function* brandPreview() {
+    const brandRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: uuid(8),
+      resourceType: 'commerce.catalog.brand',
+      tenantId: TENANT,
+    };
+    const payload = { brandRef, evidenceRefs: ['evidence:one'], name: 'Acme', reason: 'New supplier' };
+    const commands = yield* commandsFor(frozenOf('commerce.catalog.create-brand', PAY, payload));
+    const preview = yield* commands.preview(scope, { proposalId: PROPOSAL, scopeId: SCOPE_ID });
+    expect(Option.getOrUndefined(preview)).toMatchObject({
+      fields: [
+        { label: 'Brand name', value: 'Acme' },
+        { label: 'Brand ID', value: uuid(8) },
+      ],
+      redactedFieldCount: 2,
     });
   }).pipe(Effect.scoped),
 );

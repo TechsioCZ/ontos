@@ -14,6 +14,8 @@ export type OwnerAskConsumer = (typeof OWNER_ASK_CONSUMERS)[keyof typeof OWNER_A
 
 const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
 
+const CLEARED_ATTEMPT_PREPARATION = 'communications.core.condition.cleared-attempt-preparation';
+
 /**
  * The published owner Reads Communications asks. Each names the provider operation the manifest requires, the branch condition
  * and the evidence meanings it relies on, and the requirement key per entrypoint that may ask it, which the adapter sends and Core
@@ -21,12 +23,26 @@ const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
  * confirmed them (R-D9); they are Communications' own vocabulary and Core never evaluates them.
  */
 export const OWNER_ASKS = {
+  /** Catalog's decision whether one of its documents may go to the original recipient, with its link (#1791). */
+  DOCUMENT_DISCLOSURE: {
+    condition: CLEARED_ATTEMPT_PREPARATION,
+    evidence: ['communications.core.evidence.catalog.document-disclosure-decision'],
+    keys: {
+      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]:
+        'communications.core.requirement.prepare-handoff-catalog-document-disclosure',
+    },
+    provider: {
+      entrypointKey: 'commerce.catalog.api.catalog-document-disclosure',
+      moduleId: 'commerce.catalog',
+      schemaVersion: '1',
+    },
+  },
   /**
    * Auth's protected release of the original address and the one slot of an attempt. Only the handoff step releases, so only
    * that worker names a requirement for it: the intake Action and the reconcile worker can ask Auth for no secret.
    */
   AUTH_PROTECTED_RELEASE: {
-    condition: 'communications.core.condition.cleared-attempt-preparation',
+    condition: CLEARED_ATTEMPT_PREPARATION,
     evidence: [
       'communications.core.evidence.auth.original-endpoint-release',
       'communications.core.evidence.auth.owner-slot-release',
@@ -76,7 +92,7 @@ export const OWNER_ASKS = {
   },
   /** The invitation owner's protected release of one attempt; only the handoff step asks for it. */
   INVITATION_RELEASE: {
-    condition: 'communications.core.condition.cleared-attempt-preparation',
+    condition: CLEARED_ATTEMPT_PREPARATION,
     evidence: [
       'communications.core.evidence.invitation.original-endpoint-release',
       'communications.core.evidence.invitation.claim-link-release',

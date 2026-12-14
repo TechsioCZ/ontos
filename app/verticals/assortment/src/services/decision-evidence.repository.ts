@@ -289,18 +289,28 @@ const DecisionEvidenceIdSchema = Schema.String.check(Schema.isUUID()).pipe(
   Schema.brand('AssortmentDecisionEvidenceId'),
 );
 
-const recordGuestVisibilityDecisionEvidence = defineScopedRoutine({
-  name: 'record_guest_visibility_decision_evidence',
-  ownerModuleKey: MODULE_ID,
-  parameters: [
-    { source: 'tenantId', type: 'uuid' },
-    { source: 'legalEntityId', type: 'uuid' },
-    { source: 'input', type: 'jsonb' },
-  ],
-  resultSchema: Schema.Struct({ payload: Schema.Struct({ decisionEvidenceId: DecisionEvidenceIdSchema }) }),
-  routineKey: 'guest-visibility.record-decision-evidence',
-  schema: 'assortment',
-});
+const guestEvidenceRoutine = <Name extends string>(name: Name, routineKey: `${string}.${string}`) =>
+  defineScopedRoutine({
+    name,
+    ownerModuleKey: MODULE_ID,
+    parameters: [
+      { source: 'tenantId', type: 'uuid' },
+      { source: 'legalEntityId', type: 'uuid' },
+      { source: 'input', type: 'jsonb' },
+    ],
+    resultSchema: Schema.Struct({ payload: Schema.Struct({ decisionEvidenceId: DecisionEvidenceIdSchema }) }),
+    routineKey,
+    schema: 'assortment',
+  });
+
+const recordGuestPurchaseDecisionEvidence = guestEvidenceRoutine(
+  'record_guest_purchase_decision_evidence',
+  'guest-purchase.record-decision-evidence',
+);
+const recordGuestVisibilityDecisionEvidence = guestEvidenceRoutine(
+  'record_guest_visibility_decision_evidence',
+  'guest-visibility.record-decision-evidence',
+);
 
 const withoutOperationTime = <Context extends { readonly operationTime: DateTime.Utc }>({
   operationTime: _operationTime,
@@ -329,28 +339,35 @@ const decisionFactsFingerprint = (request: AssortmentDecisionRequest, decision: 
 };
 
 /**
- * Records anonymous VISIBILITY evidence through the owner routine, inside the caller's own transaction. The ledger
+ * Records anonymous evidence through the owner routine of its purpose, inside the caller's own transaction. The ledger
  * holds one record per distinct decision facts: deciding the same facts again answers the existing record, which keeps
  * the operation time and `recorded_at` of the first such decision. Later repeats are not recorded.
  */
+const guestEvidenceStore = (
+  routine: ReturnType<typeof guestEvidenceRoutine>,
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore => {
+  const append = (input: PersistableDecision): AssortmentDecisionEvidencePersistencePort['insert'] =>
+    Effect.fn('assortmentGuestDecisionEvidence.append')(function* appendRecord(record) {
+      const materialFingerprint = decisionFactsFingerprint(requestOf(input), evidenceOf(input));
+      const rows = yield* transaction
+        .invoke(routine, [{ ...record, materialFingerprint }])
+        .pipe(Effect.mapError(unavailable));
+      return Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId);
+    });
+  return { persist: (input) => assortmentDecisionEvidenceStoreFromInsert(append(input), scope).persist(input) };
+};
+
+export const assortmentGuestPurchaseEvidenceStoreForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+) => guestEvidenceStore(recordGuestPurchaseDecisionEvidence, transaction, scope);
+
 export const assortmentGuestVisibilityEvidenceStoreForScope = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-): AssortmentDecisionEvidenceStore => ({
-  persist: (input) =>
-    assortmentDecisionEvidenceStoreFromInsert(
-      (record) =>
-        transaction
-          .invoke(recordGuestVisibilityDecisionEvidence, [
-            { ...record, materialFingerprint: decisionFactsFingerprint(requestOf(input), evidenceOf(input)) },
-          ])
-          .pipe(
-            Effect.map((rows) => Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId)),
-            Effect.mapError(unavailable),
-          ),
-      scope,
-    ).persist(input),
-});
+) => guestEvidenceStore(recordGuestVisibilityDecisionEvidence, transaction, scope);
 
 export const assortmentDecisionEvaluationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   makeAssortmentDecisionEvaluation({

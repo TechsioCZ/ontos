@@ -24,16 +24,18 @@ import {
   sourceProcessingScopeRef,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { SourceProcessingScopeTemplate } from '../../shared/domain/privacy-source-processing-authorization.ts';
-import { isPrivacyInstantAfter, isPrivacyInstantAtOrBefore } from '../../shared/domain/privacy-subject.ts';
 import type { ProcessingPurpose } from '../../shared/domain/processing-purpose.ts';
 import { PrivacyResponsibilityAssignmentRefSchema } from '../../shared/resources/privacy-responsibility-assignment.ts';
 import { ProcessingPurposeRefSchema } from '../../shared/resources/processing-purpose.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
-import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
-import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
+import type {
+  PrivacyOperationPersistenceError,
+  PrivacyOperationRepositoryService,
+} from '../persistence/privacy-operation-repository.ts';
 import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
 import { sourceProcessingAuthorizationRepositoryForScope } from '../persistence/source-processing-authorization-postgres-repository.ts';
 import type { SourceProcessingAuthorizationRepositoryService } from '../persistence/source-processing-authorization-repository.ts';
+import { isCurrentPurposeVersion, processingPurposeUnavailable } from '../services/standing-source-scope.ts';
 import {
   PrivacyActionAuditEvidenceSchema,
   PrivacyActionErrorSchema,
@@ -82,18 +84,10 @@ export const handleCreateSourceProcessingAuthorization = Effect.fn('CreateSource
       scope.legalEntityId,
       payload.purposeRef.resourceId,
     );
-    const currentVersions = Option.match(purpose, {
-      onNone: () => [],
-      onSome: (value) =>
-        value.lifecycle === 'ACTIVE' && samePurposeRef(value.purposeRef, payload.purposeRef)
-          ? value.versions.filter(
-              (version) =>
-                isPrivacyInstantAtOrBefore(version.effectiveFrom, now) &&
-                (version.effectiveTo === null || isPrivacyInstantAfter(version.effectiveTo, now)),
-            )
-          : [],
-    });
-    if (currentVersions.length !== 1 || currentVersions[0]?.versionId !== payload.purposeVersionId) {
+    if (
+      !Option.exists(purpose, (value) => samePurposeRef(value.purposeRef, payload.purposeRef)) ||
+      !isCurrentPurposeVersion(purpose, payload.purposeVersionId, now)
+    ) {
       return yield* rejected('The authorization requires the one current version of an active Processing Purpose');
     }
     const [processingScopeRef, responsibilities] = yield* Effect.all(
@@ -298,18 +292,7 @@ export const createSourceProcessingAuthorizationAction = defineAction(
       assignLegalBasis: operations.assignLegalBasis,
       authorizations,
       getPurpose: (tenantId, legalEntityId, purposeId) =>
-        purposes.get(tenantId, legalEntityId, purposeId).pipe(
-          Effect.mapError((cause) =>
-            Object.defineProperty(
-              new PrivacyOperationPersistenceError({
-                code: 'privacy_operation_persistence_unavailable',
-                reason: 'Processing Purpose authority is temporarily unavailable',
-              }),
-              'cause',
-              { configurable: true, value: cause },
-            ),
-          ),
-        ),
+        purposes.get(tenantId, legalEntityId, purposeId).pipe(Effect.mapError(processingPurposeUnavailable)),
       listApplicabilityPolicies: operations.listApplicabilityPolicies,
       listResponsibilities: operations.listResponsibilities,
       recordApplicability: operations.recordApplicability,

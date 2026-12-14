@@ -79,23 +79,27 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('the Shell sources o
   suite.effect('answer from an allow-listed header set and never re-read a header the client sent', () =>
     Effect.gen(function* handlerBehavior() {
       const index = yield* readApp('api/index.ts');
-      const start = index.indexOf("HttpApiBuilder.group(ShellAuthenticationApi, 'coreMediaDownload'");
+      // The one delivery both byte routes use, and the session route that calls it.
+      const start = index.indexOf('const deliverCoreMediaBytes');
       const end = index.indexOf('const coreMediaObjectStorageLive');
       expect(start).toBeGreaterThan(0);
-      const handler = index.slice(start, end);
+      const handler = index.slice(start, end).replaceAll(/\/\*[\s\S]*?\*\//gu, '');
       // Authorization is the governed download Read of this very request, before any provider byte.
       expect(handler.indexOf('assetDownloadRead')).toBeGreaterThan(0);
       expect(handler.indexOf('assetDownloadRead')).toBeLessThan(handler.indexOf('streamConfirmedBytes'));
       // The tenant of the ref is the authenticated principal's, never the request's.
-      expect(handler).toContain('tenantId: resolved.principal.tenantId');
+      expect(handler).toContain('tenantId: input.principal.tenantId');
+      expect(handler).toContain('principal: resolved.principal');
       // Range and every conditional header are ignored: the handler never reads them, so a retry is a new decision.
       expect(handler).not.toMatch(/range|if-none-match|if-modified-since|if-range|etag/iu);
       expect(handler).not.toMatch(/redirect|presign|signedUrl|x-amz/iu);
       expect(handler).toContain('downloadResponseHeaders(authorization)');
       // A HEAD request is answered after its own decision, from a stat that opens no body.
-      expect(handler.indexOf('checkConfirmedBytes')).toBeGreaterThan(handler.indexOf("request.method === 'HEAD'"));
-      expect(handler.indexOf("request.method === 'HEAD'")).toBeGreaterThan(handler.indexOf('assetDownloadRead'));
-      expect(handler.indexOf("request.method === 'HEAD'")).toBeLessThan(handler.indexOf('streamConfirmedBytes'));
+      expect(handler.indexOf('checkConfirmedBytes')).toBeGreaterThan(
+        handler.indexOf("input.request.method === 'HEAD'"),
+      );
+      expect(handler.indexOf("input.request.method === 'HEAD'")).toBeGreaterThan(handler.indexOf('assetDownloadRead'));
+      expect(handler.indexOf("input.request.method === 'HEAD'")).toBeLessThan(handler.indexOf('streamConfirmedBytes'));
     }),
   );
 });

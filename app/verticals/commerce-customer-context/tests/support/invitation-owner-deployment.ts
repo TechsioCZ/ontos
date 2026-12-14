@@ -318,7 +318,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
 
   /** One governed Customer Context Read, asked by the inviting administrator's own portal session. */
   const runRead = Effect.fnUntraced(function* runRead(
-    read: 'counterparty-invitation-history-visibility',
+    read: 'counterparty-access-invitation-read' | 'counterparty-invitation-history-visibility',
     payload: Schema.Json,
   ) {
     const assertion = yield* issueAcceptanceGatewayAssertion(

@@ -144,6 +144,12 @@ const unavailable = (cause?: unknown) => {
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: Redacted.make(cause) });
 };
 const denied = () => new SymmyJobStoreError({ code: 'route_denied' });
+/**
+ * What a Privacy denial of one intake use means to Symmy. Authority that is not current is not a refusal of the use:
+ * it is retryable unavailability, and the versioned reason stays with Privacy. Every other reason is a refusal.
+ */
+export const symmyIntakeDenialError = (reason: string) =>
+  reason === 'AUTHORITY_NOT_CURRENT' ? unavailable() : denied();
 
 const rejectExtraFields = { onExcessProperty: 'error' } as const;
 const organizationBusinessUse = (
@@ -606,7 +612,7 @@ const customerIntakePrivacyCalls = Effect.fn('SymmyCustomerIntakePrivacy.calls')
         { baseUrl: gateway.apiBaseUrl, compositionRevision: gateway.compositionRevision },
       ).pipe(Effect.mapError(unavailable));
       if (outcome.outcome === 'DENIED') {
-        return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT' ? unavailable() : denied();
+        return yield* symmyIntakeDenialError(outcome.reason);
       }
       return yield* Effect.void;
     }),

@@ -4,6 +4,7 @@ import { activatePrincipalBindingAction } from './activate-principal-binding.act
 import { attachTenantThemeAction } from './attach-tenant-theme.action.ts';
 import { bindManagedApiKeyAction } from './bind-managed-api-key.action.ts';
 import { bindSelfApiKeyAction } from './bind-self-api-key.action.ts';
+import { changeDocumentLinkAction } from './change-document-link.action.ts';
 import { changePrincipalBindingStatusAction } from './change-principal-binding-status.action.ts';
 import { changePrincipalStatusAction } from './change-principal-status.action.ts';
 import { changeSystemWorkloadEnrollmentAction } from './change-system-workload-enrollment.action.ts';
@@ -28,6 +29,7 @@ export const coreActionCatalog: readonly CoreActionDescriptor[] = Object.freeze(
   attachTenantThemeAction.descriptor,
   bindManagedApiKeyAction.descriptor,
   bindSelfApiKeyAction.descriptor,
+  changeDocumentLinkAction.descriptor,
   changePrincipalBindingStatusAction.descriptor,
   changePrincipalStatusAction.descriptor,
   changeSystemWorkloadEnrollmentAction.descriptor,

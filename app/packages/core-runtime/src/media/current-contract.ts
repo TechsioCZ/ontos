@@ -84,3 +84,10 @@ export const currentEntryOf = (resourceRef: MediaAssetRef, found: 'absent' | Med
     }),
   );
 };
+
+/**
+ * The answer for a tenant whose bytes are withheld by a restore hold (#1792): every requested ref is UNAVAILABLE, the
+ * existing asset and the unknown id alike, so the answer says nothing about which ref exists and calls nothing Current.
+ */
+export const withheldCurrentEntries = (resourceRefs: readonly MediaAssetRef[]): readonly AssetCurrentEntry[] =>
+  resourceRefs.map((resourceRef): AssetCurrentEntry => ({ kind: 'UNAVAILABLE', resourceRef }));

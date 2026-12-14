@@ -28,6 +28,7 @@ import {
 } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { startCommitLossRelay } from '../../../../apps/shell-super-app/tests/support/postgres-commit-loss-relay.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
@@ -37,6 +38,7 @@ import { GrantRetailPortalPermissionPayloadSchema } from '../../shared/actions/g
 import { PortalAccessSubjectsRequestSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import { RetailConsentBindingRequestSchema } from '../../shared/apis/retail-consent-binding.ts';
+import { RetailOrderHistoryRequestSchema } from '../../shared/apis/retail-order-history.ts';
 import { RetailPortalPermissionStatesRequestSchema } from '../../shared/apis/retail-portal-permission-states.ts';
 import type { RetailPortalPermissionStatesResponse } from '../../shared/apis/retail-portal-permission-states.ts';
 import { RetailPortalProfileBindingReadRequestSchema } from '../../shared/apis/retail-portal-profile-binding-read.ts';
@@ -59,6 +61,7 @@ import { revokeRetailPortalPermissionAction } from '../../src/actions/revoke-ret
 import { portalAccessSubjectsRead } from '../../src/api/portal-access-subjects.read.ts';
 import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
 import { retailConsentBindingRead } from '../../src/api/retail-consent-binding.read.ts';
+import { retailOrderHistoryRead } from '../../src/api/retail-order-history.read.ts';
 import { retailPortalPermissionStatesRead } from '../../src/api/retail-portal-permission-states.read.ts';
 import { retailPortalProfileBindingReadRead } from '../../src/api/retail-portal-profile-binding-read.read.ts';
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
@@ -74,6 +77,17 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
  * #325 on real PostgreSQL: the registered grant and revoke Actions, the governed reads with the owner's
  * authorization overlay, and the owner routines under the runtime role.
  */
+
+const net = process.getBuiltinModule('net');
+
+/** A loopback port nothing listens on now. */
+const freeLoopbackPort = Effect.callback<number>((resume) => {
+  const probe = net.createServer();
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Number }))(probe.address());
+    probe.close(() => resume(Effect.succeed(port)));
+  });
+});
 
 const ResourceIdSchema = Schema.String.pipe(Schema.brand('ResourceId'));
 const OwnerPayloadSchema = Schema.Struct({
@@ -197,6 +211,17 @@ it.live(
     Effect.scoped(
       Effect.gen(function* retailPortalPermissionGrants() {
         const connections = yield* loadDatabaseConnectionPair();
+        // The Actions reach PostgreSQL through a relay that changes nothing until a test arms it to lose one commit
+        // acknowledgement: the database commits and Customer Context never hears of it.
+        const databaseUrl = new URL(connections.runtime.connectionString);
+        const relayPort = yield* freeLoopbackPort;
+        const relay = yield* startCommitLossRelay(relayPort, {
+          host: databaseUrl.hostname,
+          port: Number(databaseUrl.port),
+        });
+        const relayedUrl = new URL(databaseUrl);
+        relayedUrl.hostname = '127.0.0.1';
+        relayedUrl.port = String(relayPort);
         const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
         const admin = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
         const fixture = yield* Effect.acquireRelease(
@@ -213,7 +238,7 @@ it.live(
             moduleAccess: 'configured-modules',
             moduleKeys: ['commerce.customer-context'],
             ownerRegistration: commerceCustomerContextRegistration,
-            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+            runtimeConnectionString: Redacted.make(relayedUrl.toString()),
           }),
           (resource) => resource.close().pipe(Effect.orDie),
         );
@@ -337,6 +362,7 @@ it.live(
           permissionCode: RetailPortalPermissionCode,
           expected: { readonly bindingRevision?: number; readonly grantRevision: number | null },
           idempotencyKey: string = randomUUID(),
+          reason = `Support ${operation}`,
         ) => {
           const invocation = {
             payload: Schema.decodeUnknownSync(GrantRetailPortalPermissionPayloadSchema)({
@@ -344,7 +370,7 @@ it.live(
               expectedBindingRevision: expected.bindingRevision ?? 1,
               expectedGrantRevision: expected.grantRevision,
               permissionCode,
-              reason: `Support ${operation}`,
+              reason,
             }),
             principal: administrator,
             transport: { correlationId: randomUUID(), idempotencyKey, targetModuleKey: 'commerce.customer-context' },
@@ -389,6 +415,16 @@ it.live(
               }),
               principal: customer,
               registration: retailPortalProfileBindingReadRead,
+              transport: { correlationId: randomUUID() },
+            })
+            .pipe(Effect.provideContext(context));
+        /** The history Read itself; no Order owner is composed, so an admitted request only finds it unavailable. */
+        const historyRead = (bound: Bound) =>
+          reads
+            .runRead({
+              input: Schema.decodeUnknownSync(RetailOrderHistoryRequestSchema)({ profileRef: bound.profileRef }),
+              principal: customer,
+              registration: retailOrderHistoryRead,
               transport: { correlationId: randomUUID() },
             })
             .pipe(Effect.provideContext(context));
@@ -487,6 +523,14 @@ it.live(
         ).toBe(true);
         expect(sorted(yield* allowedCodes(first))).toStrictEqual(baseline);
         expect(yield* legacyAuthorizationState(first)).toBe('ACTIVE');
+        // Every catalog code outside the enrolled set, now or when a later revision adds one, is not held by an existing
+        // enrollment: no grant row exists for it and the access decision refuses it (#1794).
+        const outsideBaseline = RETAIL_PORTAL_PERMISSION_CODES.filter((code) => !baseline.includes(code));
+        expect(outsideBaseline).toContain('retail.notifications.manage');
+        for (const code of outsideBaseline) {
+          expect(bootstrap.some(({ permission_code }) => permission_code === code)).toBe(false);
+          expect(yield* allows(first, code)).toBe(false);
+        }
 
         // Revoke A only: the next request is refused, B and the other profile are untouched.
         const revokeKey = randomUUID();
@@ -499,6 +543,9 @@ it.live(
         });
         expect(yield* allows(first, HISTORY)).toBe(false);
         expect(yield* allows(first, PROFILE)).toBe(true);
+        // The Active binding alone opens no history (#1794).
+        expect(yield* Effect.flip(historyRead(first))).toMatchObject({ code: 'read_permission_denied' });
+        expect(yield* Effect.flip(historyRead(second))).toMatchObject({ code: 'read_handler_unavailable' });
         expect(sorted(yield* allowedCodes(second))).toStrictEqual(baseline);
         const read = yield* bindingRead(first);
         const withoutHistory = baseline.filter((code) => code !== HISTORY);
@@ -555,6 +602,39 @@ it.live(
         expect(yield* allows(first, HISTORY)).toBe(true);
         expect(yield* legacyAuthorizationState(first)).toBe('ACTIVE');
         yield* mutate('revoke', first, HISTORY, { grantRevision: 3 });
+
+        // A lost commit acknowledgement on each Action (#1794 row 6): PostgreSQL committed, Customer Context never heard.
+        // The caller is told the outcome is unconfirmed, the effect exists exactly once, and the repeat of the same
+        // request is answered from that commit without a second transition.
+        for (const [operation, expectedGrantRevision, nowAllowed] of [
+          ['grant', 4, true],
+          ['revoke', 5, false],
+        ] as const) {
+          const key = randomUUID();
+          const reason = `Lost acknowledgement of ${operation} ${randomUUID()}`;
+          const lostBefore = relay.lost();
+          relay.arm(reason);
+          expect(
+            yield* Effect.flip(
+              mutate(operation, first, HISTORY, { grantRevision: expectedGrantRevision }, key, reason),
+            ),
+          ).toMatchObject({ code: 'action_commit_indeterminate' });
+          expect(relay.lost()).toBe(lostBefore + 1);
+          expect(yield* allows(first, HISTORY)).toBe(nowAllowed);
+          const committed = yield* ledger(first);
+          expect(
+            committed.filter(
+              ({ permission_code, revision }) => permission_code === HISTORY && revision === expectedGrantRevision + 1,
+            ),
+          ).toHaveLength(1);
+          expect(
+            yield* Effect.flip(
+              mutate(operation, first, HISTORY, { grantRevision: expectedGrantRevision }, key, reason),
+            ),
+          ).toMatchObject({ code: 'action_already_committed' });
+          expect(yield* ledger(first)).toStrictEqual(committed);
+          expect(yield* allows(first, HISTORY)).toBe(nowAllowed);
+        }
 
         // As after a restart: a new connection pool and new owner services read the same durable answer.
         const restartedClient = yield* makeTestPgClient(connections.runtime.connectionString);

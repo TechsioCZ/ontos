@@ -7,6 +7,7 @@ import {
   ManageExternalPriceSourcePolicyActionApi,
   ManageExternalPriceSourcePolicyPayloadSchema,
 } from '../../shared/apis/manage-external-price-source-policy-action.ts';
+import type { ResolveManageExternalPriceSourcePolicyCommitRequest } from '../../shared/apis/manage-external-price-source-policy-action.ts';
 import type { ManageExternalPriceSourcePolicyPayload } from '../../shared/actions/manage-external-price-source-policy.ts';
 import { operationGateway } from './action-gateway.ts';
 
@@ -88,4 +89,40 @@ export const executeManageExternalPriceSourcePolicy = (
         compositionRevision,
       }),
     options.gateway,
+  );
+
+export type ResolveManageExternalPriceSourcePolicyCommitOptions = Pick<
+  ManageExternalPriceSourcePolicyActionClientOptions,
+  'baseUrl' | 'compositionRevision'
+>;
+
+/** Asks whether the original invocation committed. It never runs the policy command. */
+export const resolveManageExternalPriceSourcePolicyCommitWithAuthorization = (
+  payload: ResolveManageExternalPriceSourcePolicyCommitRequest,
+  credential: Redacted.Redacted,
+  requestCorrelation: string,
+  options: ResolveManageExternalPriceSourcePolicyCommitOptions = {},
+) =>
+  makeGovernedEffectBffClient(
+    {
+      api: ManageExternalPriceSourcePolicyActionApi,
+      credential,
+      defaultApiPrefix: '/pricing-api',
+      requestCorrelation,
+    },
+    options,
+  ).pipe(Effect.flatMap((client) => client.manageExternalPriceSourcePolicyCommit.resolveCommit({ payload })));
+
+export const resolveManageExternalPriceSourcePolicyCommit = (
+  payload: ResolveManageExternalPriceSourcePolicyCommitRequest,
+  requestCorrelation: string,
+  options: ResolveManageExternalPriceSourcePolicyCommitOptions = {},
+) =>
+  operationGateway.invoke((credential, { apiBaseUrl, compositionRevision }) =>
+    resolveManageExternalPriceSourcePolicyCommitWithAuthorization(
+      payload,
+      Redacted.make(credential),
+      requestCorrelation,
+      { ...options, baseUrl: apiBaseUrl, compositionRevision },
+    ),
   );

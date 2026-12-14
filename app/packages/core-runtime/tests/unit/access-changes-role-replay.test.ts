@@ -120,6 +120,7 @@ const unusedStoreCall = () => Effect.die('the creation never calls this store me
 
 const storeService = (recordRole: AccessChangesStoreService['recordRole']): AccessChangesStoreService => ({
   loadPublishedCatalog: unusedStoreCall,
+  loadReleaseHistory: unusedStoreCall,
   loadTenantChanges: unusedStoreCall,
   publishCatalog: unusedStoreCall,
   recordAdoption: unusedStoreCall,

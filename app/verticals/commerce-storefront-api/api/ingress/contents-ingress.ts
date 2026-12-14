@@ -36,6 +36,7 @@ import type { ContentCursorBinding } from './content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from './content-outcome-mapping.ts';
 import {
   namedCatalog,
+  namesVariant,
   projectContent,
   publicSubject,
   subjectShown,
@@ -113,7 +114,10 @@ const decideProducts = Effect.fnUntraced(function* decideProducts(
   return new Set<string>(decided.flat());
 });
 
-/** A list or a feed names no Product of a route, so it shows a Variant never and a Product as Assortment decides. */
+/**
+ * A list or a feed names no Product of a route, so it shows a Variant never (no owner states a Variant's Product) and a
+ * Product as Assortment decides. A list that leaves a Variant use out therefore never answers complete.
+ */
 const shownProducts = (decided: ReadonlySet<string>): ShownCatalog => ({
   product: (productId) => decided.has(productId),
   variant: () => false,
@@ -289,12 +293,13 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
     tenantId: channel.tenantId,
     useKey: query.useKey ?? null,
   };
-  const position =
+  const opened =
     query.cursor === undefined
       ? undefined
       : yield* openContentCursor(key, binding, query.cursor).pipe(
           Effect.catchTag('ContentCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
         );
+  const position = opened?.position;
   const page = { context: TENANT_CONTEXT, limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM };
   const filtered = withField(withField(page, 'language', query.language), 'useKey', query.useKey);
   const payload = yield* contentRequest(
@@ -308,18 +313,25 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
     executePublishedContentSetWithAuthorization(payload, credential, channel.correlationId, options),
     mapContentReadFailure('set'),
   );
-  const decided = yield* decideProducts(
-    channel,
-    query.marketId,
-    answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
-  );
+  // The subjects come first: only they decide whether an entry is dropped from a page that may claim completeness,
+  // and a page has fewer of them than the visibility budget holds.
+  const decided = yield* decideProducts(channel, query.marketId, [
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry.use).productIds]),
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
+  ]);
   const shown = shownProducts(decided);
+  // A Variant use is left out of every page, because no owner states the Product of a Variant. Such a set is not
+  // listed whole, so no page of its traversal says it is: a consumer must not drop the Variant text it holds.
+  const undecidedUseLeftOut =
+    opened?.undecidedUseLeftOut === true || answer.entries.some((entry) => namesVariant(entry.use.subject));
   const nextCursor =
-    answer.nextCursor === undefined ? undefined : yield* sealContentCursor(key, binding, answer.nextCursor);
+    answer.nextCursor === undefined
+      ? undefined
+      : yield* sealContentCursor(key, binding, { position: answer.nextCursor, undecidedUseLeftOut });
   const contentPage: StorefrontContentPage = withField(
     {
       changePosition: answer.changePosition,
-      complete: answer.completeness !== undefined,
+      complete: answer.completeness !== undefined && !undecidedUseLeftOut,
       entries: answer.entries.flatMap((entry) => projectEntry(entry, shown)),
     },
     'nextCursor',

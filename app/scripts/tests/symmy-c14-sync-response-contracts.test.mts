@@ -1,5 +1,6 @@
 import { GatewayUnavailableProblemSchema } from '@app/shared-contracts';
 import {
+  AdmitSymmySyncActionCommitIndeterminateProblemSchema,
   AdmitSymmySyncActionIneligibleProblemSchema,
   AdmitSymmySyncActionUnavailableProblemSchema,
 } from '@app/symmy-integration/api/admit-symmy-sync-action';
@@ -23,6 +24,7 @@ import {
 } from '../integration/support/symmy-c14-sync-response-contracts.mts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
+const cancelledReplayPhase = 'stock-cancelled-replay';
 const otherId = '22222222-2222-4222-8222-222222222222';
 const inventoryModuleId = 'commerce.inventory';
 const unitRef = {
@@ -189,25 +191,50 @@ it.effect('validates exact unit and location refusals before any owner request',
 );
 
 it.effect(
-  'keeps admission ineligibility, cancellation and revoked authority on the exact generic unavailable contract',
+  'answers ineligibility as forbidden, a cancelled replay as unresolved and a rolled back admission as unavailable',
   () =>
     Effect.gen(function* admissionRefusalContracts() {
       const details = { detail: 'Test refusal', title: 'Refused', type: 'https://ontos.dev/problems/test-refusal' };
+      const unavailableRefusal = { phase: cancelledReplayPhase, schema: 'unavailable', status: 503 } as const;
       const refusals = [
-        AdmitSymmySyncActionIneligibleProblemSchema.make({ ...details, code: 'symmy_sync_route_denied', status: 422 }),
-        AdmitSymmySyncActionUnavailableProblemSchema.make({
-          ...details,
-          code: 'symmy_sync_unavailable',
-          retryable: true,
-          status: 503,
-        }),
-        AdmitSymmySyncActionUnavailableProblemSchema.make({
-          ...details,
-          code: 'action_transaction_failed',
-          retryable: true,
-          status: 503,
-        }),
-      ];
+        {
+          expected: { phase: 'stock-revoked-writer', schema: 'forbidden', status: 403 },
+          refusal: AdmitSymmySyncActionIneligibleProblemSchema.make({
+            ...details,
+            code: 'symmy_sync_route_denied',
+            status: 422,
+          }),
+        },
+        {
+          // What the owner answers once its admission committed and can no longer be read, as after cancellation.
+          expected: { phase: cancelledReplayPhase, schema: 'unresolved', status: 503 },
+          refusal: AdmitSymmySyncActionCommitIndeterminateProblemSchema.make({
+            ...details,
+            invocationId: otherId,
+            resolution: 'RESOLVE_COMMIT',
+            retryCommand: false,
+            status: 503,
+          }),
+        },
+        {
+          expected: unavailableRefusal,
+          refusal: AdmitSymmySyncActionUnavailableProblemSchema.make({
+            ...details,
+            code: 'symmy_sync_unavailable',
+            retryable: true,
+            status: 503,
+          }),
+        },
+        {
+          expected: unavailableRefusal,
+          refusal: AdmitSymmySyncActionUnavailableProblemSchema.make({
+            ...details,
+            code: 'action_transaction_failed',
+            retryable: true,
+            status: 503,
+          }),
+        },
+      ] as const;
       const replayRoute = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
         ...route,
         allowedOwnerOperations: [],
@@ -221,7 +248,7 @@ it.effect(
             route: replayRoute,
           }),
       };
-      for (const refusal of refusals) {
+      for (const { expected, refusal } of refusals) {
         const requests: string[] = [];
         const failure = yield* stockFailure({
           admission: replayAdmission,
@@ -235,14 +262,16 @@ it.effect(
             );
           },
         });
-        const decoded = yield* decodeInternalSyncProblem({
-          body: failure,
-          phase: 'stock-cancelled-replay',
-          schema: syncNegativeResponseSchemas.unavailable,
-          status: 503,
-        });
-        expect(Schema.is(SymmyUnavailableProblemSchema)(decoded)).toBe(true);
-        expect(decoded).toMatchObject({ retryable: true, status: 503 });
+        const schema: Schema.ConstraintDecoder<unknown> = syncNegativeResponseSchemas[expected.schema];
+        expect(
+          yield* decodeInternalSyncProblem({
+            body: failure,
+            phase: expected.phase,
+            schema,
+            status: expected.status,
+          }),
+        ).toEqual(failure);
+        expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(expected.schema === 'unavailable');
         expect(requests).toHaveLength(1);
         expect(requests[0]).toContain('/actions/admit-symmy-sync');
       }
@@ -314,7 +343,7 @@ it.effect('logs only closed metadata on a mismatch and never accepts or exposes 
     const unknown = yield* Effect.exit(
       decodeInternalSyncProblem({
         body: { _tag: 'DO_NOT_LOG', code: 'DO_NOT_LOG', retryable: 'DO_NOT_LOG' },
-        phase: 'stock-cancelled-replay',
+        phase: cancelledReplayPhase,
         schema: syncNegativeResponseSchemas.unavailable,
         status: 503,
       }),

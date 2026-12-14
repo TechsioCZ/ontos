@@ -16,13 +16,21 @@ import { AsyncResult } from 'effect/reactivity';
 
 import { browserAtomRuntime } from '../../../runtime/browser-effect-runtime.ts';
 
-import { ChangeCells, ChangeRoleDiff, ChangeSkips } from './changes-diff.tsx';
-import { canConfirmPreview, canPreviewDecision, isBatchEligible } from './changes-model.ts';
+import { ChangeCells, ChangeDeclaration, ChangeRoleDiff, ChangeSkips } from './changes-diff.tsx';
+import {
+  canConfirmPreview,
+  canPreviewDecision,
+  hasChosenRole,
+  isBatchEligible,
+  roleChoiceKey,
+  roleChoicesFor,
+} from './changes-model.ts';
 import type {
   ChangeDecision,
   ChangeItemView,
   ChangePreviewView,
   ChangeReceiptView,
+  ChangeRoleChoice,
   ChangesNotice,
 } from './changes-model.ts';
 
@@ -35,7 +43,12 @@ export interface ChangesViewProps {
   /** Decides the previewed changes with the effects the person confirmed one by one. */
   readonly onConfirm: (confirmedItemIds: readonly string[]) => void;
   readonly onLoadMore: () => void;
-  readonly onPreview: (ids: readonly string[], decision: ChangeDecision) => void;
+  /** `roleChoices` names the suggested roles one item is adopted into; absent means every suggested role. */
+  readonly onPreview: (
+    ids: readonly string[],
+    decision: ChangeDecision,
+    roleChoices?: readonly ChangeRoleChoice[],
+  ) => void;
   readonly onRefresh: () => void;
   /** The batch selection changed, so any preview of the previous selection is stale. */
   readonly onSelectionChange: () => void;
@@ -47,12 +60,21 @@ export interface ChangesViewProps {
   readonly writesAvailable: boolean;
 }
 
-/** The routine changes picked for one batch preview; its submit previews adopting all of them. */
-const changeSelectionForm = FormReact.make(FormBuilder.empty.addField('selectedIds', Schema.Array(Schema.String)), {
-  fields: { selectedIds: MemberCheckboxField },
-  onSubmit: (_submit, { decoded }) => Effect.succeed(decoded.selectedIds),
-  runtime: browserAtomRuntime,
-});
+/**
+ * The routine changes picked for one batch preview, and the suggested roles an item is adopted into
+ * (D7: every suggested role starts checked, and a person unchecks the ones that must not get it).
+ * Its submit previews adopting all the picked changes.
+ */
+const changeSelectionForm = FormReact.make(
+  FormBuilder.empty
+    .addField('selectedIds', Schema.Array(Schema.String))
+    .addField('chosenRoleKeys', Schema.Array(Schema.String)),
+  {
+    fields: { chosenRoleKeys: MemberCheckboxField, selectedIds: MemberCheckboxField },
+    onSubmit: (_submit, { decoded }) => Effect.succeed(decoded.selectedIds),
+    runtime: browserAtomRuntime,
+  },
+);
 
 /** The named effects of one preview the person confirmed; its submit decides the preview. */
 const changeConfirmationForm = FormReact.make(
@@ -65,6 +87,7 @@ const changeConfirmationForm = FormReact.make(
 );
 
 const selectedIdsValue = changeSelectionForm.getFieldAtoms(changeSelectionForm.fields.selectedIds).value;
+const chosenRoleKeysValue = changeSelectionForm.getFieldAtoms(changeSelectionForm.fields.chosenRoleKeys).value;
 const confirmedItemIdsValue = changeConfirmationForm.getFieldAtoms(
   changeConfirmationForm.fields.confirmedItemIds,
 ).value;
@@ -75,40 +98,52 @@ const ChangeDetails = ({ item }: { readonly item: ChangeItemView }) => {
   const unavailable = t('shell.accessAdmin.common.notAvailable');
   const none = t('shell.accessAdmin.common.none');
   return (
-    <dl className="grid gap-150 text-sm">
-      <dt>{t('shell.accessAdmin.changes.sourceCatalog')}</dt>
-      <dd>{item.catalogSnapshotId}</dd>
-      <dt>{t('shell.accessAdmin.changes.provenance')}</dt>
-      <dd>{item.provenance ?? unavailable}</dd>
-      <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
-      <dd>{item.suggestedRoles.join(', ') || none}</dd>
-      <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
-      <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
-      <dt>{t('shell.accessAdmin.changes.lineage')}</dt>
-      <dd>{item.lineage.join(', ') || none}</dd>
-      <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
-      <dd>
-        {item.addedCells.length === 0
-          ? none
-          : item.addedCells.map(({ cell, roleId }) => (
-              <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                <ChangeCells cells={[cell]} />
-              </div>
-            ))}
-      </dd>
-      <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
-      <dd>
-        {item.removedCells.length === 0
-          ? none
-          : item.removedCells.map(({ cell, roleId }) => (
-              <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                <ChangeCells cells={[cell]} />
-              </div>
-            ))}
-      </dd>
-    </dl>
+    <>
+      <ChangeDeclaration declaration={item.declaration} />
+      {item.status === 'pending' && item.addedCells.length === 0 && item.removedCells.length === 0 && (
+        <StatusText status="default">
+          {t(
+            item.suggestedRoles.length === 0
+              ? 'shell.accessAdmin.changes.noSuggestedRole'
+              : 'shell.accessAdmin.changes.acknowledgeOnly',
+          )}
+        </StatusText>
+      )}
+      <dl className="grid gap-150 text-sm">
+        <dt>{t('shell.accessAdmin.changes.sourceCatalog')}</dt>
+        <dd>{item.catalogSnapshotId}</dd>
+        <dt>{t('shell.accessAdmin.changes.provenance')}</dt>
+        <dd>{item.provenance ?? unavailable}</dd>
+        <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
+        <dd>{item.suggestedRoles.join(', ') || none}</dd>
+        <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
+        <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
+        <dt>{t('shell.accessAdmin.changes.lineage')}</dt>
+        <dd>{item.lineage.join(', ') || none}</dd>
+        <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
+        <dd>
+          {item.addedCells.length === 0
+            ? none
+            : item.addedCells.map(({ cell, roleId }) => (
+                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                  <ChangeCells cells={[cell]} />
+                </div>
+              ))}
+        </dd>
+        <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
+        <dd>
+          {item.removedCells.length === 0
+            ? none
+            : item.removedCells.map(({ cell, roleId }) => (
+                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                  <ChangeCells cells={[cell]} />
+                </div>
+              ))}
+        </dd>
+      </dl>
+    </>
   );
 };
 
@@ -189,15 +224,32 @@ const ChangePreview = ({
 export const ChangesView = (props: ChangesViewProps) => {
   const { t } = useModernI18n();
   const selection = Option.getOrElse(useAtomValue(selectedIdsValue), () => noIds);
+  const chosenRoleKeys = Option.getOrElse(useAtomValue(chosenRoleKeysValue), () => noIds);
   const selectedIds = new Set(selection);
   const selected = props.items.filter((item) => selectedIds.has(item.id));
   const disabled = props.busy || props.requiresRefresh;
+  const defaultRoleKeys = props.items.flatMap((item) =>
+    item.status === 'pending' && item.suggestedRoleIds.length > 1
+      ? item.suggestedRoleIds.map((roleId) => roleChoiceKey(item.id, roleId))
+      : [],
+  );
   // The field also notifies when a submit records its state; only a different selection is a change.
   useAtomSubscribe(
     selectedIdsValue,
     (next) => {
       const ids = Option.getOrElse(next, () => noIds);
       if (ids.length !== selection.length || ids.some((id, index) => id !== selection[index])) {
+        props.onSelectionChange();
+      }
+    },
+    { immediate: false },
+  );
+  // A different set of chosen roles is a different decision: the preview of the earlier one is stale.
+  useAtomSubscribe(
+    chosenRoleKeysValue,
+    (next) => {
+      const keys = Option.getOrElse(next, () => noIds);
+      if (keys.length !== chosenRoleKeys.length || keys.some((key, index) => key !== chosenRoleKeys[index])) {
         props.onSelectionChange();
       }
     },
@@ -223,7 +275,7 @@ export const ChangesView = (props: ChangesViewProps) => {
       )}
       <FormRoot
         className="grid gap-300"
-        defaultValues={{ selectedIds: [] }}
+        defaultValues={{ chosenRoleKeys: defaultRoleKeys, selectedIds: [] }}
         form={changeSelectionForm}
         key={props.selection}
         translateMessage={t}
@@ -266,9 +318,30 @@ export const ChangesView = (props: ChangesViewProps) => {
                     member={item.id}
                   />
                 )}
+                {item.status === 'pending' && item.suggestedRoleIds.length > 1 && (
+                  <fieldset className="grid gap-100">
+                    <legend>{t('shell.accessAdmin.changes.chooseRoles')}</legend>
+                    {item.suggestedRoleIds.map((roleId) => (
+                      <changeSelectionForm.chosenRoleKeys
+                        disabled={disabled}
+                        id={`change-role-${item.id}-${roleId}`}
+                        key={roleId}
+                        label={item.roleNames[roleId] ?? roleId}
+                        member={roleChoiceKey(item.id, roleId)}
+                      />
+                    ))}
+                    {!hasChosenRole(item, chosenRoleKeys) && (
+                      <StatusText status="error">{t('shell.accessAdmin.changes.chooseOneRole')}</StatusText>
+                    )}
+                  </fieldset>
+                )}
                 {item.status === 'pending' && (
                   <div className="flex flex-wrap gap-150">
-                    <Button disabled={disabled} onClick={() => props.onPreview([item.id], 'adopt')} type="button">
+                    <Button
+                      disabled={disabled || !hasChosenRole(item, chosenRoleKeys)}
+                      onClick={() => props.onPreview([item.id], 'adopt', roleChoicesFor([item], chosenRoleKeys))}
+                      type="button"
+                    >
                       {t('shell.accessAdmin.changes.previewAdopt')}
                     </Button>
                     <Button

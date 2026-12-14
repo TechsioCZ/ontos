@@ -32,6 +32,8 @@ export interface ActionAuthorizationPreflightInput {
   readonly correlationId: string;
   readonly payload: unknown;
   readonly principal: TrustedPrincipalContext;
+  /** The request only parks a proposal: no owner command follows, so an owner that prepares one does nothing. */
+  readonly proposeIntent?: boolean;
   readonly scope: OperationalScope;
 }
 

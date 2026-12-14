@@ -106,6 +106,7 @@ const operation = (entrypointKey: string, moduleId = inventoryModule, schemaVers
   moduleId,
   schemaVersion,
 });
+const catalogModule = 'commerce.catalog';
 const enrollment = (input: {
   readonly product: boolean;
   readonly setup: InternalStockSetup;
@@ -113,7 +114,7 @@ const enrollment = (input: {
 }) => {
   const operations = input.product
     ? [
-        operation('commerce.catalog.create-product', 'commerce.catalog', '2'),
+        operation('commerce.catalog.create-product', catalogModule, '2'),
         ...[
           'add-product-category-assignment',
           'govern-variant-axes',
@@ -122,8 +123,10 @@ const enrollment = (input: {
           'update-product',
           'set-product-unit-target-divisibility',
           'decide-product-type-unnecessary',
-        ].map((key) => operation(`commerce.catalog.${key}`, 'commerce.catalog')),
+        ].map((key) => operation(`commerce.catalog.${key}`, catalogModule)),
         operation('commerce.inventory.provision-source-stock-item'),
+        // A new batch naming an identified product reads the Variant ids Catalog already holds (#1785).
+        operation('commerce.catalog.api.catalog-source-products', catalogModule),
       ]
     : [
         operation('commerce.inventory.import-source-assertion'),

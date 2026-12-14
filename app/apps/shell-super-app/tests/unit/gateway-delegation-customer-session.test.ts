@@ -392,6 +392,7 @@ const modules = [
   ['catalog', 'commerce.catalog'],
   ['commerce-market-catalog', 'commerce.market-catalog'],
   ['pricing', 'commerce.pricing'],
+  ['promotion', 'commerce.promotion'],
 ] as const;
 
 const presentClaims = (claims: Readonly<Record<string, string | null>>) =>
@@ -649,6 +650,7 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
+      { audience: 'promotion', caller: 'pricing', grants: [...pricingGrants, pricingRevalidation('promotion')] },
       { audience: 'party-registry', caller: customerContext, grants: invitationGrants },
     ] as const;
     for (const { audience, caller, grants } of pairs) {
@@ -870,12 +872,22 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
     yield* expectRefusals(
       {
         'an opt-in naming another source': { audience: customerContext, caller: 'pricing', grants: namedForAnother },
+        'another source cannot relay to Promotion': {
+          audience: 'promotion',
+          caller: 'catalog',
+          grants: [...pricingGrants, pricingRevalidation('promotion')],
+        },
         'opt-ins that name no source': { audience: customerContext, caller: 'pricing', grants: unnamed },
         'the Catalog opt-in names no source': { audience: 'catalog', caller: 'pricing', grants: unnamed },
         'the Market Catalog opt-in names no source': {
           audience: 'commerce-market-catalog',
           caller: 'pricing',
           grants: unnamed,
+        },
+        'the Promotion opt-in names no source': {
+          audience: 'promotion',
+          caller: 'pricing',
+          grants: [...unnamed, workloadGrant('delegation-revalidate', verifierPrincipalId, 'promotion')],
         },
         // The other way round: switching Pricing on switches nothing else on.
         'Pricing’s opt-in alone admits no relay of Customer Context': {

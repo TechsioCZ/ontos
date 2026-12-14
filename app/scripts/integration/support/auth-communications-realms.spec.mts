@@ -104,7 +104,16 @@ export const makeEnrollmentGateway = (
 export const makeOtpRealm = Effect.fn('AuthCommunicationsRealm.otp')(function* makeOtp(world: AuthWorld) {
   const realm = yield* makePostgresRealm(world, 'otp');
   const { auth, email, ip } = realm;
-  const { authenticatedSessionCount, pendingChallenge } = otpChallengeOf(realm);
-  return { auth, authenticatedSessionCount, email, ip, issued: realm.issued.otp, pendingChallenge, realm };
+  const { anotherPendingSignIn, authenticatedSessionCount, pendingChallenge } = otpChallengeOf(realm);
+  return {
+    anotherPendingSignIn,
+    auth,
+    authenticatedSessionCount,
+    email,
+    ip,
+    issued: realm.issued.otp,
+    pendingChallenge,
+    realm,
+  };
 });
 export type OtpRealm = Effect.Success<ReturnType<typeof makeOtpRealm>>;

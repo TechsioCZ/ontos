@@ -73,3 +73,25 @@ export const executeCreateBrand = (
       }),
     options.gateway,
   );
+
+/**
+ * Runs the command Core froze for one approval, for a trusted caller that already holds the approver's
+ * assertion. Only the mandate handle travels: no payload, idempotency key or proposal intent.
+ */
+export const executeApprovedCreateBrandWithAuthorization = (
+  mandateId: string,
+  ...[credential, requestCorrelation, options]: readonly [
+    credential: string,
+    requestCorrelation: string,
+    options: Omit<CreateBrandActionClientOptions, 'gateway' | 'idempotencyKey' | 'intent'>,
+  ]
+) =>
+  makeGovernedEffectBffClient(
+    {
+      api: CreateBrandActionApi,
+      credential: Redacted.make(credential),
+      defaultApiPrefix: '/catalog-api',
+      requestCorrelation,
+    },
+    options,
+  ).pipe(Effect.flatMap((client) => client.createBrandAction.executeApproved({ payload: { mandateId } })));

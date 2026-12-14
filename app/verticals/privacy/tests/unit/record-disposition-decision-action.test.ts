@@ -15,6 +15,10 @@ import { AuthoritativePrivacyRetentionRuleVersionSchema } from '../../shared/dom
 import { recordDispositionDecisionFromAuthoritativeEvaluation } from '../../src/actions/record-disposition-decision.action.ts';
 import type { RecordDispositionDecisionContext } from '../../src/actions/record-disposition-decision.action.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
+import {
+  RetentionDispositionAuthority,
+  RetentionDispositionAuthorityUnavailableLive,
+} from '../../src/actions/privacy-retention-disposition-authority.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -190,6 +194,27 @@ describe('record disposition decision Action', () => {
         Schema.encodeUnknownSync(RetentionEvaluationWorkSchema)(storedWork);
       expect(Schema.is(RetentionEvaluationWorkSchema)(legacyWork)).toBe(false);
     }),
+  );
+
+  it.effect('answers unavailable when only the unavailable disposition authority is bound', () =>
+    Effect.gen(function* rejectUnavailableDisposition() {
+      const authority = yield* RetentionDispositionAuthority;
+      const error = yield* Effect.flip(
+        authority.resolve(
+          { decisionRef: decision.decisionRef, evaluationRef: evaluation.evaluationRef },
+          {
+            actionInvocationId,
+            asOf: decision.decidedAt,
+            evaluation,
+            legalEntityId,
+            principalId,
+            tenantId,
+          },
+        ),
+      );
+
+      expect(error).toMatchObject({ code: 'privacy_operation_persistence_unavailable' });
+    }).pipe(Effect.provide(RetentionDispositionAuthorityUnavailableLive)),
   );
 
   it.effect('records only when the current authoritative evaluation matches the decision', () =>

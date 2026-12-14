@@ -929,6 +929,7 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
           }),
         findPolicy: () => Effect.succeedSome(policy),
         findPosition: () => Effect.succeed(Option.fromNullishOr(state.positions.values().next().value)),
+        isItemRetired: () => Effect.succeed(false),
         isLocationAllowed: (_policy, _key, asOf?: string) =>
           Effect.gen(function* locationAtInstant() {
             const instant = asOf ?? DateTime.formatIso(yield* DateTime.now);
@@ -956,6 +957,7 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
     Effect.gen(function* resolves() {
       const state = makeOwnerState();
       const provisioned = yield* state.provision('1');
+      let retired = false;
       const services: SourceStockPositionResolutionServices = {
         findItemCorrelations: (request) =>
           Effect.succeed(state.correlations.filter(({ externalKey }) => externalKey.externalValue === request.itemKey)),
@@ -970,6 +972,7 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
               ),
             ),
           ),
+        isItemRetired: () => Effect.succeed(retired),
         isLocationAllowed: (_policy, locationKey) =>
           Effect.succeed(
             state.correlations.some(
@@ -1004,6 +1007,11 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
       const otherItem = yield* resolve({ itemKey: 'AKROS-99999', locationKey: 'AKROS-SKLAD-1' });
       assert(isUnresolved(otherItem));
       expect(otherItem.reason).toBe('ITEM_NOT_PROVISIONED');
+      // A retired Item is named as such, although its correlation and Position still exist.
+      retired = true;
+      const retiredItem = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+      assert(isUnresolved(retiredItem));
+      expect(retiredItem.reason).toBe('STOCK_ITEM_RETIRED');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

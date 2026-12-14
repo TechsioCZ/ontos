@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { writtenFieldPaths } from '../../../../packages/core-runtime/src/actions/field-write-authorization.ts';
@@ -65,6 +65,22 @@ describe('commerce.order field groups', () => {
     // caller who does not write the sensitive money is never refused for it.
     expect(writtenFieldPaths(group, { commitmentCorrelationId: 'correlation' })).toEqual([]);
     expect(Schema.is(PrepareOrderCommitmentPayloadSchema)(orderPreparationInput())).toBe(true);
+  });
+
+  it('admits no preparation that omits the whole commercial-amounts group (F26-01)', () => {
+    // So an unreadable group decision never blocks a write unrelated to it: there is none to block.
+    const [group] = prepareOrderCommitmentAction.descriptor.accessFieldGroups ?? [];
+    if (group === undefined) {
+      throw new Error('The preparation Action declares its commercial-amounts field group');
+    }
+    const encoded = Schema.encodeSync(PrepareOrderCommitmentPayloadSchema)(orderPreparationInput());
+    const { shipping: _shipping, ...taxCandidate } = encoded.taxCandidate;
+    const { publishedLines: _publishedLines, ...pricing } = taxCandidate.pricing;
+    const decode = Schema.decodeUnknownResult(PrepareOrderCommitmentPayloadSchema);
+
+    const withoutShipping = Result.getOrThrow(decode({ ...encoded, taxCandidate }));
+    expect(writtenFieldPaths(group, withoutShipping)).toContainEqual(['taxCandidate', 'pricing', 'publishedLines']);
+    expect(Result.isFailure(decode({ ...encoded, taxCandidate: { ...taxCandidate, pricing } }))).toBe(true);
   });
 
   it('keeps the ephemeral commit Action free of any field group', () => {

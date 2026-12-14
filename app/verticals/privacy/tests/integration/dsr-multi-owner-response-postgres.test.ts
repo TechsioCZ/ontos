@@ -18,7 +18,7 @@ import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { createPrivacyDeniedAccess } from '../support/live-access-authority.ts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Result, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { createHttpApiHandler } from '@modern-js/bff-effect/effect-edge';
@@ -387,7 +387,7 @@ const makeDsrNative = Effect.fn('DsrMultiOwner.makeNative')(function* makeDsrNat
       transport: yield* transport(),
     });
   });
-  const decide = Effect.fn('DsrMultiOwner.decide')(function* decide(index = 0) {
+  const decide = Effect.fn('DsrMultiOwner.decide')(function* decide(index = 0, suffix = '') {
     const obligation = request.controllerObligations[index];
     assert(obligation !== undefined);
     return yield* runAction({
@@ -395,7 +395,7 @@ const makeDsrNative = Effect.fn('DsrMultiOwner.makeNative')(function* makeDsrNat
         request: {
           caseRef,
           controllerRef: testController,
-          decisionRef: index === 0 ? `TEST.decision:${caseRef}` : `TEST.decision:${caseRef}:second`,
+          decisionRef: [`TEST.decision:${caseRef}`, index === 0 ? '' : ':second', suffix].join(''),
           exactScopeRefs: obligation.exactScopeRefs,
           right: 'ACCESS',
         },
@@ -433,12 +433,13 @@ const makeDsrNative = Effect.fn('DsrMultiOwner.makeNative')(function* makeDsrNat
     final: boolean,
     idempotencyKey: string,
     deliveryEvidenceRef: string | null = null,
+    decisionSuffix = '',
   ) {
     return yield* runAction({
       payload: {
         response: {
           caseRef,
-          decisionRefs: [`TEST.decision:${caseRef}`],
+          decisionRefs: [`TEST.decision:${caseRef}${decisionSuffix}`],
           deliveryEvidenceRef,
           final,
           responseRef: `TEST.response:${idempotencyKey}`,
@@ -466,9 +467,12 @@ const makeDsrNative = Effect.fn('DsrMultiOwner.makeNative')(function* makeDsrNat
       transport: yield* transport(),
     });
   });
-  const close = Effect.fn('DsrMultiOwner.close')(function* close(nextStatus: 'RESPONDED' | 'CLOSED') {
+  const close = Effect.fn('DsrMultiOwner.close')(function* close(
+    nextStatus: 'RESPONDED' | 'CLOSED',
+    expectedUpdatedAt: string | null = null,
+  ) {
     return yield* runAction({
-      payload: { expectedUpdatedAt: null, mutation: { caseRef, status: nextStatus } },
+      payload: { expectedUpdatedAt, mutation: { caseRef, status: nextStatus } },
       principal,
       registration: updateDsrCaseAction,
       transport: yield* transport(),
@@ -720,8 +724,23 @@ it.live(
         const prematureClose = yield* native.close('CLOSED').pipe(Effect.flip);
         expect(prematureClose).toMatchObject({ code: 'privacy_operation_conflict' });
         yield* native.deliver();
-        const finalKey = yield* nextId;
-        const final = yield* native.respond(true, finalKey, native.evidenceRef);
+        // Two resolvers answer finally at once: the locked Case keeps exactly one final response.
+        const contenders = yield* Effect.all(
+          [yield* nextId, yield* nextId].map((key) =>
+            native.respond(true, key, native.evidenceRef).pipe(
+              Effect.map((response) => ({ key, response })),
+              Effect.result,
+            ),
+          ),
+          { concurrency: 2 },
+        );
+        const [winner, ...otherWinners] = contenders.filter(Result.isSuccess);
+        assert(winner !== undefined);
+        expect(otherWinners).toEqual([]);
+        expect(contenders.filter(Result.isFailure).map(({ failure }) => failure)).toMatchObject([
+          { code: 'privacy_operation_conflict' },
+        ]);
+        const { key: finalKey, response: final } = winner.success;
         const retained = yield* native.read();
         assert(retained.items[0] !== undefined);
         expect(retained.items[0].responses).toEqual([interim, final]);
@@ -736,6 +755,14 @@ it.live(
         const [afterReplayCase] = (yield* native.read()).items;
         assert(afterReplayCase !== undefined);
         expect(afterReplayCase.responses).toEqual(retained.items[0].responses);
+        // A later owner task supersedes that final response: a new one can be given, and closure rests on it.
+        yield* native.recordTask(testOwnerB);
+        const replacement = yield* native.respond(true, yield* nextId, native.evidenceRef);
+        const [superseded] = (yield* native.read()).items;
+        assert(superseded !== undefined);
+        expect(superseded.responses).toEqual([interim, final, replacement]);
+        const staleUpdate = yield* native.close('RESPONDED', '2000-01-01T00:00:00.000Z').pipe(Effect.flip);
+        expect(staleUpdate).toMatchObject({ code: 'privacy_operation_conflict' });
         yield* native.close('RESPONDED');
         yield* native.close('CLOSED');
         const [closedCase] = (yield* native.read()).items;
@@ -743,7 +770,54 @@ it.live(
         expect(closedCase.caseRecord.status).toBe('CLOSED');
         const [retainedTasksCase] = (yield* native.read()).items;
         assert(retainedTasksCase !== undefined);
-        expect(retainedTasksCase.tasks).toEqual(retained.items[0].tasks);
+        expect(retainedTasksCase.tasks).toEqual(superseded.tasks);
+      }).pipe(Effect.provideContext(native.context));
+    }).pipe(Effect.provide(nativeServices)),
+  120_000,
+);
+
+/** TEST seam: the effect reads this instant from its clock, and still sleeps in real time. */
+const atInstant = <A, E, R>(millis: number, effect: Effect.Effect<A, E, R>) =>
+  Clock.clockWith((clock) =>
+    effect.pipe(
+      Effect.provideService(Clock.Clock, {
+        currentTimeMillis: Effect.succeed(millis),
+        currentTimeMillisUnsafe: () => millis,
+        currentTimeNanos: Effect.succeed(BigInt(millis) * 1_000_000n),
+        currentTimeNanosUnsafe: () => BigInt(millis) * 1_000_000n,
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        sleep: (duration) => clock.sleep(duration),
+      }),
+    ),
+  );
+
+it.live(
+  'lets a final response that no longer covers the current decision be corrected',
+  () =>
+    Effect.gen(function* correctedFinal() {
+      const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
+      yield* Effect.gen(function* registeredCorrection() {
+        yield* native.create();
+        yield* native.decide();
+        yield* native.recordTask(testOwnerA);
+        yield* native.recordTask(testOwnerB);
+        yield* native.deliver();
+        yield* Effect.sleep('5 millis');
+        const startedBeforeResponse = yield* Clock.currentTimeMillis;
+        yield* Effect.sleep('5 millis');
+        const outdated = yield* native.respond(true, yield* nextId, native.evidenceRef);
+        // A decision Action that took its time before that response and commits only now, as a slow concurrent one
+        // would: no timestamp marks the response as superseded.
+        yield* atInstant(startedBeforeResponse, native.decide(0, ':corrected'));
+        const stillOld = yield* native.respond(true, yield* nextId, native.evidenceRef).pipe(Effect.flip);
+        expect(stillOld).toMatchObject({ code: 'privacy_operation_conflict' });
+        const corrected = yield* native.respond(true, yield* nextId, native.evidenceRef, ':corrected');
+        const [retained] = (yield* native.read()).items;
+        assert(retained !== undefined);
+        expect(retained.responses).toEqual([outdated, corrected]);
+        yield* native.close('RESPONDED');
+        yield* native.close('CLOSED');
       }).pipe(Effect.provideContext(native.context));
     }).pipe(Effect.provide(nativeServices)),
   120_000,

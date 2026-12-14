@@ -5,7 +5,9 @@ import { availabilityRegistration } from '../../vertical.registration.ts';
 import { currentAvailabilityRead } from '../../src/api/current-availability.read.ts';
 
 const readProviders = [
+  'commerce.assortment.api.storefront-purchase-eligibility',
   'commerce.customer-context.api.purchasing-context-resolution',
+  'commerce.catalog.api.selection-stock-meaning',
   'commerce.inventory.api.inventory-backend-configuration-current',
   'commerce.inventory.api.catalog-to-stock-binding-resolution',
   'commerce.inventory.api.current-relevant-stock-position-set',

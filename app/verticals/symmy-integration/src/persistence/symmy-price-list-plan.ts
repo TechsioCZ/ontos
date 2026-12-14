@@ -61,6 +61,32 @@ export interface PriceContext {
   readonly sourceSystem: NonNullable<SymmyFixtureExecutionPlan['pricingSourceSystem']>;
 }
 
+/**
+ * The source record of a price: qualified by tenant, issuer, namespace, source system and company, because Pricing keys a
+ * source fact by tenant and source system alone, so another route's price of the same texts must not share its record.
+ */
+export const qualifiedPriceRecord = <Failure>(
+  context: PriceContext,
+  tenantId: string,
+  digest: Digest<Failure>,
+  purpose: string,
+  identity: string,
+) =>
+  digest(
+    [
+      `${purpose}:v2`,
+      tenantId,
+      context.source.issuerId,
+      context.source.sourceNamespace,
+      context.sourceSystem.ownerModuleId,
+      context.sourceSystem.sourceSystemRef,
+      context.legalEntityId,
+      identity,
+    ]
+      .map((part) => `${part.length}:${part}`)
+      .join(''),
+  );
+
 /** Every ref a price names must belong to the tenant of the request. */
 export const namesOnlyTenant = (price: SymmyPriceListPrice, tenantId: SymmyRequestTenant): boolean =>
   [price.productRef, price.variantRef, price.unitBasis.unitRef].every((ref) => ref.tenantId === tenantId);
@@ -117,7 +143,7 @@ const buildPrice = Effect.fn('SymmyPriceListPlan.price')(function* buildPrice<Fa
     [
       digest(`price\u0000${idempotencyKey}\u0000${list}\u0000${position}`),
       digest(`price-occurrence\u0000${idempotencyKey}\u0000${list}\u0000${position}`),
-      digest(`price-record\u0000${priceIdentity(facts)}`),
+      qualifiedPriceRecord(context, price.productRef.tenantId, digest, 'price-record', priceIdentity(facts)),
     ],
     { concurrency: 3 },
   );

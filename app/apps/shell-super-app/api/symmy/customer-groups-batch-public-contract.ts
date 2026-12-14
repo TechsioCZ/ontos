@@ -12,7 +12,7 @@ export const SymmyCustomerGroupsBatchResponseSchema = Schema.Struct({
     Schema.Struct({
       ...SymmyItemOutcomeSchema.fields,
       code: SymmyCustomerGroupRowSchema.fields.code,
-      outcome: Schema.Literals(['accepted', 'partial', 'not_accepted']),
+      outcome: Schema.Literals(['accepted', 'partial', 'not_accepted', 'indeterminate']),
     }),
   ),
 });

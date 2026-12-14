@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 
@@ -45,6 +45,7 @@ import {
   RoleRevisionSchema,
   RoleSchema,
   cellSlotKey,
+  isAccessChangeKind,
   namesRoleTemplate,
 } from '../../model.ts';
 import { cellContentKey } from '../role-edits.ts';
@@ -130,7 +131,9 @@ const sqlFailure = (failure: SqlError | EffectDrizzleQueryError): AccessChangesS
 type StoreFailure = EffectDrizzleQueryError | SqlError | AccessChangesStoreError;
 
 /** Only the driver failures this store understands are named; a bug stays a defect and is never retried. */
-const durable = <Value>(effect: Effect.Effect<Value, StoreFailure>): Effect.Effect<Value, AccessChangesStoreError> =>
+export const durable = <Value>(
+  effect: Effect.Effect<Value, StoreFailure>,
+): Effect.Effect<Value, AccessChangesStoreError> =>
   effect.pipe(
     Effect.catchTags({
       EffectDrizzleQueryError: (failure) => Effect.fail(sqlFailure(failure)),
@@ -815,9 +818,9 @@ const pairRoleWithRevision = Effect.fnUntraced(function* pairRoleWithRevisionEff
 });
 
 /** One consistent snapshot of a tenant's intent, read in that tenant's own scope. */
-const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(function* readTenantChangesEffect(
+export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(function* readTenantChangesEffect(
   transaction: CoreTransaction,
-  scope: OperationalScope,
+  scope: Pick<OperationalScope, 'tenantId'>,
 ) {
   const [roleRows, revisionRows, itemRows, decisionRows] = yield* Effect.all(
     [
@@ -849,7 +852,11 @@ const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(func
     [
       Effect.forEach(roleRows, decodeRoleRow, { concurrency: 1 }),
       Effect.forEach(revisionRows, decodeRevisionRow, { concurrency: 1 }),
-      Effect.forEach(itemRows, decodeItemRow, { concurrency: 1 }),
+      Effect.forEach(
+        itemRows.filter(({ kind }) => isAccessChangeKind(kind)),
+        decodeItemRow,
+        { concurrency: 1 },
+      ),
       Effect.forEach(decisionRows, decodeDecisionRow, { concurrency: 1 }),
     ],
     { concurrency: 1 },
@@ -866,6 +873,35 @@ const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(func
   return state;
 });
 
+interface SnapshotHeaderRow {
+  readonly catalogSnapshotId: string;
+  readonly digest: string;
+  readonly publishedAt: Date | string;
+}
+
+/** One release as the model holds it, from its header and the entry rows pinned to it. */
+const snapshotOf = Effect.fnUntraced(function* snapshotOfRows(
+  header: SnapshotHeaderRow,
+  entryRows: readonly EntryRow[],
+) {
+  const entries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
+  return yield* decodeStored(
+    decodeSnapshot({
+      digest: header.digest,
+      entries,
+      id: header.catalogSnapshotId,
+      publishedAt: asDate(header.publishedAt),
+    }),
+    `catalog snapshot ${header.catalogSnapshotId}`,
+  );
+});
+
+const snapshotHeaderColumns = {
+  catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
+  digest: accessCatalogSnapshots.digest,
+  publishedAt: accessCatalogSnapshots.publishedAt,
+} as const;
+
 /**
  * The newest published release, with the entries pinned to it. A caller that already holds a
  * transaction reads the release there, so the entries it binds are the entries its own transaction
@@ -875,11 +911,7 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
   executor: CoreDbExecutor,
 ) {
   const snapshotRows = yield* executor
-    .select({
-      catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
-      digest: accessCatalogSnapshots.digest,
-      publishedAt: accessCatalogSnapshots.publishedAt,
-    })
+    .select(snapshotHeaderColumns)
     .from(accessCatalogSnapshots)
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
     .limit(1);
@@ -892,18 +924,75 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
     .from(accessCatalogEntries)
     .where(eq(accessCatalogEntries.catalogSnapshotId, snapshot.catalogSnapshotId))
     .orderBy(asc(accessCatalogEntries.capabilityKey));
-  const entries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
-  return Option.some(
-    yield* decodeStored(
-      decodeSnapshot({
-        digest: snapshot.digest,
-        entries,
-        id: snapshot.catalogSnapshotId,
-        publishedAt: asDate(snapshot.publishedAt),
-      }),
-      `catalog snapshot ${snapshot.catalogSnapshotId}`,
-    ),
+  return Option.some(yield* snapshotOf(snapshot, entryRows));
+});
+
+/** The releases a diff reads, in publication order. */
+const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHistory')(function* readReleaseHistoryEffect(
+  executor: CoreDbExecutor,
+  snapshotIds: readonly string[] | undefined,
+) {
+  const headers = yield* executor
+    .select(snapshotHeaderColumns)
+    .from(accessCatalogSnapshots)
+    .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId));
+  const named = new Set(snapshotIds);
+  const wanted =
+    snapshotIds === undefined
+      ? headers
+      : headers.filter(
+          (header, index) =>
+            named.has(header.catalogSnapshotId) || named.has(headers[index + 1]?.catalogSnapshotId ?? ''),
+        );
+  if (wanted.length === 0) {
+    return [];
+  }
+  const entryRows = yield* executor
+    .select({
+      capabilityKey: accessCatalogEntries.capabilityKey,
+      catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
+      entryJson: accessCatalogEntries.entryJson,
+    })
+    .from(accessCatalogEntries)
+    .where(
+      inArray(
+        accessCatalogEntries.catalogSnapshotId,
+        wanted.map(({ catalogSnapshotId }) => catalogSnapshotId),
+      ),
+    )
+    .orderBy(asc(accessCatalogEntries.capabilityKey));
+  return yield* Effect.forEach(
+    wanted,
+    (header) =>
+      snapshotOf(
+        header,
+        entryRows.filter(({ catalogSnapshotId }) => catalogSnapshotId === header.catalogSnapshotId),
+      ),
+    { concurrency: 1 },
   );
+});
+
+/** Holds one publication at a time, and refuses a successor of a release that is no longer current. */
+const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentRelease')(function* requireCurrentEffect(
+  transaction: CoreTransaction,
+  expected: CatalogSnapshotId,
+  successor: CatalogSnapshotId,
+) {
+  yield* transaction.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended('core.access_catalog_snapshots', 0))`,
+    'objects',
+  );
+  const [current] = yield* transaction
+    .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
+    .from(accessCatalogSnapshots)
+    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .limit(1);
+  return current?.catalogSnapshotId === expected || current?.catalogSnapshotId === successor
+    ? yield* Effect.void
+    : yield* storeConflict(
+        'access_changes_catalog_conflict',
+        `release ${current?.catalogSnapshotId ?? 'none'} is current, not the ${expected} this publication succeeds`,
+      );
 });
 
 /**
@@ -1027,7 +1116,7 @@ const writeRole = Effect.fn('AccessChangesStore.writeRole')(function* writeRoleE
  * item, so a retried publish finds it instead of creating a second one, and a different identity for
  * the same change is refused (D3, guarantee 2).
  */
-const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function* writeChangeItemEffect(
+export const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function* writeChangeItemEffect(
   transaction: CoreTransaction,
   item: AccessChangeItem,
 ) {
@@ -1055,7 +1144,7 @@ const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function
     })
     .returning({ itemId: accessChangeItems.itemId });
   if (inserted.length === 1) {
-    return yield* Effect.void;
+    return true;
   }
   const [existing] = yield* transaction
     .select({ itemId: accessChangeItems.itemId })
@@ -1069,7 +1158,7 @@ const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function
       ),
     );
   return existing?.itemId === item.id
-    ? yield* Effect.void
+    ? false
     : yield* storeConflict(
         'access_changes_record_conflict',
         `change ${item.kind}:${item.capabilityKey} of release ${item.catalogSnapshotId} is already item ${existing?.itemId ?? 'unknown'}`,
@@ -1104,6 +1193,12 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     return yield* durable(readPublishedCatalog(transaction ?? database.executor));
   });
 
+  const loadReleaseHistory: AccessChangesStoreService['loadReleaseHistory'] = Effect.fn(
+    'AccessChangesStore.loadReleaseHistory',
+  )(function* loadReleaseHistoryEffect(snapshotIds?: readonly string[]) {
+    return yield* durable(readReleaseHistory(database.executor, snapshotIds));
+  });
+
   const loadTenantChanges: AccessChangesStoreService['loadTenantChanges'] = Effect.fn(
     'AccessChangesStore.loadTenantChanges',
   )(function* loadTenantChangesEffect(scope: OperationalScope) {
@@ -1111,8 +1206,16 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
   });
 
   const publishCatalog: AccessChangesStoreService['publishCatalog'] = Effect.fn('AccessChangesStore.publishCatalog')(
-    function* publishCatalogEffect({ snapshot }: PublishCatalogInput) {
-      return yield* durable(database.executor.transaction((transaction) => publishRelease(transaction, snapshot)));
+    function* publishCatalogEffect({ expectedCurrentId, snapshot }: PublishCatalogInput) {
+      return yield* durable(
+        database.executor.transaction((transaction) =>
+          expectedCurrentId === undefined
+            ? publishRelease(transaction, snapshot)
+            : requireCurrentRelease(transaction, expectedCurrentId, snapshot.id).pipe(
+                Effect.andThen(publishRelease(transaction, snapshot)),
+              ),
+        ),
+      );
     },
   );
 
@@ -1262,6 +1365,7 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
 
   return Object.freeze({
     loadPublishedCatalog,
+    loadReleaseHistory,
     loadTenantChanges,
     publishCatalog,
     recordAdoption,

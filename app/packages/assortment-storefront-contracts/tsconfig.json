@@ -13,6 +13,7 @@
   },
   "include": ["src", "tests", "*.config.ts"],
   "references": [
+    { "path": "../catalog-selection-contracts" },
     { "path": "../core-runtime" },
     { "path": "../shared-contracts" }
   ]

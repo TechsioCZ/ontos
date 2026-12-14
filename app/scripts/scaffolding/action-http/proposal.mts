@@ -168,17 +168,17 @@ const matchDelimiters = (tokens: readonly SourceToken[]): ReadonlyMap<number, nu
   return matches;
 };
 
-interface TokenCursor {
+export interface TokenCursor {
   readonly matches: ReadonlyMap<number, number>;
   readonly tokens: readonly SourceToken[];
 }
 
-const cursorOf = (source: string): TokenCursor => {
+export const cursorOf = (source: string): TokenCursor => {
   const tokens = tokenizeSource(source);
   return { matches: matchDelimiters(tokens), tokens };
 };
 
-const tokenAt = (cursor: TokenCursor, index: number): SourceToken => {
+export const tokenAt = (cursor: TokenCursor, index: number): SourceToken => {
   const token = cursor.tokens.at(index);
   if (token === undefined) {
     return raiseScaffoldFailure('expected one Action HTTP source token');
@@ -195,7 +195,7 @@ const advanceCursor = (cursor: TokenCursor, index: number): number => {
   return (cursor.matches.get(index) ?? index) + 1;
 };
 
-const containerClose = (cursor: TokenCursor, openIndex: number, label: string): number => {
+export const containerClose = (cursor: TokenCursor, openIndex: number, label: string): number => {
   const close = cursor.matches.get(openIndex);
   if (close === undefined) {
     return raiseScaffoldFailure(`expected one closed ${label}`);
@@ -206,7 +206,7 @@ const containerClose = (cursor: TokenCursor, openIndex: number, label: string): 
 const isIdentifier = (token: SourceToken | undefined, text: string): boolean =>
   token !== undefined && token.kind === SyntaxKind.Identifier && token.text === text;
 
-const identifierIndexes = (cursor: TokenCursor, text: string): readonly number[] =>
+export const identifierIndexes = (cursor: TokenCursor, text: string): readonly number[] =>
   cursor.tokens.flatMap((token, index) => (isIdentifier(token, text) ? [index] : []));
 
 const sameTokens = (tokens: readonly SourceToken[], expected: readonly string[]): boolean =>
@@ -314,7 +314,7 @@ const readMembers = (
   return members;
 };
 
-const objectMembers = (cursor: TokenCursor, openIndex: number): readonly SourceMember[] =>
+export const objectMembers = (cursor: TokenCursor, openIndex: number): readonly SourceMember[] =>
   readMembers(cursor, openIndex, SyntaxKind.CommaToken, 'object literal');
 
 const interfaceMembers = (cursor: TokenCursor, openIndex: number): readonly SourceMember[] =>
@@ -323,7 +323,7 @@ const interfaceMembers = (cursor: TokenCursor, openIndex: number): readonly Sour
 const findMember = (members: readonly SourceMember[], name: string): SourceMember | undefined =>
   members.find((member) => member.name === name);
 
-const requireMember = (members: readonly SourceMember[], name: string, label: string): SourceMember => {
+export const requireMember = (members: readonly SourceMember[], name: string, label: string): SourceMember => {
   const found = members.filter((member) => member.name === name);
   const [only] = found;
   if (only === undefined) {
@@ -335,7 +335,7 @@ const requireMember = (members: readonly SourceMember[], name: string, label: st
   return only;
 };
 
-const memberValueTokens = (cursor: TokenCursor, member: SourceMember): readonly SourceToken[] =>
+export const memberValueTokens = (cursor: TokenCursor, member: SourceMember): readonly SourceToken[] =>
   member.valueFirst === null || member.valueLast === null
     ? []
     : cursor.tokens.slice(member.valueFirst, member.valueLast + 1);
@@ -344,13 +344,13 @@ const memberValueTokens = (cursor: TokenCursor, member: SourceMember): readonly 
 const memberTokens = (cursor: TokenCursor, member: SourceMember): readonly SourceToken[] =>
   cursor.tokens.slice(member.first, (member.valueLast ?? member.separator) + 1);
 
-interface SourceEdit {
+export interface SourceEdit {
   readonly end: number;
   readonly start: number;
   readonly text: string;
 }
 
-const applySourceEdits = (source: string, edits: readonly SourceEdit[]): string => {
+export const applySourceEdits = (source: string, edits: readonly SourceEdit[]): string => {
   let current = source;
   for (const edit of edits.toSorted((left, right) => right.start - left.start)) {
     current = `${current.slice(0, edit.start)}${edit.text}${current.slice(edit.end)}`;
@@ -398,7 +398,7 @@ const lineAfterEdit = (source: string, tokenEnd: number, line: string): SourceEd
     : { end: tokenEnd, start: tokenEnd, text: `\n${indentationAt(source, tokenEnd)}${line}` };
 };
 
-interface ModuleStatement {
+export interface ModuleStatement {
   readonly end: number;
   readonly kind: 'export' | 'import';
   readonly names: readonly string[];
@@ -453,7 +453,7 @@ const statementSource = (cursor: TokenCursor, start: number, end: number): strin
 };
 
 /** Every top-level `import`/`export` statement, so an existing proposal statement is never re-added. */
-const moduleStatements = (cursor: TokenCursor): readonly ModuleStatement[] => {
+export const moduleStatements = (cursor: TokenCursor): readonly ModuleStatement[] => {
   const statements: ModuleStatement[] = [];
   let index = 0;
   while (index < cursor.tokens.length) {
@@ -474,7 +474,7 @@ const moduleStatements = (cursor: TokenCursor): readonly ModuleStatement[] => {
   return statements;
 };
 
-const requireActionHttpOwnership = (source: string, moduleId: string, action: string, label: string): void => {
+export const requireActionHttpOwnership = (source: string, moduleId: string, action: string, label: string): void => {
   const expected = `${ACTION_HTTP_GENERATED_HEADER}\n// @ontos-action-http-owner ${moduleId}\n// @ontos-action-http-slug ${action}\n`;
   if (!source.startsWith(expected)) {
     return raiseScaffoldFailure(`${label} is not the generated Action HTTP artifact for ${moduleId}/${action}`);
@@ -532,7 +532,7 @@ const isWholeObjectArgument = (cursor: TokenCursor, span: ArgumentSpan): boolean
   cursor.tokens.at(span.first)?.kind === SyntaxKind.OpenBraceToken && cursor.matches.get(span.first) === span.last;
 
 /** The argument list of the one `name` call, so a second call site fails closed. */
-const invokeArguments = (cursor: TokenCursor, name: string, label: string): readonly ArgumentSpan[] => {
+export const invokeArguments = (cursor: TokenCursor, name: string, label: string): readonly ArgumentSpan[] => {
   const sites = identifierIndexes(cursor, name).filter(
     (index) => cursor.tokens.at(index + 1)?.kind === SyntaxKind.OpenParenToken,
   );
@@ -547,7 +547,7 @@ const invokeArguments = (cursor: TokenCursor, name: string, label: string): read
 };
 
 /** The open index of the whole object literal at `position` in one call's argument list. */
-const objectArgumentAt = (
+export const objectArgumentAt = (
   cursor: TokenCursor,
   spans: readonly ArgumentSpan[],
   name: string,
@@ -562,7 +562,7 @@ const objectArgumentAt = (
 };
 
 /** The open index of the one object literal passed as the only argument of the one runner call. */
-const soleObjectArgument = (cursor: TokenCursor, name: string, label: string): number => {
+export const soleObjectArgument = (cursor: TokenCursor, name: string, label: string): number => {
   const spans = invokeArguments(cursor, name, label);
   if (spans.length !== 1) {
     return raiseScaffoldFailure(`${label} must pass one options object to ${name}`);
@@ -608,7 +608,7 @@ const endpointCalls = (cursor: TokenCursor): readonly EndpointCall[] =>
     return call === undefined ? [] : [call];
   });
 
-const endpointOptionsOpen = (cursor: TokenCursor, action: string, appId: string): number => {
+export const endpointOptionsOpen = (cursor: TokenCursor, action: string, appId: string): number => {
   const route = `/${appId}/actions/${action}`;
   const matches = endpointCalls(cursor).filter((call) => call.route === route);
   const [only] = matches;
@@ -653,7 +653,7 @@ const successEdit = (cursor: TokenCursor, action: string, optionsOpen: number): 
 };
 
 /** Preserve the existing named result, including owner-shared result schemas. */
-const resultSchemaNameOf = (content: string, action: string, appId: string): string => {
+export const resultSchemaNameOf = (content: string, action: string, appId: string): string => {
   const cursor = cursorOf(content);
   const options = endpointOptionsOpen(cursor, action, appId);
   // Apply the same shape checks as the actual upgrade before selecting a schema name.
@@ -664,7 +664,7 @@ const resultSchemaNameOf = (content: string, action: string, appId: string): str
   return result?.text ?? raiseScaffoldFailure(`Action HTTP endpoint for ${action} has no named result`);
 };
 
-const importAnchor = (statements: readonly ModuleStatement[]): ModuleStatement => {
+export const importAnchor = (statements: readonly ModuleStatement[]): ModuleStatement => {
   const statement =
     statements.find((entry) => entry.kind === 'import' && entry.source === PROBLEM_DETAILS_MODULE) ??
     statements.findLast((entry) => entry.kind === 'import');
@@ -674,7 +674,11 @@ const importAnchor = (statements: readonly ModuleStatement[]): ModuleStatement =
   return statement;
 };
 
-const payloadExportAnchor = (statements: readonly ModuleStatement[], action: string, type: string): ModuleStatement => {
+export const payloadExportAnchor = (
+  statements: readonly ModuleStatement[],
+  action: string,
+  type: string,
+): ModuleStatement => {
   const statement = statements.find(
     (entry) =>
       entry.kind === 'export' &&
@@ -724,7 +728,7 @@ export interface ActionHttpProposalServerInput {
   readonly moduleId: string;
 }
 
-const runnerBindingName = (cursor: TokenCursor, moduleId: string, action: string): string => {
+export const runnerBindingName = (cursor: TokenCursor, moduleId: string, action: string): string => {
   const label = `Action HTTP server for ${moduleId}/${action}`;
   // The imported binding is not a call site; the one factory invocation is.
   const invocations = identifierIndexes(cursor, GOVERNED_RUNNER_FACTORY).filter(

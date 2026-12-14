@@ -25,11 +25,24 @@ export const MarketRevisionNativeIssueSchema = Schema.Struct({
 });
 const customerContextStateSchema = Schema.Literals(['active', 'suspended']);
 export type MarketRevisionNativeCustomerContextState = typeof customerContextStateSchema.Type;
+const customerContextFaultSchema = Schema.OptionFromNullOr(
+  Schema.Struct({
+    mode: Schema.Literals(['LOST_ACK', 'LOST_ACK_THEN_OUTAGE', 'OUTAGE']),
+    operation: Schema.Literals(['COMMIT', 'RELEASE', 'RESERVE']),
+  }),
+);
+export type MarketRevisionNativeCustomerContextFault = typeof customerContextFaultSchema.Type;
+const reservationLifecycleSchema = Schema.Literals(['RESERVED', 'COMMITTED', 'RELEASED']);
+const ReservationTokenSchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('MarketRetirementReservationToken'),
+  Schema.decodeTo(Schema.String),
+);
 export const MarketRevisionNativeCommandSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literals(['CLOSE_STOREFRONT', 'CREATE_R1', 'REVISE_R2', 'STOP']) }),
   Schema.Struct({ type: Schema.Literal('EVIDENCE') }),
   Schema.Struct({ input: MarketRevisionNativeIssueSchema, type: Schema.Literal('ISSUE') }),
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CCC_STATE') }),
+  Schema.Struct({ fault: customerContextFaultSchema, type: Schema.Literal('SET_CCC_FAULT') }),
 ]);
 export const MarketRevisionNativeReadySchema = Schema.Struct({
   after: Schema.DateTimeUtcFromString,
@@ -55,7 +68,7 @@ export const MarketRevisionNativeIssueFailureStageSchema = Schema.Literals([
   'ADMISSION_MISMATCH',
 ]);
 export const MarketRevisionNativeRetirementReservationSchema = Schema.Struct({
-  lifecycle: Schema.Literals(['RESERVED', 'COMMITTED', 'RELEASED']),
+  lifecycle: reservationLifecycleSchema,
   reservationVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 export const MarketRevisionNativeEvidenceSchema = Schema.Struct({
@@ -81,6 +94,7 @@ export const MarketRevisionNativeEvidenceSchema = Schema.Struct({
       retirementReservation: Schema.OptionFromNullOr(MarketRevisionNativeRetirementReservationSchema),
     }),
   ).check(Schema.isMaxLength(512)),
+  injectedFaults: Schema.Int,
   invocations: Schema.Array(
     Schema.Struct({
       actionInvocationId: InvocationIdSchema,
@@ -90,6 +104,17 @@ export const MarketRevisionNativeEvidenceSchema = Schema.Struct({
     }),
   ).check(Schema.isMaxLength(512)),
   outboxCount: Schema.Int,
+  reservations: Schema.Array(
+    Schema.Struct({
+      evaluatedAt: Schema.DateTimeUtcFromString,
+      lifecycle: reservationLifecycleSchema,
+      marketResourceId: MarketRefSchema.fields.resourceId,
+      marketRevision: Schema.Int,
+      reservationToken: ReservationTokenSchema,
+      reservationVersion: Schema.Int,
+      sourceActionInvocationId: Schema.OptionFromNullOr(InvocationIdSchema),
+    }),
+  ).check(Schema.isMaxLength(16)),
   type: Schema.Literal('EVIDENCE'),
 });
 export const MarketRevisionNativeResponseSchema = Schema.Union([
@@ -102,7 +127,7 @@ export const MarketRevisionNativeResponseSchema = Schema.Union([
     type: Schema.Literal('ISSUED'),
   }),
   Schema.Struct({ stage: MarketRevisionNativeIssueFailureStageSchema, type: Schema.Literal('FAILED') }),
-  Schema.Struct({ type: Schema.Literals(['STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
+  Schema.Struct({ type: Schema.Literals(['CCC_FAULT_SET', 'STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
   MarketRevisionNativeEvidenceSchema,
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CCC_STATE_SET') }),
 ]);

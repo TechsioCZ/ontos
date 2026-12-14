@@ -79,12 +79,21 @@ export const decodeSymmyItemOutcome = Schema.decodeUnknownEffect(SymmyItemOutcom
   onExcessProperty: 'error',
 });
 
-export const summarizeSymmyItemOutcome = (item: SymmyItemOutcome): 'accepted' | 'partial' | 'not_accepted' => {
+/**
+ * An item with no accepted effect whose owner effect is unresolved is `indeterminate`, not `not_accepted`: the owner
+ * may have committed, so the caller must not read the item as nothing written.
+ */
+export const summarizeSymmyItemOutcome = (
+  item: SymmyItemOutcome,
+): 'accepted' | 'partial' | 'not_accepted' | 'indeterminate' => {
   const acceptedCount = item.effects.filter(
     (effect) => effect.status === 'duplicate' || isAcceptedStatus(effect.status),
   ).length;
   if (acceptedCount === item.effects.length) {
     return 'accepted';
   }
-  return acceptedCount > 0 ? 'partial' : 'not_accepted';
+  if (acceptedCount > 0) {
+    return 'partial';
+  }
+  return item.effects.some((effect) => effect.status === 'indeterminate') ? 'indeterminate' : 'not_accepted';
 };

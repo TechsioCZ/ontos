@@ -32,14 +32,14 @@ import type {
   ProtectedReleaseService,
 } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
-import { safeCauseOf } from '../domain/intake/safe-cause.ts';
+import { failedBecause } from '../domain/intake/safe-cause.ts';
 import type { SourceOccurrenceAuthorityService } from '../domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../domain/intake/source-authority-errors.ts';
 import { RecipientAuthorityUnavailable } from '../domain/recipient/current-gate-errors.ts';
 import { RecipientGateVerdict } from '../domain/recipient/current-gate.ts';
 import type { RecipientCurrentGateService, RecipientGateQuery } from '../domain/recipient/current-gate.ts';
 import type { BoundEndpoint } from '../domain/recipient/original-binding.ts';
-import { delegatedToCustomerContext } from './customer-context-delegation.ts';
+import { delegatedToCustomerContext } from './owner-delegation.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
 import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from './owner-reading.ts';
@@ -99,10 +99,6 @@ const decodeResponse = Schema.decodeUnknownOption(PortalAuthIssuanceSourceRespon
 class PortalAuthOwnerAskFailed extends Data.TaggedError('PortalAuthOwnerAskFailed')<{
   readonly reason: 'NO_AUTHORITY' | 'NOT_AN_ISSUANCE' | 'OWNER_UNAVAILABLE';
 }> {}
-
-/** A typed failure that keeps only the SAFE kind of the failure it replaces: a failed call can carry the exact request. */
-const failedBecause = <Failure extends object>(failure: Failure, cause: unknown): Failure =>
-  Object.defineProperty(failure, 'cause', { enumerable: false, value: safeCauseOf(cause) });
 
 const askFailed = (reason: PortalAuthOwnerAskFailed['reason'], cause?: unknown) =>
   cause === undefined
