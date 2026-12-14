@@ -709,6 +709,9 @@ test('extra module activations name only extra tenants, shipped modules and the 
   assert.ok(mergeExtraAccounts(accounts, extraText({ modules: { 'ontos-platform-admin': ['finance.billing'] } })));
   const refusal = (modules) => assert.throws(() => extraModuleActivations(extraText({ modules }), { catalog }));
   refusal({ akros: ['finance.billing'] });
+  const [akros] = extraModuleActivations(extraText({ modules: { akros: ['work.tasks'] } }), { accounts, catalog });
+  assert.equal(akros.tenantId, accounts.tenants.find((tenant) => tenant.slug === 'akros').tenantId);
+  assert.equal(akros.email, 'owner@akros.example');
   refusal({ 'ontos-platform-admin': [] });
   refusal({ 'ontos-platform-admin': ['finance.billing', 'finance.billing'] });
   refusal({ 'ontos-platform-admin': ['nowhere.module'] });

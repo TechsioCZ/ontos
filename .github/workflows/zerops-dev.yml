@@ -25,6 +25,7 @@ on:
           - stop
           - accounts-plan
           - accounts
+          - accounts-access
           - inspect
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
@@ -498,7 +499,7 @@ jobs:
   # accounts-plan only prints the checked dry run; accounts also backs up db18, commits and verifies.
   accounts:
     name: Reconcile DEV accounts
-    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'accounts-plan' || inputs.mode == 'accounts')
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'accounts-plan' || inputs.mode == 'accounts' || inputs.mode == 'accounts-access')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment:
@@ -535,6 +536,10 @@ jobs:
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
+          if [[ "$MODE" == accounts-access ]]; then
+            node ops/zerops-stable/gha-bootstrap.mjs accounts-access --config "$STABLE_CONFIG" --apply
+            exit 0
+          fi
           args=(accounts --config "$STABLE_CONFIG")
           if [[ "$MODE" == accounts ]]; then args+=(--apply); fi
           node ops/zerops-stable/gha-bootstrap.mjs "${args[@]}" >"$RUNNER_TEMP/dev-accounts.json"

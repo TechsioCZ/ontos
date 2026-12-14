@@ -57,6 +57,7 @@ import {
   STOREFRONT_KEY_VARIABLES,
   storefrontServiceVariables,
 } from './bootstrap.mjs';
+import { reconcileFulfilment } from '../zerops-dev/fulfilment.mjs';
 import { configuredWorkloads, loadStableConfig } from './config.mjs';
 import {
   APP_ROOT,
@@ -876,16 +877,16 @@ export const sharedAccessFiles = (accounts, text) => {
 };
 
 /**
- * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per tenant of its own, the shipped module keys, in order, and the
+ * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per DEV tenant, the shipped module keys, in order, and the
  * owner who activates them. Errors name fields and slugs, never passwords.
  */
-export const extraModuleActivations = (text, { catalog }) => {
+export const extraModuleActivations = (text, { catalog, accounts }) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
   const modules = extra.modules ?? {};
   if (!isRecord(modules)) fail('DEV_EXTRA_ACCOUNTS_JSON modules must map tenant slugs to module keys');
   return Object.entries(modules).map(([slug, moduleKeys]) => {
-    const tenant = (extra.tenants ?? []).find((candidate) => candidate.slug === slug);
-    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not one of its tenants`);
+    const tenant = (accounts?.tenants ?? extra.tenants ?? []).find((candidate) => candidate.slug === slug);
+    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not a configured DEV tenant`);
     if (!Array.isArray(moduleKeys) || moduleKeys.length === 0 || new Set(moduleKeys).size !== moduleKeys.length) {
       fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} must be a non-empty list of unique module keys`);
     }
@@ -1005,26 +1006,38 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts --config DEV.json [--apply]';
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
-  if (!['before-app', 'after-app', 'accounts'].includes(phase)) fail(USAGE);
+  if (!['before-app', 'after-app', 'accounts', 'accounts-access'].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
     options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
-  if (!values.config || (phase === 'accounts') === Boolean(values.tag)) fail(USAGE);
+  if (!values.config || phase.startsWith('accounts') === Boolean(values.tag)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
   const assertServices = (stable) => assertProjectServices(stable, { client });
-  if (phase === 'accounts') {
+  if (phase.startsWith('accounts')) {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
-    return reconcileAccounts({
+    const activations = extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { accounts, catalog: loadCatalog() });
+    const fulfilment = accounts.tenants.some((t) => t.slug === 'akros' && t.accounts.some((person) => person.email === 'expedice@akros.demo'));
+    if (phase === 'accounts-access') {
+      const services = await assertServices(config);
+      if (services.app.status !== 'ACTIVE') fail('DEV app must be active before updating access');
+      for (const activation of activations) {
+        log(`modules ${activation.slug}: ${activation.moduleKeys.join(', ')}`);
+        runRemote(modulesScript(activation, values.apply));
+      }
+      if (fulfilment) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: values.apply, log });
+      return { applied: values.apply, tenants: activations.map(({ slug }) => slug) };
+    }
+    const result = await reconcileAccounts({
       shares: sharedAccessFiles(accounts, env.DEV_EXTRA_ACCOUNTS_JSON),
-      activations: extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { catalog: loadCatalog() }),
+      activations,
       apply: values.apply,
       accounts,
       config,
@@ -1035,6 +1048,8 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       },
       log,
     });
+    if (fulfilment && values.apply) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: true, log });
+    return result;
   }
   const bundle = parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   if (phase === 'before-app') {
