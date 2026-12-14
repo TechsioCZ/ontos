@@ -128,6 +128,10 @@ const stableSetup = (setups, config, setup) => {
   if (setup === 'app') {
     env.ONTOS_DEMO_FIXTURES_ENABLED = 'false';
     env.ONTOS_N1_STOREFRONT_ORIGIN = config.origins.n1;
+    // Staff product links must resolve the same seller as the storefront, not a fixture company from another deployment.
+    env.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID = config.variables.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID;
+    if (config.variables.shop) env.ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID = config.variables.shop.ONTOS_STOREFRONT_LEGAL_ENTITY_ID;
+    else delete env.ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID;
     for (const phase of PHASES) {
       for (const [variable, origin] of Object.entries(ORIGIN_VARIABLES)) {
         copy[phase].envVariables[variable] = config.origins[origin];
