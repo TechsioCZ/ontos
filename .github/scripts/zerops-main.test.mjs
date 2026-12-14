@@ -17,6 +17,7 @@ const env = {
   GITHUB_SHA: 'a'.repeat(40),
   MAIN_ZEROPS_PROJECT_ID: 'P'.repeat(22),
   MAIN_ZEROPS_READ_TOKEN: 'test',
+  MAIN_COMPOSITION_URL: `https://api.cloudflare.com/client/v4/accounts/${'a'.repeat(32)}/storage/kv/namespaces/${'b'.repeat(32)}/values/active`,
 };
 const projectId = env.MAIN_ZEROPS_PROJECT_ID;
 const intent = JSON.parse(read('topology/application-release-intent.json'));
@@ -86,7 +87,13 @@ function fixture() {
     subdomainAccess: false,
     userData: (required[setup] ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']).map((key) => ({ key, content: 'never-export' })),
   }));
-  const file = { envFile: list.map((s) => `${s.name}_zeropsSubdomain="https://${s.name}.zerops.app"`).join('\n') };
+  const file = {
+    envFile: [
+      `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="${env.MAIN_COMPOSITION_URL}"`,
+      'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN="never-export"',
+      ...list.map((s) => `${s.name}_zeropsSubdomain="https://${s.name}.zerops.app"`),
+    ].join('\n'),
+  };
   const get = async (path) => {
     if (path === `/project/${projectId}`) return project;
     if (path === `/project/${projectId}/service-stack?isSystem=false&limit=100`) return { list, total: list.length };
@@ -100,6 +107,8 @@ test('missing config, wrong event or different SHA makes no provider request', a
   let calls = 0;
   for (const override of [
     { MAIN_ZEROPS_PROJECT_ID: '' },
+    { MAIN_COMPOSITION_URL: '' },
+    { MAIN_COMPOSITION_URL: 'https://other.invalid/' },
     { MAIN_ZEROPS_READ_TOKEN: '', ZEROPS_TOKEN: 'other' },
     { GITHUB_REF: 'refs/heads/other' },
     { GITHUB_EVENT_NAME: 'pull_request' },
@@ -146,6 +155,15 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
       f.list[1].status = 'ACTIVE';
     },
     (f) => {
+      f.list.at(-1).userData.push({ key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL' });
+    },
+    (f) => {
+      f.file.envFile = f.file.envFile.replace('b'.repeat(32), 'c'.repeat(32));
+    },
+    (f) => {
+      f.file.envFile = f.file.envFile.replace('ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN', 'OTHER');
+    },
+    (f) => {
       f.file.envFile = f.file.envFile.replace('shellsuperapp.zerops.app', 'unrelated.example');
     },
   ]) {
@@ -159,3 +177,59 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
     await assert.rejects(inspect(env, plan, f.get), new RegExp(key));
   }
 });
+
+// CI supplies the actual selection and a clean Git checkout. Fixture IDs never enter job outputs.
+test('native plans bind every reviewed build to HEAD', { skip: !process.env.MAIN_PLAN }, async () => {
+  const { planBuilds } = await import('./zerops-main-build.mjs');
+  const actual = JSON.parse(process.env.MAIN_PLAN);
+  const targets = actual.units.map(({ setup }, index) => ({
+    setup,
+    serviceId: String(index).padStart(22, '0'),
+    baseUrl: `https://${setup}.invalid/`,
+  }));
+  const builds = await planBuilds(
+    { GITHUB_SHA: process.env.GITHUB_SHA, MAIN_WORKERS_DEV_SUBDOMAIN: 'offline' },
+    actual,
+    { sha: actual.sha, projectId, targets },
+  );
+  assert.equal(builds.length, intent.modules.length + 1);
+  assert.equal(new Set(builds.map(({ release }) => release.assetsOrigin)).size, builds.length);
+  for (const { environment, release } of builds) {
+    assert.equal(environment.ULTRAMODERN_SOURCE_REVISION, process.env.GITHUB_SHA);
+    assert.equal(environment.MODERN_ASSET_PREFIX, release.assetsOrigin);
+    assert.ok(release.buildMarker);
+  }
+});
+
+test(
+  'reviewed migration requirements resolve and the provider packages the intent',
+  { skip: !process.env.MAIN_PLAN },
+  async () => {
+    const require = createRequire(new URL('../../app/package.json', import.meta.url));
+    const { Effect } = require('effect');
+    const { NodeServices } = require('@effect/platform-node');
+    const { loadApplicationMigrationInventory, applicationMigrationOwnerInventory } =
+      await import('../../app/scripts/application-migration-inventory.mts');
+    const { readApplicationMigrationRequirements } =
+      await import('../../app/scripts/application-migration-runtime.mts');
+    const { resolveApplicationMigrationRequirements } =
+      await import('../../app/scripts/application-migration-plan.mts');
+    const { materializeApplicationMigrationProvider } =
+      await import('../../app/scripts/application-migration-publication.mts');
+    const intentFile = 'topology/application-release-intent.json';
+    const source = readFileSync(`${process.env.RUNNER_TEMP}/zerops.yaml`, 'utf8');
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inventory = applicationMigrationOwnerInventory(yield* loadApplicationMigrationInventory());
+        const requirements = yield* readApplicationMigrationRequirements(intentFile);
+        const owners = yield* resolveApplicationMigrationRequirements(requirements, inventory);
+        // Only the locked publisher can decide which mode is needed against a real database.
+        if (owners.length) {
+          for (const verifyOnly of [true, false]) {
+            yield* materializeApplicationMigrationProvider(source, { intentFile, verifyOnly });
+          }
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+  },
+);
