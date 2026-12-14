@@ -146,15 +146,25 @@ export interface DecisionCheckPort {
   ) => Effect.Effect<readonly AccessCheckResult[], AccessDecisionUnavailable>;
 }
 
+/** Opaque tokens cannot be ordered. Only unanimous observations from one tenant bound the whole snapshot. */
+const tokenOf = (resolutions: readonly ActorResolution[]): string | undefined => {
+  const first = resolutions[0]?.resolved?.scope;
+  if (first?.projectionToken === undefined) {
+    return undefined;
+  }
+  return resolutions.every(
+    ({ resolved }) =>
+      resolved?.scope.tenantId === first.tenantId && resolved.scope.projectionToken === first.projectionToken,
+  )
+    ? first.projectionToken
+    : undefined;
+};
+
 /**
  * The engine port that asks at least as fresh as `token`, the tenant's last committed projection write as the
  * decision's own scope read saw it (`ResolvedAccessScope.projectionToken`): no read of its own. Without a token the
  * engine answers fully consistent.
  */
-/** The token of the first resolved scope among `resolutions`: every one is of the request's one tenant. */
-const tokenOf = (resolutions: readonly ActorResolution[]): string | undefined =>
-  resolutions.flatMap(({ resolved }) => resolved?.scope.projectionToken ?? []).at(0);
-
 export const checkAsOf = (check: DecisionCheckPort, token?: string): DecisionCheckPort =>
   token === undefined
     ? check
@@ -1600,7 +1610,7 @@ const planGroup = Effect.fn('AccessDecision.planGroup')(function* planGroupProgr
     const snapshot = plannedByIndex.get(index)?.snapshot;
     return snapshot === undefined ? { decision: unavailableIntentDecision() } : { snapshot };
   });
-  return { entries, plans: planned.flatMap((result) => result.plans) };
+  return { entries, plans: planned.flatMap((result) => result.plans), resolutions };
 });
 
 const decideAccessManyEffect: (
@@ -1610,14 +1620,9 @@ const decideAccessManyEffect: (
   function* decideAccessManyProgram(check: DecisionCheckPort, groups: readonly DecisionBatchGroup[]) {
     const plannedGroups = yield* Effect.forEach(groups, (group) => planGroup(group), { concurrency: 4 });
     // ONE snapshot for every request's items: a batch can never be answered from two views.
-    // A token is the last write of ONE tenant, read by this batch's own scope reads: a batch over one tenant asks at
-    // least as fresh as it, and a batch that spans tenants (which no request does) stays fully consistent.
-    const tenants = new Set(groups.flatMap(({ inputs }) => inputs.map(({ actor }) => actor.tenantId)));
-    const token = plannedGroups
-      .flatMap(({ entries }) => entries.flatMap(({ snapshot }) => snapshot?.resolved.scope.projectionToken ?? []))
-      .at(0);
+    const token = tokenOf(plannedGroups.flatMap(({ resolutions }) => resolutions));
     const { engineFailed, evaluation } = yield* runSnapshot(
-      tenants.size > 1 ? check : checkAsOf(check, token),
+      checkAsOf(check, token),
       plannedGroups.flatMap(({ plans }) => plans),
     );
     return plannedGroups.map(({ entries }) =>

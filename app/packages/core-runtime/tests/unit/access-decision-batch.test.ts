@@ -1,13 +1,13 @@
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { ActorContextInput, DecisionAuthorityPort } from '../../src/access/decision/authority.ts';
 import type { AccessDecision, DecisionCapabilityPolicy } from '../../src/access/decision/contract.ts';
-import { decideAccess, decideAccessMany } from '../../src/access/decision/engine.ts';
-import type { DecisionInput } from '../../src/access/decision/engine.ts';
+import { decideAccess, decideAccessMany, resolveListAccessMany } from '../../src/access/decision/engine.ts';
+import type { DecisionCheckPort, DecisionInput } from '../../src/access/decision/engine.ts';
 import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import { ModuleKeySchema } from '../../src/access/ids.ts';
+import { ModuleKeySchema, TenantIdSchema } from '../../src/access/ids.ts';
 import {
   agent,
   agentHolder,
@@ -100,6 +100,64 @@ const authoritySpec: AuthoritySpec = {
 };
 
 const checkOverrides: Omit<CheckSpec, 'authority'> = { records };
+
+const otherTenant = TenantIdSchema.make('00000000-0000-4000-8000-000000000099');
+for (const [label, left, right, tenantId, expected] of [
+  ['matching tokens', 'a', 'a', tenant, 'a'],
+  ['distinct tokens', 'a', 'b', tenant, undefined],
+  ['first token absent', undefined, 'b', tenant, undefined],
+  ['last token absent', 'a', undefined, tenant, undefined],
+  ['different tenants', 'a', 'a', otherTenant, undefined],
+] as const) {
+  it.effect(`uses one safe check snapshot for decisions and lists with ${label}`, () =>
+    Effect.gen(function* batchConsistency() {
+      const base = makeAuthority(authoritySpec);
+      const authority: DecisionAuthorityPort = {
+        ...base.port,
+        readScope: (query) => {
+          const projectionToken = query.holders.length === 1 ? left : right;
+          return base.port.readScope(query).pipe(
+            Effect.map(
+              Option.map((scope) =>
+                withOptional(
+                  {
+                    ...scope,
+                    scope: { _tag: 'TenantContext' as const, tenantId: query.tenantId },
+                    tenantId: query.tenantId,
+                  },
+                  'projectionToken',
+                  projectionToken,
+                ),
+              ),
+            ),
+          );
+        },
+      };
+      const observed: (string | undefined)[] = [];
+      const engine = makeCheck({ authority: authoritySpec });
+      const check: DecisionCheckPort = {
+        checkBulk: (items, token) => {
+          observed.push(token);
+          return engine.port.checkBulk(items);
+        },
+      };
+      const request = { capability: policy(READ, { kind: 'read', modes: ['run'] }), mode: 'run' as const };
+      const actors = [human, { ...bot, tenantId }];
+      yield* decideAccessMany(
+        check,
+        actors.map((actor) => ({ authority, inputs: [{ actor, now, request }] })),
+      );
+      expect(observed).toEqual([expected]);
+      yield* resolveListAccessMany(
+        authority,
+        check,
+        actors.map((actor) => ({ actor, now, ...request })),
+      );
+      expect(observed).toEqual([expected, expected]);
+      expect(base.calls.readScope).toBe(4);
+    }),
+  );
+}
 
 interface RequestCase {
   readonly actor?: ActorContextInput;
