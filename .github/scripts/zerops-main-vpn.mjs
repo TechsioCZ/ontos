@@ -3,6 +3,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, isIPv4 } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -340,6 +341,40 @@ export function validateCommand(env, [action, separator, ...command]) {
   }
 }
 
+const assetStages = new Map([
+  ['ASSETS_BUILD', 'preparing the asset build'],
+  ['ASSETS_NODE_ASSETS', 'retaining or verifying immutable assets (node-assets)'],
+  ['ASSETS_UPLOAD', 'uploading assets'],
+  ['ASSETS_READBACK', 'reading back published assets'],
+  ['ASSETS_VERSION', 'checking the asset version'],
+  ['ASSETS_LOOKUP', 'looking up assets'],
+  ['ASSETS_ROUTING', 'checking asset routing'],
+  ['ASSETS_HEADERS', 'verifying asset response headers'],
+  ['ASSETS_BYTES', 'verifying asset bytes'],
+  ['ASSETS_TIMEOUT', 'waiting for assets (timed out)'],
+]);
+
+export async function nativeResult(child) {
+  // One short token, optionally LF-terminated. Drain but discard malformed or oversized reports.
+  let token = '';
+  const report = child.stdio[3];
+  report?.on('data', (chunk) => {
+    token = token !== null && token.length + chunk.length <= 32 ? token + chunk.toString('latin1') : null;
+  });
+  report?.on('error', () => {
+    token = null;
+  });
+  // Unlike exit, close waits for the diagnostic pipe to drain.
+  const [code] = await once(child, 'close');
+  const stage = assetStages.get(token?.replace(/\n$/, ''));
+  const exitCode = code ?? 1;
+  if (exitCode) {
+    const detail = stage ? ` while ${stage}` : '';
+    console.error(`::error::MAIN native command failed${detail} (exit ${exitCode}); output withheld.`);
+  }
+  return exitCode;
+}
+
 async function main(args) {
   const env = process.env;
   requireValid(
@@ -368,17 +403,18 @@ async function main(args) {
   const settings = await migrationEnv(inventory, address, env.GITHUB_EVENT_NAME === 'schedule');
   phase = 'native command';
   // Native subprocess errors can include SQL with literal passwords. Do not forward either stream.
-  const child = spawn(command[0], command.slice(1), {
-    env: { ...env, ...settings, PATH: `${bin}:${env.PATH}` },
-    stdio: 'ignore',
+  const assets =
+    command.length === 3 &&
+    command[0] === 'node' &&
+    command[1] === '../.github/scripts/zerops-main-build.mjs' &&
+    command[2] === 'assets' &&
+    pathToFileURL(command[1]).href === new URL('./zerops-main-build.mjs', import.meta.url).href;
+  const child = spawn(assets ? process.execPath : command[0], command.slice(1), {
+    env: { ...env, ...settings, PATH: `${bin}:${env.PATH}`, ONTOS_MAIN_ASSET_REPORT: assets ? '1' : '0' },
+    stdio: assets ? ['ignore', 'ignore', 'ignore', 'pipe'] : 'ignore',
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal));
-  process.exitCode = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', (code) => resolve(code ?? 1));
-  });
-  if (process.exitCode)
-    console.error(`::error::MAIN native command failed (exit ${process.exitCode}); output withheld.`);
+  process.exitCode = await nativeResult(child);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

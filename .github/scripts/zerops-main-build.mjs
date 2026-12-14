@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -10,11 +10,15 @@ import {
   deriveImmutableNodeReleasePlan,
   immutableNodeBuildEnvironment,
   readVerifiedNodeReleaseOutput,
+  retainImmutableNodeAssets,
 } from '../../app/scripts/immutable-application-release.mts';
+import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../../app/scripts/application-composition-authority-publication.mts';
 import { OpsShellLive } from '../../app/scripts/ops/ops-shell.mts';
 
 const require = createRequire(new URL('../../app/package.json', import.meta.url));
-const { Effect, Layer } = require('effect');
+const { Cause, Effect, Exit, Layer } = require('effect');
+const { FetchHttpClient } = require('effect/http');
+const { Reactivity } = require('effect/reactivity');
 const { NodeServices } = require('@effect/platform-node');
 const services = OpsShellLive.pipe(Layer.provideMerge(NodeServices.layer));
 const run = (effect) => Effect.runPromise(effect.pipe(Effect.provide(services)));
@@ -105,28 +109,50 @@ async function build(env, plan, placement) {
   console.log(`Local composition content: ${content.revision} (not published)`);
 }
 
-// The native CLI locks publication, verifies the clean workspace and checks the public bytes
-// before writing a receipt. A local build alone can never authorize a backend push.
+// The VPN runner accepts only a fixed stage code. Never forward provider bodies,
+// arbitrary error text, URLs, paths or child process output to Actions.
+export function assetFailureStage(error) {
+  if (error?._tag === 'OpsCommandError') return 'ASSETS_UPLOAD';
+  if (error?._tag !== 'ImmutableApplicationReleaseError' || typeof error.message !== 'string')
+    return 'ASSETS_NODE_ASSETS';
+  const detail = error.cause;
+  if (detail?._tag === 'TimeoutError') return 'ASSETS_TIMEOUT';
+  if (detail?.cause?.hasPublicCors !== undefined) return 'ASSETS_HEADERS';
+  if (detail?.cause?.expectedBytes !== undefined) return 'ASSETS_BYTES';
+  if (error.message.includes('asset readback')) return 'ASSETS_READBACK';
+  if (error.message.includes('asset existence')) return 'ASSETS_LOOKUP';
+  if (error.message.includes('routing')) return 'ASSETS_ROUTING';
+  if (error.message.includes('version') || error.message.includes('deployment history')) return 'ASSETS_VERSION';
+  return 'ASSETS_NODE_ASSETS';
+}
+
 async function retainAssets(env, plan, placement) {
-  for (const { unit, appDirectory, release, environment } of await planBuilds(env, plan, placement)) {
-    const planFile = resolve(env.RUNNER_TEMP, `${unit.id}.plan.json`);
-    writeFileSync(planFile, JSON.stringify({ ...release, buildEnvironment: environment }), { mode: 0o600 });
-    const result = spawnSync(
-      process.execPath,
-      [
-        'scripts/immutable-application-release.mts',
-        'node-assets',
-        '--app-directory',
-        appDirectory,
-        '--plan-file',
-        planFile,
-        '--assets-receipt-file',
-        resolve(env.RUNNER_TEMP, `${unit.id}.assets.json`),
-      ],
-      { stdio: 'ignore' },
-    );
-    if (result.status !== 0) throw new Error(`Failed to retain or verify ${unit.id} assets`);
-    console.log(`Verified immutable public assets: ${unit.id}`);
+  const runtime = Layer.merge(OpsShellLive, ApplicationCompositionAuthorityAdminDatabaseLive).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        NodeServices.layer,
+        Reactivity.layer,
+        FetchHttpClient.layer,
+        Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'error' }),
+      ),
+    ),
+  );
+  let stage = 'ASSETS_BUILD';
+  try {
+    for (const { unit, appDirectory, release } of await planBuilds(env, plan, placement)) {
+      stage = 'ASSETS_NODE_ASSETS';
+      const receipt = resolve(env.RUNNER_TEMP, `${unit.id}.assets.json`);
+      const result = await Effect.runPromiseExit(
+        retainImmutableNodeAssets(appDirectory, release, receipt).pipe(Effect.provide(runtime)),
+      );
+      if (Exit.isFailure(result)) {
+        stage = assetFailureStage(Cause.squash(result.cause));
+        throw new Error('Asset retention failed');
+      }
+    }
+  } catch {
+    if (env.ONTOS_MAIN_ASSET_REPORT === '1') writeSync(3, stage);
+    throw new Error('MAIN asset retention failed; output withheld');
   }
 }
 
