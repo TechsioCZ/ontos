@@ -128,7 +128,7 @@ it.layer(NodeServices.layer)((suite) => {
             }))
             .toSorted((left, right) => left.name.localeCompare(right.name));
         });
-        const current = yield* corePolicies('20261210160000_assortment-access-fence-reads');
+        const current = yield* corePolicies('20261212180000_typo-terms-gin-no-pending-list');
         const actual = [
           ...Object.values(coreDatabaseSchema).flatMap((table) =>
             getTableConfig(table).policies.map((policy) => renderPolicy({ policy, table })),
