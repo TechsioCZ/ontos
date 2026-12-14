@@ -24,8 +24,8 @@ const CACHE_ACTION = /^actions\/cache(?:\/restore|\/save)?@/u;
  * per-commit or per-run part.
  */
 const PER_RUN_ALLOWED = new Map([
-  // Saved only by main pushes (warm-caches): the incremental TS-Go state of that commit, restored by prefix.
-  ['tsgo-', 'the TS-Go incremental build of one main commit, saved by main pushes only'],
+  // Saved by the successful demo trunk typecheck row: the incremental tsrs state of that commit, restored by prefix.
+  ['tsrs-', 'the tsrs incremental build of one demo trunk commit, saved by its successful typecheck row only'],
 ]);
 
 const StepSchema = Schema.Struct({
@@ -61,7 +61,7 @@ const resolveKey = (key: string, steps: readonly Step[], installApp: readonly St
       if (CACHE_ACTION.test(source.uses ?? '')) {
         return resolveKey(String(source.with?.['key'] ?? ''), steps, installApp);
       }
-      // The install action names the TS-Go cache in its own `typescript-build` step.
+      // The install action names the tsrs cache in its own `typescript-build` step.
       if (source.uses === './.github/actions/install-app' && output === 'typescript-build-key') {
         return installApp.find((candidate) => candidate.id === 'typescript-build')?.run ?? whole;
       }
@@ -134,7 +134,7 @@ it.effect('saves a content-keyed cache only when the run did not restore that ex
   Effect.gen(function* savesOnlyNew() {
     const saves = (yield* cacheSteps).filter(({ key, save }) => save && allowedFor(key) === undefined);
     const always = saves.filter(({ step }) => !/cache-hit != 'true'/u.test(step.if ?? ''));
-    // The main-only TS-Go save is allow-listed above; every other save skips an exact hit.
+    // The demo trunk's tsrs save is allow-listed above; every other save skips an exact hit.
     expect(always.map(({ label }) => label)).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
