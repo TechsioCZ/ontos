@@ -8,7 +8,10 @@ import {
   SHELL_RELEASE_ENVELOPE_KIND,
   verifyMicroVerticalReleaseEnvelope,
 } from '@modern-js/app-tools-extensions/release-envelope';
-import type { ReleaseEnvelopeKind } from '@modern-js/app-tools-extensions/release-envelope';
+import type {
+  MicroVerticalReleaseArtifact,
+  ReleaseEnvelopeKind,
+} from '@modern-js/app-tools-extensions/release-envelope';
 import { MICROVERTICAL_RELEASE_ENVELOPE_PATH } from '@modern-js/app-tools-extensions/release-envelope/framework-output';
 import {
   createUltramodernReleaseBuildMarker,
@@ -1591,6 +1594,93 @@ export const validateImmutableNodePublicArtifacts = Effect.fn('ImmutableNodeRele
   },
 );
 
+const NODE_MARKER = 'ultramodern-build.json';
+const nodeClientEntries = new Set(['mf-manifest.json', 'routes-manifest.json', 'remoteEntry.js']);
+
+// The SDK verifies each link's lexical and resolved targets. A Node package alias is
+// an inventory entry, not a subtree to follow or an asset to serve.
+const matchesNodeEntry = (entry: MicroVerticalReleaseArtifact, type: FileSystem.File.Type) =>
+  entry.kind === 'file'
+    ? type === 'File'
+    : type === 'SymbolicLink' &&
+      entry.runtime === 'nodejs-deployment' &&
+      entry.targetKind === 'directory' &&
+      entry.logicalPath.startsWith('node_modules/') &&
+      entry.targetLogicalPath.startsWith('node_modules/') &&
+      !path.isAbsolute(entry.linkTarget);
+
+const checkNodeInventory = Effect.fn('ImmutableNodeRelease.inventory')(function* nodeInventory(
+  output: string,
+  entries: readonly MicroVerticalReleaseArtifact[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const bound = new Map(entries.map((entry) => [entry.logicalPath, entry]));
+  const directories = [''];
+  for (const directory of directories) {
+    for (const { name, type } of yield* fs.readDirectoryEntries(path.join(output, directory))) {
+      const relative = `${directory}${name}`;
+      if (type === 'Directory') {
+        directories.push(`${relative}/`);
+      } else if (relative !== MICROVERTICAL_RELEASE_ENVELOPE_PATH || type !== 'File') {
+        const entry = bound.get(relative);
+        if (!entry || !matchesNodeEntry(entry, type)) {
+          return yield* fail('unexpected file or symbolic link in Node release');
+        }
+        bound.delete(relative);
+      }
+    }
+  }
+  if (bound.size) {
+    return yield* fail('Node release inventory is incomplete');
+  }
+  return yield* Effect.void;
+});
+
+// Modern stages public metadata under public/, but client bundles and federation entries
+// beside it. Only project browser files from the verified envelope, never the Node runtime.
+const readNodePublicFiles = Effect.fn('ImmutableNodeRelease.publicFiles')(function* nodePublicFiles(
+  output: string,
+  plan: ImmutableNodeReleasePlan,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  if ((yield* fs.lstat(output)).type !== 'Directory') {
+    return yield* fail('Expected a real Node output directory');
+  }
+  const envelope = yield* verifyNativeReleaseOutput(
+    output,
+    plan,
+    plan.appId === SHELL_APP_ID ? SHELL_RELEASE_ENVELOPE_KIND : MICROVERTICAL_RELEASE_ENVELOPE_KIND,
+  );
+  yield* checkNodeInventory(output, envelope.artifacts);
+  const assets: ReleaseFile[] = [];
+  for (const entry of envelope.artifacts) {
+    const relative = entry.logicalPath;
+    const isPublic = relative.startsWith('public/');
+    const isClient = entry.runtime === 'browser' && (relative.startsWith('static/') || nodeClientEntries.has(relative));
+    if (
+      entry.kind !== 'file' ||
+      (!isPublic && !isClient && relative !== NODE_MARKER) ||
+      /\.(?:map|gz|br)$/u.test(relative)
+    ) {
+      continue;
+    }
+    const bytes = yield* fs.readFile(path.join(output, relative));
+    if (hash(bytes) !== entry.sha256) {
+      return yield* fail('Node public artifact changed after envelope verification');
+    }
+    const assetPath = isPublic ? relative.slice('public/'.length) : relative;
+    // API-only deployments emit their marker at the root; UI builds also carry a public copy.
+    const marker = assetPath === NODE_MARKER ? assets.find((item) => item.path === NODE_MARKER) : undefined;
+    if (marker === undefined) {
+      assets.push({ bytes, path: assetPath });
+    } else if (hash(marker.bytes) !== entry.sha256) {
+      return yield* fail('Node build markers disagree');
+    }
+  }
+  yield* validateReleaseFilePaths(assets);
+  return assets;
+});
+
 export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.output')(function* nodeOutput(
   appDirectory: string,
   plan: ImmutableNodeReleasePlan,
@@ -1602,16 +1692,8 @@ export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.out
     'Node plan does not identify the current clean source checkout',
   );
   const output = path.resolve(appDirectory, '.output');
-  // SDK verification checks the complete local Node payload, not a fabricated Cloudflare backend package.
-  yield* readVerifiedReleaseFiles(
-    output,
-    plan,
-    [],
-    plan.appId === SHELL_APP_ID ? SHELL_RELEASE_ENVELOPE_KIND : MICROVERTICAL_RELEASE_ENVELOPE_KIND,
-  );
-  const publicDirectory = path.join(output, 'public');
-  yield* validateImmutableAssetRedirects(publicDirectory);
-  const compiledAssets = yield* readImmutablePublicReleaseFiles(publicDirectory);
+  const compiledAssets = yield* readNodePublicFiles(output, plan);
+  yield* validateImmutableAssetRedirects(path.join(output, 'public'));
   const assets = [
     ...compiledAssets.filter((entry) => entry.path !== '_headers'),
     {
@@ -1622,7 +1704,7 @@ export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.out
     },
   ];
   const artifacts = yield* validateImmutableNodePublicArtifacts(plan, assets);
-  const build = assets.find((file) => file.path === 'ultramodern-build.json');
+  const build = assets.find((file) => file.path === NODE_MARKER);
   if (build === undefined) {
     return yield* fail('Node public output lacks its native compiled delivery-unit marker');
   }

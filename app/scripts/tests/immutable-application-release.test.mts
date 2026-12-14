@@ -98,6 +98,8 @@ import { planDeploymentImpact } from '../plan-deployment-impact.mts';
 import { outboxWorkerHostDelivery } from '../outbox-worker-delivery.mjs';
 
 const SHELL_RUNTIME_FILE = '.well-known/ontos-shell-runtime.json';
+const NODE_DEPLOYMENT_RUNTIME = 'nodejs-deployment';
+const PUBLIC_ASSET_RUNTIME = 'public-asset';
 const NODE_BUILD_MARKER_FILE = 'ultramodern-build.json';
 const PACKAGE_FILE = 'package.json';
 const WORKERS_SUBDOMAIN_PATH = '/workers/subdomain';
@@ -517,7 +519,7 @@ const writeNativeEnvelope = Effect.fn('test.writeNativeReleaseEnvelope')(functio
     { logicalPath: 'public/_headers', runtime: 'public-metadata' },
     ...assets.map(({ path }) => ({
       logicalPath: `public/${path}`,
-      runtime: path.endsWith('.js') ? 'browser' : 'public-asset',
+      runtime: path.endsWith('.js') ? 'browser' : PUBLIC_ASSET_RUNTIME,
     })),
     { logicalPath: supportFiles[0].path, runtime: 'workerd-effect' },
     { logicalPath: supportFiles[1].path, runtime: FEDERATION_ARTIFACT_RUNTIME },
@@ -3243,12 +3245,18 @@ for (const outboxWorkerMode of ['host', 'dedicated'] as const) {
   );
 }
 
+const NODE_ALIAS = 'node_modules/@modern-js/prod-server';
+const NODE_PACKAGE = 'node_modules/@bleedingdev/modern-js-prod-server';
+const NODE_ALIAS_TARGET = '../@bleedingdev/modern-js-prod-server';
+const PUBLIC_ALIAS = 'public/build-alias.json';
+
 const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNodeEnvelopeEffect(
   output: string,
   plan: ImmutableNodeReleasePlan,
   assets: readonly ReleaseFile[],
   target: 'node' | 'cloudflare' = 'node',
   kind: ReleaseEnvelopeKind = MICROVERTICAL_RELEASE_ENVELOPE_KIND,
+  alias?: 'deployment' | 'public',
 ) {
   const fs = yield* FileSystem.FileSystem;
   const allBackendFiles = [
@@ -3258,8 +3266,18 @@ const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNod
     file('server/backend-container.cjs'),
   ] as const;
   const backendFiles = kind === SHELL_RELEASE_ENVELOPE_KIND ? allBackendFiles.slice(0, 2) : allBackendFiles;
+  const browserEntries = new Set([FEDERATION_MANIFEST_PATH, REMOTE_ENTRY_PATH, 'routes-manifest.json']);
+  const staged = assets.map(({ bytes, path }) => {
+    const browser = browserEntries.has(path) || path.startsWith('static/');
+    const root = browser || path === NODE_BUILD_MARKER_FILE;
+    return {
+      bytes,
+      path: root ? path : `public/${path}`,
+      runtime: browser || path.endsWith('.js') ? 'browser' : PUBLIC_ASSET_RUNTIME,
+    };
+  });
   const publicPaths = EffectArray.sort(
-    assets.filter(({ path }) => path.endsWith('.js')).map(({ path }) => `public/${path}`),
+    staged.filter(({ path }) => path.endsWith('.js')).map(({ path }) => path),
     Order.String,
   );
   const baseSurfaces = { apiBackend: [allBackendFiles[1].path], ssr: [allBackendFiles[0].path], uiClient: publicPaths };
@@ -3270,10 +3288,28 @@ const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNod
           ...baseSurfaces,
           backendFederation: { container: allBackendFiles[3].path, manifest: allBackendFiles[2].path },
         };
-  for (const entry of [...backendFiles, ...assets.map((asset) => ({ ...asset, path: `public/${asset.path}` }))]) {
+  const deploymentFiles =
+    alias === 'deployment'
+      ? [
+          file(`${NODE_PACKAGE}/package.json`, json({ name: '@bleedingdev/modern-js-prod-server' })),
+          file(`${NODE_PACKAGE}/index.js`, text('module.exports = {};')),
+          file('node_modules/@bleedingdev/other/index.js', text('module.exports = {};')),
+        ]
+      : [];
+  for (const entry of [...backendFiles, ...deploymentFiles, ...staged]) {
     const destination = nodePath.join(output, entry.path);
     yield* fs.makeDirectory(nodePath.dirname(destination), { recursive: true });
     yield* fs.writeFile(destination, entry.bytes);
+  }
+  const aliasArtifacts: { logicalPath: string; runtime: string }[] = [];
+  if (alias === 'deployment') {
+    const link = nodePath.join(output, NODE_ALIAS);
+    yield* fs.makeDirectory(nodePath.dirname(link), { recursive: true });
+    yield* fs.symlink(NODE_ALIAS_TARGET, link);
+    aliasArtifacts.push({ logicalPath: NODE_ALIAS, runtime: NODE_DEPLOYMENT_RUNTIME });
+  } else if (alias === 'public') {
+    yield* fs.symlink(`../${NODE_BUILD_MARKER_FILE}`, nodePath.join(output, PUBLIC_ALIAS));
+    aliasArtifacts.push({ logicalPath: PUBLIC_ALIAS, runtime: PUBLIC_ASSET_RUNTIME });
   }
   const envelope = yield* Effect.tryPromise({
     catch: (cause) => new ImmutableApplicationReleaseError({ cause, message: 'controlled Node envelope failed' }),
@@ -3281,6 +3317,8 @@ const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNod
       await createMicroVerticalReleaseEnvelope({
         artifactRoot: output,
         artifacts: [
+          ...aliasArtifacts,
+          ...deploymentFiles.map(({ path }) => ({ logicalPath: path, runtime: NODE_DEPLOYMENT_RUNTIME })),
           ...backendFiles.map(({ path }, index) => {
             if (index === 2) {
               return { logicalPath: path, runtime: FEDERATION_ARTIFACT_RUNTIME };
@@ -3291,10 +3329,7 @@ const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNod
             const runtimes = ['workerd', 'workerd-effect', FEDERATION_ARTIFACT_RUNTIME, 'commonjs-module'];
             return { logicalPath: path, runtime: runtimes[index] ?? 'workerd' };
           }),
-          ...assets.map(({ path }) => ({
-            logicalPath: `public/${path}`,
-            runtime: path.endsWith('.js') ? 'browser' : 'public-asset',
-          })),
+          ...staged.map(({ path, runtime }) => ({ logicalPath: path, runtime })),
         ],
         identity: {
           buildMarker: plan.buildMarker,
@@ -3311,6 +3346,7 @@ const writeNodeEnvelope = Effect.fn('test.writeNodeEnvelope')(function* writeNod
   const destination = nodePath.join(output, MICROVERTICAL_RELEASE_ENVELOPE_PATH);
   yield* fs.makeDirectory(nodePath.dirname(destination), { recursive: true });
   yield* fs.writeFileString(destination, canonicalSerializeMicroVerticalReleaseEnvelope(envelope));
+  return envelope;
 });
 
 it.effect('keeps Node API origins separate from immutable asset origins and rejects an assets-only backend', () =>
@@ -3376,6 +3412,87 @@ it.effect('changes only selected Node public origins in a temporary native provi
     expect(error.message).toBe('Node push requires exactly one selected executable setup');
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const nodeAliasFixture = Effect.fn('test.nodeAliasFixture')(function* nodeAliasFixtureEffect(
+  alias: 'deployment' | 'public',
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const directory = yield* fs.makeTempDirectoryScoped();
+  const output = nodePath.join(directory, '.output');
+  const plan = yield* nodePlanFor();
+  const envelope = yield* writeNodeEnvelope(
+    output,
+    plan,
+    [...nodeAssetsFor(plan), file(NATIVE_PAGE_JS_PATH)],
+    'node',
+    MICROVERTICAL_RELEASE_ENVELOPE_KIND,
+    alias,
+  );
+  const shell = Layer.succeed(OpsShell, { run: (command) => Effect.succeed(gitResult(command, directory)) });
+  const verify = readVerifiedNodeReleaseOutput(directory, plan).pipe(Effect.provide(shell));
+  return { directory, envelope, output, plan, verify };
+});
+
+it.effect('accepts an SDK-bound Node package directory alias without publishing its target files', () =>
+  Effect.gen(function* nodeDeploymentAlias() {
+    const { envelope, plan, verify } = yield* nodeAliasFixture('deployment');
+    expect(envelope.artifacts.find((entry) => entry.logicalPath === NODE_ALIAS)).toMatchObject({
+      kind: 'symbolic-link',
+      runtime: NODE_DEPLOYMENT_RUNTIME,
+      targetKind: 'directory',
+      targetLogicalPath: NODE_PACKAGE,
+    });
+    const verified = yield* verify;
+    expect(verified.artifacts.contract?.url).toBe(new URL(CONTRACT_PATH, plan.assetsOrigin).href);
+    expect(verified.assets.some(({ path }) => path.includes('node_modules'))).toBe(false);
+    expect(verified.assets.map(({ path }) => path)).toEqual(
+      expect.arrayContaining([
+        NATIVE_PAGE_JS_PATH,
+        FEDERATION_MANIFEST_PATH,
+        REMOTE_ENTRY_PATH,
+        NODE_BUILD_MARKER_FILE,
+      ]),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+for (const scenario of [
+  'retargeted',
+  'escaping',
+  'unbound',
+  'tampered target',
+  'unbound public',
+  'bound public',
+] as const) {
+  it.effect(`rejects invalid Node alias evidence: ${scenario}`, () =>
+    Effect.gen(function* rejectNodeAlias() {
+      const fs = yield* FileSystem.FileSystem;
+      const { directory, envelope, output, verify } = yield* nodeAliasFixture(
+        scenario === 'bound public' ? 'public' : 'deployment',
+      );
+      const link = nodePath.join(output, NODE_ALIAS);
+      if (scenario === 'retargeted' || scenario === 'escaping') {
+        yield* fs.remove(link);
+        if (scenario === 'escaping') {
+          const outside = nodePath.join(directory, 'outside');
+          yield* fs.makeDirectory(outside);
+          yield* fs.symlink(nodePath.relative(nodePath.dirname(link), outside), link);
+        } else {
+          yield* fs.symlink('../@bleedingdev/other', link);
+        }
+      } else if (scenario === 'unbound') {
+        yield* fs.symlink(NODE_ALIAS_TARGET, `${link}-extra`);
+      } else if (scenario === 'tampered target') {
+        yield* fs.writeFileString(nodePath.join(output, NODE_PACKAGE, 'index.js'), 'tampered');
+      } else if (scenario === 'unbound public') {
+        yield* fs.symlink(`../${NODE_BUILD_MARKER_FILE}`, nodePath.join(output, PUBLIC_ALIAS));
+      } else {
+        expect(envelope.artifacts.find((entry) => entry.logicalPath === PUBLIC_ALIAS)?.kind).toBe('symbolic-link');
+      }
+      expect(Schema.is(ImmutableApplicationReleaseError)(yield* verify.pipe(Effect.flip))).toBe(true);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+}
 
 it.effect('verifies real SDK Node envelope bytes and rejects a Cloudflare envelope or tampered Node payload', () =>
   Effect.gen(function* nodeEnvelope() {
