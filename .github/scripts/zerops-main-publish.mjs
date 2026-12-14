@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { assertReceipt, host } from './zerops-main-install-contract.mjs';
 
 const project = 'UaSxKjiwQJAAjdugIQq5ZQ';
 const origin = 'https://ontos-prod.web-revolution.cz';
@@ -19,15 +21,14 @@ const activeKv =
 class ReleaseError extends Error {}
 
 // Renewal has no build or placement. Bind it to the same project's actual runtime source too.
-async function runtimeSource() {
+async function provider(read) {
   const require = createRequire(new URL('../../app/package.json', import.meta.url));
   const { Effect, Layer } = require('effect');
   const { FetchHttpClient } = require('effect/http');
   const { ZeropsPublicApi, ZeropsPublicApiLive } = await import('../../app/scripts/zerops-public-api.mts');
   return Effect.runPromise(
     ZeropsPublicApi.pipe(
-      Effect.flatMap((api) => api.projectEnvFile(project)),
-      Effect.map((variables) => variables.get(sourceKey)),
+      Effect.flatMap(read),
       Effect.provide(ZeropsPublicApiLive.pipe(Layer.provide(FetchHttpClient.layer))),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
     ),
@@ -73,8 +74,29 @@ export async function smoke(composition, fetch = globalThis.fetch) {
   }
 }
 
+// The provider accepts the first custom route only after Shell has an active HTTP port.
+// Wait for managed TLS here, without repeating migration, installation or publication.
+export async function awaitFirstRoute(fetch = globalThis.fetch, pause = delay) {
+  const deadline = Date.now() + 15 * 60_000;
+  do {
+    const response = await fetch(origin + '/.well-known/ontos-shell-runtime.json', {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+      headers: { 'cache-control': 'no-cache' },
+    }).catch(() => undefined);
+    await response?.body?.cancel();
+    if (response?.status === 200) return;
+    if (response && response.status !== 404 && response.status < 500)
+      throw new ReleaseError('Unexpected first-route response');
+    await pause(15_000);
+  } while (Date.now() < deadline);
+  throw new ReleaseError('PROD DNS or TLS not ready');
+}
+
 const io = {
-  runtimeSource,
+  awaitFirstRoute,
+  runtimeSource: async () => (await provider((api) => api.projectEnvFile(project))).get(sourceKey),
+  activeVersion: (id) => provider((api) => api.activeAppVersion(project, id)),
   runNative,
   smoke,
   read: (path) => JSON.parse(readFileSync(path, 'utf8')),
@@ -84,6 +106,30 @@ const io = {
     return planBuilds(...args);
   },
 };
+
+// Include the internal services: the composition itself pins only the public Node releases.
+export async function verifyInstallation(ops, file, placement, plan, targetRevision) {
+  const installation = ops.read(file('installation'));
+  if (
+    installation.sha !== plan.sha ||
+    placement.sha !== plan.sha ||
+    installation.projectId !== project ||
+    installation.targetRevision !== targetRevision
+  ) {
+    throw new ReleaseError('Installation receipt differs from the prepared target');
+  }
+  const receipts = [
+    ['spicedb', installation.spicedb],
+    [host, installation.outbox],
+    ...plan.units.map(({ id, setup }) => [setup, ops.read(file(`${id}.receipt`))]),
+  ];
+  for (const [setup, receipt] of receipts) {
+    assertReceipt(receipt, placement, setup);
+    const active = await ops.activeVersion(placement.services[setup]);
+    if (!isDeepStrictEqual(active, receipt.nativeVersion))
+      throw new ReleaseError(`Active ${setup} changed after installation`);
+  }
+}
 
 export async function release(mode, env, ops = io) {
   const { MAIN_COMPOSITION_URL: source, CLOUDFLARE_ACCOUNT_ID: account, RUNNER_TEMP: temp } = env;
@@ -110,6 +156,7 @@ export async function release(mode, env, ops = io) {
     run(publisher, 'capture-approved-snapshot', ...production, '--snapshot-file', file(name), ...flags);
   const started = Date.now();
   let expected;
+  let checkInstalled;
   if (mode === 'refresh') {
     // Native refresh re-observes the approved pins, never the latest checkout's desired graph.
     run(publisher, 'prove-greenfield', ...production);
@@ -176,6 +223,8 @@ export async function release(mode, env, ops = io) {
       throw new ReleaseError('Deployed candidate differs from the prepared release');
     }
     expected = ops.read(file('expected-composition'));
+    checkInstalled = () => verifyInstallation(ops, file, placement, plan, expected.revision);
+    await checkInstalled();
     run(publisher, 'publish', ...publication, '--snapshot-file', file('published'));
   }
   // KV readback inside publish precedes the Core commit. Check both again after the lock is released.
@@ -187,7 +236,14 @@ export async function release(mode, env, ops = io) {
   ) {
     throw new ReleaseError('Wrong approved composition or stale observation');
   }
+  if (mode === 'publish' && ops.read(file('baseline')) === null) await ops.awaitFirstRoute();
   await ops.smoke(approved.composition);
+  if (checkInstalled) {
+    await checkInstalled();
+    // The pinned checkout carries the same catalog as the stopped migrator. Do not start it again.
+    run('scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live');
+    run('scripts/authorization-catalog-publish.mts', '--check');
+  }
   return approved.composition.revision;
 }
 

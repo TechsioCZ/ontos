@@ -146,6 +146,9 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
       f.list.at(-1).projectId = 'X'.repeat(22);
     },
     (f) => {
+      delete f.list[0].userData;
+    },
+    (f) => {
       f.list.at(-1).userData = [];
     },
     (f) => {
