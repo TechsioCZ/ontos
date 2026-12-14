@@ -9,7 +9,7 @@ export default defineConfig({
     {
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
       testEnvironment: 'node',
       testTimeout: 30_000,
@@ -18,7 +18,7 @@ export default defineConfig({
     {
       include: ['tests/unit/**/*.test.ts'],
       name: 'unit',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       testEnvironment: 'node',
       // No unit test here reached the runner's 300 ms slow report in gates runs 43616061381 or
       // 43844802542; budget is the 2400 ms floor these configs share, not the silent 5000 ms default.
@@ -26,5 +26,5 @@ export default defineConfig({
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
 });

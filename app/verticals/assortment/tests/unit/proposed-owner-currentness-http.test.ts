@@ -12,6 +12,7 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CreateApplicabilityBindingPayloadSchema } from '../../shared/actions/policy-administration.ts';
 import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import {
@@ -45,7 +46,6 @@ const gatewayPath = '/shell-super-app-api/auth/delegated/gateway-context';
 const moduleKey = 'assortment-module-key';
 const configuration = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
-    ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
     ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api`,
   }),
 );
@@ -68,6 +68,7 @@ const exercise = <A, E, R>(
   prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* exerciseOwnerReads() {
+    yield* holdTestModuleCredentials({ assortment: moduleKey });
     const requests: Request[] = [];
     let sequence = 0;
     const crypto = SecureRandom.make((size) => {
@@ -303,6 +304,7 @@ it('matches the millisecond UTC predicate emitted by read_current_market_catalog
     'utf-8',
   );
   const marketReadSql = migration
+    .replaceAll('\r\n', '\n')
     .split('function commerce_market_catalog.read_current_market_catalog(')[1]
     ?.split('$$;')[0];
   expect(marketReadSql).toContain(
