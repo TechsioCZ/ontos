@@ -3649,42 +3649,57 @@ it.effect('verifies Node Shell output using the actual SDK Shell envelope kind a
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('waits for a fresh Node upload to propagate beyond the normal readback window', () =>
-  Effect.gen(function* freshNodeReadback() {
-    const plan = yield* nodePlanFor();
-    const asset = file(NODE_BUILD_MARKER_FILE, text('exact marker'));
-    const firstRead = yield* Deferred.make<boolean>();
-    let reads = 0;
-    const client = HttpClient.make((request) => {
-      reads += 1;
-      if (reads <= 31) {
-        return Deferred.succeed(firstRead, true).pipe(
-          Effect.as(HttpClientResponse.fromWeb(request, new Response('not ready', { status: 404 }))),
+for (const { expectedReads, missing, scenario, stalls } of [
+  { expectedReads: 32, missing: 31, scenario: 'delayed 404s', stalls: 0 },
+  { expectedReads: 2, missing: 0, scenario: 'stalled first request', stalls: 1 },
+  { expectedReads: 4, missing: 0, scenario: 'persistent stalls', stalls: Infinity },
+]) {
+  it.effect(`bounds fresh Node upload readback with ${scenario}`, () =>
+    Effect.gen(function* freshNodeReadback() {
+      const plan = yield* nodePlanFor();
+      const asset = file(NODE_BUILD_MARKER_FILE, text('exact marker'));
+      const firstRead = yield* Deferred.make<boolean>();
+      let reads = 0;
+      const client = HttpClient.make((request) => {
+        reads += 1;
+        if (reads <= stalls) {
+          return Deferred.succeed(firstRead, true).pipe(Effect.andThen(Effect.never));
+        }
+        if (reads <= missing) {
+          return Deferred.succeed(firstRead, true).pipe(
+            Effect.as(HttpClientResponse.fromWeb(request, new Response('not ready', { status: 404 }))),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(new Uint8Array(asset.bytes), {
+              headers: {
+                'access-control-allow-origin': '*',
+                'cache-control': IMMUTABLE_CACHE_HEADER,
+                'x-content-type-options': 'nosniff',
+              },
+            }),
+          ),
         );
-      }
-      return Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          new Response(new Uint8Array(asset.bytes), {
-            headers: {
-              'access-control-allow-origin': '*',
-              'cache-control': IMMUTABLE_CACHE_HEADER,
-              'x-content-type-options': 'nosniff',
-            },
-          }),
-        ),
+      });
+      const fiber = yield* verifyRetainedPublicAsset(plan, asset, { freshNodeUpload: true }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.forkChild,
       );
-    });
-    const fiber = yield* verifyRetainedPublicAsset(plan, asset, { freshNodeUpload: true }).pipe(
-      Effect.provideService(HttpClient.HttpClient, client),
-      Effect.forkChild,
-    );
-    yield* Deferred.await(firstRead);
-    yield* TestClock.adjust('31 seconds');
-    yield* Fiber.join(fiber);
-    expect(reads).toBe(32);
-  }),
-);
+      yield* Deferred.await(firstRead);
+      if (stalls === Infinity) {
+        yield* TestClock.adjust('120 seconds');
+        const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
+        expect(failure.message).toBe(ASSET_READBACK_FAILURE);
+      } else {
+        yield* TestClock.adjust('31 seconds');
+        yield* Fiber.join(fiber);
+      }
+      expect(reads).toBe(expectedReads);
+    }),
+  );
+}
 
 for (const lookupStatus of [404, 200, 204]) {
   it.effect(
