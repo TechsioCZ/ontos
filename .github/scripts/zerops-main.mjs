@@ -33,11 +33,7 @@ function checkServices(projectId, inventory, plan) {
     new Set(names).size !== names.length ||
     new Set(inventory.list.map((service) => service.id)).size !== services.size ||
     inventory.list.some(
-      (service) =>
-        service.projectId !== projectId ||
-        service.isSystem !== false ||
-        !Array.isArray(service.userData) ||
-        !nativeId(service.id),
+      (service) => service.projectId !== projectId || service.isSystem !== false || !nativeId(service.id),
     )
   ) {
     throw new Error('Expected exactly the main service inventory in one project');
@@ -56,14 +52,47 @@ function checkServices(projectId, inventory, plan) {
     if (!service || !allowed.includes(service.status) || (internal.has(setup) && service.subdomainAccess !== false)) {
       throw new Error(`Missing, unavailable or exposed main service: ${setup}`);
     }
-    const keys = new Set(service.userData.map((item) => item.key));
-    if (keys.has(sourceUrl) || keys.has(readToken)) throw new Error(`Unexpected composition override on ${setup}`);
-    const required =
-      setup === 'migrator' ? plan.migratorKeys : (requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']);
-    const missing = required.filter((key) => !keys.has(key));
-    if (missing.length) throw new Error(`Missing on ${setup}: ${missing.join(', ')}`);
   }
   return services;
+}
+
+// The stack summary contains system defaults, not the service's configured vault.
+async function checkServiceKeys(get, service, setup, plan) {
+  const keys = new Set();
+  let expected;
+  do {
+    const { list, total, count, offset } = await get(
+      `/service-stack/${service.id}/user-data?limit=100&offset=${keys.size}&sort=key`,
+    );
+    expected ??= total;
+    if (
+      !Array.isArray(list) ||
+      !Number.isSafeInteger(total) ||
+      expected !== total ||
+      offset !== keys.size ||
+      count !== list.length ||
+      count < 1 ||
+      offset + count > total
+    ) {
+      throw new Error(`Incomplete service variables on ${setup}`);
+    }
+    for (const { key, projectId, serviceStackId } of list) {
+      if (
+        projectId !== service.projectId ||
+        serviceStackId !== service.id ||
+        typeof key !== 'string' ||
+        keys.has(key)
+      ) {
+        throw new Error(`Foreign or duplicate service variable on ${setup}`);
+      }
+      keys.add(key);
+    }
+  } while (keys.size < expected);
+  if (keys.has(sourceUrl) || keys.has(readToken)) throw new Error(`Unexpected composition override on ${setup}`);
+  const required =
+    setup === 'migrator' ? plan.migratorKeys : (requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']);
+  const missing = required.filter((key) => !keys.has(key));
+  if (missing.length) throw new Error(`Missing on ${setup}: ${missing.join(', ')}`);
 }
 
 // No provider response or runtime credential may leave this runner. The env-file is requested masked.
@@ -80,16 +109,17 @@ function variable(envFile, key) {
 // A fresh service has no deployed port yet. Its registered template and the reviewed
 // production recipe determine the same URL both before and after the first push.
 function origin(envFile, name, port) {
-  const value = variable(envFile, `${name}_zeropsSubdomainString`).replace('\\${port}', '${port}');
+  const value = variable(envFile, 'zeropsSubdomainString').replaceAll('\\${', '${');
   if (
-    value !== `https://${name}-1e7a-\${port}.prg1.zerops.app` ||
+    value !== 'https://${hostname}-1e7a-${port}.prg1.zerops.app' ||
+    !/^[a-z0-9]+$/.test(name) ||
     !Number.isInteger(port) ||
     port < 1 ||
     port > 65535
   ) {
     throw new Error(`Missing or invalid automatic origin for ${name}`);
   }
-  return `${value.replace('${port}', String(port))}/`;
+  return `${value.replace('${hostname}', name).replace('${port}', String(port))}/`;
 }
 
 export async function inspect(env, plan, get) {
@@ -122,6 +152,14 @@ export async function inspect(env, plan, get) {
   }
   const inventory = await get(`/project/${projectId}/service-stack?isSystem=false&limit=100`);
   const services = checkServices(projectId, inventory, plan);
+  // Bound requests to Zerops even during a full fleet readback.
+  for (let i = 0; i < plan.setups.length; i += 4) {
+    await Promise.all(
+      plan.setups
+        .slice(i, i + 4)
+        .map((setup) => checkServiceKeys(get, services.get(setup.replaceAll('-', '')), setup, plan)),
+    );
+  }
   const { envFile } = await get(
     `/project/${projectId}/env-file?name=&overrideEnvIsolation=none&userOnly=false&reveal=false`,
   );
