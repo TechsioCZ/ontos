@@ -181,6 +181,21 @@ function publicKey() {
   return run('wg', ['pubkey'], { input: `${privateKey}\n` });
 }
 
+// Same DELETE as zcli vpn clear, scoped to this job's public key, even after partial setup.
+export async function revokeKey(keyFile, derive, send = request) {
+  const saved = existsSync(keyFile);
+  const value = saved ? readFileSync(keyFile, 'utf8') : derive();
+  requireValid(/^[A-Za-z0-9+/]{43}=$/.test(value));
+  // down() discards the RAM config even if DELETE fails. Keep only the public key for retry.
+  if (!saved) writeFileSync(keyFile, value, { flag: 'wx', mode: 0o600 });
+  const result = await send(`/project/${project}/vpn`, {
+    method: 'DELETE',
+    body: JSON.stringify({ publicKey: value }),
+  });
+  requireValid(result.success === true, 'PROD key revocation was not confirmed');
+  rmSync(keyFile, { force: true });
+}
+
 async function down() {
   if (!existsSync(bin)) return;
   phase = 'WireGuard cleanup';
@@ -189,17 +204,7 @@ async function down() {
     if (existsSync(link)) sudo('ip', 'link', 'delete', 'dev', device, 'type', 'wireguard');
   } finally {
     try {
-      // Same DELETE as zcli vpn clear, scoped to this job's public key, even after partial setup.
-      if (existsSync(keyFile) || existsSync(config)) {
-        const publicKeyValue = existsSync(keyFile) ? readFileSync(keyFile, 'utf8') : publicKey();
-        requireValid(/^[A-Za-z0-9+/]{43}=$/.test(publicKeyValue));
-        const result = await request(`/project/${project}/vpn`, {
-          method: 'DELETE',
-          body: JSON.stringify({ publicKey: publicKeyValue }),
-        });
-        requireValid(result.success === true, 'PROD key revocation was not confirmed');
-        rmSync(keyFile, { force: true });
-      }
+      if (existsSync(keyFile) || existsSync(config)) await revokeKey(keyFile, publicKey);
     } finally {
       rmSync(ram, { recursive: true, force: true });
       rmSync(`${bin}/zcli`, { force: true });

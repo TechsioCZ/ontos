@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { migrationEnv, services, validateCommand } from './zerops-main-vpn.mjs';
+import { migrationEnv, revokeKey, services, validateCommand } from './zerops-main-vpn.mjs';
 
 const projectId = 'UaSxKjiwQJAAjdugIQq5ZQ';
 const env = {
@@ -27,6 +29,30 @@ test('only the exact main lease refresh can execute on a schedule', () => {
     { ZEROPS_PROJECT_ID: 'other' },
   ])
     assert.throws(() => validateCommand({ ...env, ...change }, refresh));
+});
+
+test('interrupted setup saves only the public key before DELETE and retries without the config', async (t) => {
+  const dir = mkdtempSync(`${tmpdir()}/vpn-test-`);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = `${dir}/public-key`;
+  const publicKey = 'A'.repeat(43) + '=';
+  let attempts = 0;
+  const send = async (path, options) => {
+    assert.equal(path, `/project/${projectId}/vpn`);
+    assert.deepEqual(options, { method: 'DELETE', body: JSON.stringify({ publicKey }) });
+    assert.equal(readFileSync(file, 'utf8'), publicKey);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    attempts++;
+    return { success: attempts === 2 };
+  };
+  await assert.rejects(
+    revokeKey(file, () => publicKey, send),
+    /revocation was not confirmed/,
+  );
+  assert.equal(readFileSync(file, 'utf8'), publicKey);
+  await revokeKey(file, () => assert.fail('config already removed'), send);
+  assert.equal(attempts, 2);
+  assert.equal(existsSync(file), false);
 });
 
 function fixture() {
@@ -73,13 +99,27 @@ function fixture() {
           .join('\r\n'),
       };
     }
-    const [, id, offset] = /^\/service-stack\/(\w+)\/user-data\?limit=100&offset=(\d+)&keyContains=\w+$/.exec(path);
-    const entries = Object.entries(vault[id]);
-    const [key, content] = entries[offset];
-    return { list: [{ key, content, serviceStackId: id, projectId }], total: entries.length };
+    const [, id, offset, filter] = /^\/service-stack\/(\w+)\/user-data\?limit=100&offset=(\d+)&keyContains=(\w+)$/.exec(
+      path,
+    );
+    const entries = Object.entries(vault[id]).filter(([key]) => key.includes(filter));
+    const entry = entries[offset];
+    return {
+      list: entry ? [{ key: entry[0], content: entry[1], serviceStackId: id, projectId }] : [],
+      total: entries.length,
+    };
   };
   return { get, list, project, pg, vault, calls };
 }
+
+test('vault filters keys before pagination and reports no matches for a wrong filter', async () => {
+  const { get, list } = fixture();
+  const path = `/service-stack/${list[2].id}/user-data?limit=100&offset=`;
+  assert.deepEqual(await get(`${path}0&keyContains=WRONG_`), { list: [], total: 0 });
+  const page = await get(`${path}1&keyContains=TLS_`);
+  assert.equal(page.total, 2);
+  assert.equal(page.list[0].key, 'SPICEDB_GRPC_TLS_KEY');
+});
 
 test('refresh reads generated db18 credentials only; migration adds the exact runtime identities and SpiceDB', async () => {
   const { get, calls } = fixture();

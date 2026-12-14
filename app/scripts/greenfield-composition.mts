@@ -20,11 +20,14 @@ import {
   SOURCE,
   Services,
   allowsMainRun,
+  decodeEnrolledPlacement,
+  inspectEnrolledInventory,
   inspectInventory,
   matchesDatabase,
   matchesNamespace,
   proofDocument,
 } from './greenfield-inventory.mts';
+import { canonicalizeApplicationComposition } from '../packages/core-runtime/src/modules/application-composition.ts';
 import type { ApplicationComposition } from '../packages/core-runtime/src/modules/application-composition.ts';
 
 const invalid = (reason: string) =>
@@ -118,7 +121,7 @@ const databaseIdentity = Effect.gen(function* identifyDatabase() {
 
 // Only the first successful observation can create this singleton. The file is a portable copy of
 // its binding, not authority to enrol an initialized database. No IF NOT EXISTS or upsert here.
-const enroll = (digest: string) =>
+const enroll = ({ digest, document }: ReturnType<typeof proofDocument>) =>
   Effect.gen(function* enrollDatabase() {
     const db = yield* CoreDatabase;
     yield* db.executor.transaction((tx) =>
@@ -139,24 +142,35 @@ const enroll = (digest: string) =>
         }
         yield* tx.execute(
           sql`create table public.ontos_greenfield_installation (
-      singleton boolean primary key check (singleton), digest text not null, revision text,
+      singleton boolean primary key check (singleton), digest text not null, document text not null, revision text,
+      pending_run text, pending_sha text, pending_target text,
       verified_at timestamptz not null default clock_timestamp())`,
           'objects',
         );
         yield* tx.execute(sql`revoke all on public.ontos_greenfield_installation from public`, 'objects');
         return yield* tx.execute(
-          sql`insert into public.ontos_greenfield_installation(singleton,digest) values(true,${digest})`,
+          sql`insert into public.ontos_greenfield_installation(singleton,digest,document) values(true,${digest},${document})`,
           'objects',
         );
       }),
     );
   });
 
+interface Binding extends Record<string, unknown> {
+  digest: string;
+  document: string;
+  pendingRun: string | null;
+  pendingSha: string | null;
+  pendingTarget: string | null;
+  revision: string | null;
+}
+
 const readBinding = Effect.gen(function* readDatabaseBinding() {
   const db = yield* CoreDatabase;
-  const rows = yield* db.executor.execute<{ digest: string; revision: string | null }>(
+  const rows = yield* db.executor.execute<Binding>(
     sql`
-    select digest, revision from public.ontos_greenfield_installation g join pg_class c on c.oid=g.tableoid
+    select digest, document, revision, pending_run as "pendingRun", pending_sha as "pendingSha", pending_target as "pendingTarget"
+    from public.ontos_greenfield_installation g join pg_class c on c.oid=g.tableoid
     where singleton and c.relkind='r' and pg_get_userbyid(c.relowner)=current_user and verified_at<=clock_timestamp()`,
     'objects',
   );
@@ -172,23 +186,29 @@ const readBinding = Effect.gen(function* readDatabaseBinding() {
   return binding;
 });
 
+export interface GreenfieldPublication {
+  readonly baselineRevision: string | null;
+  readonly target: ApplicationComposition;
+}
+
 interface Check {
   readonly environment: string;
   readonly file: string;
   readonly issue?: boolean;
   readonly migrator?: { readonly projectId: string; readonly serviceId: string };
-  readonly target?: ApplicationComposition;
+  readonly publication?: GreenfieldPublication & { readonly phase: 'cutover' | 'provider' };
 }
 
 const installationHistory = (input: Check) =>
   Effect.gen(function* verifyInstallationHistory() {
     const identity = yield* databaseIdentity;
-    if (!identity.enrolled && (input.issue !== true || identity.installed)) {
+    if (!identity.enrolled && (input.issue !== true || identity.installed || input.publication !== undefined)) {
       return yield* invalid('Missing original empty-installation proof');
     }
     const db = yield* CoreDatabase;
     const binding = identity.enrolled ? yield* readBinding : undefined;
-    const revision = binding?.revision ?? null;
+    const revision = binding ? binding.revision : null;
+    const { publication } = input;
     const [repository, ref, event] = yield* Effect.all([
       Config.String('GITHUB_REPOSITORY'),
       Config.String('GITHUB_REF'),
@@ -197,7 +217,7 @@ const installationHistory = (input: Check) =>
     if (
       !allowsMainRun(repository, ref, event, revision !== null) ||
       (event === 'schedule' &&
-        (input.migrator !== undefined || (input.target !== undefined && input.target.revision !== revision)))
+        (input.migrator !== undefined || (publication && publication.target.revision !== revision)))
     ) {
       return yield* invalid(
         'Only a MAIN push may enroll or replace an installation; schedules may only renew a published revision',
@@ -210,7 +230,7 @@ const installationHistory = (input: Check) =>
           'objects',
         )
       : [];
-    const expected = input.target?.revision ?? revision;
+    const expected = publication?.phase === 'provider' ? publication.target.revision : revision;
     if (
       expected === null
         ? authority.length !== 0
@@ -218,18 +238,27 @@ const installationHistory = (input: Check) =>
     ) {
       return yield* invalid('MAIN database authority disagrees with its installation history');
     }
-    return { binding, identity, revision };
+    return { binding, event, identity, revision };
   });
 
-const observeInstallation = (input: Check, identity: typeof Identity.Type, source: string) =>
+const enrollmentRecipes = Effect.gen(function* readEnrollmentRecipes() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const yaml = yield* fs.readFileString(path.resolve(import.meta.dirname, '..', 'zerops.yaml'));
+  return yield* Effect.try(() => Schema.decodeUnknownEffect(DeploymentRecipes)(parse(yaml))).pipe(
+    Effect.flatten,
+    Effect.mapError(() => invalid('Invalid MAIN deployment recipes')),
+  );
+});
+
+const observeInstallation = (
+  input: Check,
+  identity: typeof Identity.Type,
+  source: string,
+  renewal: Binding | undefined,
+  target: ApplicationComposition | undefined,
+) =>
   Effect.gen(function* observeMainServices() {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const yaml = yield* fs.readFileString(path.resolve(import.meta.dirname, '..', 'zerops.yaml'));
-    const recipes = yield* Effect.try(() => Schema.decodeUnknownEffect(DeploymentRecipes)(parse(yaml))).pipe(
-      Effect.flatten,
-      Effect.mapError(() => invalid('Invalid MAIN deployment recipes')),
-    );
     const zerops = yield* Config.Redacted('ZEROPS_TOKEN');
     yield* read(projectUrl, zerops, Project, 'Expected the active tagged OntOS - PROD project');
     const inventory = yield* read(
@@ -270,24 +299,59 @@ const observeInstallation = (input: Check, identity: typeof Identity.Type, sourc
       EnvFile,
       'MAIN project environment unavailable',
     );
-    const services = inspectInventory({
-      ...input,
-      env: envFile,
-      fresh: !identity.enrolled,
-      inventory,
-      recipes,
-      source,
-    });
+    const fleet = { ...input, env: envFile, inventory, source, ...(target && { target }) };
+    const placement = renewal && decodeEnrolledPlacement(renewal.document);
+    if (renewal && !placement) {
+      return yield* invalid('Invalid MAIN enrollment document');
+    }
+    const services = placement
+      ? inspectEnrolledInventory({ ...fleet, placement })
+      : inspectInventory({ ...fleet, fresh: !identity.enrolled, recipes: yield* enrollmentRecipes });
     if (services === undefined) {
       return yield* invalid('MAIN database, placement or service lifecycle differs from the isolated installation');
     }
     return proofDocument(identity, source, services);
   });
 
+interface Promotion extends GreenfieldPublication {
+  readonly frozen: boolean;
+  readonly phase: 'cutover' | 'provider';
+  readonly run: string;
+  readonly sha: string;
+}
+
+// A cutover sees committed B. Only after observing B in both stores may it freeze this push
+// outside the Core transaction. A rollback then leaves the witness intact, even for B = null.
+const promotionWitness = (publication: Check['publication'], binding: Binding | undefined) =>
+  Effect.gen(function* identifyPromotion() {
+    if (!publication || !binding || publication.target.revision === binding.revision) {
+      return Option.none<Promotion>();
+    }
+    const [run, sha] = yield* Effect.all([Config.String('GITHUB_RUN_ID'), Config.String('GITHUB_SHA')]);
+    const { baselineRevision, target } = publication;
+    if (
+      !/^[1-9]\d*$/u.test(run) ||
+      !/^[a-f0-9]{40}$/u.test(sha) ||
+      baselineRevision !== binding.revision ||
+      applicationCompositionRevision(target) !== target.revision
+    ) {
+      return yield* invalid('MAIN promotion requires the captured baseline and canonical push target');
+    }
+    const frozen = binding.pendingRun === run;
+    if (frozen && (binding.pendingSha !== sha || binding.pendingTarget !== target.revision)) {
+      return yield* invalid('MAIN push differs from its frozen promotion');
+    }
+    if (!frozen && publication.phase === 'provider') {
+      return yield* invalid('MAIN promotion requires a locked cutover witness');
+    }
+    return Option.some({ ...publication, frozen, run, sha });
+  });
+
 const verifyStorage = <E, R>(
   namespaceUrl: string,
   source: string,
   revision: string | null,
+  promotion: Promotion | undefined,
   readPointer: Effect.Effect<Option.Option<string>, E, R>,
 ) =>
   Effect.gen(function* verifyMainStorage() {
@@ -299,28 +363,58 @@ const verifyStorage = <E, R>(
       Keys,
       'MAIN key inventory could not be verified',
     );
-    if (!matchesNamespace(source, namespace, keys, revision !== null)) {
+    const pointer = yield* readPointer;
+    if (!matchesNamespace(source, namespace, keys, Option.isSome(pointer))) {
       return yield* invalid('Unexpected MAIN namespace or keys');
     }
-    const pointer = yield* readPointer;
     if (Option.isNone(pointer)) {
       if (revision !== null) {
         return yield* invalid('Published MAIN pointer disappeared');
       }
-    } else {
-      if (revision === null) {
-        return yield* invalid('Fresh MAIN requires an absent provider pointer');
-      }
-      const { composition } = yield* decodeActiveApplicationCompositionSnapshot(pointer.value);
-      if (composition.revision !== revision || applicationCompositionRevision(composition) !== revision) {
-        return yield* invalid('MAIN pointer does not match the last committed authority');
-      }
+      return Option.none<ApplicationComposition>();
+    }
+    const { composition } = yield* decodeActiveApplicationCompositionSnapshot(pointer.value);
+    if (
+      applicationCompositionRevision(composition) !== composition.revision ||
+      (composition.revision !== revision &&
+        (promotion?.frozen !== true ||
+          canonicalizeApplicationComposition(composition) !== canonicalizeApplicationComposition(promotion.target)))
+    ) {
+      return yield* invalid('MAIN pointer does not match the committed authority or this push’s frozen target');
+    }
+    return Option.some(composition);
+  });
+
+const recordPromotion = (promotion: Promotion, digest: string) =>
+  Effect.gen(function* recordMainPromotion() {
+    const { baselineRevision, phase, run, sha, target } = promotion;
+    if (phase === 'cutover' && promotion.frozen) {
+      return yield* Effect.void;
+    }
+    const db = yield* CoreDatabase;
+    const inTransaction = Option.isSome(
+      Context.getOption(yield* Effect.context(), db.executor.$client.transactionService),
+    );
+    if (inTransaction !== (phase === 'provider')) {
+      return yield* invalid('Only the native authority transaction may advance the MAIN binding');
+    }
+    const change =
+      phase === 'cutover'
+        ? sql`set pending_run=${run}, pending_sha=${sha}, pending_target=${target.revision} where pending_run is distinct from ${run}`
+        : sql`set revision=${target.revision}, pending_run=null, pending_sha=null, pending_target=null
+          where pending_run=${run} and pending_sha=${sha} and pending_target=${target.revision}`;
+    const changed = yield* db.executor.execute<{ singleton: boolean }>(
+      sql`update public.ontos_greenfield_installation ${change}
+        and singleton and digest=${digest} and revision is not distinct from ${baselineRevision} returning singleton`,
+      'objects',
+    );
+    if (changed.length !== 1) {
+      return yield* invalid('MAIN installation binding changed during promotion');
     }
     return yield* Effect.void;
   });
 
-/** All callers run inside the native publication session lock. During promotion the transaction
- * already sees the NEW authority; the last committed binding must still identify the OLD KV value. */
+/** All callers run inside the native publication session lock. */
 export const verifyGreenfield = <E, R>(input: Check, readPointer: Effect.Effect<Option.Option<string>, E, R>) =>
   Effect.gen(function* verifyMainInstallation() {
     if (input.environment !== 'production') {
@@ -335,12 +429,20 @@ export const verifyGreenfield = <E, R>(input: Check, readPointer: Effect.Effect<
     ) {
       return yield* invalid('Expected the dedicated MAIN composition namespace');
     }
-    const { binding, identity, revision } = yield* installationHistory(input);
-    const proof = yield* observeInstallation(input, identity, source);
-    if (binding !== undefined && binding.digest !== proof.digest) {
+    const { binding, event, identity, revision } = yield* installationHistory(input);
+    const promotion = Option.getOrUndefined(yield* promotionWitness(input.publication, binding));
+    const approved = yield* verifyStorage(namespaceUrl, source, revision, promotion, readPointer);
+    const target = event === 'schedule' ? Option.getOrUndefined(approved) : input.publication?.target;
+    const proof = yield* observeInstallation(
+      input,
+      identity,
+      source,
+      event === 'schedule' ? binding : undefined,
+      target,
+    );
+    if (binding && (binding.digest !== proof.digest || binding.document !== proof.document)) {
       return yield* invalid('MAIN database or provider identities changed since enrollment');
     }
-    yield* verifyStorage(namespaceUrl, source, revision, readPointer);
     const fs = yield* FileSystem.FileSystem;
     const exists = yield* fs.exists(input.file);
     if (exists) {
@@ -355,27 +457,14 @@ export const verifyGreenfield = <E, R>(input: Check, readPointer: Effect.Effect<
       }
     } else if (input.issue === true) {
       if (binding === undefined) {
-        yield* enroll(proof.digest);
+        yield* enroll(proof);
       }
       yield* fs.writeFileString(input.file, proof.document, { flag: 'wx', mode: 0o600 });
     } else {
       return yield* invalid('The bound greenfield proof file is required');
     }
-    if (input.target && revision !== input.target.revision) {
-      const db = yield* CoreDatabase;
-      // This write rolls back with Core on provider failure. Never advance on an unlocked renewal.
-      if (Option.isNone(Context.getOption(yield* Effect.context(), db.executor.$client.transactionService))) {
-        return yield* invalid('MAIN promotion requires the native authority transaction');
-      }
-      const changed = yield* db.executor.execute<{ singleton: boolean }>(
-        sql`
-        update public.ontos_greenfield_installation set revision=${input.target.revision}
-        where singleton and digest=${proof.digest} and revision is not distinct from ${revision} returning singleton`,
-        'objects',
-      );
-      if (changed.length !== 1) {
-        return yield* invalid('MAIN installation binding changed during promotion');
-      }
+    if (promotion) {
+      yield* recordPromotion(promotion, proof.digest);
     }
     return yield* Effect.void;
   });

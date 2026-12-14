@@ -83,6 +83,8 @@ import {
   verifyRetiredCompositionCutover,
 } from './initial-composition-cutover.mts';
 import { greenfieldFile, verifyGreenfield } from './greenfield-composition.mts';
+import type { GreenfieldPublication } from './greenfield-composition.mts';
+import { MAIN_PROJECT } from './greenfield-inventory.mts';
 import { ApplicationCompositionLegacyOwnersLive } from './application-composition-legacy-owners.mts';
 import { DeploymentEnvironmentSchema } from './materialize-zerops-environment.mts';
 import { observeApplicationCompositionBackend } from './observe-application-composition-backend.mts';
@@ -622,8 +624,15 @@ export const publishSnapshot = Effect.fn('ActiveApplicationComposition.publishSn
       const file = yield* greenfieldFile;
       const current = yield* readPublishedSnapshot;
       if (file !== undefined) {
+        if (baseline === undefined) {
+          return yield* providerFailure('MAIN publication requires a captured baseline')();
+        }
         yield* verifyGreenfield(
-          { environment: environment ?? '', file, target: snapshot.composition },
+          {
+            environment: environment ?? '',
+            file,
+            publication: { baselineRevision: baseline.revision, phase: 'provider', target: snapshot.composition },
+          },
           Effect.succeed(current),
         );
       }
@@ -1098,12 +1107,18 @@ export const observeCandidate = Effect.fn('ActiveApplicationComposition.observeC
 // this system's own release, so later publications re-observe only the retired executables.
 export const configuredInitialCutover = (
   environment: string,
-  migrator?: { readonly projectId: string; readonly serviceId: string },
+  operation?: { readonly projectId: string; readonly serviceId: string } | GreenfieldPublication,
 ) =>
   Effect.gen(function* verifyConfiguredInitialCutover() {
     const file = yield* greenfieldFile;
     if (file !== undefined) {
-      const input = migrator === undefined ? { environment, file } : { environment, file, migrator };
+      if (operation && 'target' in operation) {
+        return yield* verifyGreenfield(
+          { environment, file, publication: { ...operation, phase: 'cutover' } },
+          readPublishedSnapshot,
+        );
+      }
+      const input = operation === undefined ? { environment, file } : { environment, file, migrator: operation };
       return yield* verifyGreenfield(input, readPublishedSnapshot);
     }
     const [inventoryFile, receiptFile] = yield* Effect.all([
@@ -1234,6 +1249,9 @@ const migrateCommand = Command.make(
   }) =>
     Effect.scoped(
       Effect.gen(function* migrateUnderNativePublicationLock() {
+        if (projectId === MAIN_PROJECT || (yield* greenfieldFile) !== undefined) {
+          return yield* providerFailure('MAIN migrations require the witnessed zerops-main-install.mjs installer')();
+        }
         const path = yield* Path.Path;
         const fileSystem = yield* FileSystem.FileSystem;
         const appDirectory = path.resolve(import.meta.dirname, '..');
@@ -1273,11 +1291,6 @@ const migrateCommand = Command.make(
         const providerCopyPath = path.join(temporaryDirectory, 'zerops.yaml');
         yield* fileSystem.writeFileString(providerCopyPath, providerCopy);
         const deployment = Effect.gen(function* deployAndStopMigrator() {
-          // Settled verify-only deployments bypass the transition callback, not this locked check.
-          const file = yield* greenfieldFile;
-          if (file !== undefined) {
-            yield* verifyGreenfield({ environment, file, migrator: { projectId, serviceId } }, readPublishedSnapshot);
-          }
           const api = yield* ZeropsPublicApi;
           const stop = api.stopService(serviceId).pipe(
             Effect.mapError((failure) =>
@@ -1295,12 +1308,7 @@ const migrateCommand = Command.make(
         });
         return yield* Layer.build(
           Layer.effectDiscard(
-            runApplicationCompositionMigration(
-              deployment,
-              configuredInitialCutover(environment, { projectId, serviceId }),
-              precondition,
-              mode,
-            ),
+            runApplicationCompositionMigration(deployment, configuredInitialCutover(environment), precondition, mode),
           ).pipe(
             Layer.provide(
               Layer.mergeAll(
@@ -1399,7 +1407,10 @@ const publishCommand = Command.make(
       return yield* publishSnapshot(
         snapshot,
         snapshotFile,
-        configuredInitialCutover(environment),
+        configuredInitialCutover(environment, {
+          baselineRevision: expected.candidate.baseline.revision,
+          target: expected.composition,
+        }),
         expected.candidate.baseline,
         environment,
       );

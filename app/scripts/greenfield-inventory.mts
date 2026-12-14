@@ -113,20 +113,35 @@ export const matchesDatabase = (env: string, admin: URL, runtime: URL, database:
 };
 
 const portPlaceholder = `\${port}`;
-const originFor = (name: string, env: string, recipes: typeof DeploymentRecipes.Type): string | undefined => {
-  const template = variable(env, `${name}_zeropsSubdomainString`)?.replace(`\\${portPlaceholder}`, portPlaceholder);
-  if (template !== `https://${name}-1e7a-${portPlaceholder}.prg1.zerops.app`) {
-    return undefined;
+const originTemplate = (name: string) => `https://${name}-1e7a-${portPlaceholder}.prg1.zerops.app`;
+const originFor = (name: string, port: number) => `${originTemplate(name).replace(portPlaceholder, String(port))}/`;
+
+const Binding = Schema.Struct({
+  id: nativeId,
+  name: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9]*$/u)),
+  origin: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type ServiceBinding = typeof Binding.Type;
+
+const validOrigin = ({ name, origin }: ServiceBinding) => {
+  if (privateServices.has(name)) {
+    return origin === undefined;
   }
-  const ports = recipes.zerops
-    .find((recipe) => recipe.setup.replaceAll('-', '') === name)
-    ?.run.ports.filter((port) => port.httpSupport);
-  const port = ports?.[0]?.port;
-  if (ports?.length !== 1 || port === undefined || port < 1 || port > 65_535) {
-    return undefined;
-  }
-  return `${template.replace(portPlaceholder, String(port))}/`;
+  const port = Number(origin?.match(/-(?<port>[1-9]\d{0,4})\.prg1\.zerops\.app\/$/u)?.groups?.['port']);
+  return port <= 65_535 && origin === originFor(name, port);
 };
+
+const Placement = Schema.Array(Binding).check(
+  Schema.makeFilter((services) => {
+    const names = new Set(services.map(({ name }) => name));
+    return (
+      names.has('shellsuperapp') &&
+      [...privateServices].every((name) => names.has(name)) &&
+      new Set(services.map(({ id }) => id)).size === services.length &&
+      services.every((service, index) => service.name > (services[index - 1]?.name ?? '') && validOrigin(service))
+    );
+  }),
+);
 
 export interface GreenfieldTarget {
   readonly modules: readonly {
@@ -150,18 +165,24 @@ const validService = (service: (typeof Services.Type)['list'][number], fresh: bo
   if (service.status === 'READY_TO_DEPLOY') {
     return service.activeAppVersion === undefined || service.activeAppVersion === null;
   }
-  return !fresh && service.status === (service.name === 'migrator' ? 'STOPPED' : 'ACTIVE');
+  if (fresh) {
+    return false;
+  }
+  if (service.status === 'STOPPED') {
+    return service.name === 'migrator' || (!privateServices.has(service.name) && service.name !== 'shellsuperapp');
+  }
+  return service.name !== 'migrator' && service.status === 'ACTIVE';
 };
 
 const matchesTarget = (
   target: GreenfieldTarget,
-  origins: ReadonlyMap<string, string>,
+  registered: ReadonlyMap<string, ServiceBinding>,
   inventory: typeof Services.Type,
 ) => {
   const running = new Set(['db18', 'spicedb', 'outboxworkerhost', 'shellsuperapp']);
   for (const { backend, deployment } of target.modules) {
     const name = deployment.appId.replaceAll('-', '');
-    if (running.has(name) || backend.transport !== 'node-http' || origins.get(name) !== backend.baseUrl) {
+    if (running.has(name) || backend.transport !== 'node-http' || registered.get(name)?.origin !== backend.baseUrl) {
       return false;
     }
     running.add(name);
@@ -170,83 +191,99 @@ const matchesTarget = (
     if (name === 'migrator') {
       return status === 'STOPPED';
     }
-    return status === (running.has(name) ? 'ACTIVE' : 'READY_TO_DEPLOY');
+    return running.has(name) ? status === 'ACTIVE' : status === 'READY_TO_DEPLOY' || status === 'STOPPED';
   });
 };
 
-interface ServiceBinding {
-  id: string;
-  name: string;
-  origin: string | undefined;
-}
-
-const matchesMembership = (
-  names: readonly string[],
-  inventory: typeof Services.Type,
-  registered: ReadonlyMap<string, (typeof Services.Type)['list'][number]>,
-) => {
-  const { list, total } = inventory;
-  return (
-    total === list.length &&
-    total === names.length &&
-    registered.size === total &&
-    new Set(names).size === total &&
-    new Set(list.map(({ id }) => id)).size === total &&
-    names.includes('shellsuperapp') &&
-    [...privateServices].every((name) => registered.has(name))
-  );
-};
-
-/** Host-mode placement is not release selection. Pin every service ID, including dormant slots. */
-export const inspectInventory = (input: {
+interface Fleet {
   readonly env: string;
-  readonly fresh: boolean;
   readonly inventory: typeof Services.Type;
   readonly migrator?: { readonly projectId: string; readonly serviceId: string };
-  readonly recipes: typeof DeploymentRecipes.Type;
   readonly source: string;
   readonly target?: GreenfieldTarget;
-}): ServiceBinding[] | undefined => {
-  const { env, fresh, inventory, migrator, recipes, source, target } = input;
-  const names = EffectArray.sort(
-    [
-      'db18',
-      ...recipes.zerops.flatMap(({ setup }) =>
-        setup === 'cloudflared' || setup.endsWith('-worker') ? [] : [setup.replaceAll('-', '')],
-      ),
-    ],
-    Order.String,
-  );
-  const byName = new Map(inventory.list.map((service) => [service.name, service]));
+}
+
+const matchesTemplate = (name: string, env: string) => {
+  const template = variable(env, `${name}_zeropsSubdomainString`)?.replace(`\\${portPlaceholder}`, portPlaceholder);
+  return template === originTemplate(name);
+};
+
+const inspectFleet = (
+  { env, inventory, migrator, source, target }: Fleet,
+  placement: readonly ServiceBinding[],
+  fresh: boolean,
+): readonly ServiceBinding[] | undefined => {
+  const registered = new Map(placement.map((service) => [service.name, service]));
+  const { list, total } = inventory;
   if (
-    !matchesMembership(names, inventory, byName) ||
+    !Schema.is(Placement)(placement) ||
+    total !== list.length ||
+    total !== placement.length ||
+    new Set(list.map(({ name }) => name)).size !== total ||
     variable(env, SOURCE) !== source ||
     (variable(env, READ_TOKEN) ?? '') === '' ||
-    (migrator && (migrator.projectId !== MAIN_PROJECT || byName.get('migrator')?.id !== migrator.serviceId))
+    (migrator && (migrator.projectId !== MAIN_PROJECT || registered.get('migrator')?.id !== migrator.serviceId))
   ) {
     return undefined;
   }
-  const origins = new Map<string, string>();
-  const services = [];
-  for (const name of names) {
-    const service = byName.get(name);
-    if (!service || !validService(service, fresh)) {
+  for (const service of list) {
+    const { name } = service;
+    if (registered.get(name)?.id !== service.id || !validService(service, fresh)) {
       return undefined;
     }
-    if (!privateServices.has(name)) {
-      const origin = originFor(name, env, recipes);
-      if (origin === undefined) {
-        return undefined;
-      }
-      origins.set(name, origin);
+    if (!privateServices.has(name) && !matchesTemplate(name, env)) {
+      return undefined;
     }
-    services.push({ id: service.id, name, origin: origins.get(name) });
   }
-  if (new Set(origins.values()).size !== origins.size || (target && !matchesTarget(target, origins, inventory))) {
+  return target && !matchesTarget(target, registered, inventory) ? undefined : placement;
+};
+
+/** Host-mode placement is not release selection. Pin every service ID, including dormant slots. */
+export const inspectInventory = (
+  input: Fleet & {
+    readonly fresh: boolean;
+    readonly recipes: typeof DeploymentRecipes.Type;
+  },
+): readonly ServiceBinding[] | undefined => {
+  const ids = new Map(input.inventory.list.map(({ id, name }) => [name, id]));
+  const database = ids.get('db18');
+  if (database === undefined) {
     return undefined;
   }
-  return services;
+  const services: ServiceBinding[] = [{ id: database, name: 'db18' }];
+  for (const { run, setup } of input.recipes.zerops) {
+    if (setup === 'cloudflared' || setup.endsWith('-worker')) {
+      continue;
+    }
+    const name = setup.replaceAll('-', '');
+    const id = ids.get(name);
+    if (id === undefined) {
+      return undefined;
+    }
+    if (privateServices.has(name)) {
+      services.push({ id, name });
+    } else {
+      const ports = run.ports.filter(({ httpSupport }) => httpSupport);
+      const port = ports[0]?.port;
+      if (ports.length !== 1 || port === undefined) {
+        return undefined;
+      }
+      services.push({ id, name, origin: originFor(name, port) });
+    }
+  }
+  return inspectFleet(
+    input,
+    EffectArray.sort(
+      services,
+      Order.mapInput(Order.String, (s: ServiceBinding) => s.name),
+    ),
+    input.fresh,
+  );
 };
+
+/** Renewal observes the native fleet against the stored placement, never checkout recipes. */
+export const inspectEnrolledInventory = (input: Fleet & { readonly placement: readonly ServiceBinding[] }) =>
+  inspectFleet(input, input.placement, false);
 
 // The v1 digest binds this exact field order (including name before id) and a trailing newline.
 const encodeProof = Schema.encodeResult(
@@ -271,7 +308,7 @@ const encodeProof = Schema.encodeResult(
 export const proofDocument = (
   identity: { readonly cluster: string; readonly database: string; readonly oid: string; readonly user: string },
   source: string,
-  services: NonNullable<ReturnType<typeof inspectInventory>>,
+  services: readonly ServiceBinding[],
 ) => {
   const { cluster, database, oid, user } = identity;
   const encoded = encodeProof({
@@ -287,4 +324,29 @@ export const proofDocument = (
   });
   const document = `${Result.getOrThrow(encoded)}\n`;
   return { digest: createHash('sha256').update(document).digest('hex'), document };
+};
+
+const decodeProof = Schema.decodeResult(
+  Schema.fromJsonString(
+    Schema.Struct({
+      cluster: Schema.String.check(Schema.isPattern(/^\d+$/u)),
+      database: Schema.NonEmptyString,
+      environment: Schema.Literal('production'),
+      oid: Schema.String.check(Schema.isPattern(/^\d+$/u)),
+      project: Schema.Literal(MAIN_PROJECT),
+      services: Placement,
+      source: Schema.NonEmptyString,
+      user: Schema.NonEmptyString,
+      version: Schema.Literal(1),
+    }),
+  ),
+);
+
+/** Decode only canonical proof bytes. The caller binds them to the live database, source and stored digest. */
+export const decodeEnrolledPlacement = (document: string): readonly ServiceBinding[] | undefined => {
+  const proof = Result.getOrUndefined(decodeProof(document));
+  if (!proof || proofDocument(proof, proof.source, proof.services).document !== document) {
+    return undefined;
+  }
+  return proof.services;
 };

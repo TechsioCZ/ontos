@@ -133,6 +133,21 @@ test('a stopped migrator is safe to inspect; never export provider secrets or in
   assert.ok(!JSON.stringify(placement).includes('never-export'));
 });
 
+test('a stopped retired module keeps its registered identity; core services must remain available', async () => {
+  const f = fixture();
+  const slot = f.list.find(({ name }) => name === 'symmyintegration');
+  slot.status = 'STOPPED';
+  const reduced = { ...plan, units: plan.units.filter(({ id }) => id !== 'symmy-integration') };
+  const placement = await inspect(env, reduced, f.get);
+  assert.equal(placement.services['symmy-integration'], slot.id);
+  assert.ok(!placement.targets.some(({ serviceId }) => serviceId === slot.id));
+  for (const name of ['shellsuperapp', 'outboxworkerhost', 'spicedb', 'db18']) {
+    const core = fixture();
+    core.list.find((s) => s.name === name).status = 'STOPPED';
+    await assert.rejects(inspect(env, reduced, core.get));
+  }
+});
+
 test('reject scope drift, active migrators, unsafe origins and each absent migrator key', async () => {
   for (const change of [
     (f) => {
