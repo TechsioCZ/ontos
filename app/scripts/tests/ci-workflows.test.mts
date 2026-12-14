@@ -1634,7 +1634,9 @@ const APP_ROOT_URL = new URL('../../', import.meta.url);
 const integrationFiles = (directory: string, suffix: string): readonly string[] =>
   readdirSync(new URL(directory, APP_ROOT_URL), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(suffix))
-    .map((entry) => path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)));
+    .map((entry) =>
+      path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)).split(path.sep).join('/'),
+    );
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
   './apps/shell-super-app': ['apps/shell-super-app/tests/integration/agent-entities-replay.test.ts'],
