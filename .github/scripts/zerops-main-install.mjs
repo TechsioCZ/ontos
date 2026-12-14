@@ -1,6 +1,6 @@
 // Run from app/ on one clean checkout: native prepare -> migrate -> services.
 // Publication consumes the original per-unit native receipts, never the build or the service labels.
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -418,7 +418,7 @@ const migrateOwners = (requirements, current, executor, witness, gateways) =>
     yield* check;
   });
 
-const migrate = (ctx) =>
+const migrate = (ctx, report) =>
   Effect.gen(function* () {
     const requirements = yield* readApplicationMigrationRequirements(intentFile);
     const before = yield* prepareApplicationMigrationPlan(requirements);
@@ -440,6 +440,7 @@ const migrate = (ctx) =>
       });
       const database = yield* CoreDatabase;
       const executor = yield* pinnedExecutor(database.executor.$client, coreRelations);
+      report('INSTALL_CUTOVER');
       const deployment = Effect.gen(function* () {
         yield* check;
         const client = executor.$client;
@@ -448,8 +449,10 @@ const migrate = (ctx) =>
         yield* assertSameApplicationMigrationTargets(before.nativeTargets, current.nativeTargets);
         if (mode === 'migrate') {
           yield* clean(ctx);
+          report('INSTALL_OWNERS');
           yield* migrateOwners(requirements, current, executor, witness, gateways);
         } else yield* assertMigrationVerificationOnly(current.plan);
+        report('INSTALL_MIGRATOR');
         const receipt = yield* pushInternal(ctx, 'migrator', yaml, witness);
         const after = yield* prepareApplicationMigrationPlan(requirements);
         yield* assertSameApplicationMigrationTargets(before.nativeTargets, after.nativeTargets);
@@ -464,10 +467,12 @@ const migrate = (ctx) =>
     write(ctx.file('migration.json'), record);
   }).pipe(Effect.scoped);
 
-const installNode = (ctx, setup, prior) =>
+export const installNode = (ctx, setup, prior, deploy = deployImmutableNodeRelease) =>
   Effect.gen(function* () {
     const { candidateFile, selectionFile, expectedCompositionFile, zeropsYamlPath, placement, assets } = ctx;
     const assetReceipt = assets.get(setup);
+    const unit = ctx.plan.units.find((entry) => entry.setup === setup);
+    if (!unit || assetReceipt?.plan.appId !== unit.id) throw new Error('Missing or mismatched Node installation unit');
     if (prior) {
       // Never push over prior success on a same-run retry. Re-observe the original pins and deployment.
       const receipt = prior;
@@ -482,7 +487,7 @@ const installNode = (ctx, setup, prior) =>
       return receipt;
     }
     // This native operation acquires its own baseline/target lock; never nest the same session lock.
-    const receipt = yield* deployImmutableNodeRelease({
+    const receipt = yield* deploy({
       appDirectory: resolve(unit.path),
       assetReceipt,
       candidateFile,
@@ -618,22 +623,30 @@ if (import.meta.main) {
       ),
     ),
   );
-  let phase = 'checking main placement';
+  let phase = 'INSTALL_SOURCE';
   const operation = Effect.gen(function* () {
     yield* clean(ctx);
-    phase = 'validating the prepared release';
+    phase = 'INSTALL_TARGET';
     const witnessed = command === 'services' ? restore(ctx) : {};
     const prepared = yield* prepare(ctx);
+    phase = 'INSTALL_INVENTORY';
     yield* inspectLive(prepared, witnessed);
-    phase = command === 'migrate' ? 'migrating and verifying shutdown' : 'installing services';
-    yield* command === 'migrate' ? migrate(prepared) : installServices(prepared, witnessed);
+    phase = command === 'migrate' ? 'INSTALL_PLAN' : 'INSTALL_SERVICES';
+    yield* command === 'migrate'
+      ? migrate(prepared, (stage) => {
+          phase = stage;
+        })
+      : installServices(prepared, witnessed);
     yield* Effect.logInfo(`Completed ${command} at ${ctx.plan.sha}`);
   });
   // Nested provider failures may contain response bodies, credentials or command output.
   NodeRuntime.runMain(
     operation.pipe(
       Effect.provide(services),
-      Effect.catchCause(() => Effect.fail(new Error(`Main installation failed while ${phase}`))),
+      Effect.catchCause(() => {
+        if (ctx.env.ONTOS_MAIN_INSTALL_REPORT === '1') writeSync(3, phase);
+        return Effect.fail(new Error(`Main installation failed: ${phase}`));
+      }),
     ),
   );
 }

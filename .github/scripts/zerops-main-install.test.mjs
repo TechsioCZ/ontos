@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import {
   assertInventory,
@@ -402,5 +403,32 @@ test(
       assert.equal(Exit.isSuccess(exit), success);
       assert.deepEqual(stopped, [services.migrator]);
     }
+  },
+);
+
+test(
+  'fresh pushes use the reviewed directory and receipt for each setup in installation order',
+  { skip: !process.env.MAIN_PLAN },
+  async () => {
+    const { Effect } = require('effect');
+    const { installNode } = await import('./zerops-main-install.mjs');
+    const assets = new Map(plan.units.map(({ setup, id }) => [setup, { plan: { appId: id } }]));
+    const ctx = { plan, placement, assets };
+    const pushes = [];
+    for (const setup of ['party-registry', 'catalog', 'shellsuperapp']) {
+      const deploy = ({ appDirectory, assetReceipt }) => {
+        pushes.push([appDirectory, assetReceipt.plan.appId]);
+        return Effect.succeed({
+          ...migrator,
+          nativeVersion: { ...migrator.nativeVersion, serviceStackId: services[setup] },
+        });
+      };
+      await Effect.runPromise(installNode(ctx, setup, undefined, deploy));
+    }
+    assert.deepEqual(pushes, [
+      [resolve('verticals/party-registry'), 'party-registry'],
+      [resolve('verticals/catalog'), 'catalog'],
+      [resolve('apps/shell-super-app'), 'shell-super-app'],
+    ]);
   },
 );

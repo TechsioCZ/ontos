@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { awaitFirstRoute, release, smoke } from './zerops-main-publish.mjs';
 
@@ -328,3 +329,44 @@ test('a changed input blocks replay and a repeated failure never reaches smoke o
     assert.deepEqual(commands().slice(5), change ? ['publish'] : ['publish', 'publish']);
   }
 });
+
+test(
+  'native CLI accepts the real preflight and strict post-publication arguments',
+  { skip: !process.env.MAIN_PLAN },
+  async () => {
+    const require = createRequire(new URL('../../app/package.json', import.meta.url));
+    const { Effect } = require('effect');
+    const { Command } = require('effect/cli');
+    const { NodeServices } = require('@effect/platform-node');
+    const { captureApprovedSnapshotCommand, prepareCommand } =
+      await import('../../app/scripts/publish-active-application-composition.mts');
+    const { env, ops, calls } = fixture();
+    await release('prepare', env, ops);
+    await release('publish', env, ops);
+    const parsed = [];
+    const parser = Command.make('publisher').pipe(
+      Command.withSubcommands([
+        Command.withHandler(captureApprovedSnapshotCommand, ({ allowAbsent, baselineOnly }) =>
+          Effect.sync(() => {
+            parsed.push({ allowAbsent, baselineOnly });
+          }),
+        ),
+        Command.withHandler(prepareCommand, ({ observeBackends }) =>
+          Effect.sync(() => {
+            parsed.push({ observeBackends });
+          }),
+        ),
+      ]),
+    );
+    const run = Command.runWith(parser, { version: '1.0.0', renderErrors: false });
+    for (const { command, args } of calls) {
+      if (command === 'capture-approved-snapshot' || command === 'prepare')
+        await Effect.runPromise(run([command, ...args]).pipe(Effect.provide(NodeServices.layer)));
+    }
+    assert.deepEqual(parsed, [
+      { allowAbsent: true, baselineOnly: true },
+      { observeBackends: false },
+      { allowAbsent: false, baselineOnly: false },
+    ]);
+  },
+);
