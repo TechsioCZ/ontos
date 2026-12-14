@@ -24,6 +24,7 @@ const METADATA_PACKAGE = '@bleedingdev/modern-js-ultramodern-app-tools';
 const PUBLIC_METADATA = `${METADATA_PACKAGE}/react-build-metadata-server`;
 const SOURCE_METADATA = '@modern-js/ultramodern-app-tools/react-build-metadata-server';
 const ENVELOPE = 'release/microvertical-release-envelope.json';
+const BUILD_MARKER = 'ultramodern-build.json';
 const PACKAGE_JSON = 'package.json';
 const UnitSchema = Schema.Struct({ id: Schema.String, package: Schema.String, path: Schema.String });
 const TopologySchema = Schema.fromJsonString(Schema.Struct({ shell: UnitSchema, verticals: Schema.Array(UnitSchema) }));
@@ -41,7 +42,9 @@ interface Target {
   readonly source: string;
 }
 interface VerifiedTarget extends Target {
+  readonly apiOnly: boolean;
   readonly declaredPublicAssets: readonly string[];
+  readonly marker: Uint8Array;
 }
 interface BootstrapBinding {
   readonly end: number;
@@ -302,6 +305,7 @@ const sameIdentity = (left: MicroVerticalReleaseIdentity, right: MicroVerticalRe
   left.releaseVersion === right.releaseVersion;
 const validateOriginal = (target: Target, revision: string) =>
   Effect.gen(function* verifyUnmodifiedOriginalBuild() {
+    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     for (const directory of ['dist', '.output']) {
       yield* requireRegular(path.join(target.source, directory, ENVELOPE));
@@ -324,17 +328,63 @@ const validateOriginal = (target: Target, revision: string) =>
     ) {
       return yield* Effect.fail(failure('Original Node output does not match the current producer identity'));
     }
+    const carrier = raw.artifacts.find((artifact) => artifact.logicalPath === BUILD_MARKER);
+    const original = path.join(target.source, '.output', BUILD_MARKER);
+    yield* requireRegular(original);
+    const marker = yield* fs.readFile(original);
+    if (
+      carrier?.kind !== 'file' ||
+      carrier.runtime !== 'release-identity-metadata' ||
+      carrier.sha256 !== digest(marker)
+    ) {
+      return yield* Effect.fail(failure('Original Node build marker is not bound to the verified envelope'));
+    }
     return {
       ...target,
+      apiOnly: build.surfaces.uiClient.length === 0 && raw.surfaces.uiClient.length === 0,
       declaredPublicAssets: raw.artifacts.flatMap((artifact) =>
         artifact.runtime === 'public-asset' ? [artifact.logicalPath] : [],
       ),
+      marker,
     };
+  });
+const stagePublicMarker = (target: VerifiedTarget) =>
+  Effect.gen(function* stageNodeBuildMarker() {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = path.join(target.output, BUILD_MARKER);
+    const expected = digest(target.marker);
+    yield* requireRegular(root);
+    if (digest(yield* fs.readFile(root)) !== expected) {
+      return yield* Effect.fail(failure('Staged Node build marker differs from the verified original'));
+    }
+    const directory = path.join(target.output, 'public');
+    const info = yield* infoAt(directory);
+    if (Option.isSome(info) && info.value.type !== 'Directory') {
+      return yield* Effect.fail(failure('Node public path must be a real directory'));
+    }
+    const filename = path.join(directory, BUILD_MARKER);
+    const existing = yield* infoAt(filename);
+    if (Option.isSome(existing)) {
+      if (existing.value.type !== 'File' || digest(yield* fs.readFile(filename)) !== expected) {
+        return yield* Effect.fail(failure('Public Node build marker differs from the verified original'));
+      }
+      return yield* Effect.void;
+    }
+    // Node serves generated files from public/, but API-only builds emit the marker at the root only.
+    if (!target.apiOnly) {
+      return yield* Effect.fail(failure('UI Node output is missing its public build marker'));
+    }
+    if (Option.isNone(info)) {
+      yield* fs.makeDirectory(directory);
+    }
+    return yield* fs.writeFile(filename, target.marker, { flag: 'wx' });
   });
 const sealTarget = (target: VerifiedTarget, runtime: string, revision: string) =>
   Effect.gen(function* publiclySealFinalTarget() {
     const path = yield* Path.Path;
     yield* normalizeBootstrap(target, runtime);
+    yield* stagePublicMarker(target);
     const staged = yield* Effect.tryPromise({
       catch: (cause) => failure('Public Node staged envelope production failed', cause),
       try: async () =>

@@ -10,6 +10,8 @@ import { NodeRuntimeEnvelopeError, normalizeAndSealNodeRuntime } from '../materi
 import { makeSealedNodeBuildFixture } from './support/node-runtime-envelope-fixture.mts';
 
 const ENVELOPE = 'release/microvertical-release-envelope.json';
+const BUILD_MARKER = 'ultramodern-build.json';
+const PUBLIC_MARKER = `public/${BUILD_MARKER}`;
 const UNKNOWN_BINDING = 'unknown-binding';
 const DIFFERENT_DEPENDENCY = 'different-dependency';
 
@@ -26,6 +28,69 @@ const fixture = (options: { readonly declaredPublicAsset?: boolean; readonly met
 
 const check = (outputDirectory: string) =>
   Effect.tryPromise(() => verifyNodeReleaseEnvelopeStaging({ outputDirectory }));
+
+it.effect('publishes only the verified API-only marker and binds it before sealing', () =>
+  Effect.gen(function* publishApiMarker() {
+    const fs = yield* FileSystem.FileSystem;
+    const built = yield* fixture();
+    const original = yield* fs.readFile(path.join(built.output, BUILD_MARKER));
+    yield* normalizeAndSealNodeRuntime(built);
+    expect(yield* fs.readDirectory(path.join(built.runtimeDir, 'public'))).toEqual([BUILD_MARKER]);
+    expect(yield* fs.readFile(path.join(built.runtimeDir, PUBLIC_MARKER))).toEqual(original);
+    expect(yield* fs.exists(path.join(built.output, PUBLIC_MARKER))).toBe(false);
+    const sealed = yield* check(built.runtimeDir);
+    expect(sealed?.surfaces.uiClient).toEqual([]);
+    expect(sealed?.artifacts.find((artifact) => artifact.logicalPath === PUBLIC_MARKER)?.runtime).toBe(
+      'release-identity-metadata',
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('leaves an existing byte-identical public marker untouched', () =>
+  Effect.gen(function* preservePublicMarker() {
+    const fs = yield* FileSystem.FileSystem;
+    const built = yield* fixture({ declaredPublicAsset: true });
+    const filename = path.join(built.runtimeDir, PUBLIC_MARKER);
+    yield* fs.copy(path.join(built.output, BUILD_MARKER), filename);
+    yield* fs.utimes(filename, 1, 1);
+    const before = yield* fs.lstat(filename);
+    yield* normalizeAndSealNodeRuntime(built);
+    expect((yield* fs.lstat(filename)).mtime).toEqual(before.mtime);
+    yield* check(built.runtimeDir);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const MARKER_LINK = 'marker-link';
+for (const invalid of ['root-drift', 'public-drift', 'public-link', MARKER_LINK]) {
+  it.effect(`rejects ${invalid} without overwriting or publishing through links`, () =>
+    Effect.gen(function* rejectUnsafeMarker() {
+      const fs = yield* FileSystem.FileSystem;
+      const built = yield* fixture();
+      const directory = path.join(built.runtimeDir, 'public');
+      const filename = path.join(directory, BUILD_MARKER);
+      const original = path.join(built.output, BUILD_MARKER);
+      const changed = `${yield* fs.readFileString(original)}\n`;
+      if (invalid === 'root-drift') {
+        yield* fs.writeFileString(path.join(built.runtimeDir, BUILD_MARKER), changed);
+      } else if (invalid === 'public-link') {
+        yield* fs.symlink(built.workspaceRoot, directory);
+      } else {
+        yield* fs.makeDirectory(directory);
+        yield* invalid === MARKER_LINK ? fs.symlink(original, filename) : fs.writeFileString(filename, changed);
+      }
+      const rejected = yield* normalizeAndSealNodeRuntime(built).pipe(Effect.flip);
+      expect(Schema.is(NodeRuntimeEnvelopeError)(rejected)).toBe(true);
+      if (invalid === 'public-drift') {
+        expect(yield* fs.readFileString(filename)).toBe(changed);
+      } else if (invalid === MARKER_LINK) {
+        expect((yield* fs.lstat(filename)).type).toBe('SymbolicLink');
+      } else {
+        expect(yield* fs.exists(filename)).toBe(false);
+      }
+      yield* check(built.output);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
 
 it.effect('reseals finalized package metadata using the public SDK without adding React to an API-only owner', () =>
   Effect.gen(function* resealRealPublicSdkOutput() {
