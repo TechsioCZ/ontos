@@ -1,7 +1,7 @@
 import { MarketSettingsSchema } from '@app/merchandise/domain/market-offers';
 import { StorefrontApplicationSummarySchema } from '@app/storefront-registry/api/storefront-applications';
 import { DateTime, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { afterEach, describe, expect, it, rs } from 'effect-rstest';
 
 import { MarketRetirementAdmissionSchema } from '../../shared/apis/market-administration.ts';
 import { MarketHistoryResponseSchema } from '../../shared/apis/market-history.ts';
@@ -141,19 +141,36 @@ const eurSettings = Schema.decodeUnknownSync(MarketSettingsSchema)({
 });
 
 describe('E-shops overview model', () => {
+  afterEach(() => {
+    rs.unstubAllGlobals();
+  });
+
   it('names the demo e-shops and numbers any other registration', () => {
     expect(storefrontName('akros-storefront', 1, () => 'x')).toBe('AKROS e-shop');
     expect(storefrontName('kavarna-doma-eshop', 2, () => 'x')).toBe('Kavárna doma e-shop');
     expect(storefrontName('pilot-shop', 3, (position) => `E-shop ${String(position)}`)).toBe('E-shop 3');
   });
 
-  it('links the deployed AKROS e-shop per market language', () => {
-    expect(storefrontUrl('akros-storefront', 'sk-SK')).toBe('https://ontos-stage-akros.web-revolution.cz/sk');
-    expect(storefrontUrl('akros-storefront')).toBe('https://ontos-stage-akros.web-revolution.cz');
+  it('keeps both storefront links on the configured deployment and selects the market language', () => {
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT', 'https://akros.dev.example');
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT', 'https://shop.dev.example');
+    expect(storefrontUrl('akros-storefront', 'sk-SK')).toBe('https://akros.dev.example/sk');
+    expect(storefrontUrl('akros-storefront')).toBe('https://akros.dev.example');
+    expect(storefrontUrl('sroubshop-storefront', 'cs-CZ')).toBe('https://shop.dev.example/cs');
     expect(storefrontUrl('kavarna-doma-eshop', 'cs-CZ')).toBeUndefined();
   });
 
+  it('omits links for absent or empty origins instead of sending staff to another deployment', () => {
+    expect(storefrontUrl('akros-storefront', 'sk-SK')).toBeUndefined();
+    expect(storefrontUrl('sroubshop-storefront')).toBeUndefined();
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT', '');
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT', '');
+    expect(storefrontUrl('akros-storefront')).toBeUndefined();
+    expect(storefrontUrl('sroubshop-storefront', 'cs-CZ')).toBeUndefined();
+  });
+
   it('joins e-shops, their market chips and the markets without an e-shop', () => {
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT', 'https://ontos-stage-akros.web-revolution.cz');
     const overview = eshopsOverview({
       associations: [
         association('akros-storefront', sk, '88888888-8888-4888-8888-888888888881'),
@@ -189,6 +206,7 @@ describe('E-shops overview model', () => {
   });
 
   it('shows the demo company its ŠroubShop e-shop, never the AKROS playground e-shop or retired history', () => {
+    rs.stubGlobal('ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT', 'https://ontos-stage-shop.web-revolution.cz');
     const shop = storefront('sroubshop-storefront', '77777777-7777-4777-8777-777777777774');
     const retiredShop = storefront('pilot-shop', '77777777-7777-4777-8777-777777777775', 'RETIRED');
     const retired = market({
