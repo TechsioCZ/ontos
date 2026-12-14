@@ -204,11 +204,7 @@ export const upsertDsrCaseStaffIndexEntry = Effect.fn('DsrCaseStaffIndex.upsert'
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneDsrCaseStaffIndexEntry = Effect.fn('DsrCaseStaffIndex.tombstone')(
   function* tombstoneDsrCaseStaffIndexEntry(
     resourceId: string,
@@ -224,11 +220,7 @@ export const tombstoneDsrCaseStaffIndexEntry = Effect.fn('DsrCaseStaffIndex.tomb
   },
 );
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginDsrCaseStaffIndexRebuild = Effect.fn('DsrCaseStaffIndex.beginRebuild')(
   function* beginDsrCaseStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -249,11 +241,7 @@ export const backfillDsrCaseStaffIndexEntry = Effect.fn('DsrCaseStaffIndex.backf
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipDsrCaseStaffIndexRebuild = Effect.fn('DsrCaseStaffIndex.flipRebuild')(
   function* flipDsrCaseStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
