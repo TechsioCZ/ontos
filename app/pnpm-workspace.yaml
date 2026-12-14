@@ -143,3 +143,7 @@ patchedDependencies:
   # Prove the public Effect compiler resolver and immutable aliases instead of trusting a local variable name.
   # Remove when the pinned SDK includes this resolver provenance fix; no compiler or diagnostic override.
   '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18': patches/@bleedingdev__modern-js-app-tools-extensions@3.11.3-ultramodern.18.patch
+  # upstream: https://github.com/ultramodernjs/ultramodern.js (module-federation/reexport-module)
+  # Generate native JSON imports so Node can strip metadata types without transforming import-equals.
+  # Remove when the pinned generator emits strip-compatible imports; canonical JSON and compiler checks stay required.
+  '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18': patches/@bleedingdev__modern-js-ultramodern-create@3.11.3-ultramodern.18.patch

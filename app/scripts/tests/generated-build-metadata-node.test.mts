@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -44,10 +45,9 @@ const ExportsSchema = Schema.fromJsonString(
     ultramodernUiMarker: Schema.optional(Schema.Unknown),
   }),
 );
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url));
-const generatorRoot = path.join(workspaceRoot, 'node_modules/@modern-js/ultramodern-create');
+const generatorRoot = realpathSync(path.join(workspaceRoot, 'node_modules/@modern-js/ultramodern-create'));
 const generatorRequire = createRequire(path.join(generatorRoot, 'package.json'));
 const contractsPackage = '@modern-js/backend-federation-contracts';
 const contractsRoot = fileURLToPath(new URL('../../..', pathToFileURL(generatorRequire.resolve(contractsPackage))));
@@ -104,16 +104,12 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
             const app = yield* Effect.fromNullishOr(inputs.apps.find((candidate) => candidate.id === id));
             const source = generator.createUltramodernBuildModule(scope, app);
             const json = generator.createUltramodernBuildArtifactJson(scope, app);
-            const inlineArtifact = /const buildArtifact = (?<artifact>[\s\S]*?) as const;/u.exec(source)?.groups?.[
-              'artifact'
-            ];
-            expect(inlineArtifact).toBeDefined();
-            expect(decodeJson(inlineArtifact)).toEqual(decodeJson(json));
             const canonical = Schema.decodeUnknownSync(ArtifactSchema)(json);
             const applicationDirectory = path.join(directory, id);
             yield* fs.makeDirectory(applicationDirectory);
             yield* fs.writeFileString(path.join(applicationDirectory, buildFilename), source);
             yield* fs.writeFileString(path.join(applicationDirectory, jsonFilename), json);
+            const metadataSpecifier = encodeJson(`./${id}/${buildFilename}`);
             const overrides = override
               ? `globalThis.ULTRAMODERN_BUILD_MARKER = ${encodeJson(overrideMarker)};
 globalThis.ULTRAMODERN_SOURCE_REVISION = ${encodeJson(overrideRevision)};`
@@ -121,7 +117,7 @@ globalThis.ULTRAMODERN_SOURCE_REVISION = ${encodeJson(overrideRevision)};`
             const result = yield* runNode(
               directory,
               `${overrides}
-const metadata = await import(${encodeJson(`./${id}/${buildFilename}`)});
+const metadata = await import(${metadataSpecifier});
 console.log(JSON.stringify(metadata));`,
             );
             expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -149,6 +145,11 @@ console.log(JSON.stringify(metadata));`,
               expect(actual.ultramodernUiMarker).toEqual(canonical.surfaces.ui);
             }
             expect(yield* fs.readFileString(path.join(applicationDirectory, jsonFilename))).toBe(json);
+            // Metadata comes from the canonical JSON file even when build markers are supplied by the host.
+            yield* fs.remove(path.join(applicationDirectory, jsonFilename));
+            const missingArtifact = yield* runNode(directory, `${overrides}\nawait import(${metadataSpecifier});`);
+            expect(missingArtifact.status).not.toBe(0);
+            expect(missingArtifact.stderr).toContain('ERR_MODULE_NOT_FOUND');
           }
         },
         Effect.scoped,

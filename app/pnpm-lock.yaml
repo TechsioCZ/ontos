@@ -285,6 +285,7 @@ packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 patchedDependencies:
   '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18': 438e80cf5221d6addadb4afb7f07b4ad423679c1daa1a7f05949dfd725c0d068
   '@bleedingdev/modern-js-code-tools@3.11.3-ultramodern.18': af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb
+  '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18': a85574f26395f2a2608dfaf2bc7f1a98c5b6a3814727bc2818f4dc552c570f42
   '@rstest/core': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
   '@techsio/ui-kit@0.70.1': 82672da22f04fb8841372ced05928a5fece14f089c626880cefd02766611ac65
   drizzle-orm@1.0.0-rc.5-ab785fc: ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379
@@ -467,7 +468,7 @@ importers:
         version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(b2551871d6d424cec0a3b3fa1e30043d)'
       '@modern-js/ultramodern-create':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18(40a3de251c3b041e233fd28872bfcec5)'
+        version: '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18(patch_hash=a85574f26395f2a2608dfaf2bc7f1a98c5b6a3814727bc2818f4dc552c570f42)(40a3de251c3b041e233fd28872bfcec5)'
       '@nkzw/eslint-plugin':
         specifier: 2.0.0
         version: 2.0.0(eslint@9.39.5(jiti@2.7.0)(supports-color@10.2.2))
@@ -19407,7 +19408,7 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18(40a3de251c3b041e233fd28872bfcec5)':
+  '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18(patch_hash=a85574f26395f2a2608dfaf2bc7f1a98c5b6a3814727bc2818f4dc552c570f42)(40a3de251c3b041e233fd28872bfcec5)':
     dependencies:
       '@babel/core': 8.1.2
       '@babel/parser': 8.1.5
