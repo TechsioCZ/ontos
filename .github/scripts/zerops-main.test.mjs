@@ -85,22 +85,40 @@ function fixture() {
     isSystem: false,
     status: setup === 'migrator' ? 'STOPPED' : i ? 'READY_TO_DEPLOY' : 'ACTIVE',
     subdomainAccess: false,
-    userData: (required[setup] ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']).map((key) => ({ key, content: 'never-export' })),
   }));
+  const pages = list.map(({ id, name }) => {
+    const rows = (required[name] ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']).map((key) => ({
+      key,
+      content: 'never-export',
+      serviceStackId: id,
+      projectId,
+      type: 'USER',
+    }));
+    return { list: rows, count: rows.length, total: rows.length, offset: 0 };
+  });
+  const endpoints = new Map(
+    list.map(({ id }, i) => [`/service-stack/${id}/user-data?limit=100&offset=0&sort=key`, pages[i]]),
+  );
+  const reads = [];
   const file = {
     envFile: [
       `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="${env.MAIN_COMPOSITION_URL}"`,
       'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN="never-export"',
-      ...list.map((s) => `${s.name}_zeropsSubdomainString="https://${s.name}-1e7a-\\\${port}.prg1.zerops.app"`),
+      'zeropsSubdomainString="https://\\${hostname}-1e7a-\\${port}.prg1.zerops.app"',
     ].join('\n'),
   };
   const get = async (path) => {
     if (path === `/project/${projectId}`) return project;
     if (path === `/project/${projectId}/service-stack?isSystem=false&limit=100`) return { list, total: list.length };
+    if (path.startsWith('/service-stack/')) {
+      reads.push(path);
+      assert.ok(endpoints.has(path), `Unexpected service read: ${path}`);
+      return endpoints.get(path);
+    }
     assert.equal(path, `/project/${projectId}/env-file?name=&overrideEnvIsolation=none&userOnly=false&reveal=false`);
     return file;
   };
-  return { project, list, get, file };
+  return { project, list, get, file, pages, reads };
 }
 
 test('missing config, wrong event or different SHA makes no provider request', async () => {
@@ -148,6 +166,49 @@ test('a stopped retired module keeps its registered identity; core services must
   }
 });
 
+test('never read user data for an unvalidated service ID', async () => {
+  for (const override of [{ projectId: 'X'.repeat(22) }, { id: 'invalid' }]) {
+    const f = fixture();
+    Object.assign(f.list.at(-1), override);
+    await assert.rejects(inspect(env, plan, f.get));
+    const allowed = new Set(
+      f.list.slice(0, -1).map(({ id }) => `/service-stack/${id}/user-data?limit=100&offset=0&sort=key`),
+    );
+    for (const path of f.reads) assert.ok(allowed.has(path), `Read outside validated services: ${path}`);
+  }
+});
+
+test('read every vault page and reject duplicates across pages', async () => {
+  const f = fixture();
+  const page = f.pages[1];
+  const last = page.list.pop();
+  page.count--;
+  const next = { list: [last], count: 1, total: page.total, offset: page.count };
+  const get = (path) =>
+    path === `/service-stack/${f.list[1].id}/user-data?limit=100&offset=${page.count}&sort=key` ? next : f.get(path);
+  await inspect(env, plan, get);
+  next.list[0] = page.list[0];
+  await assert.rejects(inspect(env, plan, get), /duplicate/);
+});
+
+test('reject incomplete user data and rows bound to another service or project', async () => {
+  for (const change of [
+    (page) => page.total++,
+    (page) => page.count--,
+    (page) => page.offset++,
+    (page, f) => {
+      page.list[0].serviceStackId = f.list[0].id;
+    },
+    (page) => {
+      page.list[0].projectId = 'X'.repeat(22);
+    },
+  ]) {
+    const f = fixture();
+    change(f.pages[1], f);
+    await assert.rejects(inspect(env, plan, f.get));
+  }
+});
+
 test('reject scope drift, active migrators, unsafe origins and each absent migrator key', async () => {
   for (const change of [
     (f) => {
@@ -158,13 +219,7 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
     },
     (f) => f.list.pop(),
     (f) => {
-      f.list.at(-1).projectId = 'X'.repeat(22);
-    },
-    (f) => {
-      delete f.list[0].userData;
-    },
-    (f) => {
-      f.list.at(-1).userData = [];
+      Object.assign(f.pages.at(-1), { list: [], count: 0, total: 0 });
     },
     (f) => {
       f.list.at(-1).id = f.list[1].id;
@@ -176,7 +231,9 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
       f.list[1].status = 'ACTIVE';
     },
     (f) => {
-      f.list.at(-1).userData.push({ key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL' });
+      const page = f.pages.at(-1);
+      page.list.push({ ...page.list[0], key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL' });
+      page.count = page.total = page.list.length;
     },
     (f) => {
       f.file.envFile = f.file.envFile.replace('b'.repeat(32), 'c'.repeat(32));
@@ -185,7 +242,7 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
       f.file.envFile = f.file.envFile.replace('ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN', 'OTHER');
     },
     (f) => {
-      f.file.envFile = f.file.envFile.replace('shellsuperapp-1e7a-', 'unrelated.example');
+      f.file.envFile = f.file.envFile.replace('\\${hostname}-1e7a-', 'unrelated.example');
     },
   ]) {
     const f = fixture();
@@ -194,7 +251,9 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
   }
   for (const key of keys) {
     const f = fixture();
-    f.list[1].userData = f.list[1].userData.filter((item) => item.key !== key);
+    const page = f.pages[1];
+    page.list = page.list.filter((item) => item.key !== key);
+    page.count = page.total = page.list.length;
     await assert.rejects(inspect(env, plan, f.get), new RegExp(key));
   }
 });
