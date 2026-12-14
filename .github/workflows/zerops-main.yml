@@ -82,7 +82,7 @@ jobs:
           SOURCE: ${{ vars.MAIN_COMPOSITION_URL }}
           SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
         run: |
-          if [[ -z "$SOURCE" || "$SOURCE" =~ [[:space:]] || "$PROJECT_ID" != UaSxKjiwQJAAjdugIQq5ZQ || ! "$SUBDOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+          if [[ -z "$SOURCE" || "$SOURCE" =~ [[:space:]] || "$PROJECT_ID" != UaSxKjiwQJAAjdugIQq5ZQ || "$SUBDOMAIN" != naucmeit ]]; then
             echo '::error::Check MAIN_ZEROPS_PROJECT_ID, MAIN_COMPOSITION_URL and MAIN_WORKERS_DEV_SUBDOMAIN.'
             exit 1
           fi
@@ -178,7 +178,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$MAIN_ZEROPS_PROJECT_ID" = UaSxKjiwQJAAjdugIQq5ZQ
-          [[ "$MAIN_COMPOSITION_URL" =~ ^https://api\.cloudflare\.com/client/v4/accounts/([a-f0-9]{32})/storage/kv/namespaces/0f24634146d14506b6f2333b6069600d/values/active$ ]]
+          [[ "$MAIN_COMPOSITION_URL" =~ ^https://api\.cloudflare\.com/client/v4/accounts/(384e8a94acf428ce447e7e73122d91d1)/storage/kv/namespaces/d17bf3a33cc44b6089c8010c53c40579/values/active$ ]]
           echo "CLOUDFLARE_ACCOUNT_ID=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
           echo "ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=$MAIN_COMPOSITION_URL" >> "$GITHUB_ENV"
           mkdir -m 700 "$RUNNER_TEMP/evidence"
