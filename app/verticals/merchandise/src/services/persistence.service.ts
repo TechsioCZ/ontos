@@ -4771,8 +4771,12 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     const withStorefrontVisibility = Effect.fn('Merchandise.withStorefrontVisibility')(
       function* withStorefrontVisibility<P extends { readonly products: readonly ProductRecord[] }>(
         staffPage: P,
-        shop: { readonly origin: string; readonly storefrontAppId: string },
+        shop: { readonly origin: string; readonly storefrontAppId: string } | undefined,
+        staff: boolean,
       ) {
+        if (!staff || shop === undefined || staffPage.products.length === 0) {
+          return staffPage;
+        }
         const markets = yield* listMarkets(transaction, store).pipe(Effect.mapError(unavailable));
         const facts = yield* storefrontVisibilityFacts(transaction, store, {
           markets,
@@ -4836,18 +4840,20 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           canRead && head.aiChanges !== undefined ? { ...history, aiChanges: head.aiChanges } : history;
         return response;
       }
-      const staffPage = yield* staffProducts(transaction, store, view, storefront, options).pipe(
-        Effect.mapError(unavailable),
+      const [staffPage, shop] = yield* Effect.all(
+        [
+          staffProducts(transaction, store, view, storefront, options).pipe(Effect.mapError(unavailable)),
+          productStorefrontOf(legalEntityId, {
+            akros: AKROS_STOREFRONT_ORIGIN,
+            shop: SHOP_STOREFRONT_ORIGIN,
+          }),
+        ],
+        { concurrency: 1 },
       );
-      const shop = yield* productStorefrontOf(legalEntityId, {
-        akros: AKROS_STOREFRONT_ORIGIN,
-        shop: SHOP_STOREFRONT_ORIGIN,
-      });
-      const page =
-        staff && shop !== undefined && staffPage.products.length > 0
-          ? yield* withStorefrontVisibility(staffPage, shop)
-          : staffPage;
-      const ledger = yield* readLedger(view, staff).pipe(Effect.mapError(unavailable));
+      const [page, ledger] = yield* Effect.all(
+        [withStorefrontVisibility(staffPage, shop, staff), readLedger(view, staff).pipe(Effect.mapError(unavailable))],
+        { concurrency: 1 },
+      );
       const [orderList, catalogMetadata, marketMetadata] = yield* Effect.all(
         [
           readOrderPage(view, storefront),

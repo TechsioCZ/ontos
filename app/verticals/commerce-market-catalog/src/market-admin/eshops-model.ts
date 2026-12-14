@@ -40,11 +40,16 @@ declare const ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT: string | undefined;
 declare const ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT: string | undefined;
 
 const storefrontOrigin = (appId: string): string | undefined => {
-  if (appId === AKROS_STOREFRONT && typeof ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT !== 'undefined') {
-    return ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT;
-  }
-  if (appId === SHOP_STOREFRONT && typeof ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT !== 'undefined') {
-    return ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT;
+  // Only an absent lexical build constant can throw here, as in Merchandise's storefront URL boundary.
+  try {
+    if (appId === AKROS_STOREFRONT) {
+      return ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT;
+    }
+    if (appId === SHOP_STOREFRONT) {
+      return ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT;
+    }
+  } catch {
+    return undefined;
   }
   return undefined;
 };
