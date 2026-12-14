@@ -1,0 +1,422 @@
+// Run from app/ on one clean checkout: native prepare -> migrate -> services.
+// Publication consumes the original per-unit native receipts, never the build or the service labels.
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+
+import { CoreDatabase } from '../../app/packages/core-runtime/src/db/client.ts';
+import {
+  applicationCompositionRevision,
+  decodeActiveApplicationCompositionSnapshot,
+} from '../../app/scripts/active-application-composition.mts';
+import {
+  ApplicationCompositionAuthorityAdminDatabaseLive,
+  runApplicationCompositionMigration,
+  withApplicationCompositionPublicationLock,
+} from '../../app/scripts/application-composition-authority-publication.mts';
+import { ApplicationCompositionLegacyOwnersLive } from '../../app/scripts/application-composition-legacy-owners.mts';
+import {
+  applicationMigrationPublicationMode,
+  materializeApplicationMigrationProvider,
+} from '../../app/scripts/application-migration-publication.mts';
+import {
+  assertMigrationVerificationOnly,
+  assertSameApplicationMigrationTargets,
+  prepareApplicationMigrationPlan,
+  readApplicationMigrationRequirements,
+} from '../../app/scripts/application-migration-runtime.mts';
+import { readReviewedApplicationReleaseIntent } from '../../app/scripts/application-release-intent.mts';
+import {
+  deployImmutableNodeRelease,
+  deriveImmutableNodeReleasePlan,
+  makeImmutableNodeReleasePublicationCandidate,
+  observeImmutableNodeReceipt,
+  requirePlannedSourceRevision,
+} from '../../app/scripts/immutable-application-release.mts';
+import { materializeZeropsEnvironment } from '../../app/scripts/materialize-zerops-environment.mts';
+import { OpsShellLive, runCommand } from '../../app/scripts/ops/ops-shell.mts';
+import {
+  configuredInitialCutover,
+  readExpectedPublication,
+  readPublishedSnapshot,
+} from '../../app/scripts/publish-active-application-composition.mts';
+import { ZEROPS_PUBLIC_API_URL, ZeropsPublicApi, ZeropsPublicApiLive } from '../../app/scripts/zerops-public-api.mts';
+import { inspect } from './zerops-main.mjs';
+import {
+  assertInventory,
+  assertMigration,
+  assertReceipt,
+  installationOrder,
+  internal,
+  internalRecipe,
+  pushArgs,
+} from './zerops-main-install-contract.mjs';
+import { holderQuery, lockWitness } from './zerops-main-install-lock.mjs';
+
+const require = createRequire(new URL('../../app/package.json', import.meta.url));
+const { Effect, Layer, Option, Redacted } = require('effect');
+const { FetchHttpClient } = require('effect/http');
+const { Reactivity } = require('effect/reactivity');
+const { NodeRuntime, NodeServices } = require('@effect/platform-node');
+const { parse, stringify } = require('yaml');
+const root = resolve(import.meta.dirname, '../..');
+const intentFile = 'topology/application-release-intent.json';
+const text = (path) => readFileSync(path, 'utf8');
+const read = (path) => JSON.parse(text(path));
+const write = (path, value) => writeFileSync(path, `${JSON.stringify(value)}\n`, { flag: 'wx', mode: 0o600 });
+
+function context() {
+  const env = process.env;
+  const plan = JSON.parse(env.MAIN_PLAN);
+  const placement = JSON.parse(env.MAIN_PLACEMENT);
+  const order = installationOrder(plan, placement);
+  const temp = realpathSync(env.RUNNER_TEMP);
+  if (
+    process.cwd() !== join(root, 'app') ||
+    !relative(root, temp).startsWith('../') ||
+    env.ONTOS_GREENFIELD_PROOF_FILE !== join(temp, 'greenfield.json') ||
+    env.GITHUB_SHA !== plan.sha ||
+    env.MAIN_ZEROPS_PROJECT_ID !== placement.projectId ||
+    env.ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL !== env.MAIN_COMPOSITION_URL ||
+    !env.CLOUDFLARE_ACCOUNT_ID ||
+    new URL(env.MAIN_COMPOSITION_URL).pathname.split('/')[4] !== env.CLOUDFLARE_ACCOUNT_ID ||
+    !env.CLOUDFLARE_API_TOKEN ||
+    !env.DATABASE_URL ||
+    !env.DATABASE_ADMIN_URL
+  ) {
+    throw new Error('Invalid main installation environment');
+  }
+  const file = (name) => join(temp, name);
+  return {
+    env,
+    plan,
+    placement,
+    order,
+    file,
+    candidateFile: file('candidate.json'),
+    expectedCompositionFile: file('expected-composition.json'),
+    selectionFile: file('selection.json'),
+    zeropsYamlPath: file('zerops.yaml'),
+  };
+}
+
+const clean = ({ plan }) => requirePlannedSourceRevision(root, { sourceRevision: plan.sha }, 'Main source changed');
+
+// Always rediscover placement through the same masked, read-only gate. Do not retain provider bodies.
+const inspectLive = ({ env, plan, placement }, fresh) =>
+  Effect.tryPromise(async () => {
+    let list;
+    const live = await inspect(env, plan, async (path) => {
+      const response = await fetch(`${ZEROPS_PUBLIC_API_URL}${path}`, {
+        headers: { Authorization: `Bearer ${env.MAIN_ZEROPS_READ_TOKEN}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error('Main provider inspection failed');
+      const body = await response.json();
+      if (path.includes('/service-stack?')) list = body.list;
+      return body;
+    });
+    assertInventory(plan, placement, live, list, fresh);
+  });
+
+const readBaseline = ({ file }) =>
+  Effect.gen(function* () {
+    const encoded = text(file('baseline.json'));
+    return encoded.trim() === 'null' ? null : yield* decodeActiveApplicationCompositionSnapshot(encoded);
+  });
+
+const prepare = (ctx) =>
+  Effect.gen(function* () {
+    const { candidateFile, expectedCompositionFile, selectionFile, zeropsYamlPath, plan, placement, env, file } = ctx;
+    const source = yield* materializeZeropsEnvironment(text('zerops.yaml'), {
+      environment: 'production',
+      spiceDbEndpoint: 'spicedb:50051',
+      compositionIntentFile: intentFile,
+    });
+    if (text(zeropsYamlPath) !== source) throw new Error('Deployment YAML differs from the native production recipe');
+    const intent = yield* readReviewedApplicationReleaseIntent(intentFile);
+    const baseline = yield* readBaseline(ctx);
+    const { candidate, composition } = yield* readExpectedPublication({
+      candidateFile,
+      expectedCompositionFile,
+      selectionFile,
+      intent,
+    });
+    const assets = new Map();
+    for (const unit of plan.units) {
+      const target = placement.targets.find((entry) => entry.setup === unit.setup);
+      const release = yield* deriveImmutableNodeReleasePlan({
+        appDirectory: resolve(unit.path),
+        backend: { transport: 'node-http', baseUrl: target.baseUrl },
+        projectId: placement.projectId,
+        serviceId: target.serviceId,
+        setup: unit.setup,
+        workersDevSubdomain: env.MAIN_WORKERS_DEV_SUBDOMAIN,
+      });
+      const receipt = read(file(`${unit.id}.assets.json`));
+      if (
+        release.sourceRevision !== plan.sha ||
+        release.appId !== unit.id ||
+        !isDeepStrictEqual(receipt.plan, release)
+      ) {
+        throw new Error('Asset receipt is not for this exact build and placement');
+      }
+      assets.set(unit.setup, receipt);
+    }
+    const preflight = yield* makeImmutableNodeReleasePublicationCandidate({
+      approvedBaseline: baseline ?? undefined,
+      currentSourceRevision: plan.sha,
+      intent,
+      selection: read(selectionFile),
+      phase: 'preflight',
+      receipts: [],
+      freshAssets: [...assets.values()].slice(0, -1),
+      shell: assets.get('shellsuperapp'),
+    });
+    if (
+      !isDeepStrictEqual(preflight, candidate) ||
+      applicationCompositionRevision(composition) !== composition.revision
+    ) {
+      throw new Error('Prepared target does not match the reviewed fresh receipts');
+    }
+    const guard = { baselineRevision: candidate.baseline.revision, targetRevision: composition.revision };
+    const identity = { sha: plan.sha, projectId: placement.projectId, ...guard };
+    return { ...ctx, source, assets, guard, identity, baseline };
+  });
+
+const checkBeforeMigration = (ctx) =>
+  Effect.gen(function* () {
+    yield* inspectLive(ctx, ctx.baseline === null);
+    yield* configuredInitialCutover('production', {
+      projectId: ctx.placement.projectId,
+      serviceId: ctx.placement.services.migrator,
+    });
+    const stored = yield* readPublishedSnapshot;
+    if (Option.isNone(stored)) {
+      if (ctx.baseline !== null) throw new Error('Main provider baseline disappeared');
+    } else {
+      const current = yield* decodeActiveApplicationCompositionSnapshot(stored.value);
+      if (
+        applicationCompositionRevision(current.composition) !== current.composition.revision ||
+        !isDeepStrictEqual(current.composition, ctx.baseline?.composition)
+      )
+        throw new Error('Main provider baseline changed');
+    }
+  });
+
+// A version label is not a source attestation. Require the exact clean push, a provider-side
+// HEAD assertion, successful readiness, and a new native version bound to both IDs.
+const pushInternal = (ctx, setup, source, witness) =>
+  Effect.gen(function* () {
+    const { placement, file } = ctx;
+    const serviceId = placement.services[setup];
+    const api = yield* ZeropsPublicApi;
+    const status = (yield* api.serviceStack(serviceId)).status;
+    const previous = status === 'ACTIVE' ? yield* api.activeAppVersion(placement.projectId, serviceId) : null;
+    if (setup === 'migrator' && status !== 'READY_TO_DEPLOY' && status !== 'STOPPED')
+      throw new Error('Unexpected migrator state');
+    const recipe = internalRecipe(parse(source).zerops, setup, placement.sha, witness);
+    const yamlPath = file(`install-${setup}.yaml`);
+    writeFileSync(yamlPath, stringify({ zerops: [recipe] }), { mode: 0o600 });
+    const push = Effect.gen(function* () {
+      yield* clean(ctx);
+      yield* runCommand({
+        command: 'zcli',
+        cwd: root,
+        args: pushArgs(placement, setup, yamlPath),
+        captureProviderFailure: true,
+        env: { ZEROPS_TOKEN: Redacted.make(ctx.env.ZEROPS_TOKEN) },
+      });
+      yield* clean(ctx);
+      const nativeVersion = yield* api.activeAppVersion(placement.projectId, serviceId);
+      if (previous?.id === nativeVersion.id) throw new Error('Native service did not advance');
+      const receipt = {
+        nativeVersion,
+        sourceEvidence: { kind: 'witnessed-clean-git-push', sourceRevision: placement.sha },
+      };
+      assertReceipt(receipt, placement, setup);
+      return receipt;
+    });
+    if (setup !== 'migrator') return yield* push;
+    // The uninterruptible release also runs for a failed/ambiguous push or a failed readback.
+    // A stop failure is fatal, not evidence that the migration completed.
+    return yield* withMigratorShutdown(push, api, serviceId);
+  });
+
+export function withMigratorShutdown(push, api, serviceId) {
+  return Effect.acquireUseRelease(
+    Effect.void,
+    () => push,
+    () => api.stopService(serviceId).pipe(Effect.orDie),
+  );
+}
+
+const migrate = (ctx) =>
+  Effect.gen(function* () {
+    const requirements = yield* readApplicationMigrationRequirements(intentFile);
+    const before = yield* prepareApplicationMigrationPlan(requirements);
+    const mode = applicationMigrationPublicationMode(before.plan);
+    if (ctx.baseline === null && (requirements.mode !== 'all' || mode === 'none')) {
+      throw new Error('First installation requires full native owner initialization');
+    }
+    const check = checkBeforeMigration(ctx);
+    const record = { ...ctx.identity, mode };
+    yield* Effect.logInfo(`Main migration: ${mode} at ${ctx.plan.sha}`);
+    if (mode === 'none') {
+      yield* withApplicationCompositionPublicationLock(check, ctx.guard);
+    } else {
+      const yaml = yield* materializeApplicationMigrationProvider(ctx.source, {
+        intentFile,
+        verifyOnly: mode === 'verify-only',
+      });
+      const deployment = Effect.gen(function* () {
+        yield* check;
+        const db = yield* CoreDatabase;
+        const witness = lockWitness(yield* db.executor.$client.unsafe(holderQuery));
+        const receipt = yield* pushInternal(ctx, 'migrator', yaml, witness);
+        const after = yield* prepareApplicationMigrationPlan(requirements);
+        yield* assertSameApplicationMigrationTargets(before.nativeTargets, after.nativeTargets);
+        yield* assertMigrationVerificationOnly(after.plan);
+        return receipt;
+      });
+      record.migrator = yield* runApplicationCompositionMigration(deployment, check, ctx.guard, mode);
+    }
+    write(ctx.file('migration.json'), record);
+  });
+
+const installNode = (ctx, setup) =>
+  Effect.gen(function* () {
+    const { candidateFile, selectionFile, expectedCompositionFile, zeropsYamlPath, placement, assets, file } = ctx;
+    const unit = ctx.plan.units.find((entry) => entry.setup === setup);
+    const path = file(`${unit.id}.receipt.json`);
+    const assetReceipt = assets.get(setup);
+    if (existsSync(path)) {
+      // Never push over prior success on a same-run retry. Re-observe the original pins and deployment.
+      const receipt = read(path);
+      assertReceipt(receipt, placement, setup);
+      if (
+        !isDeepStrictEqual(receipt.plan, assetReceipt.plan) ||
+        !isDeepStrictEqual(receipt.artifacts, assetReceipt.artifacts) ||
+        receipt.assetsVersionId !== assetReceipt.assetsVersionId
+      )
+        throw new Error('Retried Node assets changed');
+      yield* withApplicationCompositionPublicationLock(observeImmutableNodeReceipt(receipt), ctx.guard);
+      return receipt;
+    }
+    // This native operation acquires its own baseline/target lock; never nest the same session lock.
+    const receipt = yield* deployImmutableNodeRelease({
+      appDirectory: resolve(unit.path),
+      assetReceipt,
+      candidateFile,
+      expectedCompositionFile,
+      intentFile,
+      selectionFile,
+      zeropsYamlPath,
+    });
+    assertReceipt(receipt, placement, setup);
+    write(path, receipt);
+    return receipt;
+  });
+
+const installServices = (ctx) =>
+  Effect.gen(function* () {
+    const { file, placement, order, identity } = ctx;
+    const migration = read(file('migration.json'));
+    assertMigration(migration, identity, placement);
+    const api = yield* ZeropsPublicApi;
+    const requirements = yield* readApplicationMigrationRequirements(intentFile);
+    const current = yield* prepareApplicationMigrationPlan(requirements);
+    yield* assertMigrationVerificationOnly(current.plan);
+    if ((migration.mode === 'none') !== (applicationMigrationPublicationMode(current.plan) === 'none')) {
+      throw new Error('Migration receipt does not cover the reviewed owners');
+    }
+    if (migration.migrator && (yield* api.serviceStack(placement.services.migrator)).status !== 'STOPPED') {
+      throw new Error('Privileged migrator not stopped');
+    }
+    const installed = {};
+    for (const setup of order.slice(1)) {
+      yield* Effect.logInfo(`Installing ${setup} at ${identity.sha}`);
+      if (!internal.includes(setup)) {
+        installed[setup] = yield* installNode(ctx, setup);
+        continue;
+      }
+      const path = file(`install-${setup}.json`);
+      installed[setup] = yield* withApplicationCompositionPublicationLock(
+        Effect.gen(function* () {
+          yield* inspectLive(ctx, false);
+          if (existsSync(path)) {
+            const receipt = read(path);
+            assertReceipt(receipt, placement, setup);
+            const current = yield* api.activeAppVersion(placement.projectId, placement.services[setup]);
+            if (!isDeepStrictEqual(current, receipt.nativeVersion)) throw new Error('Internal service drift on retry');
+            return receipt;
+          }
+          const receipt = yield* pushInternal(ctx, setup, ctx.source);
+          write(path, receipt);
+          return receipt;
+        }),
+        ctx.guard,
+      );
+    }
+    yield* withApplicationCompositionPublicationLock(
+      Effect.gen(function* () {
+        yield* clean(ctx);
+        yield* inspectLive(ctx, false);
+        for (const [setup, receipt] of Object.entries(installed)) {
+          const current = yield* api.activeAppVersion(placement.projectId, placement.services[setup]);
+          if (!isDeepStrictEqual(current, receipt.nativeVersion)) throw new Error('Installed service version changed');
+        }
+        write(file('installation.json'), {
+          ...migration,
+          spicedb: installed.spicedb,
+          outbox: installed['outbox-worker-host'],
+        });
+      }),
+      ctx.guard,
+    );
+  });
+
+if (import.meta.main) {
+  const command = process.argv[2];
+  if (!['migrate', 'services'].includes(command) || process.argv.length !== 3) {
+    throw new Error('Usage: node ../.github/scripts/zerops-main-install.mjs migrate|services');
+  }
+  const ctx = context();
+  if (!ctx.env.ZEROPS_TOKEN?.trim() || !isAbsolute(ctx.env.ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY ?? '')) {
+    throw new Error('Require deployment token and absolute private legacy evidence directory');
+  }
+  const services = Layer.mergeAll(
+    ApplicationCompositionAuthorityAdminDatabaseLive,
+    ApplicationCompositionLegacyOwnersLive,
+    OpsShellLive,
+    ZeropsPublicApiLive,
+  ).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        NodeServices.layer,
+        Reactivity.layer,
+        FetchHttpClient.layer,
+        Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'error' }),
+      ),
+    ),
+  );
+  let phase = 'checking main placement';
+  const operation = Effect.gen(function* () {
+    yield* clean(ctx);
+    yield* inspectLive(ctx, false);
+    phase = 'validating the prepared release';
+    const prepared = yield* prepare(ctx);
+    phase = command === 'migrate' ? 'migrating and verifying shutdown' : 'installing services';
+    yield* command === 'migrate' ? migrate(prepared) : installServices(prepared);
+    yield* Effect.logInfo(`Completed ${command} at ${ctx.plan.sha}`);
+  });
+  // Nested provider failures may contain response bodies, credentials or command output.
+  NodeRuntime.runMain(
+    operation.pipe(
+      Effect.provide(services),
+      Effect.catchCause(() => Effect.fail(new Error(`Main installation failed while ${phase}`))),
+    ),
+  );
+}

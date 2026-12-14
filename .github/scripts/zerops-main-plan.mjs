@@ -55,7 +55,13 @@ export function prepare(sha, impact, selection, recipes) {
     ) {
       throw new Error(`Unexpected release placement: ${id}`);
     }
-    return { id, path, packageName, setup: phase.stageSetup };
+    const ports = recipes
+      .find(({ setup }) => setup === phase.stageSetup)
+      .run.ports.filter(({ httpSupport }) => httpSupport);
+    if (ports.length !== 1 || !Number.isInteger(ports[0].port) || ports[0].port < 1 || ports[0].port > 65535) {
+      throw new Error(`Missing or ambiguous HTTP port for ${id}`);
+    }
+    return { id, path, packageName, setup: phase.stageSetup, port: ports[0].port };
   });
   return { sha, setups, units, migratorKeys: migratorKeys(recipes, setups) };
 }

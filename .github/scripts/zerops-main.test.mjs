@@ -15,7 +15,7 @@ const env = {
   GITHUB_EVENT_NAME: 'push',
   GITHUB_REF: 'refs/heads/main',
   GITHUB_SHA: 'a'.repeat(40),
-  MAIN_ZEROPS_PROJECT_ID: 'P'.repeat(22),
+  MAIN_ZEROPS_PROJECT_ID: 'UaSxKjiwQJAAjdugIQq5ZQ',
   MAIN_ZEROPS_READ_TOKEN: 'test',
   MAIN_COMPOSITION_URL: `https://api.cloudflare.com/client/v4/accounts/${'a'.repeat(32)}/storage/kv/namespaces/${'b'.repeat(32)}/values/active`,
 };
@@ -60,7 +60,7 @@ test('collect every deployed migrator reference, including future keys', () => {
 });
 
 function fixture() {
-  const project = { id: projectId, name: 'ontos-main', status: 'ACTIVE', tagList: ['main-autodeploy'] };
+  const project = { id: projectId, name: 'OntOS - PROD', status: 'ACTIVE', tagList: ['main-autodeploy'] };
   const required = {
     migrator: keys,
     spicedb: [
@@ -91,7 +91,7 @@ function fixture() {
     envFile: [
       `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="${env.MAIN_COMPOSITION_URL}"`,
       'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN="never-export"',
-      ...list.map((s) => `${s.name}_zeropsSubdomain="https://${s.name}.zerops.app"`),
+      ...list.map((s) => `${s.name}_zeropsSubdomainString="https://${s.name}-1e7a-\\\${port}.prg1.zerops.app"`),
     ].join('\n'),
   };
   const get = async (path) => {
@@ -107,6 +107,7 @@ test('missing config, wrong event or different SHA makes no provider request', a
   let calls = 0;
   for (const override of [
     { MAIN_ZEROPS_PROJECT_ID: '' },
+    { MAIN_ZEROPS_PROJECT_ID: 'X'.repeat(22) },
     { MAIN_COMPOSITION_URL: '' },
     { MAIN_COMPOSITION_URL: 'https://other.invalid/' },
     { MAIN_ZEROPS_READ_TOKEN: '', ZEROPS_TOKEN: 'other' },
@@ -126,7 +127,9 @@ test('missing config, wrong event or different SHA makes no provider request', a
 test('a stopped migrator is safe to inspect; never export provider secrets or infer a deployment', async () => {
   const placement = await inspect(env, plan, fixture().get);
   assert.equal(placement.targets.length, plan.units.length);
-  assert.equal(placement.targets.at(-1).baseUrl, 'https://shellsuperapp.zerops.app/');
+  assert.deepEqual(Object.keys(placement.services), plan.setups);
+  for (const target of placement.targets) assert.equal(placement.services[target.setup], target.serviceId);
+  assert.equal(placement.targets.at(-1).baseUrl, 'https://shellsuperapp-1e7a-3020.prg1.zerops.app/');
   assert.ok(!JSON.stringify(placement).includes('never-export'));
 });
 
@@ -164,7 +167,7 @@ test('reject scope drift, active migrators, unsafe origins and each absent migra
       f.file.envFile = f.file.envFile.replace('ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN', 'OTHER');
     },
     (f) => {
-      f.file.envFile = f.file.envFile.replace('shellsuperapp.zerops.app', 'unrelated.example');
+      f.file.envFile = f.file.envFile.replace('shellsuperapp-1e7a-', 'unrelated.example');
     },
   ]) {
     const f = fixture();

@@ -71,12 +71,19 @@ function variable(envFile, key) {
     .replace(/^"(.*)"$/, '$1');
 }
 
-function origin(envFile, name) {
-  const value = variable(envFile, `${name}_zeropsSubdomain`);
-  if (!/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+zerops\.app\/?$/.test(value)) {
+// A fresh service has no deployed port yet. Its registered template and the reviewed
+// production recipe determine the same URL both before and after the first push.
+function origin(envFile, name, port) {
+  const value = variable(envFile, `${name}_zeropsSubdomainString`).replace('\\${port}', '${port}');
+  if (
+    value !== `https://${name}-1e7a-\${port}.prg1.zerops.app` ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  ) {
     throw new Error(`Missing or invalid automatic origin for ${name}`);
   }
-  return `https://${value.replace(/^https:\/\//, '').replace(/\/$/, '')}/`;
+  return `${value.replace('${port}', String(port))}/`;
 }
 
 export async function inspect(env, plan, get) {
@@ -87,7 +94,7 @@ export async function inspect(env, plan, get) {
     env.GITHUB_REF !== 'refs/heads/main' ||
     !/^[0-9a-f]{40}$/.test(sha) ||
     sha !== plan.sha ||
-    !nativeId(projectId) ||
+    projectId !== 'UaSxKjiwQJAAjdugIQq5ZQ' ||
     !/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/storage\/kv\/namespaces\/[a-f0-9]{32}\/values\/active$/.test(
       env.MAIN_COMPOSITION_URL,
     ) ||
@@ -100,12 +107,12 @@ export async function inspect(env, plan, get) {
   const project = await get(`/project/${projectId}`);
   if (
     project.id !== projectId ||
-    project.name !== 'ontos-main' ||
+    project.name !== 'OntOS - PROD' ||
     project.status !== 'ACTIVE' ||
     !Array.isArray(project.tagList) ||
     !project.tagList.includes('main-autodeploy')
   ) {
-    throw new Error('Expected the active, explicitly tagged ontos-main project');
+    throw new Error('Expected the active, explicitly tagged OntOS - PROD project');
   }
   const inventory = await get(`/project/${projectId}/service-stack?isSystem=false&limit=100`);
   const services = checkServices(projectId, inventory, plan);
@@ -115,14 +122,17 @@ export async function inspect(env, plan, get) {
   if (variable(envFile, sourceUrl) !== env.MAIN_COMPOSITION_URL || !variable(envFile, readToken)) {
     throw new Error('Expected the separate main KV source and a runtime read token');
   }
-  const targets = plan.units.map(({ setup }) => {
+  const targets = plan.units.map(({ setup, port }) => {
     const service = services.get(setup.replaceAll('-', ''));
-    return { setup, serviceId: service.id, baseUrl: origin(envFile, service.name) };
+    return { setup, serviceId: service.id, baseUrl: origin(envFile, service.name, port) };
   });
   if (!targets.length || new Set(targets.map((t) => t.baseUrl)).size !== targets.length) {
     throw new Error('Expected distinct registered origins for every release unit');
   }
-  return { sha, projectId, targets };
+  const serviceIds = Object.fromEntries(
+    plan.setups.map((setup) => [setup, services.get(setup.replaceAll('-', '')).id]),
+  );
+  return { sha, projectId, targets, services: serviceIds };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

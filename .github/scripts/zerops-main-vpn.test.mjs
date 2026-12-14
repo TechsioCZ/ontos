@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { migrationEnv, services, validateCommand } from './zerops-main-vpn.mjs';
+
+const projectId = 'UaSxKjiwQJAAjdugIQq5ZQ';
+const env = {
+  GITHUB_REPOSITORY: 'TechsioCZ/ontos',
+  GITHUB_REF: 'refs/heads/main',
+  GITHUB_EVENT_NAME: 'schedule',
+  GITHUB_SHA: 'a'.repeat(40),
+  MAIN_ZEROPS_PROJECT_ID: projectId,
+};
+const refresh = ['exec', '--', 'node', '../.github/scripts/zerops-main-publish.mjs', 'refresh'];
+
+test('only the exact main lease refresh can execute on a schedule', () => {
+  for (const args of [['up'], refresh, ['down']]) validateCommand(env, args);
+  const publish = [...refresh.slice(0, -1), 'publish'];
+  validateCommand({ ...env, GITHUB_EVENT_NAME: 'push' }, publish);
+  for (const args of [publish, [...refresh, '--extra'], ['exec', '--', 'sh'], ['up', 'extra'], ['down', 'extra']]) {
+    assert.throws(() => validateCommand(env, args));
+  }
+  for (const change of [
+    { GITHUB_REF: 'refs/heads/other' },
+    { GITHUB_REPOSITORY: 'fork/ontos' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { MAIN_ZEROPS_PROJECT_ID: 'other' },
+    { ZEROPS_PROJECT_ID: 'other' },
+  ])
+    assert.throws(() => validateCommand({ ...env, ...change }, refresh));
+});
+
+function fixture() {
+  const project = { id: projectId, name: 'OntOS - PROD', status: 'ACTIVE' };
+  const list = ['db18', 'migrator', 'spicedb'].map((name, i) => ({
+    id: String(i).repeat(22),
+    name,
+    projectId,
+    subdomainAccess: false,
+    isSystem: false,
+    status: ['ACTIVE', 'STOPPED', 'READY_TO_DEPLOY'][i],
+  }));
+  const pg = {
+    hostname: 'db18',
+    port: '5432',
+    dbName: 'db/test',
+    superUser: 'admin',
+    superUserPassword: 'a@:/%#?=',
+    password: 'rt',
+  };
+  const vault = {
+    [list[1].id]: {
+      ASSORTMENT_DB_PASSWORD: 'a',
+      PARTY_REGISTRY_DB_PASSWORD: 'b',
+      PARTY_REGISTRY_WORKER_DB_PASSWORD: 'c',
+      SHELL_GATEWAY_ISSUER_DB_PASSWORD: 'd',
+    },
+    [list[2].id]: {
+      SPICEDB_DATABASE_PASSWORD: 'e',
+      SPICEDB_GRPC_PRESHARED_KEY: 'f',
+      SPICEDB_GRPC_TLS_CERT: 'multi\nline',
+      SPICEDB_GRPC_TLS_KEY: 'not-for-child',
+    },
+  };
+  const calls = [];
+  const get = async (path) => {
+    calls.push(path);
+    if (path === `/project/${projectId}`) return project;
+    if (path === `/project/${projectId}/service-stack?isSystem=false&limit=100`) return { list, total: list.length };
+    if (path === `/project/${projectId}/env-file?name=db18&overrideEnvIsolation=service&userOnly=false&reveal=true`) {
+      return {
+        envFile: Object.entries(pg)
+          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+          .join('\r\n'),
+      };
+    }
+    const [, id, offset] = /^\/service-stack\/(\w+)\/user-data\?limit=100&offset=(\d+)&keyContains=\w+$/.exec(path);
+    const entries = Object.entries(vault[id]);
+    const [key, content] = entries[offset];
+    return { list: [{ key, content, serviceStackId: id, projectId }], total: entries.length };
+  };
+  return { get, list, project, pg, vault, calls };
+}
+
+test('refresh reads generated db18 credentials only; migration adds the exact runtime identities and SpiceDB', async () => {
+  const { get, calls } = fixture();
+  const stacks = await services(get);
+  const pair = await migrationEnv(stacks, '10.0.0.2', true, get);
+  assert.equal(calls.length, 3);
+  assert.equal(pair.DATABASE_ADMIN_URL, 'postgresql://admin:a%40%3A%2F%25%23%3F%3D@10.0.0.2:5432/db%2Ftest');
+  assert.equal(pair.DATABASE_URL, 'postgresql://ontos_runtime:rt@10.0.0.2:5432/db%2Ftest');
+  assert.equal(pair.SPICEDB_DATABASE_PASSWORD, undefined);
+  const settings = await migrationEnv(stacks, '10.0.0.2', false, get);
+  assert.deepEqual(settings, {
+    ...pair,
+    ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:a@10.0.0.2:5432/db%2Ftest',
+    PARTY_REGISTRY_DATABASE_URL: 'postgresql://party_registry_runtime:b@10.0.0.2:5432/db%2Ftest',
+    PARTY_REGISTRY_WORKER_DATABASE_URL: 'postgresql://party_registry_worker:c@10.0.0.2:5432/db%2Ftest',
+    SHELL_GATEWAY_ISSUER_DATABASE_URL: 'postgresql://shell_gateway_issuer:d@10.0.0.2:5432/db%2Ftest',
+    SPICEDB_DATABASE_PASSWORD: 'e',
+    SPICEDB_PRESHARED_KEY: 'f',
+    SPICEDB_CA_CERT: 'multi\nline',
+    SPICEDB_ENDPOINT: 'spicedb:50051',
+  });
+});
+
+test('foreign, public, ambiguous, pooled or masked inputs cannot reach the child', async () => {
+  for (const change of [
+    (f) => {
+      f.project.name = 'ontos-main';
+    },
+    (f) => {
+      f.list[0].projectId = 'other';
+    },
+    (f) => {
+      f.list[0].subdomainAccess = true;
+    },
+    (f) => {
+      f.list[1].name = 'db18';
+    },
+    (f) => {
+      f.pg.hostname = 'other';
+    },
+    (f) => {
+      f.pg.port = '6432';
+    },
+    (f) => {
+      f.pg.superUserPassword = 'REDACTED';
+    },
+    (f) => {
+      delete f.pg.password;
+    },
+    (f) => {
+      f.vault[f.list[2].id].SPICEDB_DATABASE_PASSWORD = '*****';
+    },
+  ]) {
+    const f = fixture();
+    change(f);
+    await assert.rejects(async () => migrationEnv(await services(f.get), '10.0.0.2', false, f.get));
+  }
+});

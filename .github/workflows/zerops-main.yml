@@ -1,12 +1,18 @@
-name: Prepare main release for Zerops
+name: Zerops PROD – main
 
 on:
   push:
     branches: [main]
+  # The approved composition expires in 24 hours. Never select a release from the cron checkout.
+  schedule:
+    - cron: '17 */6 * * *'
   pull_request:
     branches: [main]
     paths:
       - '.github/scripts/zerops-main*.mjs'
+      - 'app/scripts/greenfield-*.mts'
+      - 'app/scripts/tests/greenfield-*.mts'
+      - 'app/scripts/publish-active-application-composition.mts'
       - '.github/workflows/zerops-main.yml'
       - 'app/zerops.yaml'
       - 'app/topology/application-release-intent.json'
@@ -15,11 +21,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: zerops-main-${{ github.ref }}
+  group: zerops-main-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   plan:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -52,7 +59,8 @@ jobs:
         run: |
           set -euo pipefail
           : "${MAIN_PLAN:?Expected the reviewed source plan}"
-          mise exec -- node --test ../.github/scripts/zerops-main.test.mjs
+          mise exec -- node --test ../.github/scripts/zerops-main*.test.mjs
+          mise exec -- pnpm exec rstest --project scripts scripts/tests/greenfield-inventory.test.mts
           mise exec -- node scripts/authorization-catalog-artifact.mts --check
 
   gate:
@@ -74,7 +82,7 @@ jobs:
           SOURCE: ${{ vars.MAIN_COMPOSITION_URL }}
           SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
         run: |
-          if [[ -z "$SOURCE" || "$SOURCE" =~ [[:space:]] || ! "$PROJECT_ID" =~ ^[[:alnum:]]{22}$ || ! "$SUBDOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+          if [[ -z "$SOURCE" || "$SOURCE" =~ [[:space:]] || "$PROJECT_ID" != UaSxKjiwQJAAjdugIQq5ZQ || ! "$SUBDOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
             echo '::error::Check MAIN_ZEROPS_PROJECT_ID, MAIN_COMPOSITION_URL and MAIN_WORKERS_DEV_SUBDOMAIN.'
             exit 1
           fi
@@ -124,33 +132,101 @@ jobs:
           placement="$(node .github/scripts/zerops-main.mjs)"
           echo "placement=$placement" >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: [plan, inspect]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+  release:
+    name: ${{ github.event_name == 'schedule' && 'Renew approved PROD release' || 'Deploy verified main to PROD' }}
+    needs: [plan, gate, inspect]
+    if: >-
+      !cancelled() && github.repository == 'TechsioCZ/ontos' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'push' && needs.inspect.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    environment:
+      name: ontos-main
+      url: https://ontos-prod.web-revolution.cz
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    env:
+      MAIN_PLAN: ${{ needs.plan.outputs.plan }}
+      MAIN_PLACEMENT: ${{ needs.inspect.outputs.placement }}
+      MAIN_ZEROPS_PROJECT_ID: ${{ vars.MAIN_ZEROPS_PROJECT_ID }}
+      MAIN_COMPOSITION_URL: ${{ vars.MAIN_COMPOSITION_URL }}
+      MAIN_WORKERS_DEV_SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
+      OUTBOX_WORKER_MODE: host
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/install-app
-      - name: Build and verify immutable Node envelopes without deployment credentials
-        working-directory: app
-        env:
-          MAIN_PLAN: ${{ needs.plan.outputs.plan }}
-          MAIN_PLACEMENT: ${{ needs.inspect.outputs.placement }}
-          MAIN_WORKERS_DEV_SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
-        run: mise exec -- node ../.github/scripts/zerops-main-build.mjs
-
-  promotion:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Refuse promotion without a native first-install and publication path
+      - name: Materialize the native production recipe and verify all reviewed builds without credentials
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mise exec -- node scripts/materialize-zerops-environment.mts --environment production \
+            --spicedb-endpoint spicedb:50051 --input zerops.yaml --output "$RUNNER_TEMP/zerops.yaml"
+          mise exec -- node ../.github/scripts/zerops-main-build.mjs build
+      - name: Bind the operator to this main revision, private evidence directory and PROD namespace
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          echo '::error::Local builds are not deployed receipts. Greenfield cutover, locked migration and publication are not wired. No provider writes performed.'
-          exit 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$MAIN_ZEROPS_PROJECT_ID" = UaSxKjiwQJAAjdugIQq5ZQ
+          [[ "$MAIN_COMPOSITION_URL" =~ ^https://api\.cloudflare\.com/client/v4/accounts/([a-f0-9]{32})/storage/kv/namespaces/0f24634146d14506b6f2333b6069600d/values/active$ ]]
+          echo "CLOUDFLARE_ACCOUNT_ID=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          echo "ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=$MAIN_COMPOSITION_URL" >> "$GITHUB_ENV"
+          mkdir -m 700 "$RUNNER_TEMP/evidence"
+          echo "ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "ONTOS_GREENFIELD_PROOF_FILE=$RUNNER_TEMP/greenfield.json" >> "$GITHUB_ENV"
+      - name: Connect only to the private PROD database
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs up
+      - name: Prove the empty installation or revalidate its durable identity under lock
+        if: github.event_name == 'push'
+        env: &operator
+          ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MAIN_CLOUDFLARE_API_TOKEN }}
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node scripts/publish-active-application-composition.mts prove-greenfield --environment production
+      - name: Retain and verify immutable assets under the native publication lock
+        if: github.event_name == 'push'
+        env: *operator
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-build.mjs assets
+      - name: Capture the approved baseline and freeze the target before migration
+        if: github.event_name == 'push'
+        env: *operator
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-publish.mjs prepare
+      - name: Recheck main before starting the irreversible part of the rollout
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Migrate under lock, verify the database and stop the migrator
+        if: github.event_name == 'push'
+        env: &installer
+          ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
+          MAIN_ZEROPS_READ_TOKEN: ${{ secrets.MAIN_ZEROPS_READ_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MAIN_CLOUDFLARE_API_TOKEN }}
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-install.mjs migrate
+      - name: Deploy reviewed providers, worker host and Shell with version readback
+        if: github.event_name == 'push'
+        env: *installer
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-install.mjs services
+      - name: Publish only the witnessed target and verify the public login
+        if: github.event_name == 'push'
+        env: *operator
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-publish.mjs publish
+      - name: Re-observe the approved release, renew its lease and verify the public login
+        if: github.event_name == 'schedule'
+        env: *operator
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-publish.mjs refresh
+      - name: Unregister this runner's VPN key
+        if: always() && steps.vpn.outcome != 'skipped'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
+        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs down
