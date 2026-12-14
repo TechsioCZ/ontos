@@ -2,8 +2,10 @@
 
 ```mermaid
 flowchart TB
-  shell[OntOS Shell/Core Runtime\ncontract catalog + governed gateways]
-  operations[Commerce Operations\nstaff workflows over public contracts]
+  subgraph ontos["OntOS Shell and existing Admin"]
+    shell[Shell/Core Runtime\ncontract catalog + governed gateways]
+    operations[Commerce Operations in Admin\nmodule-owned staff workflows]
+  end
   commerceapi[Commerce Storefront API\nthin native channel edge]
   portalauth[Commerce Portal Auth\nseparate BetterAuth realm]
   storefronts[External Storefront Applications\n+ local BFF/proxies]
