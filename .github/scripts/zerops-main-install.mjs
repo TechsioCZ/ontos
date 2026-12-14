@@ -33,6 +33,7 @@ import {
   readApplicationMigrationRequirements,
   reconcileApplicationMigrationOwner,
 } from '../../app/scripts/application-migration-runtime.mts';
+import { saveGreenfieldProgress } from '../../app/scripts/greenfield-composition.mts';
 import { readReviewedApplicationReleaseIntent } from '../../app/scripts/application-release-intent.mts';
 import {
   deployImmutableNodeRelease,
@@ -58,6 +59,9 @@ import {
   installationOrder,
   internal,
   internalRecipe,
+  receiptName,
+  releaseDocuments,
+  restoredInputs,
   pushArgs,
 } from './zerops-main-install-contract.mjs';
 import {
@@ -119,7 +123,7 @@ function context() {
 const clean = ({ plan }) => requirePlannedSourceRevision(root, { sourceRevision: plan.sha }, 'Main source changed');
 
 // Always rediscover placement through the same masked, read-only gate. Do not retain provider bodies.
-const inspectLive = ({ env, plan, placement, baseline }, installing = false) =>
+const inspectLive = ({ env, plan, placement, baseline }, witnessed = {}) =>
   Effect.tryPromise(async () => {
     let list;
     const live = await inspect(env, plan, async (path) => {
@@ -133,7 +137,7 @@ const inspectLive = ({ env, plan, placement, baseline }, installing = false) =>
       if (path.includes('/service-stack?')) list = body.list;
       return body;
     });
-    assertInventory(plan, placement, live, list, baseline === null, installing);
+    assertInventory(plan, placement, live, list, baseline === null, witnessed);
   });
 
 const readBaseline = ({ file }) =>
@@ -460,15 +464,13 @@ const migrate = (ctx) =>
     write(ctx.file('migration.json'), record);
   }).pipe(Effect.scoped);
 
-const installNode = (ctx, setup) =>
+const installNode = (ctx, setup, prior) =>
   Effect.gen(function* () {
-    const { candidateFile, selectionFile, expectedCompositionFile, zeropsYamlPath, placement, assets, file } = ctx;
-    const unit = ctx.plan.units.find((entry) => entry.setup === setup);
-    const path = file(`${unit.id}.receipt.json`);
+    const { candidateFile, selectionFile, expectedCompositionFile, zeropsYamlPath, placement, assets } = ctx;
     const assetReceipt = assets.get(setup);
-    if (existsSync(path)) {
+    if (prior) {
       // Never push over prior success on a same-run retry. Re-observe the original pins and deployment.
-      const receipt = read(path);
+      const receipt = prior;
       assertReceipt(receipt, placement, setup);
       if (
         !isDeepStrictEqual(receipt.plan, assetReceipt.plan) ||
@@ -490,11 +492,37 @@ const installNode = (ctx, setup) =>
       zeropsYamlPath,
     });
     assertReceipt(receipt, placement, setup);
-    write(path, receipt);
     return receipt;
   });
 
-const installServices = (ctx) =>
+// Keep only the reviewed release inputs and original successful provider receipts.
+// A lost runner resumes the same push; a provider change without a receipt fails closed.
+const checkpoint = (ctx, installed) =>
+  Effect.gen(function* () {
+    const files = Object.fromEntries(releaseDocuments(ctx.plan).map((name) => [name, read(ctx.file(`${name}.json`))]));
+    for (const [setup, receipt] of Object.entries(installed)) files[receiptName(setup)] = receipt;
+    yield* saveGreenfieldProgress(
+      ctx.env.ONTOS_GREENFIELD_PROOF_FILE,
+      JSON.stringify({
+        run: ctx.env.GITHUB_RUN_ID,
+        sha: ctx.plan.sha,
+        baselineRevision: ctx.guard.baselineRevision,
+        target: read(ctx.expectedCompositionFile),
+        files,
+      }),
+    );
+    yield* inspectLive(ctx, installed);
+  });
+
+function restore(ctx) {
+  const path = `${ctx.env.ONTOS_GREENFIELD_PROOF_FILE}.resume`;
+  if (!existsSync(path)) return {};
+  const { documents, witnessed } = restoredInputs(read(path), ctx.plan, ctx.placement, ctx.env.GITHUB_RUN_ID);
+  for (const [name, value] of Object.entries(documents)) write(ctx.file(`${name}.json`), value);
+  return witnessed;
+}
+
+const installServices = (ctx, witnessed) =>
   Effect.gen(function* () {
     const { file, placement, order, identity } = ctx;
     const migration = read(file('migration.json'));
@@ -509,25 +537,39 @@ const installServices = (ctx) =>
     if (migration.migrator && (yield* api.serviceStack(placement.services.migrator)).status !== 'STOPPED') {
       throw new Error('Privileged migrator not stopped');
     }
-    const installed = {};
+    if (Object.hasOwn(witnessed, 'spicedb')) {
+      // A new runner may reuse deployment evidence, never a stale schema observation.
+      yield* withApplicationCompositionPublicationLock(
+        Effect.forEach(current.streams, verifyOwner, { discard: true }),
+        ctx.guard,
+      );
+    }
+    const installed = { ...witnessed };
     for (const setup of order.slice(1)) {
-      yield* Effect.logInfo(`Installing ${setup} at ${identity.sha}`);
+      const path = file(`${receiptName(setup)}.json`);
+      const prior = witnessed[setup];
+      if (prior ? !isDeepStrictEqual(prior, read(path)) : existsSync(path)) throw new Error('Unexpected local receipt');
+      yield* Effect.logInfo(`${prior ? 'Rechecking' : 'Installing'} ${setup} at ${identity.sha}`);
       if (!internal.includes(setup)) {
-        installed[setup] = yield* installNode(ctx, setup);
+        installed[setup] = yield* installNode(ctx, setup, prior);
+        if (!prior) {
+          yield* withApplicationCompositionPublicationLock(checkpoint(ctx, installed), ctx.guard);
+          write(path, installed[setup]);
+        }
         continue;
       }
-      const path = file(`install-${setup}.json`);
       installed[setup] = yield* withApplicationCompositionPublicationLock(
         Effect.gen(function* () {
-          yield* inspectLive(ctx, true);
-          if (existsSync(path)) {
-            const receipt = read(path);
+          yield* inspectLive(ctx, installed);
+          if (prior) {
+            const receipt = prior;
             assertReceipt(receipt, placement, setup);
             const current = yield* api.activeAppVersion(placement.projectId, placement.services[setup]);
             if (!isDeepStrictEqual(current, receipt.nativeVersion)) throw new Error('Internal service drift on retry');
             return receipt;
           }
           const receipt = yield* pushInternal(ctx, setup, ctx.source);
+          yield* checkpoint(ctx, { ...installed, [setup]: receipt });
           write(path, receipt);
           return receipt;
         }),
@@ -537,7 +579,7 @@ const installServices = (ctx) =>
     yield* withApplicationCompositionPublicationLock(
       Effect.gen(function* () {
         yield* clean(ctx);
-        yield* inspectLive(ctx, true);
+        yield* inspectLive(ctx, installed);
         for (const [setup, receipt] of Object.entries(installed)) {
           const current = yield* api.activeAppVersion(placement.projectId, placement.services[setup]);
           if (!isDeepStrictEqual(current, receipt.nativeVersion)) throw new Error('Installed service version changed');
@@ -580,10 +622,11 @@ if (import.meta.main) {
   const operation = Effect.gen(function* () {
     yield* clean(ctx);
     phase = 'validating the prepared release';
+    const witnessed = command === 'services' ? restore(ctx) : {};
     const prepared = yield* prepare(ctx);
-    yield* inspectLive(prepared, command === 'services');
+    yield* inspectLive(prepared, witnessed);
     phase = command === 'migrate' ? 'migrating and verifying shutdown' : 'installing services';
-    yield* command === 'migrate' ? migrate(prepared) : installServices(prepared);
+    yield* command === 'migrate' ? migrate(prepared) : installServices(prepared, witnessed);
     yield* Effect.logInfo(`Completed ${command} at ${ctx.plan.sha}`);
   });
   // Nested provider failures may contain response bodies, credentials or command output.

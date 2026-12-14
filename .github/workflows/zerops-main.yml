@@ -15,7 +15,18 @@ on:
       - 'app/scripts/publish-active-application-composition.mts'
       - '.github/workflows/zerops-main.yml'
       - 'app/zerops.yaml'
-      - 'app/topology/application-release-intent.json'
+      - 'app/topology/*.json'
+      - 'app/scripts/plan-deployment-impact.mts'
+      - 'app/scripts/workspace-consumer-closure.mts'
+      - 'app/scripts/application-migration-plan.mts'
+      - 'app/scripts/application-release-intent.mts'
+      - 'app/scripts/materialize-zerops-environment.mts'
+      - 'app/scripts/generate-outbox-worker-deployment.mjs'
+      - 'app/scripts/outbox-worker-delivery.mjs'
+      - 'app/scripts/authorization-catalog-artifact.mts'
+      - 'app/scripts/stage-access-catalog.mts'
+      - 'app/**/package.json'
+      - '.github/actions/install-app/action.yml'
 
 permissions:
   contents: read
@@ -190,17 +201,22 @@ jobs:
           ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
         run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs up
       - name: Prove the empty installation or revalidate its durable identity under lock
+        id: proof
         if: github.event_name == 'push'
         env: &operator
           ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MAIN_CLOUDFLARE_API_TOKEN }}
-        run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node scripts/publish-active-application-composition.mts prove-greenfield --environment production
+        run: |
+          set -euo pipefail
+          test ! -e "$ONTOS_GREENFIELD_PROOF_FILE.resume"
+          mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node scripts/publish-active-application-composition.mts prove-greenfield --environment production
+          if test -f "$ONTOS_GREENFIELD_PROOF_FILE.resume"; then echo 'resume=true' >> "$GITHUB_OUTPUT"; fi
       - name: Retain and verify immutable assets under the native publication lock
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.proof.outputs.resume != 'true'
         env: *operator
         run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-build.mjs assets
       - name: Capture the approved baseline and freeze the target before migration
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.proof.outputs.resume != 'true'
         env: *operator
         run: mise exec -- node ../.github/scripts/zerops-main-vpn.mjs exec -- node ../.github/scripts/zerops-main-publish.mjs prepare
       - name: Recheck main before starting the irreversible part of the rollout
@@ -209,7 +225,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - name: Migrate under lock, verify the database and stop the migrator
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.proof.outputs.resume != 'true'
         env: &installer
           ZEROPS_TOKEN: ${{ secrets.MAIN_ZEROPS_TOKEN }}
           MAIN_ZEROPS_READ_TOKEN: ${{ secrets.MAIN_ZEROPS_READ_TOKEN }}

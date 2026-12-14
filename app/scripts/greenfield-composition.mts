@@ -27,7 +27,10 @@ import {
   matchesNamespace,
   proofDocument,
 } from './greenfield-inventory.mts';
-import { canonicalizeApplicationComposition } from '../packages/core-runtime/src/modules/application-composition.ts';
+import {
+  ApplicationCompositionSchema,
+  canonicalizeApplicationComposition,
+} from '../packages/core-runtime/src/modules/application-composition.ts';
 import type { ApplicationComposition } from '../packages/core-runtime/src/modules/application-composition.ts';
 
 const invalid = (reason: string) =>
@@ -143,7 +146,7 @@ const enroll = ({ digest, document }: ReturnType<typeof proofDocument>) =>
         yield* tx.execute(
           sql`create table public.ontos_greenfield_installation (
       singleton boolean primary key check (singleton), digest text not null, document text not null, revision text,
-      pending_run text, pending_sha text, pending_target text,
+      pending_run text, pending_sha text, pending_target text, progress text,
       verified_at timestamptz not null default clock_timestamp())`,
           'objects',
         );
@@ -162,6 +165,7 @@ interface Binding extends Record<string, unknown> {
   pendingRun: string | null;
   pendingSha: string | null;
   pendingTarget: string | null;
+  progress: string | null;
   revision: string | null;
 }
 
@@ -169,7 +173,7 @@ const readBinding = Effect.gen(function* readDatabaseBinding() {
   const db = yield* CoreDatabase;
   const rows = yield* db.executor.execute<Binding>(
     sql`
-    select digest, document, revision, pending_run as "pendingRun", pending_sha as "pendingSha", pending_target as "pendingTarget"
+    select digest, document, revision, progress, pending_run as "pendingRun", pending_sha as "pendingSha", pending_target as "pendingTarget"
     from public.ontos_greenfield_installation g join pg_class c on c.oid=g.tableoid
     where singleton and c.relkind='r' and pg_get_userbyid(c.relowner)=current_user and verified_at<=clock_timestamp()`,
     'objects',
@@ -190,6 +194,52 @@ export interface GreenfieldPublication {
   readonly baselineRevision: string | null;
   readonly target: ApplicationComposition;
 }
+
+// Receipts are private release evidence, never workflow artifacts. The admin-owned singleton
+// survives a lost runner. Only the same push can restore it, under the publication lock.
+const Progress = Schema.Struct({
+  baselineRevision: Schema.toEncoded(Schema.OptionFromNullOr(ApplicationCompositionSchema.fields.revision)),
+  files: Schema.Record(Schema.String, Schema.Unknown),
+  run: NumericId,
+  sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
+  target: ApplicationCompositionSchema,
+});
+const decodeProgress = Schema.decodeUnknownEffect(Schema.fromJsonString(Progress), { onExcessProperty: 'error' });
+
+/** Called inside the installer's guarded publication lock after a witnessed readback. */
+export const saveGreenfieldProgress = (file: string, encoded: string) =>
+  Effect.gen(function* saveProgress() {
+    const progress = yield* decodeProgress(encoded);
+    const [run, sha, event] = yield* Effect.all([
+      Config.String('GITHUB_RUN_ID'),
+      Config.String('GITHUB_SHA'),
+      Config.String('GITHUB_EVENT_NAME'),
+    ]);
+    const binding = yield* readBinding;
+    const fs = yield* FileSystem.FileSystem;
+    if (
+      event !== 'push' ||
+      progress.run !== run ||
+      progress.sha !== sha ||
+      progress.baselineRevision !== binding.revision ||
+      applicationCompositionRevision(progress.target) !== progress.target.revision ||
+      binding.document !== (yield* fs.readFileString(file))
+    ) {
+      return yield* invalid('MAIN progress must belong to this installation and push');
+    }
+    const db = yield* CoreDatabase;
+    const changed = yield* db.executor.execute<{ singleton: boolean }>(
+      sql`
+      update public.ontos_greenfield_installation set progress=${encoded}
+      where singleton and digest=${binding.digest} and revision is not distinct from ${binding.revision}
+      and progress is not distinct from ${binding.progress} returning singleton`,
+      'objects',
+    );
+    if (changed.length !== 1) {
+      return yield* invalid('MAIN enrollment changed during installation');
+    }
+    return yield* Effect.void;
+  });
 
 interface Check {
   readonly environment: string;
@@ -347,6 +397,33 @@ const promotionWitness = (publication: Check['publication'], binding: Binding | 
     return Option.some({ ...publication, frozen, run, sha });
   });
 
+const recoverProgress = (input: Check, event: string, binding: Binding | undefined) =>
+  Effect.gen(function* restorePush() {
+    const none = { encoded: null, pending: Option.none<Promotion>(), target: input.publication?.target };
+    if (!binding || binding.progress === null || input.issue !== true || event !== 'push' || input.publication) {
+      return none;
+    }
+    const progress = yield* decodeProgress(binding.progress);
+    if (progress.run !== (yield* Config.String('GITHUB_RUN_ID'))) {
+      return none;
+    }
+    if (
+      progress.sha !== (yield* Config.String('GITHUB_SHA')) ||
+      progress.baselineRevision !== binding.revision ||
+      applicationCompositionRevision(progress.target) !== progress.target.revision
+    ) {
+      return yield* invalid('MAIN recovery requires the original push, baseline and canonical target');
+    }
+    // Only the final ordered receipt can accompany an interrupted publication. A partial
+    // installation may resume at B, but is never evidence for accepting an advanced KV.
+    const target = Object.hasOwn(progress.files, 'shell-super-app.receipt') ? progress.target : undefined;
+    const pending =
+      target && binding.pendingRun === progress.run
+        ? yield* promotionWitness({ baselineRevision: binding.revision, phase: 'cutover', target }, binding)
+        : Option.none<Promotion>();
+    return { encoded: binding.progress, pending, target };
+  });
+
 const verifyStorage = <E, R>(
   namespaceUrl: string,
   source: string,
@@ -401,7 +478,7 @@ const recordPromotion = (promotion: Promotion, digest: string) =>
     const change =
       phase === 'cutover'
         ? sql`set pending_run=${run}, pending_sha=${sha}, pending_target=${target.revision} where pending_run is distinct from ${run}`
-        : sql`set revision=${target.revision}, pending_run=null, pending_sha=null, pending_target=null
+        : sql`set revision=${target.revision}, pending_run=null, pending_sha=null, pending_target=null, progress=null
           where pending_run=${run} and pending_sha=${sha} and pending_target=${target.revision}`;
     const changed = yield* db.executor.execute<{ singleton: boolean }>(
       sql`update public.ontos_greenfield_installation ${change}
@@ -431,8 +508,15 @@ export const verifyGreenfield = <E, R>(input: Check, readPointer: Effect.Effect<
     }
     const { binding, event, identity, revision } = yield* installationHistory(input);
     const promotion = Option.getOrUndefined(yield* promotionWitness(input.publication, binding));
-    const approved = yield* verifyStorage(namespaceUrl, source, revision, promotion, readPointer);
-    const target = event === 'schedule' ? Option.getOrUndefined(approved) : input.publication?.target;
+    const recovery = yield* recoverProgress(input, event, binding);
+    const approved = yield* verifyStorage(
+      namespaceUrl,
+      source,
+      revision,
+      promotion ?? Option.getOrUndefined(recovery.pending),
+      readPointer,
+    );
+    const target = event === 'schedule' ? Option.getOrUndefined(approved) : recovery.target;
     const proof = yield* observeInstallation(
       input,
       identity,
@@ -462,6 +546,9 @@ export const verifyGreenfield = <E, R>(input: Check, readPointer: Effect.Effect<
       yield* fs.writeFileString(input.file, proof.document, { flag: 'wx', mode: 0o600 });
     } else {
       return yield* invalid('The bound greenfield proof file is required');
+    }
+    if (recovery.encoded !== null) {
+      yield* fs.writeFileString(`${input.file}.resume`, recovery.encoded, { flag: 'wx', mode: 0o600 });
     }
     if (promotion) {
       yield* recordPromotion(promotion, proof.digest);
