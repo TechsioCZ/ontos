@@ -295,6 +295,32 @@ test('the read-only probe checks both responses and closes the pinned connection
   assert.ok(ended && config.stream.destroyed);
 });
 
+test('a disconnect that resolves only when the deadline destroys the socket fails the probe', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { pg } = fixture();
+  let stream;
+  class Client extends EventEmitter {
+    constructor(options) {
+      super();
+      stream = options.stream;
+      stream.on('error', (error) => this.emit('error', error));
+    }
+    async connect() {}
+    async query(sql) {
+      return { rows: [{ payload: 'x'.repeat(sql.includes('repeat') ? 65536 : 1) }] };
+    }
+    async end() {
+      const closed = new Promise((resolve) => stream.once('close', resolve));
+      t.mock.timers.tick(10000);
+      await closed;
+    }
+  }
+  await assert.rejects(probePostgres('10.0.0.2', (key) => pg[key], Client), {
+    message: 'PostgreSQL probe failed; output withheld',
+  });
+  assert.ok(stream.destroyed);
+});
+
 test('a truncated or stalled large response fails closed without exposing driver errors', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { pg } = fixture();
