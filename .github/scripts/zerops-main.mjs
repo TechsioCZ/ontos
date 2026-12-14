@@ -1,6 +1,8 @@
 import { pathToFileURL } from 'node:url';
 
 const nativeId = (value) => typeof value === 'string' && /^[a-zA-Z0-9]{22}$/.test(value);
+const sourceUrl = 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL';
+const readToken = 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN';
 const internal = new Set(['migrator', 'spicedb', 'outbox-worker-host']);
 const requiredKeys = new Map([
   [
@@ -49,6 +51,7 @@ function checkServices(projectId, inventory, plan) {
       throw new Error(`Missing, unavailable or exposed main service: ${setup}`);
     }
     const keys = new Set(service.userData?.map((item) => item.key));
+    if (keys.has(sourceUrl) || keys.has(readToken)) throw new Error(`Unexpected composition override on ${setup}`);
     const required =
       setup === 'migrator' ? plan.migratorKeys : (requiredKeys.get(setup) ?? ['ONTOS_GATEWAY_PUBLIC_JWKS']);
     const missing = required.filter((key) => !keys.has(key));
@@ -57,16 +60,20 @@ function checkServices(projectId, inventory, plan) {
   return services;
 }
 
-// This runner has no workspace dependencies. Read only the automatic origins, never pass provider
-// bodies, private configuration, credentials or shell commands to the build job.
-function origin(envFile, name) {
-  const prefix = `${name}_zeropsSubdomain=`;
+// No provider response or runtime credential may leave this runner. The env-file is requested masked.
+function variable(envFile, key) {
+  const prefix = `${key}=`;
   const lines = envFile.split('\n').filter((line) => line.startsWith(prefix));
-  const value = lines[0]
-    ?.slice(prefix.length)
+  if (lines.length !== 1) throw new Error(`Missing or ambiguous project variable: ${key}`);
+  return lines[0]
+    .slice(prefix.length)
     .trim()
     .replace(/^"(.*)"$/, '$1');
-  if (lines.length !== 1 || !/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+zerops\.app\/?$/.test(value)) {
+}
+
+function origin(envFile, name) {
+  const value = variable(envFile, `${name}_zeropsSubdomain`);
+  if (!/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+zerops\.app\/?$/.test(value)) {
     throw new Error(`Missing or invalid automatic origin for ${name}`);
   }
   return `https://${value.replace(/^https:\/\//, '').replace(/\/$/, '')}/`;
@@ -81,9 +88,14 @@ export async function inspect(env, plan, get) {
     !/^[0-9a-f]{40}$/.test(sha) ||
     sha !== plan.sha ||
     !nativeId(projectId) ||
+    !/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/storage\/kv\/namespaces\/[a-f0-9]{32}\/values\/active$/.test(
+      env.MAIN_COMPOSITION_URL,
+    ) ||
     !token?.trim()
   ) {
-    throw new Error('Require the planned main push, MAIN_ZEROPS_PROJECT_ID and MAIN_ZEROPS_READ_TOKEN');
+    throw new Error(
+      'Require the planned main push, MAIN_ZEROPS_PROJECT_ID, MAIN_COMPOSITION_URL and MAIN_ZEROPS_READ_TOKEN',
+    );
   }
   const project = await get(`/project/${projectId}`);
   if (
@@ -100,6 +112,9 @@ export async function inspect(env, plan, get) {
   const { envFile } = await get(
     `/project/${projectId}/env-file?name=&overrideEnvIsolation=none&userOnly=false&reveal=false`,
   );
+  if (variable(envFile, sourceUrl) !== env.MAIN_COMPOSITION_URL || !variable(envFile, readToken)) {
+    throw new Error('Expected the separate main KV source and a runtime read token');
+  }
   const targets = plan.units.map(({ setup }) => {
     const service = services.get(setup.replaceAll('-', ''));
     return { setup, serviceId: service.id, baseUrl: origin(envFile, service.name) };

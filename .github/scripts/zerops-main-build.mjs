@@ -17,8 +17,11 @@ const { NodeServices } = require('@effect/platform-node');
 const services = OpsShellLive.pipe(Layer.provideMerge(NodeServices.layer));
 const run = (effect) => Effect.runPromise(effect.pipe(Effect.provide(services)));
 
-// A verified local envelope is build evidence only, never a deployment or publication receipt.
-export async function build({ GITHUB_SHA: sha, MAIN_WORKERS_DEV_SUBDOMAIN: workersDevSubdomain }, plan, placement) {
+export async function planBuilds(
+  { GITHUB_SHA: sha, MAIN_WORKERS_DEV_SUBDOMAIN: workersDevSubdomain },
+  plan,
+  placement,
+) {
   if (
     sha !== plan.sha ||
     sha !== placement.sha ||
@@ -27,9 +30,7 @@ export async function build({ GITHUB_SHA: sha, MAIN_WORKERS_DEV_SUBDOMAIN: worke
   ) {
     throw new Error('Build inputs must belong to this exact main revision and asset namespace');
   }
-  const shell = placement.targets.find((t) => t.setup === 'shellsuperapp');
-  const modules = [];
-  let shellArtifacts;
+  const builds = [];
   for (const unit of plan.units) {
     const target = placement.targets.find((t) => t.setup === unit.setup);
     const appDirectory = resolve(unit.path);
@@ -44,11 +45,23 @@ export async function build({ GITHUB_SHA: sha, MAIN_WORKERS_DEV_SUBDOMAIN: worke
       }),
     );
     if (release.sourceRevision !== sha || release.appId !== unit.id) throw new Error('Mismatched Node source identity');
+    builds.push({ unit, appDirectory, release, environment: immutableNodeBuildEnvironment(release) });
+  }
+  return builds;
+}
+
+// A verified local envelope is build evidence only, never a deployment or publication receipt.
+async function build(env, plan, placement) {
+  const builds = await planBuilds(env, plan, placement);
+  const shell = placement.targets.find((t) => t.setup === 'shellsuperapp');
+  const modules = [];
+  let shellArtifacts;
+  for (const { unit, appDirectory, release, environment } of builds) {
     execFileSync('pnpm', ['--filter', unit.packageName, '--fail-if-no-match', 'run', 'build'], {
       stdio: 'inherit',
       env: {
         ...process.env,
-        ...immutableNodeBuildEnvironment(release),
+        ...environment,
         MODERN_PUBLIC_SITE_URL: new URL(shell.baseUrl).origin,
         ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production',
       },
@@ -72,7 +85,7 @@ export async function build({ GITHUB_SHA: sha, MAIN_WORKERS_DEV_SUBDOMAIN: worke
         federationManifest,
       });
     }
-    console.log(`Verified local ${unit.id} at ${sha}: ${artifacts.assetsSha256}`);
+    console.log(`Verified local ${unit.id} at ${release.sourceRevision}: ${artifacts.assetsSha256}`);
   }
   // Check dependency closure, Shell ABI and federation compatibility without creating a lease.
   const content = await run(

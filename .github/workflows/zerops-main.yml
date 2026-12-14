@@ -29,11 +29,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-app
-      - name: Test release safeguards without provider credentials
-        working-directory: app
-        run: |
-          mise exec -- node --test ../.github/scripts/zerops-main.test.mjs
-          mise exec -- node --input-type=module -e "import '../.github/scripts/zerops-main-build.mjs'"
       - name: Select reviewed builds, not the whole topology
         id: plan
         working-directory: app
@@ -50,6 +45,16 @@ jobs:
           plan="$(mise exec -- node ../.github/scripts/zerops-main-plan.mjs)"
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
+      - name: Test native release inputs without provider credentials
+        working-directory: app
+        env:
+          MAIN_PLAN: ${{ steps.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          : "${MAIN_PLAN:?Expected the reviewed source plan}"
+          mise exec -- node --test ../.github/scripts/zerops-main.test.mjs
+          mise exec -- node scripts/authorization-catalog-artifact.mts --check
+
   gate:
     needs: plan
     if: github.event_name == 'push' && github.repository == 'TechsioCZ/ontos' && github.ref == 'refs/heads/main' && !github.event.deleted
@@ -57,6 +62,7 @@ jobs:
     timeout-minutes: 50
     outputs:
       project: ${{ steps.config.outputs.project }}
+      source: ${{ steps.config.outputs.source }}
     permissions:
       actions: read
       contents: read
@@ -65,13 +71,15 @@ jobs:
         id: config
         env:
           PROJECT_ID: ${{ vars.MAIN_ZEROPS_PROJECT_ID }}
+          SOURCE: ${{ vars.MAIN_COMPOSITION_URL }}
           SUBDOMAIN: ${{ vars.MAIN_WORKERS_DEV_SUBDOMAIN }}
         run: |
-          if [[ ! "$PROJECT_ID" =~ ^[[:alnum:]]{22}$ || -z "$SUBDOMAIN" ]]; then
-            echo '::error::Missing MAIN_ZEROPS_PROJECT_ID or MAIN_WORKERS_DEV_SUBDOMAIN.'
+          if [[ -z "$SOURCE" || "$SOURCE" =~ [[:space:]] || ! "$PROJECT_ID" =~ ^[[:alnum:]]{22}$ || ! "$SUBDOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            echo '::error::Check MAIN_ZEROPS_PROJECT_ID, MAIN_COMPOSITION_URL and MAIN_WORKERS_DEV_SUBDOMAIN.'
             exit 1
           fi
           echo "project=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
       - name: Require Workspace gates on this exact revision
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,6 +118,7 @@ jobs:
         env:
           MAIN_PLAN: ${{ needs.plan.outputs.plan }}
           MAIN_ZEROPS_PROJECT_ID: ${{ needs.gate.outputs.project }}
+          MAIN_COMPOSITION_URL: ${{ needs.gate.outputs.source }}
           MAIN_ZEROPS_READ_TOKEN: ${{ secrets.MAIN_ZEROPS_READ_TOKEN }}
         run: |
           placement="$(node .github/scripts/zerops-main.mjs)"
