@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Match, Predicate, Result, Schema } from 'effect';
+import { Match, Option, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parseSync, Visitor } from 'oxc-parser';
 import type { Expression, ObjectExpression } from 'oxc-parser';
@@ -447,6 +447,7 @@ const integrationCommand = (executor: string, task: string) => {
 };
 
 const PackageSchema = Schema.Struct({
+  exports: Schema.optionalKey(Schema.Unknown),
   name: Schema.String,
   scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
@@ -1135,23 +1136,78 @@ const declaresTests = (text: string, file: string) => {
   );
 };
 
+const PublicHelperExportsSchema = Schema.Record(Schema.String, Schema.Unknown);
+const publicWorkspaceHelper = (
+  request: string,
+  packages: ReadonlyMap<string, typeof PackageSchema.Type>,
+): Option.Option<string> => {
+  const owners = [...packages].filter(
+    ([, manifest]) => request === manifest.name || request.startsWith(`${manifest.name}/`),
+  );
+  if (owners.length !== 1) {
+    return Option.none();
+  }
+  const [owner] = owners;
+  if (owner === undefined) {
+    return Option.none();
+  }
+  const [directory, manifest] = owner;
+  if (!Schema.is(PublicHelperExportsSchema)(manifest.exports)) {
+    return Option.none();
+  }
+  const subpath = request === manifest.name ? '.' : `.${request.slice(manifest.name.length)}`;
+  const decoded = Schema.decodeUnknownResult(Schema.String)(manifest.exports[subpath]);
+  if (Result.isFailure(decoded)) {
+    return Option.none();
+  }
+  const target = decoded.success;
+  if (!target.startsWith('./') || /[%\\]/u.test(target)) {
+    return Option.none();
+  }
+  if (
+    target
+      .slice(2)
+      .split('/')
+      .some((part) => ['', '.', '..', 'node_modules'].includes(part))
+  ) {
+    return Option.none();
+  }
+  return Option.some(path.posix.join(directory, target));
+};
+
 const missingExecutableTests = (
   tests: readonly string[],
   collected: ReadonlySet<string>,
   readInput: (file: string) => string,
+  packages: ReadonlyMap<string, typeof PackageSchema.Type> = new Map(),
 ) => {
-  // Supporting assertion modules are imports, not suites. A URL literal never grants an executable file credit.
+  // Follow value imports through nonexecuting helpers only. An executable module still needs its own invocation.
   const supporting = new Set<string>();
-  for (const file of collected) {
+  const pending = [...collected];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const file = pending.pop();
+    if (file === undefined || visited.has(file)) {
+      continue;
+    }
+    visited.add(file);
     const source = parseSync(file, readInput(file));
+    expect(source.errors, file).toEqual([]);
     for (const dependency of source.module.staticImports) {
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), dependency.moduleRequest.value));
+      if (dependency.entries.length > 0 && dependency.entries.every((entry) => entry.isType)) {
+        continue;
+      }
+      const request = dependency.moduleRequest.value;
+      const target = request.startsWith('.')
+        ? Option.some(path.posix.normalize(path.posix.join(path.posix.dirname(file), request)))
+        : publicWorkspaceHelper(request, packages);
       if (
-        dependency.moduleRequest.value.startsWith('.') &&
-        tests.includes(target) &&
-        !declaresTests(readInput(target), target)
+        Option.isSome(target) &&
+        tests.includes(target.value) &&
+        !declaresTests(readInput(target.value), target.value)
       ) {
-        supporting.add(target);
+        supporting.add(target.value);
+        pending.push(target.value);
       }
     }
   }
@@ -1159,7 +1215,7 @@ const missingExecutableTests = (
 };
 
 const testFilename = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-const censusScope = `filenames matching ${testFilename} (excluding tools/oxlint/effect-native/tests/fixtures/) and akros-storefront/tests/browser/*.mjs; directory names excluded at every depth: ${[...ignoredDirectories].join(', ')}; direct static relative imports without test declarations count as supporting modules`;
+const censusScope = `filenames matching ${testFilename} (excluding tools/oxlint/effect-native/tests/fixtures/) and akros-storefront/tests/browser/*.mjs; directory names excluded at every depth: ${[...ignoredDirectories].join(', ')}; static value imports through relative or exact public workspace helper exports without test declarations count as supporting modules`;
 const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>) => {
   const readInput = (file: string) => readFileSync(path.join(root, file), 'utf-8');
   const files = walk('', root);
@@ -1488,7 +1544,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     expect(collected.has(file), `manual suite unexpectedly runs in CI: ${file}`).toBe(false);
   }
   expect(
-    missingExecutableTests(tests, collected, readInput).filter((file) => !manualSuites.has(file)),
+    missingExecutableTests(tests, collected, readInput, packages).filter((file) => !manualSuites.has(file)),
     `${uncollectedCensus} (${censusScope}): add a real CI invocation and matching runner include, or name the manual suite and its environment.`,
   ).toEqual([]);
 };
@@ -1557,6 +1613,76 @@ it('recognizes the exact Content contract prerequisite without crediting its gen
     contentIntegrationCommand.replace(' && ', ' && echo not-run && '),
   ]) {
     expect(() => shellCommands(command), command).toThrow(unsupportedCiCommand);
+  }
+});
+
+const helperOwnerDirectory = 'verticals/owner';
+const helperPublicExport = './testing/world';
+
+it('recognizes nonexecuting helpers through exact public workspace exports and relative helper imports', () => {
+  const root = 'scripts/root.test.mts';
+  const helper = 'verticals/owner/tests/world.spec.ts';
+  const child = 'verticals/owner/tests/details.spec.ts';
+  const sources = new Map([
+    [
+      root,
+      "import { it } from 'effect-rstest'; import { world } from '@app/owner/testing/world'; it('root', () => {});",
+    ],
+    [helper, "import { detail } from './details.spec.ts'; export const world = detail;"],
+    [child, 'export const detail = 1;'],
+  ]);
+  const packages = new Map([
+    [helperOwnerDirectory, { exports: { [helperPublicExport]: './tests/world.spec.ts' }, name: '@app/owner' }],
+  ]);
+  expect(
+    missingExecutableTests([root, helper, child], new Set([root]), (file) => sources.get(file) ?? '', packages),
+  ).toEqual([]);
+  sources.set(child, "import { world } from './world.spec.ts'; export const detail = 1;");
+  expect(
+    missingExecutableTests([root, helper, child], new Set([root]), (file) => sources.get(file) ?? '', packages),
+  ).toEqual([]);
+});
+
+it('does not credit private, ambiguous, type-only or executable helper references', () => {
+  const root = 'scripts/root.test.mts';
+  const helper = 'verticals/owner/tests/world.spec.ts';
+  const source =
+    "import { it } from 'effect-rstest'; import { world } from '@app/owner/testing/world'; it('root', () => {});";
+  const owner = { exports: { [helperPublicExport]: './tests/world.spec.ts' }, name: '@app/owner' };
+  const packages = new Map([[helperOwnerDirectory, owner]]);
+  const helperSource = 'export const world = 1;';
+  const cases = [
+    { helper: helperSource, packages, source: source.replace('/testing/world', '/private/world') },
+    {
+      helper: helperSource,
+      packages,
+      source: source.replace('import { world }', 'import type { world }'),
+    },
+    { helper: "import { it } from 'effect-rstest'; it('hidden', () => {});", packages, source },
+    { helper: helperSource, packages: new Map([...packages, ['verticals/imposter', owner]]), source },
+    { helper: helperSource, packages: new Map([[helperOwnerDirectory, { ...owner, exports: {} }]]), source },
+    {
+      helper: helperSource,
+      packages: new Map([
+        [helperOwnerDirectory, { ...owner, exports: { [helperPublicExport]: './../owner/tests/world.spec.ts' } }],
+      ]),
+      source,
+    },
+    {
+      helper: helperSource,
+      packages,
+      source:
+        "import { it } from 'effect-rstest'; new URL('@app/owner/testing/world', import.meta.url); it('root', () => {});",
+    },
+  ];
+  for (const control of cases) {
+    const sources = new Map([
+      [root, control.source],
+      [helper, control.helper],
+    ]);
+    expect(
+      missingExecutableTests([root, helper], new Set([root]), (file) => sources.get(file) ?? '', control.packages),
+    ).toEqual([helper]);
   }
 });
 
