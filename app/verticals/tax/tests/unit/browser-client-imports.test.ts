@@ -2,12 +2,14 @@
 // source file it reaches must stay free of server-only code, or the page's client build fails on Node built-ins. The
 // Core root barrel is server-only (it pulls the SpiceDB client, gRPC and PostgreSQL); browser code takes Core's
 // subpaths instead. Type-only imports are erased and do not count.
+import { fileURLToPath } from 'node:url';
+
 import { NodeServices } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { Effect, FileSystem, Path } from 'effect';
 
-const taxRoot = new URL('../../', import.meta.url).pathname;
-const clientEntry = new URL('../../src/api/tax-client.ts', import.meta.url).pathname;
+const taxRoot = fileURLToPath(new URL('../../', import.meta.url));
+const clientEntry = fileURLToPath(new URL('../../src/api/tax-client.ts', import.meta.url));
 /** The Core root barrel exactly (its subpaths are fine), and these packages with any subpath. */
 const SERVER_ROOTS = new Set(['@app/core-runtime']);
 const SERVER_PACKAGES = ['@authzed/authzed-node', '@effect/sql-pg', 'pg', 'drizzle-orm'];
