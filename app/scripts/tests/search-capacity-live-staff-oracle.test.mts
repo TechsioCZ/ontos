@@ -1,9 +1,9 @@
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { decodeStaffProof, staffOracle } from './live-manifest.mts';
-import { decodeCapacityQuestion } from './manifest.mts';
-import { judgeAnswer } from './oracles.mts';
+import { decodeStaffProof, staffOracle } from '../bench/search-foundation/live-manifest.mts';
+import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
+import { judgeAnswer } from '../bench/search-foundation/oracles.mts';
 
 const ref = {
   moduleId: 'property.leasing',

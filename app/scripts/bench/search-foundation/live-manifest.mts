@@ -35,7 +35,7 @@ import type { CapacityClients, CapacityTarget, StaffSession } from './targets.mt
  *   Only operator opens use discovery probes.
  * - Storefront: Products the probes find are asked by name (listing, full search) and by the start of their name
  *   (suggestions), their Categories browsed, and the Categories and Content units Full Search serves asked by name.
- * - At-rest failures stay in the run; an invalid staff question stops generation.
+ * - At-rest failures stay in the run; failed discovery or an invalid question stops generation.
  *
  * Secrets: passwords come from the accounts file, the storefront client's key from its file; neither is printed.
  */
@@ -80,6 +80,8 @@ const PROBES = [
   'alfa',
   'proof',
 ] as const;
+// The DEV projection is built for this exact language tag (ops/zerops-dev/demo-storefront.mjs).
+export const liveSearchLocale = 'cs';
 const PROBE_PAGES = 3;
 const LONG_TITLE = 40;
 const MAX_QUERY = 200;
@@ -157,21 +159,31 @@ const firstWord = (text: string) => clip(text.split(/\s+/u).find((word) => word.
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const cohortOfText = (text: string) => (text.length > LONG_TITLE ? LONG : ORDINARY);
 
-/** One request's decoded answer, or none on any refusal, transport failure or answer outside the schema. */
+/** Failed discovery cannot be treated as an empty result: it would silently remove a route from the run. */
 const answerOf = <A, I>(
+  target: CapacityTarget,
   client: HttpClient.HttpClient,
   request: HttpClientRequest.HttpClientRequest,
   schema: Schema.Codec<A, I>,
-) =>
-  client.execute(request).pipe(
-    Effect.flatMap((response) => response.text.pipe(Effect.map((text) => ({ status: response.status, text })))),
-    Effect.option,
-    Effect.flatMap((answered) =>
-      Option.isSome(answered) && answered.value.status === 200
-        ? Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answered.value.text).pipe(Effect.option)
-        : Effect.succeed(Option.none<A>()),
+) => {
+  const step = `discovery ${new URL(request.url).pathname}`;
+  return client.execute(request).pipe(
+    Effect.flatMap((response) =>
+      response.status === 200
+        ? response.text.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
+            Effect.mapError(() => new CapacityTargetError({ reason: `${step} answered outside its schema` })),
+          )
+        : Effect.fail(new CapacityTargetError({ reason: `${step} answered ${String(response.status)}` })),
+    ),
+    Effect.timeout(target.timeout),
+    Effect.mapError((cause) =>
+      Schema.is(CapacityTargetError)(cause)
+        ? cause
+        : new CapacityTargetError({ reason: `${step} failed (${cause._tag})` }),
     ),
   );
+};
 
 /** Every hit one caller's full search answers for one query, following `next` up to PROBE_PAGES pages. */
 const staffHits = (target: CapacityTarget, session: StaffSession, query: string) =>
@@ -186,9 +198,9 @@ const staffHits = (target: CapacityTarget, session: StaffSession, query: string)
           Option.match(cursor, { onNone: () => body, onSome: (next) => ({ ...body, cursor: next }) }),
         ),
       );
-      const answer = yield* answerOf(session.client, request, OntosSearchResponseSchema);
-      found.push(...Option.match(answer, { onNone: () => [], onSome: ({ results }) => results }));
-      cursor = answer.pipe(Option.flatMap(({ next }) => Option.fromUndefinedOr(next)));
+      const answer = yield* answerOf(target, session.client, request, OntosSearchResponseSchema);
+      found.push(...answer.results);
+      cursor = Option.fromUndefinedOr(answer.next);
       page += 1;
     } while (Option.isSome(cursor) && page < PROBE_PAGES);
     return found;
@@ -209,34 +221,27 @@ const outcomeText = (outcome: AttemptOutcome) =>
     }),
   );
 
-const keptAtRest = (
+const checkAtRest = (
   target: CapacityTarget,
   clients: CapacityClients,
-  dropped: Ref.Ref<Map<string, number>>,
+  failures: Ref.Ref<Map<string, number>>,
   question: CapacityQuestionJson,
 ) =>
   Effect.gen(function* atRest() {
-    const decoded = yield* decodeCapacityQuestion(question).pipe(Effect.option);
-    if (Option.isNone(decoded)) {
-      if (question.class === STAFF_FULL || question.class === STAFF_SUGGESTIONS) {
-        return yield* new CapacityTargetError({ reason: `invalid staff question ${question.id}` });
-      }
-      yield* Ref.update(dropped, (counts) => counts.set('undecodable', (counts.get('undecodable') ?? 0) + 1));
-      return Option.none<CapacityQuestionJson>();
-    }
+    const decoded = yield* decodeCapacityQuestion(question).pipe(
+      Effect.mapError(() => new CapacityTargetError({ reason: `invalid ${question.class} question ${question.id}` })),
+    );
     const record = yield* runAttempt(target, clients, {
-      cohort: decoded.value.cohort,
+      cohort: decoded.cohort,
       phase: 'mixed',
-      question: decoded.value,
+      question: decoded,
       sequence: 0,
       window: 0,
     });
     if (record.outcome.kind !== 'answered') {
       const reason = `${question.class}: ${outcomeText(record.outcome)}`;
-      yield* Ref.update(dropped, (counts) => counts.set(reason, (counts.get(reason) ?? 0) + 1));
+      yield* Ref.update(failures, (counts) => counts.set(reason, (counts.get(reason) ?? 0) + 1));
     }
-    // Kept either way: a question the deployment already fails at rest fails the capacity run too, never hidden.
-    return Option.some(question);
   });
 
 interface StaffCaller {
@@ -408,6 +413,7 @@ const askStorefront = <A, I>(
 ) =>
   Effect.flatMap(Ref.get(asker.token), (bearer) =>
     answerOf(
+      asker.target,
       asker.http,
       HttpClientRequest.post(new URL(`${STOREFRONT_API}/${route}`, asker.target.origin).toString()).pipe(
         HttpClientRequest.bearerToken(bearer),
@@ -418,8 +424,8 @@ const askStorefront = <A, I>(
     ),
   );
 
-const storefrontQuestions = (
-  options: LiveOptions,
+export const storefrontQuestions = (
+  options: Pick<LiveOptions, 'categories' | 'locale' | 'products' | 'seed'>,
   target: CapacityTarget,
   http: HttpClient.HttpClient,
   token: Ref.Ref<Redacted.Redacted>,
@@ -437,14 +443,14 @@ const storefrontQuestions = (
         { locale, query: probe },
         StorefrontProductSearchResponseSchema,
       );
-      if (Option.isSome(listing) && listing.value.state === RESULTS) {
-        for (const item of listing.value.items) {
+      if (listing.state === RESULTS) {
+        for (const item of listing.items) {
           products.set(item.productId, item.name);
         }
       }
       const full = yield* askStorefront(asker, 'searches', { locale, query: probe }, StorefrontSearchResponseSchema);
-      if (Option.isSome(full) && full.value.state === RESULTS) {
-        const { categories: categoryGroup, content: contentGroup } = full.value;
+      if (full.state === RESULTS) {
+        const { categories: categoryGroup, content: contentGroup } = full;
         for (const item of categoryGroup.state === 'ready' ? categoryGroup.items : []) {
           categories.set(item.categoryId, item.name);
         }
@@ -452,6 +458,9 @@ const storefrontQuestions = (
           contents.set(item.contentId, item.name);
         }
       }
+    }
+    if (products.size === 0 || options.products < 1) {
+      return yield* new CapacityTargetError({ reason: 'storefront discovery requires at least one sampled Product' });
     }
     const chosen = sample([...products], options.seed, options.products, ([productId]) => productId);
     const questions: CapacityQuestionJson[] = chosen.flatMap(([productId, name], index): CapacityQuestionJson[] => {
@@ -585,19 +594,18 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     staff: new Map([owner, ...restricted].map(({ account, session }) => [account.key, session] as const)),
     storefrontToken: token,
   };
-  const dropped = yield* Ref.make(new Map<string, number>());
+  const failures = yield* Ref.make(new Map<string, number>());
   const candidates = [...storefront.questions, ...staff.questions];
-  const kept: CapacityQuestionJson[] = [];
   for (const question of candidates) {
-    kept.push(...Option.toArray(yield* keptAtRest(target, clients, dropped, question)));
+    yield* checkAtRest(target, clients, failures, question);
   }
-  const droppedCounts = [...(yield* Ref.get(dropped))].toSorted(([left], [right]) => left.localeCompare(right));
+  const failureCounts = [...(yield* Ref.get(failures))].toSorted(([left], [right]) => left.localeCompare(right));
   const population = {
     categoryDepth: 0,
     locales: [options.locale],
     longestTextCharacters: Math.max(
       0,
-      ...kept.flatMap((question) =>
+      ...candidates.flatMap((question) =>
         'request' in question && 'query' in question.request ? [question.request.query?.length ?? 0] : [],
       ),
     ),
@@ -613,7 +621,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       reason:
         'The live data holds none; seed.mts seeds them run-unique on a capacity tenant and its manifest asks them.',
     },
-    ...droppedCounts.map(([reason, count]) => ({
+    ...failureCounts.map(([reason, count]) => ({
       gate: `${String(count)} questions already fail at rest (${reason})`.slice(0, 200),
       reason: 'One caller alone already gets this answer; the questions stay in the run and fail it until fixed.',
     })),
@@ -624,13 +632,13 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     storefrontAppId: client.storefrontAppId,
     tenantId: client.tenantId,
   };
-  const digested = yield* encodeJson({ accounts, population, questions: kept, storefrontPins, unmeasured });
+  const digested = yield* encodeJson({ accounts, population, questions: candidates, storefrontPins, unmeasured });
   const digest = createHash('sha256').update(digested).digest('hex');
   const manifest: CapacityFixtureManifestJson = {
     fixtureId: `live.${digest.slice(0, 12)}`,
     kind: 'ontos.search-capacity.fixture',
     population,
-    questions: kept,
+    questions: candidates,
     schemaVersion: 1,
     seed: { digest, generator: 'scripts/bench/search-foundation/live-manifest.mts', seed: options.seed },
     staff: { accounts },
@@ -641,17 +649,17 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
   yield* decodeCapacityFixtureManifest(text).pipe(
     Effect.mapError((issue) => new CapacityTargetError({ reason: `the built manifest is invalid: ${issue.message}` })),
   );
-  yield* fs.writeFileString(options.manifestPath, text);
-  const byClass = Map.groupBy(kept, ({ class: asked }) => asked);
+  yield* fs.writeFileString(options.manifestPath, text, { flag: 'wx', mode: 0o600 });
+  const byClass = Map.groupBy(candidates, ({ class: asked }) => asked);
   const classCounts = [...byClass].map(([asked, list]) => [asked, String(list.length)].join(' '));
   const restrictedAccounts = restricted.map(({ account }) => account.key);
   yield* Console.log(
     [
-      `manifest ${manifest.fixtureId}: ${String(kept.length)} of ${String(candidates.length)} questions written`,
+      `manifest ${manifest.fixtureId}: ${String(candidates.length)} questions written`,
       `classes: ${classCounts.join(', ')}`,
       `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')}); restricted ${restrictedAccounts.join(', ')}`,
       `storefront: ${String(storefront.products)} Products, ${String(storefront.categories)} Categories, ${String(storefront.contents)} Content units seen`,
-      ...droppedCounts.map(([reason, count]) => `fails at rest: ${reason} ×${String(count)}`),
+      ...failureCounts.map(([reason, count]) => `fails at rest: ${reason} ×${String(count)}`),
     ].join('\n'),
   );
 });
@@ -661,7 +669,7 @@ const cli = Command.make(
   {
     accountsPath: Flag.String('accounts').pipe(Flag.withDescription('The DEV account file; read, never printed')),
     categories: Flag.Int('categories').pipe(Flag.withDefault(6)),
-    locale: Flag.String('locale').pipe(Flag.withDefault('cs-CZ')),
+    locale: Flag.String('locale').pipe(Flag.withDefault(liveSearchLocale)),
     manifestPath: Flag.String('out').pipe(Flag.withDescription('Where the manifest is written')),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
     ownerEmail: Flag.String('owner-email').pipe(Flag.withDefault('demo-owner@ontos.web-revolution.cz')),
