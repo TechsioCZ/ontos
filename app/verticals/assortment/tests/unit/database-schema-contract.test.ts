@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Contract test reads checked-in generated SQL; expires: 2027-03-31.
+import { ASSORTMENT_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Order } from 'effect';
@@ -23,8 +24,15 @@ import {
 const migrationRoot = new URL('../../drizzle/', import.meta.url);
 const migrations = () =>
   EffectArray.sort(readdirSync(migrationRoot), Order.String)
-    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8'))
+    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8').replaceAll('\r\n', '\n'))
     .join('\n');
+
+const requestCommandsFor = (tableName: string): readonly string[] => {
+  if (tableName === 'assortment_decision_set_fences' || tableName === 'assortment_guest_browse_contexts') {
+    return [];
+  }
+  return tableName === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'];
+};
 
 it('owns the Assortment policy catalog and scopes every business table with RLS', () => {
   const names = EffectArray.sort(
@@ -54,11 +62,16 @@ it('owns the Assortment policy catalog and scopes every business table with RLS'
       config.name === 'assortment_decision_set_fences';
     expect(config.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(!isTenantOwned);
     const regularPolicies = config.policies.filter((policy) => !policy.name.endsWith('_c14_fixture_insert'));
-    expect(regularPolicies.map((policy) => policy.for)).toEqual(
+    const sharedCommands =
       config.name === 'assortment_decision_set_fences'
         ? ['select', 'insert', 'update', 'delete', 'all']
-        : ['select', 'insert', 'update', 'delete'],
-    );
+        : ['select', 'insert', 'update', 'delete'];
+    const requestCommands = requestCommandsFor(config.name);
+    expect(regularPolicies.map((policy) => policy.for)).toEqual([...sharedCommands, ...requestCommands]);
+    expect(regularPolicies.map((policy) => policy.to)).toEqual([
+      ...sharedCommands.map((command) => (command === 'all' ? 'public' : SHARED_RUNTIME_IDENTITY.role)),
+      ...requestCommands.map(() => ASSORTMENT_REQUEST_IDENTITY.role),
+    ]);
   }
 });
 
@@ -135,7 +148,9 @@ it('models immutable lifecycle facts and collection provenance', () => {
   expect(evidence.columns.map(({ name }) => name)).toContain('decision_json');
   expect(evidence.columns.some(({ name, notNull }) => name === 'tenant_id' && notNull)).toBe(true);
   expect(evidence.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(true);
-  expect(evidence.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+  expect(
+    evidence.policies.filter((policy) => policy.to === SHARED_RUNTIME_IDENTITY.role).map((policy) => policy.for),
+  ).toEqual(['select', 'insert', 'update', 'delete']);
   expect(sql).toContain('assortment_decision_evidence_append_only');
   expect(sql).toContain('assortment_decision_evidence_lookup_idx');
   const confirmations = getTableConfig(commitmentConfirmations);
@@ -154,7 +169,9 @@ it('models immutable lifecycle facts and collection provenance', () => {
       'actor_principal_id',
     ]),
   );
-  expect(confirmations.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+  expect(
+    confirmations.policies.filter((policy) => policy.to === SHARED_RUNTIME_IDENTITY.role).map((policy) => policy.for),
+  ).toEqual(['select', 'insert', 'update', 'delete']);
   expect(sql).toContain('assortment_commitment_confirmations_append_only');
   expect(sql).toContain('assortment_commitment_confirmations_active_idx');
   expect(sql).toContain('assortment_commitment_confirmations_validity_ck');
@@ -239,7 +256,9 @@ it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities',
     expect(
       table.policies
         .filter((policy) => !policy.name.endsWith('_c14_fixture_insert'))
-        .every((policy) => policy.to === 'ontos_runtime'),
+        .every(
+          (policy) => policy.to === SHARED_RUNTIME_IDENTITY.role || policy.to === ASSORTMENT_REQUEST_IDENTITY.role,
+        ),
     ).toBe(true);
   }
   const selectorOwner = getTableConfig(ruleRevisions).columns.find(
