@@ -200,7 +200,11 @@ export async function probePostgres(address, pg, Client) {
   });
   // Bound the entire exchange, including authentication and shutdown. A server
   // statement timeout alone cannot interrupt a lost response.
-  const deadline = setTimeout(() => stream.destroy(new Error('Timeout')), 10000);
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    stream.destroy(new Error('Timeout'));
+  }, 10000);
   client.on('error', () => stream.destroy());
   try {
     phase = 'private PostgreSQL authentication';
@@ -213,6 +217,8 @@ export async function probePostgres(address, pg, Client) {
     requireValid(large.rows[0]?.payload === 'x'.repeat(65536));
     phase = 'private PostgreSQL disconnect';
     await client.end();
+    // pg resolves end() even when the deadline forced the socket closed.
+    requireValid(!expired);
   } catch {
     throw new SafeError('PostgreSQL probe failed; output withheld');
   } finally {
