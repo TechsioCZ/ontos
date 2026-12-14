@@ -154,8 +154,10 @@ const playwrightTestCommand = 'playwright test';
 const weightedShardScript = 'scripts/ci/rstest-weighted-shard.sh';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 const integrationShellSource = `\${BASH_SOURCE[0]}`;
+const contentIntegrationCommand =
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration';
 const contractGenerators = new Set(
-  ['promotion', 'communications', 'privacy'].map(
+  ['promotion', 'communications', 'privacy', 'content'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
   ),
 );
@@ -595,6 +597,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
 // generator/typecheck prerequisite and a required-success RHS; a successful CI job therefore executed both.
 const understoodAndLists = new Set([
+  contentIntegrationCommand,
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration',
   'ultramodern-create ultramodern typecheck --project tests/tsconfig.json && ultramodern-create ultramodern typecheck --project tests/client-runtime-types.tsconfig.json',
@@ -1071,7 +1074,7 @@ const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvo
       return inputs.tests.filter((file) => {
         const absolute = path.resolve(inputs.appRoot, file);
         return (
-          absolute.startsWith(`${testDir}/`) &&
+          absolute.startsWith(`${testDir}${path.sep}`) &&
           includes(absolute) &&
           !ignores(absolute) &&
           (filters.length === 0 || filters.some((filter) => filter.test(absolute)))
@@ -1533,6 +1536,28 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
 
 it(`accounts for the bounded CI/manual census: ${censusScope}`, () => {
   checkCollection(app, manual);
+});
+
+it('recognizes the exact Content contract prerequisite without crediting its generator as a test runner', () => {
+  const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(PackageSchema))(
+    read('verticals/content/package.json'),
+  );
+  expect(manifest.scripts?.['test:integration']).toBe(contentIntegrationCommand);
+  const commands = shellCommands(contentIntegrationCommand);
+  expect(commands).toEqual([
+    ['node', '../../scripts/generate-ontos-module-contract.mts', '--vertical', 'content', '--target', 'dist'],
+    ['rstest', '--project', 'integration'],
+  ]);
+  expect(creditlessCommand('node', commands[0]?.slice(1) ?? [])).toBe(true);
+  for (const command of [
+    contentIntegrationCommand.replace(' && ', ' || '),
+    contentIntegrationCommand.replace(' && ', ' & '),
+    contentIntegrationCommand.replace('--vertical content', '--vertical counterfeit'),
+    contentIntegrationCommand.replace('--target dist', '--target another'),
+    contentIntegrationCommand.replace(' && ', ' && echo not-run && '),
+  ]) {
+    expect(() => shellCommands(command), command).toThrow(unsupportedCiCommand);
+  }
 });
 
 it('credits only literal, unfiltered native Node test execution', () => {
