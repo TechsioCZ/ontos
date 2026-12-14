@@ -11,6 +11,7 @@ import {
 } from '@app/core-runtime';
 import type { AgentGrantWritePolicy } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import {
   ApplyCommandPayloadSchema,
@@ -49,6 +50,7 @@ const request = {
 // its registered Policy and canonical capability questions before any owner write.
 const unused = () => Effect.die('Unexpected production-factory dependency');
 const unusedProductionServices = Layer.mergeAll(
+  UnrecordedStaffWritersLive,
   makeTestAccessGateLayers({
     spec: {
       answers: {
