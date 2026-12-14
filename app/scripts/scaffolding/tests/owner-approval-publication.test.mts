@@ -79,11 +79,11 @@ const collect = (file: string): void => {
   const owner = path.join(
     appRoot,
     'verticals',
-    path.relative(path.join(appRoot, 'verticals'), file).split('/')[0] ?? '',
+    path.relative(path.join(appRoot, 'verticals'), file).split(path.sep)[0] ?? '',
   );
   for (const entry of source.matchAll(/\bfrom\s*['"](?<file>\.\.?\/[^'"]+\.ts)['"]/gu)) {
     const imported = path.resolve(path.dirname(file), entry.groups?.['file'] ?? '');
-    if (imported.startsWith(`${owner}/`)) {
+    if (imported.startsWith(`${owner}${path.sep}`)) {
       collect(imported);
     }
   }
@@ -98,6 +98,21 @@ for (const owner of owners) {
   }
 }
 const ownerFile = (owner: string, file: string): string => path.join(appRoot, 'verticals', owner, file);
+
+// SDK implementation text is fixture data, just like the owner files collected above; it is never imported.
+const collectPlatform = (directory: string): void => {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      collectPlatform(file);
+    } else if (/\.[cm]?tsx?$/u.test(file)) {
+      sources.set(file.replaceAll('\\', '/'), readFileSync(file, 'utf-8'));
+    }
+  }
+};
+const platformPackage = path.join(appRoot, 'packages/core-runtime/package.json');
+sources.set(platformPackage.replaceAll('\\', '/'), readFileSync(platformPackage, 'utf-8'));
+collectPlatform(path.join(appRoot, 'packages/core-runtime/src'));
 
 it('covers every owner whose shared API publishes the owner Action approval API', () => {
   const verticals = path.join(appRoot, 'verticals');
@@ -194,6 +209,86 @@ const inspect = (owner: string, root: string, inputs: ReadonlyMap<string, string
     rootFile: ownerFile(owner, rootFile),
     sources: inputs,
   });
+
+it.each([
+  {
+    expected: 'mounted',
+    key: '@app/core-runtime/search/foundation/contracts/CoreSearchStaffWriters',
+    name: 'the original disjoint SDK service',
+  },
+  {
+    expected: 'invalid',
+    key: '@app/core-runtime/access/approvals/owner-runtime/OwnerActionApprovals',
+    name: 'an SDK service impersonating approval authority',
+  },
+  {
+    expected: 'invalid',
+    key: '@app/core-runtime/actions/runtime/ActionRuntime',
+    name: 'an SDK service impersonating the Action runtime',
+  },
+] as const)('checks fixed public SDK Layer output: $name', ({ expected, key }) => {
+  const file = path.join(appRoot, 'packages/core-runtime/src/search/foundation/contracts.ts').replaceAll('\\', '/');
+  const original = sources.get(file) ?? '';
+  const serviceKey = '@app/core-runtime/search/foundation/contracts/CoreSearchStaffWriters';
+  expect(original).toContain(serviceKey);
+  const inputs = new Map([...sources, [file, original.replace(serviceKey, key)]]);
+  expect(
+    inspect('privacy', consolidateOwnerApprovalAuthenticationImport(sourceOf('privacy', rootFile)), inputs).kind,
+  ).toBe(expected);
+});
+
+it('refuses an unpublished SDK layer even when its implementation source is present', () => {
+  const file = path.join(appRoot, 'packages/core-runtime/package.json').replaceAll('\\', '/');
+  const original = sources.get(file) ?? '';
+  const entry = '"./search/structured/persistence-write":';
+  expect(original).toContain(entry);
+  const inputs = new Map([...sources, [file, original.replace(entry, '"./unpublished-layer":')]]);
+  expect(
+    inspect('privacy', consolidateOwnerApprovalAuthenticationImport(sourceOf('privacy', rootFile)), inputs).kind,
+  ).toBe('invalid');
+});
+
+it('refuses a public SDK factory with a substituted native Layer constructor', () => {
+  const file = path
+    .join(appRoot, 'packages/core-runtime/src/search/structured/persistence-write.ts')
+    .replaceAll('\\', '/');
+  const original = sources.get(file) ?? '';
+  expect(original).toContain(originalEffectImport);
+  const inputs = new Map([...sources, [file, original.replace(originalEffectImport, foreignEffectImport)]]);
+  expect(
+    inspect('privacy', consolidateOwnerApprovalAuthenticationImport(sourceOf('privacy', rootFile)), inputs).kind,
+  ).toBe('invalid');
+});
+
+it('refuses a parameterized SDK factory cycle without following it indefinitely', () => {
+  const file = path
+    .join(appRoot, 'packages/core-runtime/src/search/structured/persistence-write.ts')
+    .replaceAll('\\', '/');
+  const original = sources.get(file) ?? '';
+  const body = 'Layer.effect(CoreSearchStaffWriters, makeCoreSearchStaffWriters(deployment))';
+  expect(original).toContain(body);
+  const inputs = new Map([...sources, [file, original.replace(body, 'CoreSearchStaffWritersLive(deployment)')]]);
+  expect(
+    inspect('privacy', consolidateOwnerApprovalAuthenticationImport(sourceOf('privacy', rootFile)), inputs).kind,
+  ).toBe('invalid');
+});
+
+it('proves the same SDK layers with Windows source paths and refuses conflicting path aliases', () => {
+  const root = consolidateOwnerApprovalAuthenticationImport(sourceOf('privacy', rootFile));
+  const windows = new Map([...sources].map(([file, source]) => [file.replaceAll('/', '\\'), source]));
+  const context = {
+    ownerPath: path.dirname(ownerFile('privacy', 'vertical.manifest.ts')).replaceAll('/', '\\'),
+    rootFile: ownerFile('privacy', rootFile).replaceAll('/', '\\'),
+    sources: windows,
+  };
+  expect(inspectOwnerActionApprovalMount(sourceOf('privacy', sharedFile), root, 'privacy', context).kind).toBe(
+    'mounted',
+  );
+  windows.set(context.rootFile.replaceAll('\\', '/'), 'a conflicting version of the same source');
+  expect(inspectOwnerActionApprovalMount(sourceOf('privacy', sharedFile), root, 'privacy', context).kind).toBe(
+    'invalid',
+  );
+});
 
 it('publishes the original platform API in both the native value and explicit owner group union', () => {
   for (const owner of ['catalog', 'inventory']) {

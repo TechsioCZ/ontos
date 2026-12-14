@@ -8166,6 +8166,79 @@ export interface OwnerApprovalSourceContext {
   readonly sources: ReadonlyMap<string, string>;
 }
 
+const CoreLayerPackageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    exports: Schema.Record(Schema.String, PackageExportsSchema),
+    name: Schema.Literal(CORE_RUNTIME_MODULE),
+  }),
+);
+
+interface CoreLayerSourcePackage {
+  readonly directory: string;
+  readonly exports: Readonly<Record<string, typeof PackageExportsSchema.Type>>;
+}
+
+/** Platform factories are followed only through their actual package's declared public exports. */
+const coreLayerSourcePackage = (context: OwnerApprovalSourceContext): CoreLayerSourcePackage | undefined => {
+  const file = path.posix.join(
+    path.posix.dirname(path.posix.dirname(context.ownerPath)),
+    'packages/core-runtime/package.json',
+  );
+  const source = context.sources.get(file);
+  const decoded =
+    source === undefined
+      ? undefined
+      : Option.getOrUndefined(Schema.decodeUnknownOption(CoreLayerPackageSchema)(source));
+  return decoded === undefined ? undefined : { directory: path.posix.dirname(file), exports: decoded.exports };
+};
+
+const approvalSourceIsLocal = (file: string, context: OwnerApprovalSourceContext): boolean => {
+  if (context.rootFile.startsWith(`${context.ownerPath}/`) && file.startsWith(`${context.ownerPath}/`)) {
+    return true;
+  }
+  const platform = coreLayerSourcePackage(context);
+  return (
+    platform !== undefined &&
+    context.rootFile.startsWith(`${platform.directory}/`) &&
+    file.startsWith(`${platform.directory}/`)
+  );
+};
+
+interface ApprovalSourceImport {
+  readonly binding: string;
+  readonly context: OwnerApprovalSourceContext;
+  readonly source: string;
+}
+
+const originalApprovalSourceImport = (
+  source: string,
+  binding: string,
+  context: OwnerApprovalSourceContext,
+): ApprovalSourceImport | undefined => {
+  const imported = namedSourceImport(source, binding);
+  if (imported === undefined || !hasStableApprovalValueBinding(source, binding, 0)) {
+    return undefined;
+  }
+  let file: string | undefined;
+  if (imported.modulePath.startsWith('.')) {
+    const relative = path.posix.normalize(path.posix.join(path.posix.dirname(context.rootFile), imported.modulePath));
+    file = approvalSourceIsLocal(relative, context) ? relative : undefined;
+  } else if (imported.modulePath === CORE_RUNTIME_MODULE || imported.modulePath.startsWith(`${CORE_RUNTIME_MODULE}/`)) {
+    const platform = coreLayerSourcePackage(context);
+    const key =
+      imported.modulePath === CORE_RUNTIME_MODULE ? '.' : `.${imported.modulePath.slice(CORE_RUNTIME_MODULE.length)}`;
+    const published = platform?.exports[key];
+    if (platform !== undefined && Schema.is(Schema.String)(published) && published.startsWith('./src/')) {
+      const target = path.posix.normalize(path.posix.join(platform.directory, published));
+      file = target.startsWith(`${platform.directory}/src/`) ? target : undefined;
+    }
+  }
+  const target = file === undefined ? undefined : context.sources.get(file);
+  return file === undefined || target === undefined
+    ? undefined
+    : { binding: imported.imported, context: { ...context, rootFile: file }, source: target };
+};
+
 const hasStableApprovalValueBinding = (source: string, binding: string, declarations: number): boolean => {
   const protectedBindings = new Map([[binding, declarations]]);
   let remainder = source;
@@ -8213,7 +8286,7 @@ const originalApprovalReexport = (source: string, binding: string, context: Owne
     exported === undefined
       ? undefined
       : path.posix.normalize(path.posix.join(path.posix.dirname(context.rootFile), exported.file));
-  const target = file?.startsWith(`${context.ownerPath}/`) === true ? context.sources.get(file) : undefined;
+  const target = file !== undefined && approvalSourceIsLocal(file, context) ? context.sources.get(file) : undefined;
   return target === undefined || file === undefined || exported === undefined
     ? undefined
     : { binding: exported.name, context: { ...context, rootFile: file }, source: target };
@@ -8250,18 +8323,10 @@ const originalApprovalBinding = (
   if (initializer !== undefined) {
     return hasStableApprovalValueBinding(source, binding, 1) ? { binding, context, initializer, source } : undefined;
   }
-  const imported = namedSourceImport(source, binding);
-  const file =
-    imported?.modulePath.startsWith('.') === true
-      ? path.posix.normalize(path.posix.join(path.posix.dirname(context.rootFile), imported.modulePath))
-      : undefined;
-  const target = file?.startsWith(`${context.ownerPath}/`) === true ? context.sources.get(file) : undefined;
-  return imported !== undefined &&
-    file !== undefined &&
-    target !== undefined &&
-    hasStableApprovalValueBinding(source, binding, 0)
-    ? originalApprovalExport(target, imported.imported, { ...context, rootFile: file })
-    : undefined;
+  const imported = originalApprovalSourceImport(source, binding, context);
+  return imported === undefined
+    ? undefined
+    : originalApprovalExport(imported.source, imported.binding, imported.context);
 };
 
 const originalApprovalProvisionInput = (source: string, provision: string): string | undefined => {
@@ -8345,8 +8410,13 @@ const hasDisjointOwnerServiceDeclaration = (
     target.slice(declaration.index),
   )?.groups?.['key'];
   const key = identifier === undefined ? undefined : originalApprovalServiceKey(target, identifier, declaration.index);
+  const platform = coreLayerSourcePackage(context);
+  const platformSource = platform !== undefined && context.rootFile.startsWith(`${platform.directory}/src/`);
+  const namespace = platformSource ? '@app/core-runtime/' : `@app/${path.posix.basename(context.ownerPath)}/`;
   return (
-    key?.startsWith(`@app/${path.posix.basename(context.ownerPath)}/`) === true &&
+    key?.startsWith(namespace) === true &&
+    key !== '@app/core-runtime/access/approvals/owner-runtime/OwnerActionApprovals' &&
+    key !== '@app/core-runtime/actions/runtime/ActionRuntime' &&
     hasRuntimeNamedSourceImport(target, 'Context', 'Context', 'effect') &&
     hasStableReadFactoryBindingsStaged(
       target,
@@ -8361,25 +8431,14 @@ const hasDisjointOwnerServiceDeclaration = (
 
 const hasDisjointOwnerServiceTag = (source: string, tag: string, context: OwnerApprovalSourceContext): boolean => {
   const imported = namedSourceImport(source, tag);
-  if (imported !== undefined && !imported.modulePath.startsWith('.')) {
+  if (!hasStableReadFactoryBindingsStaged(source, new Map([[tag, imported === undefined ? 1 : 0]]), '')) {
     return false;
   }
-  const file =
-    imported?.modulePath.startsWith('.') === true
-      ? path.posix.normalize(path.posix.join(path.posix.dirname(context.rootFile), imported.modulePath))
-      : context.rootFile;
-  if (!file.startsWith(`${context.ownerPath}/`)) {
-    return false;
-  }
-  const target = imported === undefined ? source : context.sources.get(file);
-  const name = imported?.imported ?? tag;
-  if (
-    target === undefined ||
-    !hasStableReadFactoryBindingsStaged(source, new Map([[tag, imported === undefined ? 1 : 0]]), '')
-  ) {
-    return false;
-  }
-  return hasDisjointOwnerServiceDeclaration(target, name, { ...context, rootFile: file }, imported !== undefined);
+  const selected = imported === undefined ? undefined : originalApprovalSourceImport(source, tag, context);
+  return imported === undefined
+    ? hasDisjointOwnerServiceDeclaration(source, tag, context, false)
+    : selected !== undefined &&
+        hasDisjointOwnerServiceDeclaration(selected.source, selected.binding, selected.context, true);
 };
 
 /** Native Layer construction fixes the output tag independently of its service implementation. */
@@ -8389,6 +8448,13 @@ const approvalNativeLayerOutput = (
   context: OwnerApprovalSourceContext,
 ): ApprovalLayerOutput | undefined => {
   const layer = nativeLayerNamespace(source, expression);
+  const discarded =
+    layer === undefined
+      ? undefined
+      : wholeCallArguments(expression, new RegExp(`^${layer}\\.effectDiscard\\(`, 'u'), true);
+  if (discarded?.length === 1) {
+    return { action: false, approvals: 0 };
+  }
   const args =
     layer === undefined
       ? undefined
@@ -8567,12 +8633,52 @@ const approvalMappedOwnerLayerOutput = (
   return native?.action === false ? native : undefined;
 };
 
+/** An SDK factory may contribute a fixed disjoint native Layer, never approval or Action runtime authority. */
+const approvalCoreFactoryOutput = (
+  source: string,
+  expression: string,
+  backendRegistration: string,
+  context: OwnerApprovalSourceContext,
+  lineage: ReadonlySet<string>,
+): ApprovalLayerOutput | undefined => {
+  const platform = coreLayerSourcePackage(context);
+  if (platform === undefined) {
+    return undefined;
+  }
+  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.['binding'];
+  const original = called === undefined ? undefined : originalApprovalBinding(source, called, context);
+  if (original === undefined || !original.context.rootFile.startsWith(`${platform.directory}/src/`)) {
+    return undefined;
+  }
+  const parameters = readCallableParameters(original.initializer);
+  const args =
+    called === undefined
+      ? undefined
+      : wholeCallArguments(expression, new RegExp(`^${escapeRegExp(called)}\\(`, 'u'), true);
+  const returned =
+    readCallableBlock(original.initializer) === undefined
+      ? callbackReturnedExpressionStaged(original.initializer)
+      : undefined;
+  if (
+    parameters === undefined ||
+    args === undefined ||
+    args.length !== parameters.length ||
+    returned === undefined ||
+    [...parameters, ...args].some((value) => value.trim().startsWith('...'))
+  ) {
+    return undefined;
+  }
+  const output = ownerApprovalLayerOutput(original.source, returned, backendRegistration, original.context, lineage);
+  return output?.action === false && output.approvals === 0 ? output : undefined;
+};
+
 const approvalExpressionOutput = (
   source: string,
   expression: string,
   backendRegistration: string,
   resolve: ApprovalOutputResolver,
   context: OwnerApprovalSourceContext,
+  lineage: ReadonlySet<string>,
 ): ApprovalLayerOutput | undefined => {
   const core = approvalCoreLayerOutput(source, expression, backendRegistration);
   if (core !== undefined) {
@@ -8606,7 +8712,14 @@ const approvalExpressionOutput = (
     return mapped;
   }
   const factory = approvalZeroArgumentFactoryOutput(source, expression);
-  return factory === undefined ? approvalNativeLayerOutput(source, expression, context) : resolve(factory);
+  if (factory !== undefined) {
+    return resolve(factory);
+  }
+  const native = approvalNativeLayerOutput(source, expression, context);
+  if (native !== undefined) {
+    return native;
+  }
+  return approvalCoreFactoryOutput(source, expression, backendRegistration, context, lineage);
 };
 
 const approvalPipelineOutput = (
@@ -8622,7 +8735,7 @@ const approvalPipelineOutput = (
     const merged =
       layer === undefined
         ? undefined
-        : wholeCallArguments(transform, new RegExp(`^${layer}\\.provideMerge\\(`, 'u'), true);
+        : wholeCallArguments(transform, new RegExp(`^${layer}\\.(?:provideMerge|merge)\\(`, 'u'), true);
     if (merged === undefined) {
       if (!originalApprovalLayerProvision(source, transform)) {
         const input = originalApprovalProvisionInput(source, transform);
@@ -8695,7 +8808,7 @@ const ownerApprovalLayerOutput = (
           nextLineage,
         );
   }
-  return approvalExpressionOutput(source, expression, backendRegistration, resolve, context);
+  return approvalExpressionOutput(source, expression, backendRegistration, resolve, context, nextLineage);
 };
 
 const hasOriginalApprovalProvider = (
@@ -8981,13 +9094,41 @@ export type OwnerActionApprovalMount =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'mounted' };
 
+const normalizedApprovalSources = (inputs: ReadonlyMap<string, string>): ReadonlyMap<string, string> | undefined => {
+  const sources = new Map<string, string>();
+  for (const [file, text] of inputs) {
+    const normalized = file.replaceAll('\\', '/');
+    const previous = sources.get(normalized);
+    if (previous !== undefined && previous !== text) {
+      return undefined;
+    }
+    sources.set(normalized, text);
+  }
+  return sources;
+};
+
+const normalizedApprovalContext = (input: OwnerApprovalSourceContext): OwnerApprovalSourceContext | undefined => {
+  const sources = normalizedApprovalSources(input.sources);
+  return sources === undefined
+    ? undefined
+    : {
+        ownerPath: input.ownerPath.replaceAll('\\', '/'),
+        rootFile: input.rootFile.replaceAll('\\', '/'),
+        sources,
+      };
+};
+
 /** Only a real sibling in the executed owner's HTTP root authorizes platform publication. */
 export const inspectOwnerActionApprovalMount = (
   sharedApi: string,
   source: string,
   owner: string,
-  context: OwnerApprovalSourceContext,
+  inputContext: OwnerApprovalSourceContext,
 ): OwnerActionApprovalMount => {
+  const context = normalizedApprovalContext(inputContext);
+  if (context === undefined) {
+    return { kind: 'invalid', reason: 'approval proof contains conflicting source paths' };
+  }
   const contract = OWNER_ACTION_APPROVAL_PUBLICATION;
   const approve = originalPlatformImportBinding(source, contract.approveHandler, contract.handlerModule);
   const inspect = originalPlatformImportBinding(source, contract.inspectHandler, contract.handlerModule);
@@ -9145,10 +9286,16 @@ const hasOriginalApprovalSharedApi = (sharedApi: string): boolean => {
 
 /** A mounted platform endpoint is published as its original API object, never a new role carrier. */
 export const hasOwnerActionApprovalPublication = (
-  sources: ReadonlyMap<string, string>,
-  sharedApiFile: string,
+  inputSources: ReadonlyMap<string, string>,
+  inputSharedApiFile: string,
   diagnostics?: string[],
 ): boolean => {
+  const sources = normalizedApprovalSources(inputSources);
+  if (sources === undefined) {
+    diagnostics?.push('owner-action-approvals: conflicting source paths');
+    return false;
+  }
+  const sharedApiFile = inputSharedApiFile.replaceAll('\\', '/');
   const ownerPath = sharedApiFile.slice(0, -'/shared/api.ts'.length);
   const sharedApi = sources.get(sharedApiFile) ?? '';
   const root = sources.get(`${ownerPath}/api/index.ts`) ?? '';
@@ -9373,8 +9520,12 @@ export const hasNativeGatewayRedemptionExports = (
   source: string,
   names: readonly string[],
   owner: string,
-  context: OwnerApprovalSourceContext,
+  inputContext: OwnerApprovalSourceContext,
 ): boolean => {
+  const context = normalizedApprovalContext(inputContext);
+  if (context === undefined) {
+    return false;
+  }
   const service =
     originalPlatformImportBinding(source, 'GatewayAssertionRedemptionService', CORE_RUNTIME_MODULE) ??
     originalPlatformImportBinding(
