@@ -14,7 +14,7 @@ import {
   applicationCompositionRevision,
   encodeActiveApplicationCompositionSnapshot,
 } from '../active-application-composition.mts';
-import { verifyGreenfield } from '../greenfield-composition.mts';
+import { saveGreenfieldProgress, verifyGreenfield } from '../greenfield-composition.mts';
 import {
   DeploymentRecipes,
   MAIN_NAMESPACE,
@@ -86,6 +86,15 @@ const config = (file: string, changes: Record<string, string> = {}) =>
     }),
   );
 
+interface FixtureState {
+  authority: string | null;
+  freezeWrites: number;
+  frozen: boolean;
+  pointer: string | undefined;
+  progress: string | null;
+  writes: number;
+}
+
 const fixture = (previous: typeof baseline | null, changedPort = false) =>
   Effect.gen(function* enrolledInstallation() {
     const fs = yield* FileSystem.FileSystem;
@@ -120,10 +129,12 @@ const fixture = (previous: typeof baseline | null, changedPort = false) =>
       ),
     );
     const revision = previous?.revision ?? null;
-    const state = {
+    const state: FixtureState = {
       authority: revision,
+      freezeWrites: 0,
       frozen: false,
       pointer: previous ? yield* pointer(previous) : undefined,
+      progress: null,
       writes: 0,
     };
     const executor = yield* makeTestDatabase((statement, params) =>
@@ -141,12 +152,20 @@ const fixture = (previous: typeof baseline | null, changedPort = false) =>
               pendingRun: state.frozen ? run : null,
               pendingSha: state.frozen ? sha : null,
               pendingTarget: state.frozen ? target.revision : null,
+              progress: state.progress,
               revision,
             },
           ];
         }
+        if (statement.includes('set progress=')) {
+          const [encoded, ...guard] = params;
+          assert.deepStrictEqual(guard, [proof.digest, revision, state.progress]);
+          state.progress = Schema.decodeUnknownSync(Schema.String)(encoded);
+          return [{ singleton: true }];
+        }
         if (statement.includes('set pending_run=')) {
           assert.deepStrictEqual(params, [run, sha, target.revision, run, proof.digest, revision]);
+          state.freezeWrites += 1;
           state.frozen = true;
           return [{ singleton: true }];
         }
@@ -228,7 +247,79 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect('restore an interrupted first installation only for the witnessed push before any cutover', () =>
+  Effect.gen(function* restorePartial() {
+    const f = yield* fixture(null);
+    const fs = yield* FileSystem.FileSystem;
+    yield* f.prove.pipe(Effect.provide(f.layer()));
+    const encoded = JSON.stringify({ ...f.publication, files: { 'install-spicedb': {} }, run, sha });
+    const save = saveGreenfieldProgress(f.file, encoded);
+    yield* save.pipe(Effect.provide(f.layer({ GITHUB_RUN_ID: '124' })), Effect.flip);
+    assert.isNull(f.state.progress);
+    yield* save.pipe(Effect.provide(f.layer()));
+    yield* fs.remove(f.file);
+    yield* f.prove.pipe(Effect.provide(f.layer()));
+    assert.strictEqual(yield* fs.readFileString(`${f.file}.resume`), encoded);
+    assert.strictEqual(f.state.freezeWrites, 0);
+    assert.strictEqual(f.state.writes, 0);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 for (const previous of [null, baseline]) {
+  it.effect(
+    `only the frozen push can resume a rolled-back ${previous ? 'replacement' : 'first publication'} at proof issuance`,
+    () =>
+      Effect.gen(function* restoreCheckpoint() {
+        const f = yield* fixture(previous);
+        const { state } = f;
+        const fs = yield* FileSystem.FileSystem;
+        const resume = `${f.file}.resume`;
+        const checkpoint = {
+          run,
+          sha,
+          ...f.publication,
+          files: { 'shell-super-app.receipt': { stage: 'node-backend-deployed' } },
+        };
+        const unrelated = deployment('unrelated');
+        // A fresh runner sees KV at T, but the rolled-back authority and binding still name B.
+        state.pointer = yield* pointer(target);
+        state.frozen = true;
+        const reject = (changes?: Record<string, string>) =>
+          Effect.gen(function* rejectRecovery() {
+            yield* f.prove.pipe(Effect.provide(f.layer(changes)), Effect.flip);
+            assert.isFalse(yield* fs.exists(resume));
+          });
+        yield* reject();
+        for (const change of [
+          { files: { 'catalog.receipt': { stage: 'node-backend-deployed' } } },
+          { run: '124' },
+          { sha: '2'.repeat(40) },
+          { baselineRevision: unrelated.revision },
+          { target: unrelated },
+          { target: { ...unrelated, revision: target.revision } },
+        ]) {
+          state.progress = JSON.stringify({ ...checkpoint, ...change });
+          yield* reject();
+        }
+        const persisted = JSON.stringify(checkpoint);
+        state.progress = persisted;
+        yield* reject({ GITHUB_RUN_ID: '124' });
+        yield* reject({ GITHUB_SHA: '2'.repeat(40) });
+        yield* reject({ GITHUB_EVENT_NAME: 'schedule' });
+        state.pointer = yield* pointer(unrelated);
+        yield* reject();
+        state.pointer = yield* pointer(target);
+        state.frozen = false;
+        yield* reject();
+        state.frozen = true;
+        yield* f.prove.pipe(Effect.provide(f.layer()));
+        assert.strictEqual(yield* fs.readFileString(f.file), f.proof.document);
+        assert.deepStrictEqual(JSON.parse(yield* fs.readFileString(resume)), JSON.parse(persisted));
+        assert.strictEqual(state.freezeWrites, 0);
+        assert.strictEqual(state.writes, 0);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     `only the same push can finish a rolled-back ${previous ? 'replacement' : 'first publication'} with KV already at T`,
     () =>

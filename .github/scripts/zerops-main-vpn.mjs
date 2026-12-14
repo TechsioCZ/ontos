@@ -3,7 +3,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, isIPv4 } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +23,13 @@ const system = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C' };
 // Only static diagnostics may cross the Actions log boundary, including on subprocess/fetch failure.
 let phase = 'runner context';
 class SafeError extends Error {}
+export class ZeropsHttpError extends SafeError {
+  constructor(status) {
+    super(`Zerops HTTP ${status}; check PROD token scope and sudo permission`);
+    this.status = status;
+  }
+}
+
 function requireValid(condition, message = 'Invalid MAIN VPN input') {
   if (!condition) throw new SafeError(message);
 }
@@ -35,7 +42,7 @@ async function request(path, options) {
     redirect: 'error',
     signal: AbortSignal.timeout(20000),
   });
-  requireValid(response.ok, `Zerops HTTP ${response.status}; check PROD token scope and sudo permission`);
+  if (!response.ok) throw new ZeropsHttpError(response.status);
   return response.json();
 }
 
@@ -181,18 +188,56 @@ function publicKey() {
   return run('wg', ['pubkey'], { input: `${privateKey}\n` });
 }
 
+const keyPattern = /^[A-Za-z0-9+/]{43}=$/;
+
+// Setup must publish a complete key before it can discard the RAM config.
+export function savePublicKey(file, value, write = writeFileSync) {
+  requireValid(keyPattern.test(value));
+  const pending = `${file}.tmp`;
+  try {
+    write(pending, value, { flag: 'wx', mode: 0o600 });
+    renameSync(pending, file);
+  } catch (error) {
+    if (error.code !== 'EEXIST') rmSync(pending, { force: true });
+    throw error;
+  }
+}
+
+function transientFailure(error) {
+  if (error instanceof ZeropsHttpError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  // Node fetch rejects network failures with TypeError and deadline expiry with TimeoutError.
+  return error instanceof TypeError || error?.name === 'TimeoutError';
+}
+
 // Same DELETE as zcli vpn clear, scoped to this job's public key, even after partial setup.
-export async function revokeKey(keyFile, derive, send = request) {
-  const saved = existsSync(keyFile);
-  const value = saved ? readFileSync(keyFile, 'utf8') : derive();
-  requireValid(/^[A-Za-z0-9+/]{43}=$/.test(value));
-  // down() discards the RAM config even if DELETE fails. Keep only the public key for retry.
-  if (!saved) writeFileSync(keyFile, value, { flag: 'wx', mode: 0o600 });
-  const result = await send(`/project/${project}/vpn`, {
-    method: 'DELETE',
-    body: JSON.stringify({ publicKey: value }),
-  });
-  requireValid(result.success === true, 'PROD key revocation was not confirmed');
+export async function revokeKey(keyFile, derive, send = request, wait = sleep) {
+  let value = existsSync(keyFile) ? readFileSync(keyFile, 'utf8') : '';
+  if (!keyPattern.test(value)) {
+    value = derive();
+    requireValid(keyPattern.test(value));
+    try {
+      savePublicKey(keyFile, value);
+    } catch {
+      // Persistence is only for a later down(). Use the in-memory key for every attempt now.
+    }
+  }
+  const options = { method: 'DELETE', body: JSON.stringify({ publicKey: value }) };
+  const maxAttempts = 3;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const result = await send(`/project/${project}/vpn`, options);
+      requireValid(result?.success === true, 'PROD key revocation was not confirmed');
+      break;
+    } catch (error) {
+      if (!transientFailure(error)) throw error;
+      if (attempt === maxAttempts) {
+        throw new SafeError(`PROD key revocation was not confirmed after ${maxAttempts} attempts`);
+      }
+      await wait(1000 * attempt);
+    }
+  }
   rmSync(keyFile, { force: true });
 }
 
@@ -242,7 +287,7 @@ async function up() {
         ZEROPS_CLI_LOG_FILE_PATH: `${ram}/cli.log`,
       },
     });
-    writeFileSync(keyFile, publicKey(), { flag: 'wx', mode: 0o600 });
+    savePublicKey(keyFile, publicKey());
     phase = 'WireGuard connection';
     sudo('wg-quick', 'up', config);
     rmSync(ram, { recursive: true });

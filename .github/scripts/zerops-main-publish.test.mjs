@@ -64,6 +64,7 @@ function fixture(baseline = null) {
     awaitFirstRoute: (hash) => {
       assert.equal(baseline, null);
       assert.equal(hash, composition.shell.runtimeContract.sha256);
+      calls.push({ command: 'awaitFirstRoute' });
     },
     runtimeSource: async () => source,
     planBuilds: async () => builds,
@@ -123,6 +124,7 @@ test('prepare proves absence and separates assets from deployed receipts; public
     'node-candidate',
     'publish',
     'capture-approved-snapshot',
+    'awaitFirstRoute',
     'smoke',
     '--keep-superseded',
     '--check',
@@ -224,20 +226,32 @@ test('a replaced internal service blocks publication and a failed public check c
 });
 
 test('first route waits through TLS, a missing route and a different 200 Shell; never follows redirects', async () => {
-  const replies = [[521], [525], [404], [200, '{}'], [200, runtime]];
-  const fetch = async (url, options) => {
-    assert.equal(url, 'https://ontos-prod.web-revolution.cz/.well-known/ontos-shell-runtime.json');
-    assert.equal(options.redirect, 'manual');
-    const [status, body] = replies.shift();
-    return new Response(body, { status });
+  const expected = {
+    url: 'https://ontos-prod.web-revolution.cz/.well-known/ontos-shell-runtime.json',
+    redirect: 'manual',
   };
-  const ready = () => awaitFirstRoute(composition.shell.runtimeContract.sha256, fetch, async () => {});
-  await ready();
-  assert.deepEqual(replies, []);
-  replies.push([302]);
-  await assert.rejects(ready(), /Unexpected first-route response/);
-  replies.push([200, new Uint8Array(4 * 1024 * 1024 + 1)]);
-  await assert.rejects(ready(), /Oversized response/);
+  const ready = async (...replies) => {
+    const requests = [];
+    const fetch = async (url, options) => {
+      const redirect = options?.redirect;
+      requests.push({ url, redirect });
+      if (url !== expected.url || redirect !== expected.redirect || requests.length > replies.length)
+        return new Response(null, { status: 400 });
+      const [status, body] = replies[requests.length - 1];
+      return new Response(body, { status });
+    };
+    try {
+      await awaitFirstRoute(composition.shell.runtimeContract.sha256, fetch, async () => {});
+    } finally {
+      assert.deepEqual(
+        requests,
+        replies.map(() => expected),
+      );
+    }
+  };
+  await ready([521], [525], [404], [200, '{}'], [200, runtime]);
+  await assert.rejects(ready([302]), /Unexpected first-route response/);
+  await assert.rejects(ready([200, new Uint8Array(4 * 1024 * 1024 + 1)]), /Oversized response/);
 });
 
 test('removing a released capability without adding another keeps the catalogue for publication and check', async () => {
@@ -277,7 +291,13 @@ test('after a partial KV write only the frozen push is replayed, never preparati
     assert.deepEqual(target, pointer);
   };
   await release('publish', env, ops);
-  assert.deepEqual(commands().slice(4, 8), ['node-candidate', 'publish', 'publish', 'capture-approved-snapshot']);
+  assert.deepEqual(commands().slice(4, 9), [
+    'node-candidate',
+    'publish',
+    'publish',
+    'capture-approved-snapshot',
+    'smoke',
+  ]);
   assert.deepEqual(calls[5].args, calls[6].args);
 });
 

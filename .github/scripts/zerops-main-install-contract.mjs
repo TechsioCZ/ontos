@@ -41,7 +41,7 @@ export function installationOrder(plan, placement) {
   return setups.filter((setup) => internal.includes(setup) || selected.has(setup));
 }
 
-export function assertInventory(plan, placement, live, list, fresh, installing = false) {
+export function assertInventory(plan, placement, live, list, fresh, witnessed = {}) {
   if (
     live.sha !== placement.sha ||
     live.projectId !== placement.projectId ||
@@ -60,13 +60,74 @@ export function assertInventory(plan, placement, live, list, fresh, installing =
       if (!['READY_TO_DEPLOY', 'STOPPED'].includes(stack.status)) throw new Error('Migrator is not quiescent');
       continue;
     }
-    if (stack.status === 'READY_TO_DEPLOY') continue;
+    if (Object.hasOwn(witnessed, setup)) {
+      const receipt = witnessed[setup];
+      assertReceipt(receipt, placement, setup);
+      if (
+        !order.includes(setup) ||
+        stack.status !== 'ACTIVE' ||
+        stack.activeAppVersion?.id !== receipt.nativeVersion.id
+      )
+        throw new Error('Witnessed service version changed');
+      continue;
+    }
+    if (stack.status === 'READY_TO_DEPLOY' && !stack.activeAppVersion) continue;
     // A retired module must stay inactive until a reviewed release selects it again.
     const moduleSlot = !internal.includes(setup) && setup !== 'shellsuperapp';
     if (fresh === false && moduleSlot && stack.status === 'STOPPED') continue;
-    if ((!fresh || installing) && order.includes(setup) && stack.status === 'ACTIVE') continue;
+    if (!fresh && order.includes(setup) && stack.status === 'ACTIVE') continue;
     throw new Error('Unaccounted executable in the isolated main project');
   }
+}
+
+// Recovery can materialize only native input documents and an ordered prefix of
+// witnessed receipts. No provider configuration, arbitrary filenames or runner paths.
+export function receiptName(setup) {
+  return internal.includes(setup)
+    ? `install-${setup}`
+    : `${setup === 'shellsuperapp' ? 'shell-super-app' : setup}.receipt`;
+}
+
+export const releaseDocuments = (plan) => [
+  'baseline',
+  'selection',
+  'candidate',
+  'migration',
+  ...plan.units.map((unit) => `${unit.id}.assets`),
+];
+
+export function restoredInputs(progress, plan, placement, run) {
+  const { files, target, baselineRevision } = progress;
+  const order = installationOrder(plan, placement).slice(1);
+  if (
+    progress.run !== run ||
+    progress.sha !== plan.sha ||
+    (files.baseline === null ? null : files.baseline.composition.revision) !== baselineRevision ||
+    files.candidate.baseline.revision !== baselineRevision ||
+    !/^[a-f0-9]{64}$/.test(target.revision)
+  )
+    throw new Error('Wrong MAIN recovery inputs');
+  assertMigration(
+    files.migration,
+    { sha: plan.sha, projectId: placement.projectId, baselineRevision, targetRevision: target.revision },
+    placement,
+  );
+  const allowed = releaseDocuments(plan);
+  const witnessed = {};
+  for (const setup of order) {
+    const name = receiptName(setup);
+    if (!Object.hasOwn(files, name)) break;
+    assertReceipt(files[name], placement, setup);
+    witnessed[setup] = files[name];
+    allowed.push(name);
+  }
+  if (
+    !Object.hasOwn(witnessed, 'spicedb') ||
+    allowed.length !== Object.keys(files).length ||
+    !allowed.every((name) => Object.hasOwn(files, name))
+  )
+    throw new Error('Incomplete or unexpected MAIN recovery files');
+  return { documents: { ...files, 'expected-composition': target }, witnessed };
 }
 
 export function assertReceipt(receipt, placement, setup) {

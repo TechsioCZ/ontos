@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { migrationEnv, revokeKey, services, validateCommand } from './zerops-main-vpn.mjs';
+import {
+  migrationEnv,
+  revokeKey,
+  savePublicKey,
+  services,
+  validateCommand,
+  ZeropsHttpError,
+} from './zerops-main-vpn.mjs';
 
 const projectId = 'UaSxKjiwQJAAjdugIQq5ZQ';
 const env = {
@@ -31,11 +38,103 @@ test('only the exact main lease refresh can execute on a schedule', () => {
     assert.throws(() => validateCommand({ ...env, ...change }, refresh));
 });
 
-test('interrupted setup saves only the public key before DELETE and retries without the config', async (t) => {
+const publicKey = 'A'.repeat(43) + '=';
+
+function keyPath(t) {
   const dir = mkdtempSync(`${tmpdir()}/vpn-test-`);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = `${dir}/public-key`;
-  const publicKey = 'A'.repeat(43) + '=';
+  return `${dir}/public-key`;
+}
+
+test('a short write aborts setup without publishing a partial key', async (t) => {
+  const file = keyPath(t);
+  const shortWrite = (path, value, options) => {
+    writeFileSync(path, value.slice(0, 10), options);
+    assert.equal(existsSync(file), false);
+    throw new Error('disk full');
+  };
+  assert.throws(() => savePublicKey(file, publicKey, shortWrite), /disk full/);
+  assert.equal(existsSync(file), false);
+  const send = async () => {
+    assert.equal(readFileSync(file, 'utf8'), publicKey);
+    return { success: true };
+  };
+  await revokeKey(file, () => publicKey, send);
+});
+
+test('failed persistence still allows one teardown to retry DELETE from memory', async (t) => {
+  const file = `${keyPath(t)}/public-key`;
+  const delays = [];
+  let attempts = 0;
+  let derivations = 0;
+  await revokeKey(
+    file,
+    () => {
+      derivations++;
+      return publicKey;
+    },
+    async (path, options) => {
+      assert.equal(path, `/project/${projectId}/vpn`);
+      assert.deepEqual(options, { method: 'DELETE', body: JSON.stringify({ publicKey }) });
+      attempts++;
+      if (attempts === 1) throw new TypeError('fetch failed');
+      if (attempts === 2) throw new ZeropsHttpError(503);
+      return { success: true };
+    },
+    (ms) => delays.push(ms),
+  );
+  assert.equal(derivations, 1);
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+  assert.equal(existsSync(file), false);
+});
+
+test('transient failures stop after three attempts and retain the saved key', async (t) => {
+  const file = keyPath(t);
+  savePublicKey(file, publicKey);
+  let attempts = 0;
+  const send = async () => {
+    attempts++;
+    assert.ok(attempts <= 3);
+    throw new ZeropsHttpError(429);
+  };
+  await assert.rejects(
+    revokeKey(
+      file,
+      () => assert.fail('config already removed'),
+      send,
+      () => {},
+    ),
+    /revocation was not confirmed after 3 attempts/,
+  );
+  assert.equal(attempts, 3);
+  assert.equal(readFileSync(file, 'utf8'), publicKey);
+});
+
+test('permanent denial is reported immediately and a truncated key is replaced before DELETE', async (t) => {
+  const file = keyPath(t);
+  writeFileSync(file, publicKey.slice(0, 10));
+  let attempts = 0;
+  const send = async (_, options) => {
+    assert.deepEqual(JSON.parse(options.body), { publicKey });
+    attempts++;
+    throw new ZeropsHttpError(403);
+  };
+  await assert.rejects(
+    revokeKey(
+      file,
+      () => publicKey,
+      send,
+      () => assert.fail('permanent failure must not retry'),
+    ),
+    /Zerops HTTP 403/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(readFileSync(file, 'utf8'), publicKey);
+});
+
+test('interrupted setup saves only the public key before DELETE and retries without the config', async (t) => {
+  const file = keyPath(t);
   let attempts = 0;
   const send = async (path, options) => {
     assert.equal(path, `/project/${projectId}/vpn`);

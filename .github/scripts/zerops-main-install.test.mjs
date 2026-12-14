@@ -7,6 +7,7 @@ import {
   assertReceipt,
   installationOrder,
   internalRecipe,
+  restoredInputs,
   pushArgs,
 } from './zerops-main-install-contract.mjs';
 import {
@@ -104,10 +105,10 @@ test('bootstrap rejects a pre-existing runtime, replacement permits only selecte
   assert.throws(() => check(true));
   list[2].status = 'ACTIVE';
   assert.throws(() => check(true));
-  check(true, true);
+  assert.throws(() => check(true, {}));
   check(false);
   list[3].status = 'STOPPED';
-  assert.throws(() => check(true, true));
+  assert.throws(() => check(true, {}));
   check(false);
   list[3].status = 'ACTIVE';
   assert.throws(() => check(false));
@@ -121,6 +122,61 @@ test('bootstrap rejects a pre-existing runtime, replacement permits only selecte
   }
   list[0].status = 'ACTIVE';
   assert.throws(() => check(false));
+});
+
+test('a lost first runner can resume only a verified ordered prefix, never an unknown executable', () => {
+  const list = plan.setups.map((setup) => ({
+    id: services[setup],
+    projectId,
+    name: setup.replaceAll('-', ''),
+    status: 'READY_TO_DEPLOY',
+  }));
+  const receipt = (setup) => ({
+    ...migrator,
+    nativeVersion: { ...migrator.nativeVersion, serviceStackId: services[setup] },
+  });
+  const files = {
+    migration: { ...identity, mode: 'migrate', migrator },
+    baseline: null,
+    candidate: { baseline: { revision: null } },
+    selection: {},
+    'install-spicedb': receipt('spicedb'),
+    ...Object.fromEntries(plan.units.map((unit) => [`${unit.id}.assets`, {}])),
+  };
+  const progress = { files, run: '42', sha, baselineRevision: null, target: { revision: identity.targetRevision } };
+  const restore = () => restoredInputs(progress, plan, placement, '42');
+  const check = () => assertInventory(plan, placement, placement, list, true, restore().witnessed);
+  list[0].status = 'STOPPED';
+  assert.throws(check);
+  Object.assign(list[1], { status: 'ACTIVE', activeAppVersion: { id: 'V'.repeat(22) } });
+  check();
+  assert.deepEqual(restore().documents['expected-composition'], progress.target);
+  list[1].activeAppVersion.id = 'W'.repeat(22);
+  assert.throws(check);
+  list[1].activeAppVersion.id = 'V'.repeat(22);
+  list[3].status = 'ACTIVE';
+  assert.throws(check);
+  list[3].status = 'READY_TO_DEPLOY';
+  assert.throws(() => restoredInputs(progress, plan, placement, '43'));
+  for (const extra of [
+    { '../env': {} },
+    { 'catalog.receipt': receipt('catalog') },
+    { 'install-spicedb': receipt('migrator') },
+    { baseline: { composition: { revision: 'c'.repeat(64) } } },
+  ]) {
+    assert.throws(() => restoredInputs({ ...progress, files: { ...files, ...extra } }, plan, placement, '42'));
+  }
+  for (const [index, name] of [
+    [2, 'party-registry.receipt'],
+    [4, 'catalog.receipt'],
+    [5, 'install-outbox-worker-host'],
+    [6, 'shell-super-app.receipt'],
+  ]) {
+    Object.assign(list[index], { status: 'ACTIVE', activeAppVersion: { id: 'V'.repeat(22) } });
+    assert.throws(check);
+    files[name] = receipt(plan.setups[index]);
+    check();
+  }
 });
 
 test('a requested version, stale source, other service, or changed baseline/target never authorizes service replacement', () => {
