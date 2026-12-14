@@ -430,16 +430,16 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
     },
   ] as const;
 
-  it.live(
-    'marks the refusal as a replay although nothing replayed, only after the lookup found the change recorded',
-    () =>
-      Effect.gen(function* markedRefusal() {
-        for (const { answer, name, status } of refusals) {
-          for (const [state, replayed] of [
-            ['COMMITTED', 'true'],
-            ['REJECTED', 'true'],
-            ['UNRECORDED', null],
-          ] as const) {
+  for (const { answer, name, status } of refusals) {
+    for (const [state, replayed] of [
+      ['COMMITTED', 'true'],
+      ['REJECTED', 'true'],
+      ['UNRECORDED', null],
+    ] as const) {
+      it.live(
+        `marks the ${name} refusal after ${state} as a replay only when the lookup found the change recorded`,
+        () =>
+          Effect.gen(function* markedRefusal() {
             const wire = yield* makeWire((owner) => {
               if (owner.pathname.endsWith(lookupPath)) {
                 return recorded(state);
@@ -447,10 +447,10 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
               return owner.pathname.endsWith(grantAction) ? answer() : undefined;
             });
             expect(yield* wire.send(grantAccess), `${name} after ${state}`).toMatchObject({ replayed, status });
-          }
-        }
-      }).pipe(Effect.scoped),
-  );
+          }).pipe(Effect.scoped),
+      );
+    }
+  }
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>
     Effect.gen(function* markedDeadline() {
