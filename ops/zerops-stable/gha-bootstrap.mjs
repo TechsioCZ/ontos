@@ -57,6 +57,7 @@ import {
   STOREFRONT_KEY_VARIABLES,
   storefrontServiceVariables,
 } from './bootstrap.mjs';
+import { reconcileFulfilment } from '../zerops-dev/fulfilment.mjs';
 import { configuredWorkloads, loadStableConfig } from './config.mjs';
 import {
   APP_ROOT,
@@ -793,7 +794,7 @@ const PLATFORM_TENANT_SLUG = 'ontos-platform';
  */
 export const mergeExtraAccounts = (base, text) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
-  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'members', 'modules'].includes(key));
+  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'members', 'modules', 'sharedFullAccess'].includes(key));
   if (unknown.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON has unknown keys ${unknown.join(', ')}`);
   if (extra.schemaVersion !== 1 || extra.kind !== EXTRA_ACCOUNTS_KIND) {
     fail(`DEV_EXTRA_ACCOUNTS_JSON must be schemaVersion 1 of kind ${EXTRA_ACCOUNTS_KIND}`);
@@ -845,16 +846,47 @@ export const mergeExtraAccounts = (base, text) => {
 };
 
 /**
- * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per tenant of its own, the shipped module keys, in order, and the
+ * A tour owner uses one login across companies. The native installer takes each email once per file:
+ * reconcile the home account first, then each target with its own owner and a distinct local Principal.
+ * No credential comes from the sharing request, and it can never transfer ownership.
+ */
+export const sharedAccessFiles = (accounts, text) => {
+  const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
+  const shares = extra.sharedFullAccess ?? {};
+  if (!isRecord(shares)) fail('sharedFullAccess must map tenant slugs to DEV owner emails');
+  return Object.entries(shares).map(([slug, email]) => {
+    const target = accounts.tenants.find((tenant) => tenant.slug === slug);
+    const source = extra.tenants.flatMap((tenant) => tenant.accounts).find((person) => person.email === email);
+    if (!target || !source?.grants?.owner || !source.grants.roles.includes('full_access')) {
+      fail('sharedFullAccess needs a known target and a full-access DEV owner');
+    }
+    if (target.accounts.some((person) => person.email === email)) fail('sharedFullAccess cannot duplicate a target account');
+    const owner = target.accounts.find((person) => person.grants.owner);
+    if (!owner) fail('sharedFullAccess target needs its owner');
+    const member = {
+      ...source,
+      principalId: seededId(target.tenantId, `shared-principal:${source.principalId}`),
+      authBindingId: seededId(target.tenantId, `shared-binding:${source.principalId}`),
+      grants: { owner: false, roles: ['full_access'] },
+    };
+    return {
+      schemaVersion: 2, retiredAccountEmails: [], retiredTenants: [],
+      tenants: [{ ...target, accounts: [owner, member], workloads: [] }],
+    };
+  });
+};
+
+/**
+ * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per DEV tenant, the shipped module keys, in order, and the
  * owner who activates them. Errors name fields and slugs, never passwords.
  */
-export const extraModuleActivations = (text, { catalog }) => {
+export const extraModuleActivations = (text, { catalog, accounts }) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
   const modules = extra.modules ?? {};
   if (!isRecord(modules)) fail('DEV_EXTRA_ACCOUNTS_JSON modules must map tenant slugs to module keys');
   return Object.entries(modules).map(([slug, moduleKeys]) => {
-    const tenant = (extra.tenants ?? []).find((candidate) => candidate.slug === slug);
-    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not one of its tenants`);
+    const tenant = (accounts?.tenants ?? extra.tenants ?? []).find((candidate) => candidate.slug === slug);
+    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not a configured DEV tenant`);
     if (!Array.isArray(moduleKeys) || moduleKeys.length === 0 || new Set(moduleKeys).size !== moduleKeys.length) {
       fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} must be a non-empty list of unique module keys`);
     }
@@ -933,7 +965,7 @@ export const backupService = async ({ client, log, pollMs = 10_000, serviceId, t
  * commit and the verifying dry run, with exactly the environment the first install runs it with; then each extra
  * tenant's owner activates its modules (idempotent: active modules are skipped).
  */
-export const reconcileAccounts = async ({ activations = [], apply, accounts, config, deps, log }) => {
+export const reconcileAccounts = async ({ activations = [], shares = [], apply, accounts, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; start DEV before reconciling accounts`);
   for (const tenant of accounts.tenants) {
@@ -944,6 +976,10 @@ export const reconcileAccounts = async ({ activations = [], apply, accounts, con
   const plan = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts);
   log(`plan: create ${plan.created.join(', ') || 'nothing'}; keep ${plan.kept.length} existing accounts unchanged`);
   for (const { moduleKeys, slug } of activations) log(`modules ${slug} (after the commit): ${moduleKeys.join(', ')}`);
+  for (const file of shares) {
+    log(`shared full access: ${file.tenants[0].slug}`);
+    checkAccountsPlan(deps.remote(accountsRunScript(file, 'dry-run'), { capture: true }), file);
+  }
   if (!apply) {
     log('dry run only: rerun with --apply to back up db18 and commit');
     return { applied: false, ...plan };
@@ -959,29 +995,49 @@ export const reconcileAccounts = async ({ activations = [], apply, accounts, con
     log(`modules ${slug}: ${moduleKeys.join(', ')}`);
     deps.remote(modulesScript({ email, moduleKeys, password, tenantId }, true));
   }
+  for (const file of shares) {
+    // Both logins must now exist, with the original passwords. Never create or reset one here.
+    const verify = () => checkAccountsPlan(deps.remote(accountsRunScript(file, 'dry-run'), { capture: true }), file, { committed: true });
+    verify();
+    deps.remote(accountsRunScript(file, 'commit'), { capture: true });
+    verify();
+  }
   return { applied: true, backup, created: plan.created, kept: verified.kept.length };
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts --config DEV.json [--apply]';
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
-  if (!['before-app', 'after-app', 'accounts'].includes(phase)) fail(USAGE);
+  if (!['before-app', 'after-app', 'accounts', 'accounts-access'].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
     options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
-  if (!values.config || (phase === 'accounts') === Boolean(values.tag)) fail(USAGE);
+  if (!values.config || phase.startsWith('accounts') === Boolean(values.tag)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
   const assertServices = (stable) => assertProjectServices(stable, { client });
-  if (phase === 'accounts') {
+  if (phase.startsWith('accounts')) {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
-    return reconcileAccounts({
-      activations: extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { catalog: loadCatalog() }),
+    const activations = extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { accounts, catalog: loadCatalog() });
+    const fulfilment = accounts.tenants.some((t) => t.slug === 'akros' && t.accounts.some((person) => person.email === 'expedice@akros.demo'));
+    if (phase === 'accounts-access') {
+      const services = await assertServices(config);
+      if (services.app.status !== 'ACTIVE') fail('DEV app must be active before updating access');
+      for (const activation of activations) {
+        log(`modules ${activation.slug}: ${activation.moduleKeys.join(', ')}`);
+        runRemote(modulesScript(activation, values.apply));
+      }
+      if (fulfilment) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: values.apply, log });
+      return { applied: values.apply, tenants: activations.map(({ slug }) => slug) };
+    }
+    const result = await reconcileAccounts({
+      shares: sharedAccessFiles(accounts, env.DEV_EXTRA_ACCOUNTS_JSON),
+      activations,
       apply: values.apply,
       accounts,
       config,
@@ -992,6 +1048,8 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       },
       log,
     });
+    if (fulfilment && values.apply) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: true, log });
+    return result;
   }
   const bundle = parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   if (phase === 'before-app') {
