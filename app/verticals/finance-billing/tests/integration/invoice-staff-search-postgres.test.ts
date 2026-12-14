@@ -21,7 +21,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
 import { OutboxPayloadSchema } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
-import { DateTime, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -391,7 +391,7 @@ it.layer(services, { excludeTestServices: true })('Finance invoice staff search 
           );
 
         const committed = yield* draftAttempt(false);
-        expect(committed.exit._tag).toBe('Success');
+        expect(Exit.isSuccess(committed.exit)).toBe(true);
         const drafted = Option.getOrThrow(committed.invoice);
         const found = { hits: [drafted.ref.resourceId], total: 1 };
         // The very next staff page after the worker's commit finds it: Finance runs no background work in between.
@@ -400,7 +400,7 @@ it.layer(services, { excludeTestServices: true })('Finance invoice staff search 
 
         // A draft whose worker transaction rolls back leaves no entry.
         const rolledBack = yield* draftAttempt(true);
-        expect(rolledBack.exit._tag).toBe('Failure');
+        expect(Exit.isFailure(rolledBack.exit)).toBe(true);
         const lost = Option.getOrThrow(rolledBack.invoice).documentNumber;
         expect(lost).not.toBe(drafted.documentNumber);
         expect(yield* search(lost)).toEqual(nothing);

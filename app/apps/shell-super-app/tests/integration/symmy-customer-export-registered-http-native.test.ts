@@ -36,6 +36,7 @@ import {
 } from '@app/privacy/testing/source-processing-native';
 import { ProfileExportContentScopes } from '@app/privacy-contracts/source-processing-eligibility';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import {
   grantTestTenantOwnerAccess,
@@ -836,6 +837,6 @@ it.live(
       const [finalJobs] = yield* admin<{ count: number }>`select count(*)::integer as count
       from symmy_integration.import_jobs where tenant_id=${tenantId}`;
       expect(finalJobs).toEqual({ count: 0 });
-    }).pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
+    }).pipe(Effect.scoped, Effect.provide(customerFixtureServices), Effect.provide(UnrecordedStaffWritersLive)),
   300_000,
 );
