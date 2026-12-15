@@ -5,13 +5,12 @@ import { HttpApiClient } from 'effect/http-api';
 
 import { StorefrontClientTokenApi } from '../../../packages/shared-contracts/src/storefront-client-token.ts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
-import { readDiscoveryGuest } from './commerce-search-discovery-retail.mts';
+import { readDiscoveryGuest, verifyDiscoveryUnavailable } from './commerce-search-discovery-retail.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
 interface GuestInput {
   readonly catalog: Catalog;
   readonly d24BaseUrl: string;
-  readonly projectionRevision: string;
   readonly shellBaseUrl: string;
   readonly storefront: { readonly principalId: string; readonly secret: Redacted.Redacted };
 }
@@ -26,8 +25,8 @@ export const isDiscoveryGuestProof = (proof: typeof Schema.Unknown.Type, catalog
 };
 
 /** Start with the enrolled machine credential, never an existing bearer or shopper session. */
-export const runDiscoveryGuest = Effect.fn('Discovery.runGuest')(function* runGuest(input: GuestInput) {
-  const { catalog, d24BaseUrl, projectionRevision, shellBaseUrl, storefront } = input;
+const mintClient = Effect.fnUntraced(function* mintClient(input: GuestInput) {
+  const { d24BaseUrl, shellBaseUrl, storefront } = input;
   const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
     baseUrl: shellBaseUrl,
     transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader('x-forwarded-for', '203.0.113.7')),
@@ -50,12 +49,20 @@ export const runDiscoveryGuest = Effect.fn('Discovery.runGuest')(function* runGu
   ) {
     return yield* Effect.fail(new Error('D24: invalid Storefront Client token response'));
   }
-  const client = { bearer: Redacted.make(token.access_token), d24BaseUrl };
-  const answers = yield* readDiscoveryGuest(client);
-  for (const question of ['title', 'exactSku'] as const) {
-    yield* verifyDiscoveryListing(catalog, question, answers[question].body);
-  }
-  const guestProof = GuestProof.make(Object.freeze({}));
-  verified.set(guestProof, { catalog: new WeakRef(catalog), revision: projectionRevision });
-  return { client, guestProof };
+  return { bearer: Redacted.make(token.access_token), d24BaseUrl };
+});
+
+export const startDiscoveryGuest = Effect.fn('Discovery.startGuest')(function* startGuest(input: GuestInput) {
+  const { catalog, storefront } = input;
+  yield* verifyDiscoveryUnavailable(yield* mintClient(input), catalog, storefront);
+  return Effect.fn('Discovery.finishGuest')(function* finish(projectionRevision: string) {
+    const client = yield* mintClient(input);
+    const answers = yield* readDiscoveryGuest(client);
+    for (const question of ['title', 'exactSku'] as const) {
+      yield* verifyDiscoveryListing(catalog, question, answers[question].body);
+    }
+    const guestProof = GuestProof.make(Object.freeze({}));
+    verified.set(guestProof, { catalog: new WeakRef(catalog), revision: projectionRevision });
+    return { client, guestProof };
+  });
 });

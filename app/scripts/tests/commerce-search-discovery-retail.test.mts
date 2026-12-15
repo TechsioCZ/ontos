@@ -8,6 +8,7 @@ import {
   catalog,
   cookie,
   exactSku,
+  initialToken,
   journey,
   offlinePassword,
   page,
@@ -152,6 +153,65 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         });
         expect((yield* Effect.flip(run)).message).toBe('D24 exactSku: private data in public response');
       }
+    }),
+  );
+});
+
+describe('Guest discovery across search enrollment', () => {
+  const unavailable = 'unavailable:title';
+  const revision = `${randomUUID()}:1:2:0`;
+  it.effect('requires a correlated, retryable SEARCH_UNAVAILABLE without private data before enrollment', () =>
+    Effect.gen(function* refusals() {
+      const changes: readonly ((reply: Reply) => Reply | 'offline')[] = [
+        () => 'offline',
+        () => ({
+          body: { items: [], sort: 'RELEVANCE', state: 'results' },
+          headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
+          status: 200,
+        }),
+        (reply) => ({ ...reply, status: 504 }),
+        (reply) => ({ ...reply, body: { ...reply.body, code: 'PRODUCT_DATA_UNAVAILABLE' } }),
+        (reply) => ({ ...reply, body: { ...reply.body, items: [] } }),
+        (reply) => ({ ...reply, body: { ...reply.body, detail: cookie } }),
+        (reply) => ({ ...reply, body: { ...reply.body, correlationId: randomUUID() } }),
+        (reply) => ({ ...reply, body: { ...reply.body, retryable: false } }),
+        (reply) => {
+          reply.headers.set('x-debug', initialToken);
+          return reply;
+        },
+        (reply) => {
+          reply.headers.set('set-cookie', cookie);
+          return reply;
+        },
+      ];
+      for (const change of changes) {
+        const { events, machineGuest } = journey((stage, reply) => (stage === unavailable ? change(reply) : reply));
+        const error = yield* Effect.flip(machineGuest(revision));
+        expect(events).toStrictEqual(['oauth', unavailable]);
+        expect(error.cause).toBeUndefined();
+        for (const secret of [cookie, offlinePassword, initialToken, 'offline-machine-key']) {
+          expect(String(error)).not.toContain(secret);
+        }
+      }
+    }),
+  );
+
+  it.effect('never reuses the initial bearer when fresh credentials are unavailable', () =>
+    Effect.gen(function* refresh() {
+      let issued = false;
+      const { events, machineGuest } = journey((stage, reply) => {
+        if (stage === 'oauth') {
+          if (issued) {
+            return { ...reply, body: { error: 'invalid_client', error_description: initialToken }, status: 401 };
+          }
+          issued = true;
+        }
+        return reply;
+      });
+      const error = yield* Effect.flip(machineGuest(revision));
+      expect(events).toStrictEqual(['oauth', unavailable, 'oauth']);
+      expect(String(error)).not.toContain(initialToken);
+      expect(error.cause).toBeUndefined();
     }),
   );
 });

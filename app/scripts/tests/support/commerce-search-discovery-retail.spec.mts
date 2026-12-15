@@ -11,7 +11,7 @@ import { expect } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-code-evidence.mts';
-import { runDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
+import { startDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
 import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
@@ -22,6 +22,7 @@ export const catalog = {
   permittedVariant: randomUUID(),
 };
 const storefront = { bearer: Redacted.make('offline-storefront'), d24BaseUrl: 'https://edge.invalid/edge-api' };
+export const initialToken = 'offline-before-enrollment';
 const machine = { principalId: randomUUID(), secret: Redacted.make('offline-machine-key') };
 const shellBaseUrl = 'https://shell.invalid/shell-super-app-api';
 const cccBaseUrl = 'https://context.invalid/context-api';
@@ -57,7 +58,9 @@ const requestText = (request: HttpClientRequest.HttpClientRequest) =>
     Match.orElse(() => ''),
   );
 
-const problem = Effect.fnUntraced(function* problem(code: 'CUSTOMER_SESSION_REQUIRED' | 'PROFILE_ACCESS_DENIED') {
+const problem = Effect.fnUntraced(function* problem(
+  code: 'CUSTOMER_SESSION_REQUIRED' | 'PROFILE_ACCESS_DENIED' | 'SEARCH_UNAVAILABLE',
+) {
   const correlation = randomUUID();
   const body = yield* makeStorefrontProblem({ code }, correlation);
   const headers = new Headers({
@@ -100,6 +103,7 @@ export const journey = (
   failAt?: 'disclosure' | 'revoke',
 ) => {
   const events: string[] = [];
+  let recovering = false;
   const step = (stage: 'disclosure' | 'revoke') =>
     Effect.suspend(() => {
       events.push(stage);
@@ -129,7 +133,11 @@ export const journey = (
         expect(headers['ontos-customer-session']).toBeUndefined();
         expect(requestText(request)).toBe('grant_type=client_credentials');
         return yield* send('oauth', {
-          body: { access_token: 'offline-storefront', expires_in: 300, token_type: 'Bearer' },
+          body: {
+            access_token: recovering ? 'offline-storefront' : initialToken,
+            expires_in: 300,
+            token_type: 'Bearer',
+          },
           headers: new Headers({ 'cache-control': 'no-store' }),
           status: 200,
         });
@@ -146,7 +154,8 @@ export const journey = (
         return yield* send('portal', { body: { outcome: 'SESSION_CREATED' }, headers: issued, status: 200 });
       }
       expect(url.href).toBe(`${storefront.d24BaseUrl}/storefront/v1/product-searches`);
-      expect(headers['authorization']).toBe('Bearer offline-storefront');
+      const unavailable = events.includes('oauth') && !recovering;
+      expect(headers['authorization']).toBe(unavailable ? `Bearer ${initialToken}` : 'Bearer offline-storefront');
       expect(headers['ontos-channel']).toBe('B2C');
       expect(headers['origin']).toBeUndefined();
       const question = Match.value(payload['query']).pipe(
@@ -169,6 +178,10 @@ export const journey = (
       } else {
         expect(session).toBeUndefined();
         expect(payload).toStrictEqual(query);
+        if (unavailable) {
+          expect(question).toBe('title');
+          return yield* send('unavailable:title', yield* problem('SEARCH_UNAVAILABLE'));
+        }
       }
       return yield* send(`${signed ? 'retail' : 'guest'}:${question}`, {
         body: page({ exactSku, packageGtin, title }[question]),
@@ -213,13 +226,16 @@ export const journey = (
     events,
     guest: readDiscoveryGuest(storefront).pipe(Effect.provideService(HttpClient.HttpClient, client)),
     machineGuest: (projectionRevision: string) =>
-      runDiscoveryGuest({
+      startDiscoveryGuest({
         catalog,
         d24BaseUrl: storefront.d24BaseUrl,
-        projectionRevision,
         shellBaseUrl,
         storefront: machine,
       }).pipe(
+        Effect.flatMap((finish) => {
+          recovering = true;
+          return finish(projectionRevision);
+        }),
         Effect.map(({ guestProof }) => guestProof),
         Effect.provideService(HttpClient.HttpClient, client),
       ),

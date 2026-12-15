@@ -7,8 +7,13 @@ import { storefrontProblemCatalogue } from '../../../packages/commerce-storefron
 import {
   StorefrontAuthenticationProblemSchema,
   StorefrontForbiddenProblemSchema,
+  StorefrontUnavailableProblemSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryEnglish,
+  discoveryExpectedFacts,
+  discoveryPrivateFacts,
+} from './commerce-search-discovery-expected.mts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface Storefront {
@@ -60,7 +65,11 @@ const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const created = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') })),
 );
-const refusal = Schema.Union([StorefrontAuthenticationProblemSchema, StorefrontForbiddenProblemSchema]);
+const refusal = Schema.Union([
+  StorefrontAuthenticationProblemSchema,
+  StorefrontForbiddenProblemSchema,
+  StorefrontUnavailableProblemSchema,
+]);
 const decodeProblem = Schema.decodeUnknownOption(Schema.fromJsonString(refusal), {
   onExcessProperty: 'error',
 });
@@ -156,8 +165,10 @@ const ask = Effect.fnUntraced(function* ask(
 });
 
 type Answer = Effect.Success<ReturnType<typeof ask>>;
-const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expected: 401 | 403) => {
-  const code = expected === 401 ? 'CUSTOMER_SESSION_REQUIRED' : 'PROFILE_ACCESS_DENIED';
+const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expected: 401 | 403 | 503) => {
+  const code = ({ 401: 'CUSTOMER_SESSION_REQUIRED', 403: 'PROFILE_ACCESS_DENIED', 503: 'SEARCH_UNAVAILABLE' } as const)[
+    expected
+  ];
   const entry = storefrontProblemCatalogue[code];
   const words = code.toLowerCase().split('_');
   const problem = Option.getOrUndefined(decodeProblem(body));
@@ -173,10 +184,38 @@ const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expecte
     problem.title !== words.join(' ') ||
     problem.type !== `https://ontos.dev/problems/commerce-storefront/${words.join('-')}`
   ) {
-    return Effect.fail(new Error(`D24 Retail: expected ${expected} ${code}`));
+    return Effect.fail(new Error(`D24: expected ${expected} ${code}`));
   }
   return Effect.void;
 };
+
+export const verifyDiscoveryUnavailable = Effect.fnUntraced(function* verifyDiscoveryUnavailable(
+  client: Storefront,
+  catalog: RetailInput['catalog'],
+  storefront: { readonly principalId: string; readonly secret: Redacted.Redacted },
+) {
+  const answer = yield* ask(client, 'title');
+  yield* verifyRefusal(answer, 503);
+  const fields = [...Object.keys(answer.headers), ...Object.values(answer.headers)];
+  const privateValues = [
+    Redacted.value(client.bearer),
+    storefront.principalId,
+    Redacted.value(storefront.secret),
+    catalog.hidden,
+    catalog.hiddenVariant,
+    catalog.permitted,
+    catalog.permittedVariant,
+    ...Object.values(discoveryPrivateFacts),
+    facts.intent.hiddenTitle,
+    discoveryEnglish.hiddenTitle,
+    facts.intent.permittedTitle,
+    facts.intent.permittedSku,
+  ];
+  if (privateValues.some((value) => fields.some((field) => field.toLowerCase().includes(value.toLowerCase())))) {
+    return yield* Effect.fail(new Error('D24 Guest: private data in unavailable headers'));
+  }
+  return yield* Effect.void;
+});
 
 const listing = Effect.fnUntraced(function* listing(
   storefront: Storefront,

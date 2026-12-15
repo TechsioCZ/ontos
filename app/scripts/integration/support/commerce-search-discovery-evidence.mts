@@ -88,6 +88,7 @@ export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
+export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -117,6 +118,7 @@ const scenarios = {
   sku: { ...ownerJourney, key: discoveryScenarioKey },
   staffRefusal: { ...isolation, key: staffRefusalScenarioKey },
   subtree: { ...correctness, key: subtreeScenarioKey },
+  unavailable: { ...outcomes, key: unavailableScenarioKey },
 } as const;
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
@@ -239,6 +241,11 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
         readonly scenario: 'policyIsolation';
       })
+    | (ProductsOnlyObservation & {
+        readonly guestProof: DiscoveryGuestProof;
+        readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
+        readonly scenario: 'unavailable';
+      })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
@@ -292,10 +299,11 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   if (scenario === 'packaging' || scenario === 'attributedGtin') {
     labels.push('permittedPackage');
   }
-  if (scenario === 'productsOnly' || scenario === 'defaultGroups' || scenario === 'groups') {
+  const usesGroupLimits = scenario === 'productsOnly' || scenario === 'defaultGroups' || scenario === 'unavailable';
+  if (usesGroupLimits || scenario === 'groups') {
     labels.push('permittedCategory', 'selectedPage', 'selectedArticle');
   }
-  if (scenario === 'productsOnly' || scenario === 'defaultGroups') {
+  if (usesGroupLimits) {
     labels.push(
       ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
       ...discoveryLimitCorpus.categories.map((_, index) => `setCategory${index + 1}`),
@@ -307,6 +315,7 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
 
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
   input.scenario === 'productsOnly' ||
+  input.scenario === 'unavailable' ||
   input.scenario === 'policyIsolation' ||
   input.scenario === 'detail' ||
   input.scenario === 'cursor' ||
@@ -430,6 +439,16 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
     }
     // Valid Czech continuation, English replay refusal, empty Czech query and exact localized SKU.
     return { caseCount: 4, observations: {} };
+  }
+  if (input.scenario === 'unavailable') {
+    if (
+      !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
+      !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
+    ) {
+      return yield* rejected();
+    }
+    // Same title before enrollment and after recovery; three Full and Suggest pairs before and after disabling.
+    return { caseCount: 14, observations: { httpStatus: 503, outcomeCode: 'UNAVAILABLE' } };
   }
   if (input.scenario === 'policyIsolation') {
     if (!isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)) {
@@ -609,6 +628,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
     ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
     ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
+    ['unavailable', 'unavailable-manifest.json', 'h4-06.jsonl'],
     ['order', 'order-manifest.json', 'h4-09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {

@@ -52,7 +52,7 @@ import {
 } from './commerce-search-discovery-groups.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
-import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
+import { startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -293,6 +293,22 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefrontAppId,
     storefrontRegistrationId,
   });
+  // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
+  const finishGuest = yield* startDiscoveryGuest({
+    catalog,
+    d24BaseUrl: ownerBaseUrl(edge),
+    shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
+    storefront: host.storefront,
+  });
+  const existing = yield* admin`
+    select 1 from commerce_search.discovery_slices
+    where tenant_id = ${tenantId} and selling_legal_entity_id = ${legalEntityId}
+      and storefront_app_id = ${storefrontAppId} and language_tag = ${languageTag}
+      and channel = 'B2C' and subject_class = 'GUEST' limit 1
+  `;
+  if (existing.length !== 0) {
+    return yield* Effect.fail(new Error('Discovery fixture: Guest slice already enrolled before recovery'));
+  }
   // One seller owns both slices. Finish and stop each worker before starting another.
   const slice = { languageTag, marketId, storefrontAppId };
   const { projectionRevision: englishProjectionRevision } = yield* enrollSlice(host, {
@@ -300,13 +316,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     languageTag: discoveryEnglish.languageTag,
   });
   const { projectionRevision } = yield* enrollSlice(host, slice);
-  const { client, guestProof } = yield* runDiscoveryGuest({
-    catalog,
-    d24BaseUrl: ownerBaseUrl(edge),
-    projectionRevision,
-    shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
-    storefront: host.storefront,
-  });
+  const { client, guestProof } = yield* finishGuest(projectionRevision);
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
   const privateFactsProof = yield* runDiscoveryPrivateFacts({

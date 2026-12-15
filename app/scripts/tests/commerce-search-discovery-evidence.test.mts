@@ -20,6 +20,7 @@ import {
   dualMatchScenarioKey,
   normalizedSkuScenarioKey,
   orderScenarioKey,
+  unavailableScenarioKey,
   subtreeScenarioKey,
   revokedScenarioKey,
   cursorScenarioKey,
@@ -63,6 +64,8 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 
 const guestTitle = 'guest:title';
+const truthfulOutcomes = 'truthful-outcomes';
+const offlineMachineKey = 'offline-machine-key';
 const offlineStorefront = 'offline-storefront';
 const owners = {
   assortment: 'commerce.assortment',
@@ -216,7 +219,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       const host = yield* input();
       const { events, machineGuest } = journey();
       const guestProof = yield* machineGuest(host.projectionRevision);
-      expect(events).toEqual(['oauth', 'guest:exactSku', guestTitle]);
+      expect(events).toEqual(['oauth', 'unavailable:title', 'oauth', 'guest:exactSku', guestTitle]);
       const guest = { ...host, artifactRef: 'h1-01.jsonl', guestProof, scenario: 'guest' as const };
       const { manifest, row } = yield* produceDiscoveryEvidence(guest);
       const result = yield* admit(manifest, JSON.stringify(row), guestScenarioKey);
@@ -225,7 +228,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION',
       ]);
       yield* Effect.flip(admit(manifest, JSON.stringify(row)));
-      for (const text of ['offline-machine-key', offlineStorefront, 'guestProof', ...Object.values(catalog)]) {
+      for (const text of [offlineMachineKey, offlineStorefront, 'guestProof', ...Object.values(catalog)]) {
         expect(JSON.stringify({ manifest, row })).not.toContain(text);
       }
       for (const patch of [
@@ -260,7 +263,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         if (target === 'oauth') {
           expect(events).toEqual(['oauth']);
         }
-        for (const text of ['private trace', 'offline-machine-key', cookie, catalog.hidden]) {
+        for (const text of ['private trace', offlineMachineKey, cookie, catalog.hidden]) {
           expect(String(failure)).not.toContain(text);
         }
       }
@@ -391,6 +394,45 @@ describe('H1–H4 native D24 scenario evidence', () => {
           configurationProof: (yield* observations(basis)).configurationProof,
         }),
       );
+    }),
+  );
+
+  it.effect('requires a recovered Guest and an actual enabled-to-disabled transition for H4-06', () =>
+    Effect.gen(function* unavailable() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h4-06.jsonl',
+        scenario: 'unavailable' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), unavailableScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 14,
+        fixtureId: truthfulOutcomes,
+        observedSafeFields: { httpStatus: 503, outcomeCode: 'UNAVAILABLE' },
+        projectionRevision: basis.projectionRevision,
+      });
+      expect(row.configRevision).not.toBe(basis.composition.revision);
+      const other = yield* observations(basis);
+      for (const patch of [
+        { guestProof: { ...host.guestProof } },
+        { guestProof: yield* journey().machineGuest(`${randomUUID()}:2:4:0`) },
+        { groupsProof: other.groupsProof },
+        { productsOnlyProof: other.productsOnlyProof },
+        { configurationProof: other.configurationProof },
+        { policyIsolationProof: other.policyIsolationProof },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      for (const text of [...Object.values(catalog), 'SEARCH_UNAVAILABLE', offlineMachineKey, offlineStorefront]) {
+        expect(JSON.stringify({ manifest, row })).not.toContain(text);
+      }
     }),
   );
 
@@ -558,7 +600,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       ]);
       expect(row).toMatchObject({
         caseCount: 5,
-        fixtureId: 'truthful-outcomes',
+        fixtureId: truthfulOutcomes,
         observedSafeFields: { httpStatus: 409, outcomeCode: 'RESTART_REQUIRED' },
       });
       expect(row.observedSafeFields.total).toBeUndefined();
@@ -610,7 +652,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         expect(row).toMatchObject({
           caseCount: count,
           configRevision: host.composition.revision,
-          fixtureId: outcomeCode === undefined ? 'structured-correctness' : 'truthful-outcomes',
+          fixtureId: outcomeCode === undefined ? 'structured-correctness' : truthfulOutcomes,
           observedSafeFields: { httpStatus: status },
         });
         expect(row.observedSafeFields.outcomeCode).toBe(outcomeCode);
@@ -653,7 +695,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 46 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 48 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -723,6 +765,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
         ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
         ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
+        ['unavailable', 'unavailable-manifest.json', 'h4-06.jsonl'],
         ['order', 'order-manifest.json', 'h4-09.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', scenario });
