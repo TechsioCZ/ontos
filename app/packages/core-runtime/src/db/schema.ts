@@ -3137,6 +3137,7 @@ export const ACCESS_INTENT_GENERATION_EXEMPT_TABLES = {
   access_decision_logs: 'the evidence of decisions taken, not the intent they are taken from',
   access_operation_journals: 'the write journal; the scope fences it drives are read live',
   access_scope_fences: 'the writers lock; read live (revision and state) by every memo check',
+  access_write_provenance: 'append-only attribution of a change; the changed access row already advances intent',
 } as const satisfies Partial<Readonly<Record<(typeof ACCESS_TABLE_INVENTORY)[number], string>>>;
 
 /** The access intent tables: each advances its tenant's access intent generation in the writer's transaction. */
