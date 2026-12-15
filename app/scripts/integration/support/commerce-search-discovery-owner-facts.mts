@@ -9,6 +9,7 @@ import { ActivatePackageDefinitionActionApi } from '../../../verticals/catalog/s
 import { AddProductCategoryAssignmentActionApi } from '../../../verticals/catalog/shared/apis/add-product-category-assignment-action.ts';
 import { ConfirmGtinActionApi } from '../../../verticals/catalog/shared/apis/confirm-gtin-action.ts';
 import { CreateAttributeDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-attribute-definition-action.ts';
+import { CreateConfigurationUnitActionApi } from '../../../verticals/catalog/shared/apis/create-configuration-unit-action.ts';
 import { CreateControlledAttributeValueActionApi } from '../../../verticals/catalog/shared/apis/create-controlled-attribute-value-action.ts';
 import { CreateVariantActionApi as CreateCatalogVariantActionApi } from '../../../verticals/catalog/shared/apis/create-variant-action.ts';
 import { GovernVariantAllowedValuesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-allowed-values-action.ts';
@@ -82,6 +83,7 @@ const actionApis = {
   'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
   'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
   'create-attribute-definition': actionContract(CreateAttributeDefinitionActionApi),
+  'create-configuration-unit': actionContract(CreateConfigurationUnitActionApi),
   'create-content': actionContract(CreateContentActionApi),
   'create-controlled-attribute-value': actionContract(CreateControlledAttributeValueActionApi),
   'create-market': actionContract(CreateMarketActionApi),

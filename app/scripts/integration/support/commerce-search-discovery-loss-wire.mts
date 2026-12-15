@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
-import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
@@ -12,6 +11,7 @@ import {
   discoveryPrivateFacts,
   discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
+import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface LossInput {
@@ -54,19 +54,6 @@ const ready = (catalog: LossInput['catalog']) => {
     },
   };
 };
-
-const unavailable = (correlationId: string) => ({
-  _tag: 'StorefrontUnavailableProblem',
-  code: 'SEARCH_UNAVAILABLE',
-  correlationId,
-  detail: storefrontProblemCatalogue.SEARCH_UNAVAILABLE.csCZ,
-  messageKey: storefrontProblemCatalogue.SEARCH_UNAVAILABLE.messageKey,
-  retryable: true,
-  severity: 'error',
-  status: 503,
-  title: 'search unavailable',
-  type: 'https://ontos.dev/problems/commerce-storefront/search-unavailable',
-});
 
 const exchange = Effect.fnUntraced(function* exchange(
   input: LossInput,
@@ -133,7 +120,7 @@ const exchange = Effect.fnUntraced(function* exchange(
     correlations.has(received) ||
     headerSecrets.some((value) => fields.some((field) => field.includes(normalize(value)))) ||
     (expected === 503 ? headerSecrets : privateValues).some((value) => normalize(text).includes(normalize(value))) ||
-    !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer ?? unavailable(received))
+    !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer ?? discoveryUnavailable(received))
   ) {
     return yield* Effect.fail(failure());
   }

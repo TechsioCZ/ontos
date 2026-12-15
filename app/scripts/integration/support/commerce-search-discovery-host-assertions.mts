@@ -2,10 +2,24 @@ import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catal
 import { decodeGuestSearchFenceRow } from '@app/catalog-selection-contracts/guest-search-fence';
 import { Effect, Option, Schema } from 'effect';
 
+import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import { StorefrontProductSearchResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontProductSearchResults } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import type { discoveryEnglish } from './commerce-search-discovery-expected.mts';
+
+export const discoveryUnavailable = (correlationId: string) => ({
+  _tag: 'StorefrontUnavailableProblem',
+  code: 'SEARCH_UNAVAILABLE',
+  correlationId,
+  detail: storefrontProblemCatalogue.SEARCH_UNAVAILABLE.csCZ,
+  messageKey: storefrontProblemCatalogue.SEARCH_UNAVAILABLE.messageKey,
+  retryable: true,
+  severity: 'error',
+  status: 503,
+  title: 'search unavailable',
+  type: 'https://ontos.dev/problems/commerce-storefront/search-unavailable',
+});
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const validLane = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));

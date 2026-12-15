@@ -50,6 +50,21 @@ const healthyOrder = {
         kind: 'values',
         values: [axis.smallId, axis.largeId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } })),
       },
+      {
+        key: { attributeId: axis.capacityAttributeId, kind: 'attribute' },
+        kind: 'values',
+        values: ['250', '350'].map((amount) => ({
+          count: 1,
+          value: { amount, kind: 'measurement', unitId: axis.unitId },
+        })),
+      },
+      {
+        key: { attributeId: axis.capacityAttributeId, kind: 'attribute' },
+        kind: 'range',
+        max: '350',
+        min: '250',
+        unitId: axis.unitId,
+      },
     ],
     state: 'ready',
   },

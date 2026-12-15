@@ -14,6 +14,8 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   attributedGtinScenarioKey,
   compatibilityScenarioKey,
+  facetsScenarioKey,
+  facetRelevanceScenarioKey,
   blankScenarioKey,
   emptyScenarioKey,
   invalidScenarioKey,
@@ -96,6 +98,7 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 
 const guestTitle = 'guest:title';
+const compatibilityArtifactRef = 'h3-08.jsonl';
 const cursorArtifactRef = 'h2-10.jsonl';
 const structuredCorrectness = 'structured-correctness';
 const truthfulOutcomes = 'truthful-outcomes';
@@ -516,7 +519,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
       const host = {
         ...basis,
         ...(yield* observations(basis)),
-        artifactRef: 'h3-08.jsonl',
+        artifactRef: compatibilityArtifactRef,
         scenario: 'compatibility' as const,
       };
       const { manifest, row } = yield* produceDiscoveryEvidence(host);
@@ -569,6 +572,113 @@ describe('H1–H5 native D24 scenario evidence', () => {
       }
     }),
   );
+
+  for (const [scenario, key, expectedKey, artifactRef, caseCount] of [
+    ['facets', facetsScenarioKey, 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION', 'h3-05.jsonl', 20],
+    ['facetRelevance', facetRelevanceScenarioKey, 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION', 'h5-r06.jsonl', 23],
+  ] as const) {
+    it.effect(`admits ${scenario} only with matching measured facets, activation and policy`, () =>
+      Effect.gen(function* facetEvidence() {
+        const basis = yield* input();
+        const host = {
+          ...basis,
+          ...(yield* observations(basis)),
+          questionsProof: yield* questionObservations(basis.projectionRevision),
+        };
+        const request = { ...host, artifactRef, scenario };
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        const result = yield* admit(manifest, JSON.stringify(row), key);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([expectedKey]);
+        yield* Effect.flip(
+          admit(manifest, JSON.stringify(row), scenario === 'facets' ? facetRelevanceScenarioKey : facetsScenarioKey),
+        );
+        const compatibility = yield* produceDiscoveryEvidence({
+          ...host,
+          artifactRef: compatibilityArtifactRef,
+          scenario: 'compatibility',
+        });
+        expect(row).toMatchObject({
+          caseCount,
+          configRevision: compatibility.row.configRevision,
+          fixtureId: structuredCorrectness,
+          projectionRevision: host.projectionRevision,
+        });
+        const labels = [
+          'setProduct6',
+          'redVariant',
+          'blueVariant',
+          'colorAxis',
+          'redValue',
+          'blueValue',
+          'redSku',
+          'sizeAxis',
+          'smallValue',
+          'largeValue',
+          'capacityAxis',
+          'mlUnit',
+          'incompatibleUnit',
+        ];
+        if (scenario === 'facetRelevance') {
+          labels.push(
+            'browseCategory',
+            'browseChild',
+            'permitted',
+            'hidden',
+            'setProduct1',
+            'setProduct2',
+            'setProduct3',
+            'setProduct4',
+            'setProduct5',
+          );
+          for (const patch of [
+            { browseCategory: browseChild },
+            { browseChild: browseCategory },
+            { questionsProof: { ...host.questionsProof } },
+            { questionsProof: yield* questionObservations(`${randomUUID()}:3:6:0`) },
+          ]) {
+            yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+          }
+        }
+        const fixtureRecordRefs = labels.map((label) => `fixture:guest-czech-mug:1:${label}`);
+        expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+        expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+        const other = yield* observations(basis);
+        for (const patch of [
+          { compatibilityProof: { ...host.compatibilityProof } },
+          { compatibilityProof: other.compatibilityProof },
+          { axis: { ...axis, unitId: randomUUID() } },
+          { axis: { ...axis, foreignUnitId: randomUUID() } },
+          { axis: { ...axis, capacityAttributeId: randomUUID() } },
+          { axis: { ...axis, redVariantId: randomUUID() } },
+          { limitProductIds: host.limitProductIds.toReversed() },
+          { projectionRevision: `${randomUUID()}:3:6:0` },
+          { configurationProof: other.configurationProof },
+          { productsOnlyProof: other.productsOnlyProof },
+          { groupsProof: other.groupsProof },
+          { policyIsolationProof: { ...host.policyIsolationProof } },
+          { policyIsolationProof: other.policyIsolationProof },
+        ]) {
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+        }
+        const serialized = JSON.stringify({ manifest, row });
+        for (const value of [
+          ...Object.values({ ...axis }),
+          ...Object.values(catalog),
+          ...host.limitProductIds,
+          browseCategory,
+          browseChild,
+          'GLAZE-RED-671',
+          offlineStorefront,
+          'compatibilityProof',
+          'policyIsolationProof',
+          'questionsProof',
+        ]) {
+          expect(serialized).not.toContain(value);
+        }
+      }),
+    );
+  }
 
   it.effect('requires the live Content lifecycle and both locale publications, not just group hits', () =>
     Effect.gen(function* publication() {
@@ -1303,7 +1413,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 78 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 82 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1369,9 +1479,10 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
         [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
         [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
+        [{ scenario: 'facets' }, 'facets-manifest.json', 'h3-05.jsonl'],
         [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
         [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
-        [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
+        [{ scenario: 'compatibility' }, 'compatibility-manifest.json', compatibilityArtifactRef],
         [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
         [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
         [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
@@ -1387,6 +1498,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
         [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
         [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
+        [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
         [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
@@ -1395,7 +1507,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(78);
+      expect(writes.size).toBe(82);
       expect(writes).toEqual(expected);
     }),
   );

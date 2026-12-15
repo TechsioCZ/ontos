@@ -50,12 +50,14 @@ export const isDiscoverySubtreeProof = (
   revision: string,
   browseCategory: string,
   browseChild: string,
+  limitProductIds: readonly string[],
 ) => {
   const receipt = verified.get(proof);
   return (
     isDiscoveryQuestionsProof(proof, catalog, revision) &&
     receipt?.browseCategory === browseCategory &&
-    receipt.browseChild === browseChild
+    receipt.browseChild === browseChild &&
+    isDeepStrictEqual(receipt.limitProductIds, limitProductIds)
   );
 };
 

@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { startDiscoveryCompatibility } from '../../integration/support/commerce-search-discovery-compatibility.mts';
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import type { DiscoveryAxis } from '../../integration/support/commerce-search-discovery-expected.mts';
@@ -14,12 +15,15 @@ export const axis: DiscoveryAxis = {
   attributeId: randomUUID(),
   blueId: randomUUID(),
   blueVariantId: randomUUID(),
+  capacityAttributeId: randomUUID(),
+  foreignUnitId: randomUUID(),
   largeId: randomUUID(),
   productId: groupFixture.limitProductIds[5],
   redId: randomUUID(),
   redVariantId: randomUUID(),
   sizeAttributeId: randomUUID(),
   smallId: randomUUID(),
+  unitId: randomUUID(),
 };
 const question = (valueId: string) => ({
   filters: { attributes: [{ attributeId: axis.attributeId, values: [{ kind: 'controlled', valueId }] }] },
@@ -38,26 +42,56 @@ export const group = (attributeId: string, ...ids: string[]) => ({
   values: ids.map((id) => ({ count: 1, value: controlled(id) })),
 });
 const { attributeId, blueId, largeId, redId, sizeAttributeId, smallId } = axis;
-const matrix = [
-  { colors: [redId, blueId], colorsOut: [redId, blueId], hits: [browse], sizes: [], sizesOut: [smallId, largeId] },
-  { colors: [redId], colorsOut: [redId], hits: [browse], sizes: [smallId], sizesOut: [smallId] },
-  { colors: [blueId], colorsOut: [blueId], hits: [browse], sizes: [largeId], sizesOut: [largeId] },
-  { colors: [redId], colorsOut: [blueId], hits: [], sizes: [largeId], sizesOut: [smallId] },
-  { colors: [redId, blueId], colorsOut: [blueId], hits: [browse], sizes: [largeId], sizesOut: [smallId, largeId] },
-];
+const { capacityAttributeId, foreignUnitId, unitId } = axis;
+const key = { attributeId: capacityAttributeId, kind: 'attribute' };
+const measurement = (amount: string) => ({ amount, kind: 'measurement', unitId });
+export const terms = (...amounts: string[]) => ({
+  key,
+  kind: 'values',
+  values: amounts.map((amount) => ({ count: 1, value: measurement(amount) })),
+});
+export const bounds = (min: string, max: string) => ({ key, kind: 'range', max, min, unitId });
+const range = (min: string, max: string, unit: string = unitId) => ({
+  attributeId: capacityAttributeId,
+  range: { max, min, unitId: unit },
+});
+const both = filter(attributeId, [redId, blueId]);
+const onlyRed = filter(attributeId, [redId]);
+const large = filter(sizeAttributeId, [largeId]);
+const colors = group(attributeId, redId, blueId);
+const sizes = group(sizeAttributeId, smallId, largeId);
+const blue = group(attributeId, blueId);
+const redGroup = group(attributeId, redId);
+const small = group(sizeAttributeId, smallId);
+const largeGroup = group(sizeAttributeId, largeId);
+const full = bounds('250', '350');
+const lower = bounds('250', '250');
+const upper = bounds('350', '350');
+const high = range('300', '350');
+const faceted = (attributes: Schema.Json[], items: (typeof browse)[], groups: Schema.Json[]) => ({
+  extra: { facets: { items: groups, state: 'ready' } },
+  items,
+  payload: { facets: true, filters: { attributes }, locale: 'cs-CZ' },
+});
 const phase = (crossVariant: (typeof broad)[]) => [
   ...[[browse], [red], crossVariant].map((items, index) => ({ extra: {}, items, payload: questions[index] })),
-  ...matrix.map(({ colors, colorsOut, hits, sizes, sizesOut }) => ({
-    extra: {
-      facets: { items: [group(attributeId, ...colorsOut), group(sizeAttributeId, ...sizesOut)], state: 'ready' },
-    },
-    items: hits,
-    payload: {
-      facets: true,
-      filters: { attributes: [filter(attributeId, colors), ...(sizes.length ? [filter(sizeAttributeId, sizes)] : [])] },
-      locale: 'cs-CZ',
-    },
-  })),
+  faceted([both], [browse], [colors, sizes, terms('250', '350'), full]),
+  faceted([onlyRed, filter(sizeAttributeId, [smallId])], [browse], [redGroup, small, terms('250'), lower]),
+  faceted([filter(attributeId, [blueId]), large], [browse], [blue, largeGroup, terms('350'), upper]),
+  faceted([onlyRed, large], [], [blue, small]),
+  faceted([both, large], [browse], [blue, sizes, terms('350'), upper]),
+  faceted([high], [browse], [blue, largeGroup, terms('350'), full]),
+  faceted([onlyRed, high], [], [blue, lower]),
+  faceted(
+    [{ attributeId: capacityAttributeId, values: [measurement('250')] }],
+    [browse],
+    [redGroup, small, terms('250', '350'), lower],
+  ),
+  faceted([range('400', '500')], [], [full]),
+  {
+    payload: { facets: true, filters: { attributes: [range('300', '350', foreignUnitId)] }, locale: 'cs-CZ' },
+    unavailable: true,
+  },
 ];
 const answers = [...phase([]), ...phase([broad])];
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
@@ -91,13 +125,27 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
         return yield* Effect.die('Repeated compatibility question');
       }
       expect(payload).toStrictEqual(answer.payload);
-      const { extra, items } = answer;
-      const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
-      const reply = change(index, {
-        body: { ...extra, items, sort: 'RELEVANCE', state: 'results', total: items.length },
-        headers,
-        status: 200,
-      });
+      const correlation = randomUUID();
+      const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': correlation });
+      if ('unavailable' in answer) {
+        headers.set('content-type', 'application/problem+json; charset=utf-8');
+      }
+      const reply = change(
+        index,
+        'unavailable' in answer
+          ? { body: yield* makeStorefrontProblem({ code: 'SEARCH_UNAVAILABLE' }, correlation), headers, status: 503 }
+          : {
+              body: {
+                ...answer.extra,
+                items: answer.items,
+                sort: 'RELEVANCE',
+                state: 'results',
+                total: answer.items.length,
+              },
+              headers,
+              status: 200,
+            },
+      );
       return HttpClientResponse.fromWeb(
         request,
         Response.json(reply.body, { headers: reply.headers, status: reply.status }),
@@ -111,8 +159,8 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
     bearer: groupFixture.bearer,
     d24BaseUrl: groupFixture.d24BaseUrl,
   }).pipe(provide);
-  expect(seen.size).toBe(8);
+  expect(seen.size).toBe(13);
   const proof = yield* finish(configurationProof).pipe(provide);
-  expect(seen.size).toBe(16);
+  expect(seen.size).toBe(26);
   return proof;
 });

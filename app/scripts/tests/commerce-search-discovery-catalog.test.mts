@@ -1,3 +1,4 @@
+import { ConfigurationUnitRefSchema } from '../../verticals/catalog/shared/resources/configuration-unit.ts';
 import { CreateVariantPayloadSchema } from '../../verticals/catalog/shared/actions/create-variant.ts';
 import { DateTime, Effect, Predicate, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -634,8 +635,21 @@ describe('Guest Czech result limit', () => {
   const size = ref(definitionResource, fixtureId(96));
   const small = ref(controlledResource, fixtureId(97));
   const large = ref(controlledResource, fixtureId(98));
-  const definitions = [glaze, size];
-  const axisChanges = [...changes, { id: fixtureId(99), kind: 'FIELD_GRANT', revision: 1 }];
+  const capacity = ref(definitionResource, fixtureId(102));
+  const definitions = [glaze, size, capacity];
+  const expectedValues = (definition: typeof capacity) =>
+    definition === capacity
+      ? [250, 350].map((amount) => ({ amount, kind: 'MEASUREMENT', unit: 'ml' }))
+      : (definition === glaze ? [red, blue] : [small, large]).map((valueRef) => ({ kind: 'CONTROLLED', valueRef }));
+  const unitAction = 'create-configuration-unit';
+  const unitRequest = Schema.decodeUnknownSync(Schema.Struct({ unitRef: ConfigurationUnitRefSchema }));
+  const echoUnit: DynamicReceipt = (bodies) => ({ revision: 1, unit: unitRequest(bodies.at(-1)).unitRef });
+  const binding = { id: fixtureId(107), kind: 'MEASUREMENT_UNIT_BINDING', revision: 1 };
+  const axisChanges = [
+    ...changes,
+    ...[99, 105, 106].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
+    binding,
+  ];
   const beforeVariant = [
     ...products.map(({ created }) => [createProductAction, created] as const),
     [createTypeAction, { productTypeRef, revision: 1 }] as const,
@@ -661,6 +675,9 @@ describe('Guest Czech result limit', () => {
       [definitionAction, { attributeDefinitionRef: size, revision: 1 }],
       [createValueAction, { controlledValueRef: small, revision: 1 }],
       [createValueAction, { controlledValueRef: large, revision: 1 }],
+      [unitAction, echoUnit],
+      [unitAction, echoUnit],
+      [definitionAction, { attributeDefinitionRef: capacity, revision: 1 }],
       [createTypeAction, { productTypeRef: glazeType, revision: 1 }],
       [assignTypeAction, { ...assigned, currentProductTypeRef: glazeType, productRef: last.productRef }],
     ] as const),
@@ -695,12 +712,17 @@ describe('Guest Czech result limit', () => {
             },
           ] as const,
       ),
-      ...[94, 100, 95, 101].map(
+      ...[94, 100, 103, 95, 101, 104].map(
         (id) => ['set-variant-attribute-override', { ...values, attributeValueSetId: fixtureId(id) }] as const,
       ),
       [axesAction, last.axes],
-      ['govern-variant-allowed-values', { allowanceRevision: 1, changed: true, productRef: last.productRef }],
-      ['govern-variant-allowed-values', { allowanceRevision: 1, changed: true, productRef: last.productRef }],
+      ...definitions.map(
+        () =>
+          [
+            'govern-variant-allowed-values',
+            { allowanceRevision: 1, changed: true, productRef: last.productRef },
+          ] as const,
+      ),
       [confirmAction, last.confirmed],
       [
         confirmAction,
@@ -725,7 +747,10 @@ describe('Guest Czech result limit', () => {
     ] as const),
   ];
   const lastAction = (name: string): number => replies.findLastIndex(([action]) => action === name);
-  const sizeAt = lastAction(definitionAction);
+  const capacityAt = lastAction(definitionAction);
+  const unitAt = lastAction(unitAction) - 1;
+  const sizeAt = unitAt - 3;
+  const authorityAt = lastAction(authorityAction);
   const axesAt = lastAction(axesAction);
   const overrideAt = replies.findIndex(([action]) => action === 'set-variant-attribute-override');
   const blueAt = lastAction(confirmAction);
@@ -740,17 +765,36 @@ describe('Guest Czech result limit', () => {
       const result = yield* seed;
       const bodies = calls.map((call) => call.body);
       const { variantRef } = proposal(bodies);
+      const { unitRef } = unitRequest(bodies[unitAt]);
+      const { unitRef: foreignUnitRef } = unitRequest(bodies[unitAt + 1]);
+      const identities = [
+        ...definitions,
+        red,
+        blue,
+        small,
+        large,
+        glazeType,
+        last.productRef,
+        last.variantRef,
+        variantRef,
+        unitRef,
+        foreignUnitRef,
+      ];
+      expect(new Set(identities.map((item) => item.resourceId)).size).toBe(identities.length);
       expect(result).toStrictEqual({
         axis: {
           attributeId: glaze.resourceId,
           blueId: blue.resourceId,
           blueVariantId: variantRef.resourceId,
+          capacityAttributeId: capacity.resourceId,
+          foreignUnitId: foreignUnitRef.resourceId,
           largeId: large.resourceId,
           productId: last.productRef.resourceId,
           redId: red.resourceId,
           redVariantId: last.variantRef.resourceId,
           sizeAttributeId: size.resourceId,
           smallId: small.resourceId,
+          unitId: unitRef.resourceId,
         },
         dualVariantId,
         gtinVariantId,
@@ -792,6 +836,27 @@ describe('Guest Czech result limit', () => {
         expect(body).toMatchObject({ attributeDefinitionRef: size, label, specialization: 'SIZE' });
         expect(body).not.toHaveProperty('color');
       }
+      for (const [index, code, dimension, unit] of [
+        [0, 'ml', 'volume', unitRef],
+        [1, 'g', 'mass', foreignUnitRef],
+      ] as const) {
+        expect(bodies[unitAt + index]).toMatchObject({
+          code,
+          dimension,
+          effectiveFrom: effectiveAt,
+          evidenceRefs,
+          reason,
+          unitRef: ref('unit', unit.resourceId),
+        });
+      }
+      expect(bodies[capacityAt]).toMatchObject({
+        label: 'Capacity',
+        levels: ['VARIANT'],
+        measurement: { canonicalUnit: 'ml', decimalPlaces: 0, quantity: 'volume' },
+        multiplicity: 'SINGLE',
+        specialStates: [],
+        valueKind: 'MEASUREMENT',
+      });
       expect(bodies[lastAction(createTypeAction)]).toMatchObject({
         rules: definitions.map((definition) => ({
           attributeDefinitionRef: definition,
@@ -826,19 +891,16 @@ describe('Guest Czech result limit', () => {
           productRef: last.productRef,
           variantLevel: true,
         });
-        const controlled = (axis === 0 ? [red, blue] : [small, large]).map((valueRef) => ({
-          kind: 'CONTROLLED',
-          valueRef,
-        }));
+        const axisValues = expectedValues(definition);
         expect(bodies[axesAt + 1 + axis]).toMatchObject({
           attributeDefinitionRef: definition,
           expectedAxisRevision: 1,
-          values: controlled,
+          values: axisValues,
         });
         for (const [index, member] of [last.variantRef, variantRef].entries()) {
           expect(bodies[overrideAt + index * definitions.length + axis]).toMatchObject({
             attributeDefinitionRef: definition,
-            values: [controlled[index]],
+            values: [axisValues[index]],
             variantRef: member,
           });
         }
@@ -859,34 +921,42 @@ describe('Guest Czech result limit', () => {
       );
       const facet = (resourceId: string, attributeDefinitionId: string) => ({
         decision: {
+          effectiveFrom: effectiveAt,
+          revision: 1,
+          state: 'GRANTED',
           target: {
             attributeDefinitionId,
             field: 'VARIANT_AXIS_VALUE',
             memberVariantId: resourceId,
             resourceId,
             resourceType: last.variantRef.resourceType,
+            scope: 'B2C_GUEST_DISCOVERY',
             tenantId,
           },
           use: 'FACET',
         },
+        evidenceRefs,
+        expectedRevision: 0,
+        kind: 'FIELD_GRANT',
       });
-      expect(bodies.at(-1)).toMatchObject({
+      expect(bodies.at(-1)).toStrictEqual({
         changes: [
-          {
-            decision: {
-              target: {
-                field: 'VARIANT_IDENTITY',
-                memberVariantId: variantRef.resourceId,
-                resourceId: variantRef.resourceId,
-              },
-              use: 'DISPLAY',
-            },
-          },
+          variantGrants(variantRef.resourceId, effectiveAt).changes[3],
           ...definitions.flatMap(({ resourceId }) => [
             facet(last.variantRef.resourceId, resourceId),
             facet(variantRef.resourceId, resourceId),
           ]),
+          {
+            decision: {
+              definitionRef: capacity,
+              expectedRevision: 0,
+              unit: { revision: 1, unitRef },
+              unitSymbol: 'ml',
+            },
+            kind: binding.kind,
+          },
         ],
+        reason,
       });
       const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
       expect(calls.slice(6, 10).map(({ body }) => body)).toStrictEqual([
@@ -949,6 +1019,27 @@ describe('Guest Czech result limit', () => {
     }),
   );
 
+  for (const [label, at, receipt] of [
+    ['missing Unit', unitAt, () => ({ revision: 1 })],
+    [
+      'repeated Unit',
+      unitAt + 1,
+      (bodies: readonly Schema.Json[]) => ({ revision: 1, unit: unitRequest(bodies[unitAt]).unitRef }),
+    ],
+    [
+      'later Unit revision',
+      unitAt,
+      (bodies: readonly Schema.Json[]) => ({ revision: 2, unit: unitRequest(bodies[unitAt]).unitRef }),
+    ],
+  ] as const) {
+    it.effect(`rejects ${label}`, () =>
+      Effect.gen(function* rejectUnit() {
+        const { calls, seed } = exerciseSeed(seedLimits, [...replies.slice(0, at), [unitAction, receipt]]);
+        expect((yield* Effect.flip(seed)).message).toContain(unitAction);
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
   const wrongBlueEvidence: DynamicReceipt = (bodies) => ({
     classification: { ...proposal(bodies).classification, evidenceRefs: ['fixture:other'] },
     variant: { ...blueMember(bodies), lifecycle: 'WORK_IN_PROGRESS' },
@@ -972,9 +1063,11 @@ describe('Guest Czech result limit', () => {
     ['stale size definition', sizeAt, { attributeDefinitionRef: size, revision: 2 }],
     ['color reused as small', sizeAt + 1, { controlledValueRef: red, revision: 1 }],
     ['duplicate size', sizeAt + 2, { controlledValueRef: small, revision: 1 }],
+    ['mismatched Unit', unitAt, { revision: 1, unit: ref('unit', fixtureId(108)) }],
+    ['reused capacity definition', capacityAt, { attributeDefinitionRef: size, revision: 1 }],
     ['unconfirmed blue proposal', variantAt, { variant: last.created.product.variants[0] }],
     [
-      'size applicability for color',
+      'capacity applicability for color',
       overrideAt - 1,
       {
         ...applicability,
@@ -984,8 +1077,10 @@ describe('Guest Czech result limit', () => {
         variantLevel: true,
       },
     ],
-    ['repeated override', overrideAt + 2, { ...values, attributeValueSetId: fixtureId(94) }],
-    ['repeated size override', overrideAt + 3, { ...values, attributeValueSetId: fixtureId(100) }],
+    ['repeated override', overrideAt + 3, { ...values, attributeValueSetId: fixtureId(94) }],
+    ['repeated size override', overrideAt + 4, { ...values, attributeValueSetId: fixtureId(100) }],
+    ['repeated capacity override', overrideAt + 5, { ...values, attributeValueSetId: fixtureId(103) }],
+    ['stale capacity allowance', axesAt + 3, { allowanceRevision: 2, changed: true, productRef: last.productRef }],
     ['stale axis', axesAt, { ...last.axes, axisRevision: 2 }],
     ['foreign allowance', axesAt + 1, { allowanceRevision: 1, changed: true, productRef }],
     ['stale size allowance', axesAt + 2, { allowanceRevision: 2, changed: true, productRef: last.productRef }],
@@ -996,7 +1091,15 @@ describe('Guest Czech result limit', () => {
       { changed: true, product: { ...last.active.product, revision: 3 } },
     ],
     ['partial axis grants', lastAction(authorityAction), { changes }],
-    ['duplicate size grant', lastAction(authorityAction), { changes: [...changes, changes[3]] }],
+    [
+      'duplicate capacity grant',
+      authorityAt,
+      { changes: axisChanges.with(6, { id: fixtureId(105), kind: 'FIELD_GRANT', revision: 1 }) },
+    ],
+    ['missing binding', authorityAt, { changes: axisChanges.slice(0, -1) }],
+    ['wrong binding kind', authorityAt, { changes: axisChanges.with(7, { ...binding, kind: 'FIELD_GRANT' }) }],
+    ['repeated binding identity', authorityAt, { changes: axisChanges.with(7, { ...binding, id: lookupGrantId }) }],
+    ['later binding revision', authorityAt, { changes: axisChanges.with(7, { ...binding, revision: 2 }) }],
     ['noninitial English title revision', 13, { changed: true, revision: 2 }],
     ['foreign type', 6, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
     ['stale assignment', 7, { ...assigned, revision: 1 }],

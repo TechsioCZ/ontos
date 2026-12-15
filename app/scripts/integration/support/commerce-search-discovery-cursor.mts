@@ -6,7 +6,7 @@ import { HttpBody, HttpClient } from 'effect/http';
 
 import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
-import { axisGroup, matchesAxisListing } from './commerce-search-discovery-axis.mts';
+import { allAxisGroups, matchesAxisListing, validAxisIds } from './commerce-search-discovery-axis.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
@@ -207,13 +207,7 @@ export const verifyDiscoveryRevocation = Effect.fnUntraced(function* verifyDisco
 export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCursor(input: Input) {
   const { axis, catalog, limitProductIds, projectionRevision } = input;
   const names = new Map(limitProductIds.map((id, index) => [id, products[index]]));
-  if (
-    axis.productId !== limitProductIds[5] ||
-    axis.attributeId === axis.sizeAttributeId ||
-    new Set([axis.redId, axis.blueId, axis.smallId, axis.largeId]).size !== 4 ||
-    names.size !== products.length ||
-    limitProductIds.length !== products.length
-  ) {
+  if (!validAxisIds(axis, limitProductIds)) {
     return yield* Effect.fail(failure());
   }
   const correlations = new Set<string>();
@@ -338,10 +332,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     }
   });
   const facets = {
-    items: [
-      axisGroup(axis.attributeId, [axis.redId, axis.blueId]),
-      axisGroup(axis.sizeAttributeId, [axis.smallId, axis.largeId]),
-    ],
+    items: allAxisGroups(axis),
     state: 'ready',
   };
   const ready = (body: Schema.JsonObject, offset: number, nextCursor?: string) => {

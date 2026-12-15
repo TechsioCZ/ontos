@@ -1358,6 +1358,7 @@ jobs:
           verify_discovery 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION' attributed-gtin-manifest.json h3-02.jsonl
           verify_discovery 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION' historical-sku-manifest.json h3-03.jsonl
           verify_discovery 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION' dual-match-manifest.json h3-04.jsonl
+          verify_discovery 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION' facets-manifest.json h3-05.jsonl
           verify_discovery 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION' subtree-manifest.json h3-06.jsonl
           verify_discovery 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION' publication-manifest.json h3-07.jsonl
           verify_discovery 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION' compatibility-manifest.json h3-08.jsonl
@@ -1376,6 +1377,7 @@ jobs:
           verify_discovery 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION' ranking-manifest.json h5-r02.jsonl
           verify_discovery 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION' czech-lexical-manifest.json h5-r03.jsonl
           verify_discovery 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION' english-lexical-manifest.json h5-r04.jsonl
+          verify_discovery 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION' facet-relevance-manifest.json h5-r06.jsonl
           verify_discovery 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION' default-membership-manifest.json h5-r08-default-groups.jsonl
           verify_discovery 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION' configured-membership-manifest.json h5-r08-products-only.jsonl
           verify_discovery 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION' loss-manifest.json h5-r09.jsonl
@@ -1422,6 +1424,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h3-03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/dual-match-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/facets-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-05.jsonl
             ${{ runner.temp }}/commerce-search-evidence/subtree-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/publication-manifest.json
@@ -1458,6 +1462,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h5-r03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/english-lexical-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h5-r04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/facet-relevance-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/default-membership-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h5-r08-default-groups.jsonl
             ${{ runner.temp }}/commerce-search-evidence/configured-membership-manifest.json

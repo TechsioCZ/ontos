@@ -178,13 +178,29 @@ describe('D24 Guest discovery questions', () => {
   it.effect('binds distinct parent and child controls to the original receipt, catalog and revision', () =>
     Effect.gen(function* binding() {
       const proof = yield* questionObservations(revision);
-      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, browseChild)).toBe(true);
-      expect(isDiscoverySubtreeProof({ ...proof }, catalog, revision, browseCategory, browseChild)).toBe(false);
-      expect(isDiscoverySubtreeProof(proof, { ...catalog }, revision, browseCategory, browseChild)).toBe(false);
-      expect(isDiscoverySubtreeProof(proof, catalog, `${revision}:1`, browseCategory, browseChild)).toBe(false);
-      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseChild, browseCategory)).toBe(false);
-      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, randomUUID())).toBe(false);
-      expect(isDiscoverySubtreeProof(proof, catalog, revision, randomUUID(), browseChild)).toBe(false);
+      const { limitProductIds } = groupFixture;
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, browseChild, limitProductIds)).toBe(
+        true,
+      );
+      expect(
+        isDiscoverySubtreeProof({ ...proof }, catalog, revision, browseCategory, browseChild, limitProductIds),
+      ).toBe(false);
+      expect(
+        isDiscoverySubtreeProof(proof, { ...catalog }, revision, browseCategory, browseChild, limitProductIds),
+      ).toBe(false);
+      expect(
+        isDiscoverySubtreeProof(proof, catalog, `${revision}:1`, browseCategory, browseChild, limitProductIds),
+      ).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseChild, browseCategory, limitProductIds)).toBe(
+        false,
+      );
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, randomUUID(), limitProductIds)).toBe(
+        false,
+      );
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, randomUUID(), browseChild, limitProductIds)).toBe(false);
+      expect(
+        isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, browseChild, limitProductIds.toReversed()),
+      ).toBe(false);
       yield* Effect.flip(observeQuestions(revision, (_route, _query, reply) => reply, browseCategory));
     }),
   );

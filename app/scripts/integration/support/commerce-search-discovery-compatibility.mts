@@ -4,7 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
-import { attributeFilter, axisQuestions, matchesAxisListing } from './commerce-search-discovery-axis.mts';
+import {
+  attributeFilter,
+  axisQuestions,
+  facetIds,
+  matchesAxisListing,
+  validAxisIds,
+} from './commerce-search-discovery-axis.mts';
 import type { AxisQuestion } from './commerce-search-discovery-axis.mts';
 import { isDiscoveryActivationFor } from './commerce-search-discovery-configuration.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
@@ -17,7 +23,7 @@ import {
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
-import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
+import { discoveryUnavailable, servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface Publication {
@@ -37,30 +43,11 @@ interface Activated extends Publication {
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryCompatibilityProof'));
 export type DiscoveryCompatibilityProof = typeof Proof.Type;
 const receipts = new WeakMap<object, Activated>();
-const canonical = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
 const {
   1: { exactSku, intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
-
-const facetIds = (axis: DiscoveryAxis) => [
-  axis.attributeId,
-  axis.redId,
-  axis.blueId,
-  axis.sizeAttributeId,
-  axis.smallId,
-  axis.largeId,
-];
-const validIds = ({ axis, limitProductIds }: Publication) => {
-  const ids = [...limitProductIds, ...facetIds(axis), axis.redVariantId, axis.blueVariantId];
-  return (
-    limitProductIds.length === discoveryLimitCorpus.products.length &&
-    axis.productId === limitProductIds[5] &&
-    ids.every(canonical) &&
-    new Set(ids).size === ids.length
-  );
-};
 
 export const isDiscoveryCompatibilityProof = (proof: typeof Schema.Unknown.Type, input: Activated) => {
   const receipt = Schema.is(Proof)(proof) ? receipts.get(proof) : undefined;
@@ -95,6 +82,27 @@ const expected = (axis: DiscoveryAxis, policy: Policy, question: Question) => {
   return { items, sort: 'RELEVANCE', state: 'results', total: items.length };
 };
 const normalize = (value: string) => value.normalize('NFC').toLowerCase();
+const invalidResponse = (headers: Readonly<Record<string, string>>, status: number, refused: boolean) =>
+  status !== (refused ? 503 : 200) ||
+  headers['cache-control'] !== 'no-store' ||
+  headers['content-type']?.split(';')[0] !== (refused ? 'application/problem+json' : 'application/json') ||
+  headers['authorization'] !== undefined ||
+  headers['www-authenticate'] !== undefined ||
+  headers['set-cookie'] !== undefined;
+const matchesResponse = (
+  answer: typeof Schema.Unknown.Type,
+  question: Question | AxisQuestion,
+  axis: DiscoveryAxis,
+  policy: Policy,
+  received: string,
+) => {
+  if (isListing(question)) {
+    return isDeepStrictEqual(answer, expected(axis, policy, question));
+  }
+  return question.expected === null
+    ? isDeepStrictEqual(answer, discoveryUnavailable(received))
+    : matchesAxisListing(answer, question.expected);
+};
 const ask = Effect.fnUntraced(function* ask(
   input: Input,
   correlations: Set<string>,
@@ -125,12 +133,10 @@ const ask = Effect.fnUntraced(function* ask(
     Effect.mapError(transport),
   );
   const { headers, status } = response;
+  const refused = !isListing(question) && question.expected === null;
   const received = headers['x-correlation-id'];
   if (
-    status !== 200 ||
-    headers['cache-control'] !== 'no-store' ||
-    headers['content-type']?.split(';')[0] !== 'application/json' ||
-    headers['set-cookie'] !== undefined ||
+    invalidResponse(headers, status, refused) ||
     !isCorrelation(received) ||
     correlations.has(received.toLowerCase())
   ) {
@@ -139,11 +145,7 @@ const ask = Effect.fnUntraced(function* ask(
   correlations.add(received.toLowerCase());
   const body = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(transport));
   const answer = Option.getOrUndefined(decode(body));
-  if (
-    isListing(question)
-      ? !isDeepStrictEqual(answer, expected(axis, policy, question))
-      : !matchesAxisListing(answer, question.expected)
-  ) {
+  if (!matchesResponse(answer, question, axis, policy, received)) {
     return yield* Effect.fail(failure('unexpected Product listing'));
   }
   const headerFields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
@@ -157,6 +159,7 @@ const ask = Effect.fnUntraced(function* ask(
     ...Object.values(discoveryPrivateFacts),
     input.projectionRevision,
     axis.blueVariantId,
+    ...(refused ? [axis.productId, discoveryAxisSku, discoveryLimitCorpus.products[5]] : []),
     ...facetIds(axis).filter((id) => !publicIds.has(id)),
     ...(question === red ? [] : [axis.redVariantId]),
   ];
@@ -179,7 +182,7 @@ export const startDiscoveryCompatibility = Effect.fn('Discovery.startCompatibili
     projectionRevision,
   };
   if (
-    !validIds(publication) ||
+    !validAxisIds(publication.axis, publication.limitProductIds) ||
     !servingRevision(projectionRevision) ||
     !isDiscoveryGroupsProof(groupsProof, catalog, projectionRevision)
   ) {

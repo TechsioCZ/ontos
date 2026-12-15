@@ -30,12 +30,15 @@ const axis = {
   attributeId: randomUUID(),
   blueId: randomUUID(),
   blueVariantId: randomUUID(),
+  capacityAttributeId: randomUUID(),
+  foreignUnitId: randomUUID(),
   largeId: randomUUID(),
   productId: groupFixture.limitProductIds[5],
   redId: randomUUID(),
   redVariantId: randomUUID(),
   sizeAttributeId: randomUUID(),
   smallId: randomUUID(),
+  unitId: randomUUID(),
 };
 const input = { ...groupFixture, axis, projectionRevision: randomUUID() };
 const cursor = 'v1.fixture.0123456789abcdef.Abcd-ef_gh';
@@ -106,10 +109,18 @@ const group = (attributeId: string, values: readonly Schema.JsonObject[]) => ({
 });
 const color = group(axis.attributeId, [red, blue]);
 const size = group(axis.sizeAttributeId, [small, large]);
+const measurement = (amount: string, unitId: string = axis.unitId) => ({
+  count: 1,
+  value: { amount, kind: 'measurement', unitId },
+});
+const low = measurement('250');
+const high = measurement('350');
+const capacity = group(axis.capacityAttributeId, [low, high]);
+const range = { key: capacity.key, kind: 'range', max: '350', min: '250', unitId: axis.unitId };
 const groups = (...items: readonly Schema.JsonObject[]) => ({ items, state: 'ready' });
 const facets = (values: readonly Schema.JsonObject[], attributeId: string = axis.attributeId) =>
-  groups(group(attributeId, values), size);
-const ready = { facets: groups(color, size), total: 6 };
+  groups(group(attributeId, values), size, capacity, range);
+const ready = { facets: groups(color, size, capacity, range), total: 6 };
 const orderedResponses = new Map<number, Schema.JsonObject>([
   [6, { ...orderedPage(0), ...ready, nextCursor: firstToken }],
   [
@@ -117,7 +128,12 @@ const orderedResponses = new Map<number, Schema.JsonObject>([
     {
       ...orderedPage(2),
       ...ready,
-      facets: groups(group(axis.sizeAttributeId, [large, small]), color),
+      facets: groups(
+        range,
+        group(axis.sizeAttributeId, [large, small]),
+        group(axis.capacityAttributeId, [high, low]),
+        color,
+      ),
       nextCursor: secondToken,
     },
   ],
@@ -303,6 +319,40 @@ describe('Guest discovery omissions', () => {
 });
 
 describe('Guest discovery cursor', () => {
+  it.effect.each([
+    { capacityAttributeId: axis.attributeId },
+    { unitId: axis.foreignUnitId },
+    { foreignUnitId: axis.smallId },
+    { capacityAttributeId: 'capacity' },
+    { unitId: 'ml' },
+    { foreignUnitId: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' },
+  ])('rejects invalid axis identities before sending requests %#', (patch) =>
+    Effect.gen(function* verify() {
+      const { count, provide } = yield* journey();
+      yield* Effect.flip(startDiscoveryCursor({ ...input, axis: { ...axis, ...patch } }).pipe(provide));
+      expect(count()).toBe(6);
+    }),
+  );
+  it.effect.each([
+    { step: 6, values: [low] },
+    { step: 7, values: [low, high, high] },
+    { step: 8, values: [low, low] },
+    { step: 6, values: [low, measurement('351')] },
+    { step: 7, values: [low, measurement('350', axis.foreignUnitId)] },
+    { step: 8, values: [low, { ...high, count: 2 }] },
+    { step: 6, values: [low, { ...high, value: { ...high.value, amount: 350 } }] },
+  ])('rejects altered capacity terms %#', ({ step, values }) =>
+    Effect.gen(function* verify() {
+      const altered = groups(color, size, group(axis.capacityAttributeId, values), range);
+      const { count, proof, provide } = yield* journey(
+        (index, _, body) => (index === step ? { ...body, facets: altered } : body),
+        undefined,
+        'order',
+      );
+      expect((yield* Effect.flip(startDiscoveryOrder(proof).pipe(provide))).message).toBe(invalid);
+      expect(count()).toBe(step + 1);
+    }),
+  );
   it.effect('binds three title pages and the post-denial replay to the same activated cursor', () =>
     Effect.gen(function* verify() {
       const { count, proof, provide, revoke } = yield* journey(undefined, undefined, 'order');
@@ -341,15 +391,31 @@ describe('Guest discovery cursor', () => {
   );
   it.effect.each([
     { patch: { facets: { items: [], state: 'ready' } }, step: 6 },
-    { patch: { facets: groups(color) }, step: 6 },
-    { patch: { facets: groups(size, size) }, step: 7 },
-    { patch: { facets: groups(color, size, size) }, step: 8 },
+    { patch: { facets: groups(color, capacity, range) }, step: 6 },
+    { patch: { facets: groups(size, size, capacity, range) }, step: 7 },
+    { patch: { facets: groups(color, size, size, capacity, range) }, step: 8 },
     {
-      patch: { facets: groups(group(axis.attributeId, [red, large]), group(axis.sizeAttributeId, [small, blue])) },
+      patch: {
+        facets: groups(
+          group(axis.attributeId, [red, large]),
+          group(axis.sizeAttributeId, [small, blue]),
+          capacity,
+          range,
+        ),
+      },
       step: 7,
     },
-    { patch: { facets: groups(color, group(axis.sizeAttributeId, [small, small])) }, step: 8 },
-    { patch: { facets: groups(color, group(axis.sizeAttributeId, [small, { ...large, count: 2 }])) }, step: 6 },
+    { patch: { facets: groups(color, group(axis.sizeAttributeId, [small, small]), capacity, range) }, step: 8 },
+    {
+      patch: { facets: groups(color, group(axis.sizeAttributeId, [small, { ...large, count: 2 }]), capacity, range) },
+      step: 6,
+    },
+    { patch: { facets: groups(color, size, range) }, step: 6 },
+    { patch: { facets: groups(color, size, capacity) }, step: 7 },
+    { patch: { facets: groups(color, size, capacity, range, range) }, step: 8 },
+    { patch: { facets: groups(color, size, capacity, { ...range, unitId: axis.foreignUnitId }) }, step: 6 },
+    { patch: { facets: groups(color, size, capacity, { ...range, min: '249' }) }, step: 7 },
+    { patch: { facets: groups(color, size, capacity, { ...range, max: '351' }) }, step: 8 },
     { patch: { facets: facets([red]) }, step: 6 },
     { patch: { facets: facets([red, blue], randomUUID()) }, step: 6 },
     { patch: { facets: facets([red, bucket(axis.blueVariantId)]) }, step: 7 },

@@ -102,6 +102,7 @@ export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSI
 export const attributedGtinScenarioKey = 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION';
 export const historicalSkuScenarioKey = 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION';
 export const dualMatchScenarioKey = 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION';
+export const facetsScenarioKey = 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION';
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const publicationScenarioKey = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
 export const compatibilityScenarioKey = 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION';
@@ -120,6 +121,7 @@ export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITIO
 export const rankingScenarioKey = 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION';
 export const czechLexicalScenarioKey = 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION';
 export const englishLexicalScenarioKey = 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION';
+export const facetRelevanceScenarioKey = 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION';
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
@@ -143,6 +145,8 @@ const scenarios = {
   empty: { ...outcomes, key: emptyScenarioKey },
   englishLexical: { ...correctness, key: englishLexicalScenarioKey },
   englishSlots: { ...correctness, key: englishSlotsScenarioKey },
+  facetRelevance: { ...correctness, key: facetRelevanceScenarioKey },
+  facets: { ...correctness, key: facetsScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
@@ -235,6 +239,7 @@ interface DualMatchObservation {
 interface BrowseObservation {
   readonly browseCategory: string;
   readonly browseChild: string;
+  readonly limitProductIds: readonly string[];
 }
 interface RankingObservation {
   readonly rankingProductIds: readonly string[];
@@ -336,7 +341,16 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
         readonly scenario: 'unavailable';
       })
-    | (ProductsOnlyObservation & CompatibilityObservation & { readonly scenario: 'compatibility' })
+    | (ProductsOnlyObservation &
+        CompatibilityObservation &
+        (
+          | { readonly scenario: 'compatibility' }
+          | { readonly scenario: 'facets' }
+          | (BrowseObservation & {
+              readonly questionsProof: DiscoveryQuestionsProof;
+              readonly scenario: 'facetRelevance';
+            })
+        ))
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
           | ({ readonly englishProjectionRevision: string; readonly lexicalProof: DiscoveryLexicalProof } & (
@@ -364,13 +378,18 @@ const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'bl
 const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
 const czechLabels = ['setProduct4', 'czechRule'];
 const englishLabels = ['setProduct4', 'setProduct5', 'permitted', 'englishRule'];
+const compatibilityLabels = ['setProduct6', ...colorControls, 'sizeAxis', 'smallValue', 'largeValue'];
+const facetLabels = [...compatibilityLabels, 'capacityAxis', 'mlUnit', 'incompatibleUnit'];
+const subtreeLabels = ['browseCategory', 'browseChild', 'permitted', 'hidden', ...setProducts];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
-  ['compatibility', ['setProduct6', ...colorControls, 'sizeAxis', 'smallValue', 'largeValue']],
+  ['compatibility', compatibilityLabels],
   ['czechLexical', czechLabels],
   ['czechSlots', czechLabels],
   ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
   ['englishLexical', englishLabels],
   ['englishSlots', englishLabels],
+  ['facetRelevance', [...new Set([...facetLabels, ...subtreeLabels])]],
+  ['facets', facetLabels],
   ['inventory', ['rankProduct1', 'knownVariant', 'revokedSku', 'inventoryProduct', 'inventoryVariant', 'newSku']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
@@ -381,14 +400,12 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ],
   ['relevance', ['setProduct4', 'setProduct5', 'setProduct6', 'redVariant', 'redSku', 'gtinVariant', 'variantGtin']],
   ['staffRefusal', ['permitted', 'operator', 'absentOperator']],
+  ['subtree', subtreeLabels],
 ]);
 const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   const fixed = scenarioLabels.get(scenario);
   if (fixed !== undefined) {
     return fixed;
-  }
-  if (scenario === 'subtree') {
-    return ['browseCategory', 'browseChild', 'permitted', 'hidden', ...setProducts];
   }
   if (['cursor', 'order', 'partialOmission', 'allOmitted'].includes(scenario)) {
     return setProducts;
@@ -445,6 +462,12 @@ const isLexicalAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'englishLexical' ||
   input.scenario === 'englishSlots';
 
+const usesCompatibilityProof = (input: DiscoveryAnswers) =>
+  input.scenario === 'compatibility' ||
+  input.scenario === 'facets' ||
+  input.scenario === 'facetRelevance' ||
+  input.scenario === 'retry';
+
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
     const activated = discoveryConfigurationRevision(
@@ -466,8 +489,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     input.scenario === 'order' ||
     input.scenario === 'partialOmission' ||
     input.scenario === 'allOmitted' ||
-    input.scenario === 'compatibility' ||
-    input.scenario === 'retry' ||
+    usesCompatibilityProof(input) ||
     input.scenario === 'localeChanged'
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
     : input.composition.revision;
@@ -558,9 +580,23 @@ const questionOutcomes = {
   subtree: { httpStatus: 200 },
 } as const;
 
-const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
-  input: Extract<DiscoveryAnswers, { readonly questionsProof: DiscoveryQuestionsProof }>,
-) {
+type QuestionAnswers = Extract<
+  DiscoveryAnswers,
+  { readonly guestProof: DiscoveryGuestProof; readonly questionsProof: DiscoveryQuestionsProof }
+>;
+const verifiedSubtree = (
+  input: DiscoveryAnswers & BrowseObservation & { readonly questionsProof: DiscoveryQuestionsProof },
+) =>
+  isDiscoverySubtreeProof(
+    input.questionsProof,
+    input.catalog,
+    input.projectionRevision,
+    input.browseCategory,
+    input.browseChild,
+    input.limitProductIds,
+  );
+
+const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(input: QuestionAnswers) {
   const { catalog, projectionRevision, scenario } = input;
   if (
     !isDiscoveryGuestProof(input.guestProof, catalog, projectionRevision) ||
@@ -585,14 +621,7 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
           input.axis.redVariantId,
           input.gtinVariantId,
         ))) ||
-    (input.scenario === 'subtree' &&
-      !isDiscoverySubtreeProof(
-        input.questionsProof,
-        catalog,
-        projectionRevision,
-        input.browseCategory,
-        input.browseChild,
-      )) ||
+    (input.scenario === 'subtree' && !verifiedSubtree(input)) ||
     (scenario === 'attributedGtin' && !isDiscoveryGtinProof(input.gtinProof, catalog, projectionRevision))
   ) {
     return yield* rejected();
@@ -686,6 +715,30 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
   return { caseCount: lexicalCounts[input.scenario], observations: { httpStatus: 200 } };
 });
 
+const verifyCompatibilityAnswers = Effect.fnUntraced(function* verifyCompatibilityAnswers(
+  input: Extract<DiscoveryAnswers, CompatibilityObservation>,
+) {
+  if (
+    !isDiscoveryCompatibilityProof(input.compatibilityProof, input) ||
+    !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
+  ) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'compatibility') {
+    // Three SKU/browse controls and five color/size facet queries under each policy.
+    return { caseCount: 16, observations: { httpStatus: 200 } };
+  }
+  if (input.scenario === 'retry') {
+    return yield* verifyLocaleAnswers(input);
+  }
+  if (input.scenario === 'facetRelevance' && !verifiedSubtree(input)) {
+    return yield* rejected();
+  }
+  // Five controlled and five measured probes per policy, including incompatible Unit refusals.
+  const caseCount = 20 + (input.scenario === 'facetRelevance' ? discoveryQuestionCounts.subtree : 0);
+  return { caseCount, observations: {} };
+});
+
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
   input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
 ) {
@@ -700,19 +753,10 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   ) {
     return yield* verifyRelevanceAnswers(input);
   }
-  if (input.scenario === 'compatibility' || input.scenario === 'retry') {
-    if (
-      !isDiscoveryCompatibilityProof(input.compatibilityProof, input) ||
-      !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
-    ) {
-      return yield* rejected();
-    }
-    if (input.scenario === 'compatibility') {
-      // Three SKU/browse controls and five color/size facet queries under each policy.
-      return { caseCount: 16, observations: { httpStatus: 200 } };
-    }
+  if (usesCompatibilityProof(input)) {
+    return yield* verifyCompatibilityAnswers(input);
   }
-  if (input.scenario === 'localeChanged' || input.scenario === 'retry') {
+  if (input.scenario === 'localeChanged') {
     return yield* verifyLocaleAnswers(input);
   }
   if (input.scenario === 'unavailable') {
@@ -740,10 +784,7 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
 });
 
 const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
-  input: Exclude<
-    Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>,
-    { readonly questionsProof: DiscoveryQuestionsProof }
-  >,
+  input: Exclude<Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>, QuestionAnswers>,
 ) {
   if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
@@ -921,6 +962,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
     [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
     [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
+    [{ scenario: 'facets' }, 'facets-manifest.json', 'h3-05.jsonl'],
     [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
     [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
     [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
@@ -939,6 +981,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
     [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
     [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
+    [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],

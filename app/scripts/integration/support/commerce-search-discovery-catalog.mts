@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  executeCreateConfigurationUnitWithAuthorization,
   executeCreateVariantWithAuthorization,
   executeCreateControlledAttributeValueWithAuthorization,
   executeGovernVariantAllowedValuesWithAuthorization,
@@ -35,6 +36,8 @@ import {
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
+import { ConfigurationUnitRefSchema } from '../../../verticals/catalog/shared/resources/configuration-unit.ts';
+import { CreateConfigurationUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-configuration-unit.ts';
 import { VariantCreationClassificationSchema } from '../../../verticals/catalog/shared/domain/product-change-classification.ts';
 import { CreateVariantResultSchema } from '../../../verticals/catalog/shared/actions/create-variant.ts';
 import { CreateControlledAttributeValueResultSchema } from '../../../verticals/catalog/shared/actions/create-controlled-attribute-value.ts';
@@ -691,6 +694,72 @@ const createBlue = Effect.fn('Discovery.createBlue')(function* createBlue(
   }
   return blue;
 });
+const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
+const createCapacity = Effect.fn('Discovery.createCapacity')(function* createCapacity(
+  act: ReturnType<typeof catalogActions>,
+  productRef: Mug['productRef'],
+  fresh: (id: string) => boolean,
+) {
+  const { tenantId } = productRef;
+  const createUnit = (code: string, dimension: string, meaning: string) =>
+    Effect.gen(function* createMeasurementUnit() {
+      const action = 'create-configuration-unit';
+      const unitRef = {
+        moduleId: productRef.moduleId,
+        resourceId: randomUUID(),
+        resourceType: 'commerce.catalog.unit',
+        tenantId,
+      } as const;
+      if (!Schema.is(ConfigurationUnitRefSchema)(unitRef) || !fresh(unitRef.resourceId)) {
+        return yield* unexpected(action);
+      }
+      const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
+      const { revision, unit } = yield* act(action, CreateConfigurationUnitResultSchema, (...args) =>
+        executeCreateConfigurationUnitWithAuthorization(
+          { code, dimension, effectiveFrom, evidenceRefs, meaning, reason, unitRef },
+          ...args,
+        ),
+      );
+      if (!sameResource(unit, unitRef) || revision !== 1 || !Schema.is(CatalogRevisionNumberSchema)(revision)) {
+        return yield* unexpected(action);
+      }
+      return { revision, unitRef: unit };
+    });
+  const unitSymbol = 'ml';
+  const unit = yield* createUnit(unitSymbol, 'volume', 'Millilitre');
+  const foreignUnit = yield* createUnit('g', 'mass', 'Gram');
+  const { attributeDefinitionRef: definitionRef, revision: definitionRevision } = yield* act(
+    definitionAction,
+    CreateAttributeDefinitionResultSchema,
+    (...args) =>
+      executeCreateAttributeDefinitionWithAuthorization(
+        {
+          label: 'Capacity',
+          levels: ['VARIANT'],
+          meaning: 'Mug capacity',
+          measurement: { canonicalUnit: unitSymbol, decimalPlaces: 0, quantity: 'volume' },
+          multiplicity: 'SINGLE',
+          reason,
+          specialStates: [],
+          valueKind: 'MEASUREMENT',
+        },
+        ...args,
+      ),
+  );
+  const capacityAttributeId = definitionRef.resourceId;
+  if (definitionRevision !== 1 || definitionRef.tenantId !== tenantId || !fresh(capacityAttributeId)) {
+    return yield* unexpected(definitionAction);
+  }
+  const capacity = {
+    basis: { attributeDefinitionRef: definitionRef, definitionRevision, expectedAllowanceRevision: 0 },
+    values: [
+      { amount: 250, kind: 'MEASUREMENT', unit: unitSymbol },
+      { amount: 350, kind: 'MEASUREMENT', unit: unitSymbol },
+    ],
+  } as const;
+  return { capacity, foreignUnit, unit, unitSymbol };
+});
+
 const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   act: ReturnType<typeof catalogActions>,
   mug: Mug,
@@ -771,7 +840,10 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     });
   const color = yield* createAxis('COLOR', 'Red', 'Blue');
   const size = yield* createAxis('SIZE', 'Malá', 'Velká');
-  const dimensions = [color, size];
+  const { capacity, foreignUnit, unit, unitSymbol } = yield* createCapacity(act, productRef, fresh);
+  const definitionRef = capacity.basis.attributeDefinitionRef;
+  const capacityAttributeId = definitionRef.resourceId;
+  const dimensions = [color, size, capacity];
   const definitions = dimensions.map(({ basis }) => basis.attributeDefinitionRef);
   const typed = yield* typeMug(act, mug, definitions, generation, 'VARIANT');
   const blue = yield* createBlue(act, typed);
@@ -884,6 +956,9 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     grant(blue, attributeId),
     grant(red, sizeAttributeId),
     grant(blue, sizeAttributeId),
+    grant(red, capacityAttributeId),
+    grant(blue, capacityAttributeId),
+    { decision: { definitionRef, expectedRevision: 0, unit, unitSymbol }, kind: 'MEASUREMENT_UNIT_BINDING' },
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
     executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
@@ -891,7 +966,9 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   if (
     granted.changes.length !== changes.length ||
     new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
-    granted.changes.some(({ kind, revision }) => kind !== 'FIELD_GRANT' || revision !== 1)
+    granted.changes.some(
+      ({ id, kind, revision }, index) => !fresh(id) || kind !== changes[index]?.kind || revision !== 1,
+    )
   ) {
     return yield* unexpected(authorityAction);
   }
@@ -899,12 +976,15 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     attributeId,
     blueId: color.values[1].valueRef.resourceId,
     blueVariantId: blue.resourceId,
+    capacityAttributeId,
+    foreignUnitId: foreignUnit.unitRef.resourceId,
     largeId: size.values[1].valueRef.resourceId,
     productId: productRef.resourceId,
     redId: color.values[0].valueRef.resourceId,
     redVariantId: red.resourceId,
     sizeAttributeId,
     smallId: size.values[0].valueRef.resourceId,
+    unitId: unit.unitRef.resourceId,
   };
 });
 
@@ -1027,7 +1107,6 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
 });
 
 export const discoveryPackageGtin = '4006381333931';
-const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
 const sameUnitAssignment = Schema.toEquivalence(SetProductUnitTargetDivisibilityResultSchema);
 
 export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function* seedPackage(
