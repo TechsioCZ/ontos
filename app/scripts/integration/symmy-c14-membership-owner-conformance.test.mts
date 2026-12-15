@@ -1118,6 +1118,13 @@ it.live(
           }
           expect(yield* refusalFor(unsent.effectId)).toEqual(releaseCase ? [] : [{ kind: 'rejection' }]);
           expect(yield* receiptsFor(unsent.effectId)).toEqual([]);
+          if (!releaseCase) {
+            yield* observeCustomerFixtureUntil(
+              deliveryFor(pinOnlyJob.jobId),
+              ([row]) => row?.status === 'done',
+              `ERP ${mode} delivery`,
+            );
+          }
           expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'PURGED' }]);
           if (releaseCase) {
             yield* replaceRoute;
@@ -1139,13 +1146,6 @@ it.live(
               deliveryFor(job.jobId),
               ([row]) => row?.status === 'done',
               `ERP ${mode} successor delivery`,
-            );
-          }
-          if (!releaseCase) {
-            yield* observeCustomerFixtureUntil(
-              deliveryFor(pinOnlyJob.jobId),
-              ([row]) => row?.status === 'done',
-              `ERP ${mode} delivery`,
             );
           }
           yield* recoveringPin.child.kill();
