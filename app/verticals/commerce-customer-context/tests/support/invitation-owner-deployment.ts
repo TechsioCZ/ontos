@@ -7,12 +7,12 @@ import { GatewayDelegatedContextRequestSchema, shellGatewayContextContract } fro
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Config, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import type { Scope } from 'effect';
 import { PartyContactPointDetailResponseSchema } from '@app/party-registry/api/client';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
-import { rs } from 'effect-rstest';
+import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { decodeJwt, importJWK, jwtVerify } from 'jose';
 
 import defaultApi from '../../api/index.ts';
@@ -37,7 +37,9 @@ export const PARTY_CONTACT_READ = 'party.registry.contact-point.read';
 export const PARTY_CONTACT_VALUE_READ = 'party.registry.contact-point-value.read';
 
 /** The Party Registry API this deployment calls, made once the environment it reads is the fixture's. */
-export type PartyRegistryDeployment = Effect.Effect<(request: Request) => Effect.Effect<Response>, never, Scope.Scope>;
+export type PartyRegistryDeployment = (
+  configuration: Layer.Layer<never>,
+) => Effect.Effect<(request: Request) => Effect.Effect<Response>, never, Scope.Scope>;
 
 /** One Tenant, its inviting administrator, the gateway keys and the release both APIs run in, built by the suite. */
 export interface InvitationScenario {
@@ -59,43 +61,44 @@ const ContactQuestionSchema = Schema.Struct({
  * is a Current e-mail the asker may read and one that belongs to the Counterparty. Who may use which contact is proven
  * against the real API in `scripts/integration/invitation-contact-authority.test.mts`.
  */
-export const readableContactPartyDouble: PartyRegistryDeployment = Effect.succeed((request: Request) =>
-  Effect.gen(function* answerContact() {
-    const { contactPointRef } = yield* Schema.decodeUnknownEffect(ContactQuestionSchema)(
-      yield* Effect.promise(async () => await request.json()),
-    ).pipe(Effect.orDie);
-    const partyRef = {
-      moduleId: 'party.registry',
-      resourceId: randomUUID(),
-      resourceType: 'party.registry.party',
-      tenantId: contactPointRef.tenantId,
-    };
-    const at = '2026-01-01T00:00:00.000Z';
-    if (new URL(request.url).pathname.endsWith('/contact-point-counterparty-link')) {
-      return Response.json({ current: true, outcome: 'TIED', revision: 1, state: 'ACTIVE', type: 'EMAIL' });
-    }
-    return Response.json({
-      contactPointRef,
-      current: true,
-      end: null,
-      partyRef,
-      privacyClassification: 'PERSONAL',
-      provenance: { authoritative: false, method: 'MANUAL_CONFIRMATION', source: 'USER_ASSERTION' },
-      recordedAt: at,
-      revision: 1,
-      state: 'ACTIVE',
-      storedPartyRef: partyRef,
-      validFrom: at,
-      validTo: null,
-      value: {
-        displayValue: 'fictional.double@example.test',
-        lookupValue: 'fictional.double@example.test',
-        preferred: false,
-        type: 'EMAIL',
-      },
-    });
-  }),
-);
+export const readableContactPartyDouble: PartyRegistryDeployment = () =>
+  Effect.succeed((request: Request) =>
+    Effect.gen(function* answerContact() {
+      const { contactPointRef } = yield* Schema.decodeUnknownEffect(ContactQuestionSchema)(
+        yield* Effect.promise(async () => await request.json()),
+      ).pipe(Effect.orDie);
+      const partyRef = {
+        moduleId: 'party.registry',
+        resourceId: randomUUID(),
+        resourceType: 'party.registry.party',
+        tenantId: contactPointRef.tenantId,
+      };
+      const at = '2026-01-01T00:00:00.000Z';
+      if (new URL(request.url).pathname.endsWith('/contact-point-counterparty-link')) {
+        return Response.json({ current: true, outcome: 'TIED', revision: 1, state: 'ACTIVE', type: 'EMAIL' });
+      }
+      return Response.json({
+        contactPointRef,
+        current: true,
+        end: null,
+        partyRef,
+        privacyClassification: 'PERSONAL',
+        provenance: { authoritative: false, method: 'MANUAL_CONFIRMATION', source: 'USER_ASSERTION' },
+        recordedAt: at,
+        revision: 1,
+        state: 'ACTIVE',
+        storedPartyRef: partyRef,
+        validFrom: at,
+        validTo: null,
+        value: {
+          displayValue: 'fictional.double@example.test',
+          lookupValue: 'fictional.double@example.test',
+          preferred: false,
+          type: 'EMAIL',
+        },
+      });
+    }),
+  );
 
 /**
  * The create and resend invitation Actions of the DEPLOYED default API over real PostgreSQL and real access decisions,
@@ -132,19 +135,21 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   const { port } = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
   const origin = `http://127.0.0.1:${port}`;
   const sealSecret = testInvitationSealSecret();
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      rs.unstubAllEnvs();
-    }),
-  );
-  // the host hands each module its own key through the claimed store, never through the environment
   yield* holdTestModuleCredentials({ 'commerce-customer-context': 'FICTIONAL-module-key' });
-  rs.stubEnv('ONTOS_GATEWAY_ISSUER', gateway.issuer);
-  rs.stubEnv('ONTOS_GATEWAY_PUBLIC_JWKS', JSON.stringify({ keys: [gateway.publicJwk] }));
-  rs.stubEnv('ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL', `${origin}/active-composition`);
-  rs.stubEnv('ONTOS_SHELL_GATEWAY_BASE_URL', `${origin}${shellGatewayContextContract.apiPrefix}`);
-  rs.stubEnv(INVITATION_PROOF_SEAL_KEY, sealSecret);
-  // only now: the process reads its configuration once, at the first value asked, and it must be the fixture's
+  // Effect's default provider may already have captured the runner's gateway keys during database setup.
+  // Both independent HTTP handlers must verify this deployment's issuer and release.
+  const configuration = ConfigProvider.layer(
+    ConfigProvider.orElse(
+      ConfigProvider.fromUnknown({
+        [INVITATION_PROOF_SEAL_KEY]: sealSecret,
+        ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `${origin}/active-composition`,
+        ONTOS_GATEWAY_ISSUER: gateway.issuer,
+        ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [gateway.publicJwk] }),
+        ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}${shellGatewayContextContract.apiPrefix}`,
+      }),
+      ConfigProvider.fromEnv(),
+    ),
+  );
   // the Shell registers a scope grant for every assertion it issues; Party Registry's database role requires it
   const issuerUrl = Redacted.value(yield* Config.Redacted('SHELL_GATEWAY_ISSUER_DATABASE_URL'));
   const issuerClient = yield* acquireFixturePgClient(issuerUrl, 2);
@@ -227,7 +232,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     });
   });
 
-  const answerAsParty = yield* partyRegistry;
+  const answerAsParty = yield* partyRegistry(configuration);
   yield* source.serve(
     Effect.gen(function* route() {
       const request = yield* HttpServerRequest.HttpServerRequest;
@@ -279,7 +284,10 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     return contactPointId;
   });
 
-  const runtime = defaultApi.createHandler();
+  const runtime = defineEffectBff({
+    ...defaultApi,
+    layer: defaultApi.layer.pipe(Layer.provide(configuration)),
+  }).createHandler();
   yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
   /** One governed invitation Action, asked by the inviting administrator's own portal session. */
   const runAction = Effect.fnUntraced(function* runAction(

@@ -86,6 +86,7 @@ import {
   liveFixtureSpiceDb,
   openLiveFixtureSpiceDbRpc,
 } from '@app/core-runtime/testing/tenant-access';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { AccessCatalogModulesSchema, buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
 import { makeAccessChangesDrizzleStore } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import {
@@ -3794,6 +3795,12 @@ it.live(
               Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
             );
             const current = yield* validateActiveApplicationCompositionSnapshot(received);
+            yield* provisionFixtureStaffSearch({
+              principalId: fixture.core.manager.principalId,
+              runtimeConnectionString: fixture.access.writerConnectionString,
+              snapshot: current,
+              tenantId: fixture.core.tenantId,
+            });
             expect(current.composition.revision).toBe(approved.composition.revision);
             expect(current.composition.shell.deployment).toEqual({
               appId: 'shell-super-app',
@@ -4492,7 +4499,7 @@ it.live(
         expect(yield* child.isRunning).toBe(false);
       }
       if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
+        yield* Effect.failCause(result.cause).pipe(Effect.mapError(reportableOwnerFailure));
       }
     }).pipe(
       Effect.timeout('120 seconds'),
@@ -4709,6 +4716,12 @@ it.live(
               Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
             );
             const current = yield* validateActiveApplicationCompositionSnapshot(received);
+            yield* provisionFixtureStaffSearch({
+              principalId: fixture.core.manager.principalId,
+              runtimeConnectionString: fixture.access.writerConnectionString,
+              snapshot: current,
+              tenantId: fixture.core.tenantId,
+            });
             expect(current.composition.revision).toBe(approved.composition.revision);
             expect(current.composition.shell.deployment).toEqual({
               appId: 'shell-super-app',
@@ -5171,7 +5184,7 @@ it.live(
         expect(yield* child.isRunning).toBe(false);
       }
       if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
+        yield* Effect.failCause(result.cause).pipe(Effect.mapError(reportableOwnerFailure));
       }
     }).pipe(
       Effect.timeout('120 seconds'),
@@ -5441,6 +5454,12 @@ it.live(
               Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
             );
             const current = yield* validateActiveApplicationCompositionSnapshot(received);
+            yield* provisionFixtureStaffSearch({
+              principalId: fixture.core.manager.principalId,
+              runtimeConnectionString: fixture.access.writerConnectionString,
+              snapshot: current,
+              tenantId: fixture.core.tenantId,
+            });
             expect(current.composition.revision).toBe(approved.composition.revision);
             expect(current.composition.shell.deployment).toEqual({
               appId: 'shell-super-app',

@@ -5,7 +5,7 @@ import { ActionRuntime, ContextAccessLive, ReadRuntime, scopedRoutineInvokerFrom
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
+import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -233,7 +233,6 @@ it.live(
         const customer = { ...fixture.reader, legalEntityId };
         // Writing a Core role publishes the release every portal role is pinned to.
         yield* grantTestTenantRoleAccess({
-          ...(yield* environmentTestAccessTarget),
           holders: [
             {
               capabilityKeys: ['commerce.customer-context.profile-reconciliation.resolve'],
@@ -241,7 +240,9 @@ it.live(
             },
           ],
           legalEntityIds: [legalEntityId],
+          spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
           tenantId,
+          writerConnectionString: Redacted.make(connections.runtime),
         });
 
         /** The transaction scope Core installs before an owner statement. */

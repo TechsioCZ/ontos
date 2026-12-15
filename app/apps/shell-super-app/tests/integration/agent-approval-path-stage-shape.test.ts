@@ -1341,7 +1341,7 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   // Count the actual role queries, not transactions: one transaction may install scope more than once.
   // After removing only those queries, every route must still meet its original cost fence.
   expect([totalOf(queue, 'transactions'), totalOf(decide, 'transactions'), totalOf(approve, 'transactions')]).toEqual([
-    38, 50, 105,
+    35, 40, 85,
   ]);
   const installed = yield* inShell(
     Effect.gen(function* admittedCatalog() {

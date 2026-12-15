@@ -261,7 +261,11 @@ it('a claim admits only an Attempt of a company the caller may act for, and refu
 it.effect('start in the tenant context admits only a target company the caller is registered for (D6)', () =>
   Effect.gen(function* startTargetCompany() {
     expect(getActionServicePreflight(startPortalEnrollmentAction)).toBe(prepareStartPortalEnrollment);
-    const targeted = { ...startPayload, targetLegalEntityId: legalEntityId };
+    const targeted = Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({
+      ...startPayload,
+      retailRegistration: { displayName: 'Real Customer', email: 'customer@example.test' },
+      targetLegalEntityId: legalEntityId,
+    });
     // The Storefront client registered for this company starts the enrollment.
     yield* prepareStartPortalEnrollment(targeted, preparationContext(scope)).pipe(
       Effect.provideService(AccessDecisionGate, selectionGate([legalEntityId])),
@@ -344,6 +348,14 @@ it.effect('start preserves the verified legal entity for real retail registratio
       ...handlerContext(collector, services),
       scope: { ...scope, legalEntityId },
     });
+    expect(request?.targetLegalEntityId).toBe(legalEntityId);
+    expect(request?.retailRegistration).toEqual(payload.retailRegistration);
+    const scopedRequest = request;
+    yield* getActionHandler(startPortalEnrollmentAction)(
+      payload,
+      handlerContext(collector, { ...services, verifiedTargetLegalEntityId: legalEntityId }),
+    );
+    expect(request).not.toBe(scopedRequest);
     expect(startPortalEnrollmentAction.descriptor.legalEntityScope).toBe('optional');
     expect(request?.targetLegalEntityId).toBe(legalEntityId);
     expect(request?.retailRegistration).toEqual(payload.retailRegistration);
@@ -369,7 +381,7 @@ for (const targetLegalEntityId of [otherLegalEntityId, undefined]) {
   );
 }
 
-it.effect('retail registration cannot use a tenant-only invocation', () =>
+it.effect('retail registration cannot use a tenant-only invocation without a verified target', () =>
   Effect.gen(function* refusesUnscopedRegistration() {
     const payload = Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({
       ...startPayload,

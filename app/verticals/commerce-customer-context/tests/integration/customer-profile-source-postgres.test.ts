@@ -670,7 +670,7 @@ it.live(
           code: 'read_handler_unavailable',
         });
         expect(yield* Effect.flip(read({ ...authority, effectId: source.effectId, mode: 'RECEIPT' }))).toMatchObject({
-          code: 'read_permission_denied',
+          code: 'read_handler_unavailable',
         });
         // Privacy's own refusal of an exact current source Profile is the owner's distinct REFUSED result, never a
         // problem of the endpoint: for a retail Profile, and for a Counterparty read as its person, where the same
@@ -706,7 +706,7 @@ it.live(
           ]),
         );
         expect(yield* Effect.flip(readPage({ ...authority, limit: 10, offset: 0 }))).toMatchObject({
-          code: 'read_permission_denied',
+          code: 'read_handler_unavailable',
         });
         privacyDenied = false;
         // A definitive negative Party decision omits its rows; an unavailable Party owner must fail the page.

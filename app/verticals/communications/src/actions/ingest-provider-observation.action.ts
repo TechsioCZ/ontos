@@ -92,7 +92,7 @@ export const ingestProviderObservationAction = defineAction(
       role: 'action',
     }),
     idempotency: 'required',
-    // An observation is Tenant-wide evidence about one attempt: a call that selects a Legal Entity is refused.
+    // An observation is Tenant-wide evidence about one attempt: Core removes any selected Legal Entity before admission.
     legalEntityScope: 'forbidden',
     owningModuleKey: MODULE_KEY,
     payloadSchema: IngestProviderObservationPayloadSchema,

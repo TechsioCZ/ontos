@@ -30,7 +30,7 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PriceGroupCreatedResultSchema } from '@app/price-group-catalog-contracts/price-group';
@@ -676,6 +676,12 @@ const makeTemporalNative = Effect.fn('TemporalNative.make')(function* makeTempor
     }),
     (resource) => Effect.orDie(resource.close()),
   );
+  yield* provisionFixtureStaffSearch({
+    principalId: fixture.manager.principalId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+    snapshot,
+    tenantId: fixture.tenantId,
+  });
   yield* diagnosticStage('P_FIXTURE_DONE');
   const actor = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const authority = yield* makeAuthority(

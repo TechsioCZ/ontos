@@ -11,6 +11,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -118,6 +119,19 @@ it.live(
           }),
           (resource) => resource.close().pipe(Effect.orDie),
         );
+        // Publish the portal role catalog in this isolated database without granting the administrator extra rights.
+        yield* grantTestTenantRoleAccess({
+          holders: [
+            {
+              capabilityKeys: ['commerce.customer-context.counterparty-commerce-access.list'],
+              principalId: fixture.reader.principalId,
+            },
+          ],
+          legalEntityIds: [fixture.legalEntityId],
+          spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
+          tenantId: fixture.tenantId,
+          writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+        });
         // The grant and revoke Actions' own collaborators: the recipient's eligibility is real; no invitation is sent.
         const context = yield* Layer.build(
           Layer.mergeAll(

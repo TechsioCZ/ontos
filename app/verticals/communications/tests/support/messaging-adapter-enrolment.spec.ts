@@ -143,7 +143,11 @@ export const messagingAdapterOperator = Effect.fnUntraced(function* operator(ten
     subjectType: 'user',
     tenantId,
   });
-  yield* writeTestTenantScopes(admin, { principalId, tenantId });
+  yield* writeTestTenantScopes(runtimeDatabase, {
+    databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+    principalId,
+    tenantId,
+  });
   const authority = {
     cells: [
       cell({
