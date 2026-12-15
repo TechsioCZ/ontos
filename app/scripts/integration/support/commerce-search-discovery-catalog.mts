@@ -361,7 +361,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   if (
     !category.changed ||
     category.category.categoryRef.tenantId !== access.tenantId ||
-    category.hierarchyRevision < 1
+    category.hierarchyRevision !== 1
   ) {
     return yield* unexpected(createAction);
   }
@@ -610,57 +610,76 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const resourceType = 'commerce.catalog.product-category';
   const locale = intent.languageTag;
   const categoryIds = new Set<string>();
-  const create = (name: string) =>
+  type Category = (typeof CreateProductCategoryResultSchema.Type)['category'];
+  const create = (name: string, parentRef?: Category['categoryRef']) =>
     Effect.gen(function* createCategory() {
       const { category, changed, hierarchyRevision } = yield* act(
         createAction,
         CreateProductCategoryResultSchema,
-        (...args) => executeCreateProductCategoryWithAuthorization({ name, reason }, ...args),
+        (...args) =>
+          executeCreateProductCategoryWithAuthorization(
+            parentRef === undefined ? { name, reason } : { name, parentRef, reason },
+            ...args,
+          ),
       );
       const { resourceId } = category.categoryRef;
       if (
         !changed ||
-        hierarchyRevision < 1 ||
+        hierarchyRevision !== categoryIds.size + 2 ||
         category.categoryRef.tenantId !== tenantId ||
         !isResourceId(resourceId) ||
         categoryIds.has(resourceId) ||
         category.lifecycle !== 'ACTIVE' ||
         category.revision !== 1 ||
-        category.parentRef !== undefined ||
+        (parentRef === undefined
+          ? category.parentRef !== undefined
+          : category.parentRef === undefined || !sameResource(category.parentRef, parentRef)) ||
         category.name !== name
       ) {
         return yield* unexpected(createAction);
       }
       categoryIds.add(resourceId);
-      return {
-        decision: { label: name, locale, resourceId, resourceType, revision: 1, state: 'APPROVED', tenantId },
-        expectedRevision: 0,
-        kind: 'LOCALIZED_LABEL',
-      } as const;
+      return category;
     });
+  const approve = ({ categoryRef: { resourceId }, name }: Category) =>
+    ({
+      decision: { label: name, locale, resourceId, resourceType, revision: 1, state: 'APPROVED', tenantId },
+      expectedRevision: 0,
+      kind: 'LOCALIZED_LABEL',
+    }) as const;
   // Both approved labels match the query; only guest disclosure distinguishes the two roots.
   const permitted = yield* create('Porcelánové hrnky');
   const hidden = yield* create('Porcelánové šálky');
-  const permittedCategory = permitted.decision.resourceId;
-  const hiddenCategory = hidden.decision.resourceId;
-  const limits = yield* Effect.all(discoveryLimitCorpus.categories.map(create));
-  const limitCategoryIds: readonly string[] = limits.map(({ decision }) => decision.resourceId);
+  const permittedCategory = permitted.categoryRef.resourceId;
+  const hiddenCategory = hidden.categoryRef.resourceId;
+  const limits = yield* Effect.all(discoveryLimitCorpus.categories.map((name) => create(name)));
+  const limitCategoryIds: readonly string[] = limits.map(({ categoryRef }) => categoryRef.resourceId);
   const browse = yield* create('Keramika');
-  const browseCategory = browse.decision.resourceId;
-  const scope = { moduleId: 'commerce.catalog', tenantId } as const;
-  const categoryRef = { ...scope, resourceId: browseCategory, resourceType } as const;
-  const productRef = { ...scope, resourceId: catalog.permitted, resourceType: 'commerce.catalog.product' } as const;
+  const browseCategory = browse.categoryRef.resourceId;
+  const { categoryRef } = yield* create('Servírování', browse.categoryRef);
+  const browseChild = categoryRef.resourceId;
   const assignAction = 'add-product-category-assignment';
-  const assignment = yield* act(assignAction, AddProductCategoryAssignmentResultSchema, (...args) =>
-    executeAddProductCategoryAssignmentWithAuthorization({ categoryRef, productRef, reason }, ...args),
-  );
-  if (
-    !assignment.changed ||
-    assignment.assignmentRevision !== 1 ||
-    !sameProduct(assignment.productRef, productRef) ||
-    !sameResource(assignment.categoryRef, categoryRef)
-  ) {
-    return yield* unexpected(assignAction);
+  for (const [resourceId, revision] of [
+    [catalog.permitted, 1],
+    [catalog.hidden, 2],
+  ] as const) {
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId,
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    } as const;
+    const assignment = yield* act(assignAction, AddProductCategoryAssignmentResultSchema, (...args) =>
+      executeAddProductCategoryAssignmentWithAuthorization({ categoryRef, productRef, reason }, ...args),
+    );
+    if (
+      !assignment.changed ||
+      assignment.assignmentRevision !== revision ||
+      !sameProduct(assignment.productRef, productRef) ||
+      !sameResource(assignment.categoryRef, categoryRef)
+    ) {
+      return yield* unexpected(assignAction);
+    }
   }
   const effectiveFrom = yield* DateTime.now;
   const grant = (
@@ -687,11 +706,12 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
       kind: 'FIELD_GRANT',
     }) as const;
   const changes = [
-    permitted,
-    hidden,
-    ...limits,
-    browse,
+    approve(permitted),
+    approve(hidden),
+    ...limits.map(approve),
+    approve(browse),
     grant(browseCategory, { field: 'CATEGORY_IDENTITY' }, 'FACET'),
+    grant(browseChild, { field: 'CATEGORY_IDENTITY' }, 'FACET'),
     ...[permittedCategory, ...limitCategoryIds, browseCategory].flatMap((id) => [
       grant(id, { field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
       grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
@@ -708,5 +728,5 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   ) {
     return yield* unexpected(authorityAction);
   }
-  return { browseCategory, hiddenCategory, limitCategoryIds, permittedCategory };
+  return { browseCategory, browseChild, hiddenCategory, limitCategoryIds, permittedCategory };
 });

@@ -6,14 +6,18 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   discoveryQuestionCounts,
   isDiscoveryQuestionsProof,
+  isDiscoverySubtreeProof,
 } from '../integration/support/commerce-search-discovery-questions.mts';
 import {
+  browseCategory,
+  browseChild,
   gtin,
   invalid,
   observeQuestions,
   questionObservations,
   routes,
   sku,
+  syntheticQuery,
 } from './support/commerce-search-discovery-questions.spec.mts';
 import { catalog, exactSku, title } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
@@ -37,11 +41,50 @@ describe('D24 Guest discovery questions', () => {
         empty: 3,
         invalid: 3,
         normalizedSku: 12,
+        subtree: 3,
       });
       expect(isDiscoveryQuestionsProof(proof, catalog, revision)).toBe(true);
       expect(isDiscoveryQuestionsProof({ ...proof }, catalog, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, { ...catalog }, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, catalog, `${revision}:1`)).toBe(false);
+    }),
+  );
+  it.effect('binds distinct parent and child controls to the original receipt, catalog and revision', () =>
+    Effect.gen(function* binding() {
+      const proof = yield* questionObservations(revision);
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, browseChild)).toBe(true);
+      expect(isDiscoverySubtreeProof({ ...proof }, catalog, revision, browseCategory, browseChild)).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, { ...catalog }, revision, browseCategory, browseChild)).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, catalog, `${revision}:1`, browseCategory, browseChild)).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseChild, browseCategory)).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, browseCategory, randomUUID())).toBe(false);
+      expect(isDiscoverySubtreeProof(proof, catalog, revision, randomUUID(), browseChild)).toBe(false);
+      yield* Effect.flip(observeQuestions(revision, (_route, _query, reply) => reply, browseCategory));
+    }),
+  );
+  it.effect('requires the child hit and an exactly empty filtered synthetic search', () =>
+    Effect.gen(function* subtree() {
+      const hit = { ...title, matches: [] };
+      const results = { sort: 'RELEVANCE', state: 'results' };
+      for (const body of [
+        { ...results, items: [hit] },
+        { ...results, items: [], total: 0 },
+        { ...results, items: [title], total: 1 },
+      ]) {
+        yield* Effect.flip(
+          observeQuestions(revision, (_route, _query, reply, _correlation, category) =>
+            category === browseChild ? { ...reply, body } : reply,
+          ),
+        );
+      }
+      for (const body of [
+        { ...results, items: [] },
+        { ...results, items: [title], total: 1 },
+        { ...results, items: [], total: 1 },
+        { ...results, items: [], sort: 'PRICE_ASC', total: 0 },
+      ]) {
+        yield* reject(routes[0], syntheticQuery, (reply) => ({ ...reply, body }));
+      }
     }),
   );
   it.effect('requires a current SKU target and never invents one for package GTIN', () =>
@@ -61,14 +104,14 @@ describe('D24 Guest discovery questions', () => {
       }));
     }),
   );
-  it.effect('requires exactly one category-attributed browse hit without a target and with its total', () =>
+  it.effect('requires exactly one browse hit with its total and no invented evidence or target', () =>
     Effect.gen(function* browse() {
-      const hit = { ...title, matches: [{ filter: 'CATEGORY', kind: 'filter' }] };
+      const hit = { ...title, matches: [] };
       for (const items of [
         [],
         [title],
         [{ ...hit, matches: [{ filter: 'BRAND', kind: 'filter' }] }],
-        [{ ...hit, matches: [...hit.matches, ...title.matches] }],
+        [{ ...hit, matches: [{ filter: 'CATEGORY', kind: 'filter' }] }],
         [{ ...hit, exactTarget: exactSku.exactTarget }],
         [{ ...hit, productId: catalog.hidden }],
         [hit, hit],
@@ -114,6 +157,21 @@ describe('D24 Guest discovery questions', () => {
         yield* reject(route, invalid, (reply) => ({ ...reply, body: { ...reply.body, correlationId: randomUUID() } }));
         yield* reject(route, invalid, (reply) => ({ ...reply, body: { ...reply.body, detail: catalog.hidden } }));
       }
+    }),
+  );
+  it.effect('identifies the failing request and stage without disclosing raw values', () =>
+    Effect.gen(function* diagnostics() {
+      const issue = yield* reject(routes[0], sku, (reply) => ({
+        ...reply,
+        body: { code: catalog.hidden },
+        status: 503,
+      }));
+      expect(issue.message).toBe('D24 Guest normalizedSku #1 product-searches: expected HTTP 200, received HTTP 503');
+      const mismatch = yield* reject(routes[0], syntheticQuery, (reply) => ({
+        ...reply,
+        body: { detail: catalog.hidden },
+      }));
+      expect(mismatch.message).toBe('D24 Guest subtree #33 product-searches: body mismatch');
     }),
   );
   it.effect('requires fresh edge IDs, no-store and no hidden echoes', () =>

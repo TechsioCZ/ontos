@@ -26,11 +26,15 @@ const queries = [
   invalid,
   'zzqvnotfound',
 ];
-const browseCategory = randomUUID();
+export const browseCategory = randomUUID();
+export const browseChild = randomUUID();
+export const syntheticQuery = 'Kameninová sada';
 const locale = 'cs-CZ';
-const matrix: { query?: string; route: string }[] = [
+const matrix = (child: string): { category?: string; query?: string; route: string }[] => [
   ...queries.flatMap((query) => routes.map((route) => ({ query, route }))),
-  { route: routes[0] },
+  { category: browseCategory, route: routes[0] },
+  { category: child, route: routes[0] },
+  { category: browseCategory, query: syntheticQuery, route: routes[0] },
 ];
 const attributed = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 const ready = { items: [], state: 'ready' };
@@ -40,7 +44,7 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
   }
   const items = [];
   if (query === undefined) {
-    items.push({ ...title, matches: [{ filter: 'CATEGORY', kind: 'filter' }] });
+    items.push({ ...title, matches: [] });
   }
   if (query === sku) {
     items.push(exactSku);
@@ -67,9 +71,16 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
   projectionRevision: string,
-  change: (route: string, query: string | undefined, reply: Reply, correlation: string) => Reply,
+  change: (
+    route: string,
+    query: string | undefined,
+    reply: Reply,
+    correlation: string,
+    category: string | undefined,
+  ) => Reply,
+  child: string = browseChild,
 ) {
-  const remaining = [...matrix];
+  const remaining = matrix(child);
   const seen = new Set<string>();
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
@@ -86,19 +97,21 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
         Match.tag('Uint8Array', (encoded) => Effect.succeed(decode(new TextDecoder().decode(encoded.body)))),
         Match.orElse(() => Effect.die('Expected JSON question')),
       );
+      const filters = JSON.stringify(payload['filters']);
       const index = remaining.findIndex(
-        ({ query, route }) =>
-          url.href === `${groupFixture.d24BaseUrl}/storefront/v1/${route}` && query === payload['query'],
+        ({ category, query, route }) =>
+          url.href === `${groupFixture.d24BaseUrl}/storefront/v1/${route}` &&
+          query === payload['query'] &&
+          (category === undefined || filters === JSON.stringify({ categoryIds: [category] })),
       );
       const question = remaining[index];
       if (question === undefined) {
         return yield* Effect.die('Unexpected or repeated D24 question');
       }
       remaining.splice(index, 1);
-      const { query, route } = question;
-      expect(payload).toStrictEqual(
-        query === undefined ? { filters: { categoryIds: [browseCategory] }, locale } : { locale, query },
-      );
+      const { category, query, route } = question;
+      const expected = category === undefined ? { locale } : { filters: { categoryIds: [category] }, locale };
+      expect(payload).toStrictEqual(query === undefined ? expected : { ...expected, query });
       const id = randomUUID();
       const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': id });
       if (query === invalid) {
@@ -106,16 +119,16 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       }
       const body =
         query === invalid ? yield* makeStorefrontProblem({ code: 'REQUEST_INVALID' }, id) : answer(route, query);
-      const reply = change(route, query, { body, headers, status: query === invalid ? 400 : 200 }, correlation);
+      const response = { body, headers, status: query === invalid ? 400 : 200 };
+      const reply = change(route, query, response, correlation, category);
       return HttpClientResponse.fromWeb(
         request,
         Response.json(reply.body, { headers: reply.headers, status: reply.status }),
       );
     }),
   );
-  const proof = yield* runDiscoveryQuestions({ ...groupFixture, browseCategory, projectionRevision }).pipe(
-    Effect.provideService(HttpClient.HttpClient, client),
-  );
+  const input = { ...groupFixture, browseCategory, browseChild: child, projectionRevision };
+  const proof = yield* runDiscoveryQuestions(input).pipe(Effect.provideService(HttpClient.HttpClient, client));
   expect(remaining).toStrictEqual([]);
   return proof;
 });

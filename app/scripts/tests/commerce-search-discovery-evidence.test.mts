@@ -17,6 +17,7 @@ import {
   emptyScenarioKey,
   invalidScenarioKey,
   normalizedSkuScenarioKey,
+  subtreeScenarioKey,
   revokedScenarioKey,
   cursorScenarioKey,
   defaultGroupsScenarioKey,
@@ -39,7 +40,11 @@ import { runSearchAcceptance } from '../search-acceptance.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
-import { questionObservations } from './support/commerce-search-discovery-questions.spec.mts';
+import {
+  browseCategory,
+  browseChild,
+  questionObservations,
+} from './support/commerce-search-discovery-questions.spec.mts';
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
 import { searchEvidenceRowKey } from '../search-evidence/schema.mts';
 import {
@@ -90,6 +95,8 @@ const input = Effect.fnUntraced(function* nativeFixture(
   const projectionRevision = `${randomUUID()}:2:4:0`;
   return {
     artifactRef: 'artifacts/native/h1-03.jsonl',
+    browseCategory,
+    browseChild,
     buildSha,
     catalog,
     composition,
@@ -545,6 +552,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       for (const [scenario, key, count, status, outcomeCode] of [
         ['normalizedSku', normalizedSkuScenarioKey, 12, 200, undefined],
         ['attributedGtin', attributedGtinScenarioKey, 9, 200, undefined],
+        ['subtree', subtreeScenarioKey, 3, 200, undefined],
         ['blank', blankScenarioKey, 4, 200, 'EMPTY_QUERY'],
         ['invalid', invalidScenarioKey, 3, 400, 'INVALID'],
         ['empty', emptyScenarioKey, 3, 200, 'HEALTHY_EMPTY'],
@@ -568,6 +576,8 @@ describe('H1–H4 native D24 scenario evidence', () => {
           ...Object.values(catalog),
           facts.exactSku.query,
           facts.packageGtin.query,
+          browseCategory,
+          browseChild,
           'zzqvnotfound',
           'questionsProof',
         ]) {
@@ -579,13 +589,15 @@ describe('H1–H4 native D24 scenario evidence', () => {
         yield* Effect.flip(produceDiscoveryEvidence({ ...request, guestProof: { ...host.guestProof } }));
         yield* Effect.flip(produceDiscoveryEvidence({ ...request, projectionRevision: `${randomUUID()}:2:4:0` }));
       }
+      yield* Effect.flip(produceDiscoveryEvidence({ ...host, browseChild: randomUUID(), scenario: 'subtree' }));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...host, browseCategory: browseChild, scenario: 'subtree' }));
       yield* Effect.flip(
         produceDiscoveryEvidence({ ...host, gtinProof: { ...host.gtinProof }, scenario: 'attributedGtin' }),
       );
     }),
   );
 
-  it.effect('publishes 38 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 40 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -649,6 +661,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
         ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
         ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+        ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
         ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
         ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
         ['empty', 'empty-manifest.json', 'h4-03.jsonl'],

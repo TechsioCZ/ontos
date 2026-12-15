@@ -54,7 +54,11 @@ import type {
   DiscoveryLocaleProof,
   DiscoveryRevocationProof,
 } from './commerce-search-discovery-cursor.mts';
-import { discoveryQuestionCounts, isDiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
+import {
+  discoveryQuestionCounts,
+  isDiscoveryQuestionsProof,
+  isDiscoverySubtreeProof,
+} from './commerce-search-discovery-questions.mts';
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
@@ -75,6 +79,7 @@ export const localeChangedScenarioKey = 'commerce/#1705/H2-05/d24-locale-changed
 export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION';
 export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION';
 export const attributedGtinScenarioKey = 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION';
+export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
@@ -102,6 +107,7 @@ const scenarios = {
   revoked: { ...isolation, key: revokedScenarioKey },
   sku: { ...ownerJourney, key: discoveryScenarioKey },
   staffRefusal: { ...isolation, key: staffRefusalScenarioKey },
+  subtree: { ...correctness, key: subtreeScenarioKey },
 } as const;
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
@@ -151,8 +157,13 @@ interface LocaleObservation {
   readonly englishProjectionRevision: string;
   readonly localeProof: DiscoveryLocaleProof;
 }
+interface BrowseObservation {
+  readonly browseCategory: string;
+  readonly browseChild: string;
+}
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
+  BrowseObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
@@ -201,6 +212,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly questionsProof: DiscoveryQuestionsProof;
       } & (
         | { readonly scenario: 'normalizedSku' }
+        | (BrowseObservation & { readonly scenario: 'subtree' })
         | { readonly scenario: 'blank' }
         | { readonly scenario: 'empty' }
         | { readonly scenario: 'invalid' }
@@ -233,6 +245,15 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
       'privateDefinition',
       'privateAttribute',
       'permitted',
+      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
+    ];
+  }
+  if (scenario === 'subtree') {
+    return [
+      'browseCategory',
+      'browseChild',
+      'permitted',
+      'hidden',
       ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
     ];
   }
@@ -331,6 +352,7 @@ const questionOutcomes = {
   empty: { httpStatus: 200, outcomeCode: 'HEALTHY_EMPTY' },
   invalid: { httpStatus: 400, outcomeCode: 'INVALID' },
   normalizedSku: { httpStatus: 200 },
+  subtree: { httpStatus: 200 },
 } as const;
 
 const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
@@ -341,6 +363,14 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
     !isDiscoveryGuestProof(input.guestProof, catalog, projectionRevision) ||
     !isDiscoveryGroupsProof(input.groupsProof, catalog, projectionRevision) ||
     !isDiscoveryQuestionsProof(input.questionsProof, catalog, projectionRevision) ||
+    (input.scenario === 'subtree' &&
+      !isDiscoverySubtreeProof(
+        input.questionsProof,
+        catalog,
+        projectionRevision,
+        input.browseCategory,
+        input.browseChild,
+      )) ||
     (scenario === 'attributedGtin' && !isDiscoveryGtinProof(input.gtinProof, catalog, projectionRevision))
   ) {
     return yield* rejected();
@@ -455,6 +485,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     return { caseCount: questions.length * 4, observations: { total } };
   }
   if (
+    input.scenario === 'subtree' ||
     input.scenario === 'normalizedSku' ||
     input.scenario === 'attributedGtin' ||
     input.scenario === 'blank' ||
@@ -527,6 +558,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
     ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
     ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+    ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
     ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
     ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
     ['empty', 'empty-manifest.json', 'h4-03.jsonl'],

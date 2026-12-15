@@ -646,14 +646,18 @@ const limitRoots = discoveryLimitCorpus.categories.map((name, index) =>
 const limitCategoryIds = limitRoots.map(({ category: root }) => root.categoryRef.resourceId);
 const browseCategory = fixtureId(23);
 const browseRoot = categoryReceipt('Keramika', browseCategory, 7);
+const browseChild = fixtureId(24);
+const childReceipt = categoryReceipt('Servírování', browseChild, 8);
+const child = { ...childReceipt, category: { ...childReceipt.category, parentRef: browseRoot.category.categoryRef } };
 const assignAction = 'add-product-category-assignment';
 const assignment = {
   assignmentRevision: 1,
-  categoryRef: browseRoot.category.categoryRef,
+  categoryRef: child.category.categoryRef,
   changed: true,
   productRef: permitted.productRef,
 };
-const authority = Array.from({ length: 22 }, (_, index) => ({
+const hiddenAssignment = { ...assignment, assignmentRevision: 2, productRef: hidden.productRef };
+const authority = Array.from({ length: 23 }, (_, index) => ({
   id: fixtureId(30 + index),
   kind: index < 6 ? 'LOCALIZED_LABEL' : 'FIELD_GRANT',
   revision: 1,
@@ -672,20 +676,29 @@ const exerciseCategories = (override?: Override) =>
       [createAction, hiddenRoot],
       ...limitRoots.map((root) => [createAction, root] as const),
       [createAction, browseRoot],
+      [createAction, child],
       [assignAction, assignment],
+      [assignAction, hiddenAssignment],
       [authorityAction, { changes: authority }],
     ],
     override,
   );
 
 describe('Guest Czech categories', () => {
-  it.effect('assigns only the browse root to the permitted mug and keeps the hidden control undisclosed', () =>
+  it.effect('assigns both mugs only to the same facet-only child and keeps the hidden control undisclosed', () =>
     Effect.gen(function* seedRoots() {
       const { calls, seed } = exerciseCategories();
       const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
-      expect(yield* seed).toStrictEqual({ browseCategory, hiddenCategory, limitCategoryIds, permittedCategory });
+      expect(yield* seed).toStrictEqual({
+        browseCategory,
+        browseChild,
+        hiddenCategory,
+        limitCategoryIds,
+        permittedCategory,
+      });
       expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual([
-        ...Array.from({ length: 6 }, () => createAction),
+        ...Array.from({ length: 7 }, () => createAction),
+        assignAction,
         assignAction,
         authorityAction,
       ]);
@@ -713,7 +726,9 @@ describe('Guest Czech categories', () => {
         { name: hiddenName, reason },
         ...discoveryLimitCorpus.categories.map((name) => ({ name, reason })),
         { name: 'Keramika', reason },
-        { categoryRef: browseRoot.category.categoryRef, productRef: permitted.productRef, reason },
+        { name: 'Servírování', parentRef: browseRoot.category.categoryRef, reason },
+        { categoryRef: child.category.categoryRef, productRef: permitted.productRef, reason },
+        { categoryRef: child.category.categoryRef, productRef: hidden.productRef, reason },
         {
           changes: [
             approve(permittedCategory, guestName),
@@ -721,6 +736,7 @@ describe('Guest Czech categories', () => {
             ...limitRoots.map(({ category: root }) => approve(root.categoryRef.resourceId, root.name)),
             approve(browseCategory, 'Keramika'),
             grant(browseCategory, { field: 'CATEGORY_IDENTITY' }, 'FACET'),
+            grant(browseChild, { field: 'CATEGORY_IDENTITY' }, 'FACET'),
             ...[permittedCategory, ...limitCategoryIds, browseCategory].flatMap((id) => [
               grant(id, { field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
               grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
@@ -749,13 +765,27 @@ describe('Guest Czech categories', () => {
       categoryReceipt(discoveryLimitCorpus.categories[2], hiddenCategory, 6),
     ],
     ['reused browse root', 5, categoryReceipt('Keramika', permittedCategory, 7)],
-    ['unchanged assignment', 6, { ...assignment, changed: false }],
-    ['wrong assignment revision', 6, { ...assignment, assignmentRevision: 2 }],
-    ['wrong assigned product', 6, { ...assignment, productRef: hidden.productRef }],
-    ['wrong assigned category', 6, { ...assignment, categoryRef: guestRoot.category.categoryRef }],
-    ['duplicate decision', 7, { changes: authority.with(16, { id: fixtureId(36), kind: 'FIELD_GRANT', revision: 1 }) }],
-    ['missing grant', 7, { changes: authority.slice(0, -1) }],
-    ['misordered decisions', 7, { changes: authority.toReversed() }],
+    ['stale root hierarchy', 5, { ...browseRoot, hierarchyRevision: 6 }],
+    ['skipped child hierarchy', 6, { ...child, hierarchyRevision: 9 }],
+    ['missing parent', 6, childReceipt],
+    ['wrong parent', 6, { ...child, category: { ...child.category, parentRef: guestRoot.category.categoryRef } }],
+    [
+      'reused child identity',
+      6,
+      { ...child, category: { ...child.category, categoryRef: browseRoot.category.categoryRef } },
+    ],
+    ['retired child', 6, { ...child, category: { ...child.category, lifecycle: 'RETIRED' } }],
+    ['unchanged hidden assignment', 8, { ...hiddenAssignment, changed: false }],
+    ['stale hidden assignment', 8, { ...hiddenAssignment, assignmentRevision: 1 }],
+    ['repeated permitted product', 8, { ...hiddenAssignment, productRef: permitted.productRef }],
+    ['hidden assigned to root', 8, { ...hiddenAssignment, categoryRef: browseRoot.category.categoryRef }],
+    ['unchanged assignment', 7, { ...assignment, changed: false }],
+    ['wrong assignment revision', 7, { ...assignment, assignmentRevision: 2 }],
+    ['wrong assigned product', 7, { ...assignment, productRef: hidden.productRef }],
+    ['wrong assigned category', 7, { ...assignment, categoryRef: guestRoot.category.categoryRef }],
+    ['duplicate decision', 9, { changes: authority.with(16, { id: fixtureId(36), kind: 'FIELD_GRANT', revision: 1 }) }],
+    ['missing grant', 9, { changes: authority.slice(0, -1) }],
+    ['misordered decisions', 9, { changes: authority.toReversed() }],
   ] as const) {
     it.effect(`rejects ${label}`, () =>
       Effect.gen(function* rejectRoot() {

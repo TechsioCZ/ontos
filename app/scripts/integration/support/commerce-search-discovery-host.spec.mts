@@ -392,6 +392,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
   return {
+    browseCategory: categories.browseCategory,
+    browseChild: categories.browseChild,
     catalog,
     composition: host.composition,
     configurationProof,
