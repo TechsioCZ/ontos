@@ -11503,6 +11503,296 @@ const nativeFactoryMappedProjection = (owner: ReadPhaseOwner, source: string, tr
   );
 };
 
+const hasNativeCapturedCodecConstructor = (initializer: string): boolean => {
+  if (hasExactSourceTokens(tokenizeGovernedClient(initializer), 'Schema.Never')) {
+    return true;
+  }
+  const program = parseTypeScript('captured-codec.ts', `const codec = (${initializer});`);
+  let value = program === undefined ? undefined : ownOxcConstInitializer(program.body, 'codec');
+  while (value?.type === 'ParenthesizedExpression') {
+    value = value.expression;
+  }
+  while (
+    value?.type === 'CallExpression' &&
+    !value.optional &&
+    value.callee.type === 'MemberExpression' &&
+    !value.callee.computed &&
+    !value.callee.optional &&
+    value.callee.property.type === 'Identifier' &&
+    value.callee.property.name === 'check'
+  ) {
+    value = value.callee.object;
+  }
+  return ['Array', 'Struct', 'Union', 'Literals'].some((method) => oxcMemberCall(value, 'Schema', method));
+};
+
+/** Prove constructor identity for captured codec values; decoder semantics remain with the native codec gates. */
+const hasScopedFactoryCodecRecord = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const dependency = ownerLocalRelativeSource(owner, source, binding);
+  if (dependency === undefined) {
+    return false;
+  }
+  const record = constInitializerStaged(dependency.source, dependency.imported.imported);
+  const codecOwner = readCallableOwner(owner, source, binding);
+  const entries = record === undefined ? undefined : topLevelObjectEntries(record);
+  return (
+    record !== undefined &&
+    hasClosedUniqueObjectKeys(record) &&
+    entries !== undefined &&
+    entries.length > 0 &&
+    entries.every((entry) => {
+      const key = objectEntryKey(entry);
+      const value = key === undefined ? undefined : objectPropertyValue(record, key);
+      const codec = value === undefined ? undefined : namedSourceImport(dependency.source, value);
+      const file =
+        codec?.modulePath.startsWith('.') === true
+          ? path.posix.normalize(path.posix.join(path.posix.dirname(codecOwner.readFile), codec.modulePath))
+          : undefined;
+      const codecSource = file?.startsWith(`${owner.ownerPath}/`) === true ? owner.sources.get(file) : undefined;
+      const initializer =
+        codecSource === undefined || codec === undefined
+          ? undefined
+          : constInitializerStaged(codecSource, codec.imported);
+      return hasReadProofChecks(owner, `synchronous codec ${key ?? '?'}`, {
+        constructor: initializer !== undefined && hasNativeCapturedCodecConstructor(initializer),
+        imports:
+          codecSource !== undefined &&
+          hasRuntimeNamedSourceImport(codecSource, 'Schema', 'Schema', 'effect') &&
+          hasStableReadFactoryBindingsStaged(codecSource, new Map([['Schema', 0]]), ''),
+        source: codecSource !== undefined && codec !== undefined && file !== undefined,
+      });
+    }) &&
+    hasStableReadFactoryBindingsStaged(dependency.source, new Map([[dependency.imported.imported, 1]]), '')
+  );
+};
+
+/** A synchronous factory's only repository is constructed from its original transaction and closed options. */
+const hasSynchronousScopedReadRepository = (
+  owner: ReadPhaseOwner,
+  source: string,
+  expression: string,
+  transaction: string,
+  scope: string,
+): boolean => {
+  const invocation = originalReadInvocation(owner, source, expression);
+  const parameter = invocation === undefined ? undefined : readCallableParameters(invocation.target.initializer)?.[0];
+  const options = invocation?.args[1];
+  const entries = options === undefined ? undefined : topLevelObjectEntries(options);
+  return (
+    invocation !== undefined &&
+    invocation.pipeline === undefined &&
+    invocation.args.length === 2 &&
+    invocation.args[0] === transaction &&
+    parameter !== undefined &&
+    hasScopedReadFactoryTransaction(
+      readCallableOwner(owner, source, invocation.binding),
+      invocation.target,
+      parameter,
+    ) &&
+    options !== undefined &&
+    objectPropertyValue(options, 'principalId') === `${scope}.principalId` &&
+    entries !== undefined &&
+    entries.length > 0 &&
+    hasClosedUniqueObjectKeys(options) &&
+    entries.every((entry) => {
+      const key = objectEntryKey(entry);
+      const value = key === undefined ? undefined : objectPropertyValue(options, key);
+      if (key === undefined || value === undefined) {
+        return false;
+      }
+      return ['tenantId', 'principalId'].includes(key)
+        ? value === `${scope}.${key}`
+        : hasScopedFactoryCodecRecord(owner, source, value);
+    })
+  );
+};
+
+/** The local guard forwards the original Effect only in a Tenant-wide transaction; every other case fails. */
+const hasSynchronousTenantReadGuard = (
+  owner: ReadPhaseOwner,
+  source: string,
+  expression: string,
+  transaction: string,
+): boolean => {
+  const names = readCallableParameterNames(expression);
+  const returned = callbackReturnedExpressionStaged(expression);
+  const branches = returned === undefined ? undefined : ternaryReadBranches(returned);
+  const failure = branches === undefined ? undefined : wholeCallArguments(branches[2], /^Effect\.fail\(/u, true);
+  const invocation = failure?.length === 1 ? originalReadInvocation(owner, source, failure[0] ?? '') : undefined;
+  return (
+    names?.length === 1 &&
+    names[0] !== transaction &&
+    returned !== undefined &&
+    branches !== undefined &&
+    !expression.trimStart().startsWith('async') &&
+    hasDirectReadCallbackExpression(expression, returned) &&
+    hasExactSourceTokens(tokenizeGovernedClient(branches[0]), `${transaction}.scope.legalEntityId === undefined`) &&
+    branches[1] === names[0] &&
+    invocation !== undefined &&
+    invocation.pipeline === undefined &&
+    invocation.args.length === 1 &&
+    staticReadReason(invocation.args[0] ?? '')
+  );
+};
+
+const synchronousReadMethodCall = (returned: string, guard: string): string | undefined => {
+  const args = wholeCallArguments(returned, new RegExp(`^${escapeRegExp(guard)}\\(`, 'u'), true);
+  if (args === undefined) {
+    return returned;
+  }
+  return args.length === 1 ? args[0] : undefined;
+};
+
+const hasSynchronousScopedReadMethod = (
+  owner: ReadPhaseOwner,
+  source: string,
+  method: string,
+  transaction: string,
+  repository: string,
+  guard: string,
+): boolean => {
+  const names = readCallableParameterNames(method);
+  const returned = callbackReturnedExpressionStaged(method);
+  const call = returned === undefined ? undefined : synchronousReadMethodCall(returned, guard);
+  const invocation = call === undefined ? undefined : originalReadInvocation(owner, source, call);
+  const parameters = invocation === undefined ? undefined : readCallableParameters(invocation.target.initializer);
+  return (
+    names?.length === 1 &&
+    !method.trimStart().startsWith('async') &&
+    ![transaction, repository, guard].includes(names[0] ?? '') &&
+    returned !== undefined &&
+    hasDirectReadCallbackExpression(method, returned) &&
+    invocation !== undefined &&
+    invocation.pipeline === undefined &&
+    parameters !== undefined &&
+    hasOriginalScopedLoader(readCallableOwner(owner, source, invocation.binding), invocation.target) &&
+    hasScopedReadFactoryTransaction(
+      readCallableOwner(owner, source, invocation.binding),
+      invocation.target,
+      parameters[0] ?? '',
+    ) &&
+    parameters.length === invocation.args.length &&
+    [`${transaction}, ${names[0]}`, `${transaction}, ${repository}, ${names[0]}`].some((expected) =>
+      hasExactSourceTokens(tokenizeGovernedClient(invocation.args.join(', ')), expected),
+    )
+  );
+};
+
+/** The synchronous callback has no parameters or executable wrapper outside its closed block. */
+interface SynchronousReadFactoryBlock {
+  readonly block: string;
+  readonly scope: string;
+  readonly transaction: string;
+}
+
+const synchronousReadFactoryBlock = (initializer: string): SynchronousReadFactoryBlock | undefined => {
+  const sync =
+    /^\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*[A-Za-z_$][A-Za-z0-9_$]*\s*(?:,\s*)?\)\s*=>\s*Effect\.sync\(/u.test(
+      initializer,
+    );
+  const names = sync ? readCallableParameterNames(initializer) : undefined;
+  const returned = sync ? callbackReturnedExpressionStaged(initializer) : undefined;
+  const args = returned === undefined ? undefined : wholeCallArguments(returned, /^Effect\.sync\(/u, true);
+  const callback = args?.length === 1 ? args[0] : undefined;
+  const block = callback === undefined ? undefined : readCallableBlock(callback);
+  return names?.length === 2 &&
+    returned !== undefined &&
+    callback !== undefined &&
+    block !== undefined &&
+    hasDirectReadCallbackExpression(initializer, returned) &&
+    hasExactSourceTokens(tokenizeGovernedClient(callback), `() => ${block}`)
+    ? { block, scope: names[1] ?? '', transaction: names[0] ?? '' }
+    : undefined;
+};
+
+/** A single immutable identifier binding; defaults, patterns, rebindings and empty initializers are refused. */
+const synchronousReadConstBinding = (statement: Statement | undefined) => {
+  const declaration =
+    statement?.type === 'VariableDeclaration' && statement.kind === 'const' && statement.declarations.length === 1
+      ? statement.declarations[0]
+      : undefined;
+  return declaration?.id.type === 'Identifier' && declaration.init !== null && declaration.init !== undefined
+    ? { name: declaration.id.name, value: declaration.init }
+    : undefined;
+};
+
+/** The callback binds one scoped repository and one local guard, then returns one closed method record. */
+interface SynchronousReadFactoryParts {
+  readonly guard: { readonly initializer: string; readonly name: string };
+  readonly record: string;
+  readonly repository: { readonly initializer: string; readonly name: string };
+  readonly scope: string;
+  readonly transaction: string;
+}
+
+const synchronousReadBlockParts = (
+  definition: SynchronousReadFactoryBlock,
+): SynchronousReadFactoryParts | undefined => {
+  const parsedSource = `const factory = () => ${definition.block};`;
+  const program = parseTypeScript('scoped-sync-read.ts', parsedSource);
+  const parsed = program === undefined ? undefined : ownOxcConstInitializer(program.body, 'factory');
+  const statements =
+    parsed?.type === 'ArrowFunctionExpression' && parsed.body.type === 'BlockStatement' ? parsed.body.body : undefined;
+  const repository = synchronousReadConstBinding(statements?.[0]);
+  const guard = synchronousReadConstBinding(statements?.[1]);
+  const last = statements?.[2];
+  const record =
+    last?.type === 'ReturnStatement' && last.argument?.type === 'ObjectExpression' ? last.argument : undefined;
+  return statements?.length === 3 && repository !== undefined && guard !== undefined && record !== undefined
+    ? {
+        guard: { initializer: parsedSource.slice(guard.value.start, guard.value.end), name: guard.name },
+        record: parsedSource.slice(record.start, record.end),
+        repository: {
+          initializer: parsedSource.slice(repository.value.start, repository.value.end),
+          name: repository.name,
+        },
+        scope: definition.scope,
+        transaction: definition.transaction,
+      }
+    : undefined;
+};
+
+const synchronousReadFactoryParts = (initializer: string): SynchronousReadFactoryParts | undefined => {
+  const definition = synchronousReadFactoryBlock(initializer);
+  return definition === undefined ? undefined : synchronousReadBlockParts(definition);
+};
+
+/**
+ * Effect.sync constructs only the original scoped repository, a Tenant guard and forwarding methods.
+ * Captured codec identity is separate from decoder semantics, which remain governed by their native gates.
+ */
+const synchronousScopedReadFactoryRecord = (
+  owner: ReadPhaseOwner,
+  source: string,
+  initializer: string,
+): string | undefined => {
+  const parts = synchronousReadFactoryParts(initializer);
+  if (parts === undefined) {
+    return undefined;
+  }
+  const { guard, record, repository, scope, transaction } = parts;
+  const entries = topLevelObjectEntries(record);
+  const valid = hasReadProofChecks(owner, 'synchronous scoped factory', {
+    bindings: new Set([transaction, scope, repository.name, guard.name]).size === 4,
+    guard: hasSynchronousTenantReadGuard(owner, source, guard.initializer, transaction),
+    imports:
+      hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect') &&
+      hasStableReadFactoryBindingsStaged(source, new Map([['Effect', 0]]), ''),
+    methods:
+      entries?.every((entry) => {
+        const key = objectEntryKey(entry);
+        const method = key === undefined ? undefined : objectPropertyValue(record, key);
+        return (
+          method !== undefined &&
+          hasSynchronousScopedReadMethod(owner, source, method, transaction, repository.name, guard.name)
+        );
+      }) === true,
+    record: entries !== undefined && entries.length > 0 && hasClosedUniqueObjectKeys(record),
+    repository: hasSynchronousScopedReadRepository(owner, source, repository.initializer, transaction, scope),
+  });
+  return valid ? record : undefined;
+};
+
 const scopedReadFactories = {
   accepts: (
     owner: ReadPhaseOwner,
@@ -11524,6 +11814,7 @@ const scopedReadFactories = {
       return (
         hasStableReadFactoryBindingsStaged(target.source, new Map([['ReadServiceFactory', 0]]), '') &&
         (hasScopedServiceClosure(targetOwner, target.source, target.initializer) ||
+          synchronousScopedReadFactoryRecord(targetOwner, target.source, target.initializer) !== undefined ||
           hasProjectedNativeFactoryResult(targetOwner, target) ||
           scopedReadFactories.mapped(targetOwner, target, new Set([...ancestors, key])))
       );
@@ -19899,6 +20190,10 @@ const scopedReadMethods = {
     if (target === undefined || factoryOwner === undefined) {
       return false;
     }
+    const synchronous = synchronousScopedReadFactoryRecord(factoryOwner, target.source, target.initializer);
+    if (synchronous !== undefined && objectPropertyValue(synchronous, method) !== undefined) {
+      return true;
+    }
     const body = nativePhaseGeneratorBody(target.initializer);
     const forwarded = body === undefined ? undefined : assignedExpression(body, /\breturn\s+yield\*\s+(?!new\b)/u);
     const original =
@@ -24827,6 +25122,168 @@ const hasInventoryNativeReadLoad = (owner: ReadPhaseOwner, source: string, phase
   });
 };
 
+const hasNativeInputFailureReason = (source: string, parameters: readonly string[], value: string): boolean =>
+  parameters.length === 1 &&
+  hasExactSourceTokens(tokenizeGovernedClient(parameters[0] ?? ''), '{ reason }') &&
+  hasExactSourceTokens(
+    tokenizeGovernedClient(value),
+    "new ReadInputValidationError({ code: 'read_input_invalid', reason })",
+  ) &&
+  hasRuntimeNamedSourceImport(source, 'ReadInputValidationError', 'ReadInputValidationError', CORE_RUNTIME_MODULE) &&
+  hasStableReadFactoryBindingsStaged(source, new Map([['ReadInputValidationError', 0]]), '');
+
+/** A caught owner error remains a native Read failure, with only its original reason or a static message. */
+const hasScopedLoadErrorTransform = (source: string, transform: string): boolean => {
+  const args = wholeCallArguments(transform, /^Effect\.catchTag\(/u, true);
+  const callback = args?.length === 2 ? args[1] : undefined;
+  const parameters = callback === undefined ? undefined : readCallableParameters(callback);
+  const returned = callback === undefined ? undefined : callbackReturnedExpressionStaged(callback);
+  const failed = returned === undefined ? undefined : wholeCallArguments(returned, /^Effect\.fail\(/u, true);
+  if (
+    callback === undefined ||
+    callback.trimStart().startsWith('async') ||
+    returned === undefined ||
+    parameters === undefined ||
+    !staticReadReason(args?.[0] ?? '') ||
+    !hasDirectReadCallbackExpression(callback, returned) ||
+    failed?.length !== 1
+  ) {
+    return false;
+  }
+  return (
+    (parameters.length === 0 && hasNativeReadFailureConstruction(source, failed[0] ?? '')) ||
+    hasNativeInputFailureReason(source, parameters, failed[0] ?? '')
+  );
+};
+
+/** Only the plain services member of one native ReadLoadContext is bound; no defaults, aliases or rest. */
+interface DestructuredReadLoadParameters {
+  readonly input: string;
+  readonly parameters: readonly string[];
+  readonly services: string;
+}
+
+const destructuredLoadParameters = (parameters: readonly string[]): DestructuredReadLoadParameters | undefined => {
+  const input = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[\s\S]+)?$/u.exec(parameters[0] ?? '')?.groups?.['name'];
+  return parameters.length === 2 &&
+    input !== undefined &&
+    input !== 'services' &&
+    /^\{\s*services\s*\}\s*:\s*ReadLoadContext</u.test(parameters[1] ?? '')
+    ? { input, parameters, services: 'services' }
+    : undefined;
+};
+
+interface DestructuredReadCall extends DestructuredReadLoadParameters {
+  readonly method: string;
+  readonly pipeline: OutputPipeExpression;
+}
+
+const destructuredReadCallBody = (
+  phaseSource: string,
+  names: DestructuredReadLoadParameters,
+): DestructuredReadCall | undefined => {
+  const returned = callbackReturnedExpressionStaged(phaseSource);
+  const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
+  const match = /^services\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\(/u;
+  const method = match.exec(pipeline?.base ?? '')?.groups?.['method'];
+  const args = pipeline === undefined ? undefined : wholeCallArguments(pipeline.base, match, true);
+  return returned !== undefined &&
+    pipeline !== undefined &&
+    method !== undefined &&
+    args?.length === 1 &&
+    args[0] === names.input &&
+    hasDirectReadCallbackExpression(phaseSource, returned)
+    ? { ...names, method, pipeline }
+    : undefined;
+};
+
+const destructuredScopedReadCall = (
+  phaseSource: string,
+  parameters: readonly string[],
+): DestructuredReadCall | undefined => {
+  const names = destructuredLoadParameters(parameters);
+  return names === undefined || phaseSource.trimStart().startsWith('async')
+    ? undefined
+    : destructuredReadCallBody(phaseSource, names);
+};
+
+/** Normalize only the proven receiver; the original transforms retain their own lexical binding checks. */
+const hasDestructuredReadReferences = (owner: ReadPhaseOwner, source: string, call: DestructuredReadCall): boolean => {
+  const context = '__ontosScopedReadContext';
+  const { input, parameters, pipeline, services } = call;
+  const transforms = pipeline.transforms.join(', ');
+  const normalized = `${context}.${pipeline.base}.pipe(${transforms})`;
+  return (
+    !tokenizeGovernedClient(source).some((token) => token.value === context) &&
+    !tokenizeGovernedClient(transforms).some((token) => token.value === services) &&
+    hasStableReadFactoryBindingsStaged(
+      transforms,
+      new Map([
+        [input, 0],
+        [services, 0],
+      ]),
+      '',
+    ) &&
+    hasStablePhaseReferences(
+      source,
+      normalized,
+      [parameters[0] ?? '', `${context}: ${parameters[1]?.slice(parameters[1].indexOf(':') + 1).trim()}`],
+      'load',
+      owner,
+    )
+  );
+};
+
+/** A destructured services binding is the phase's own Core context, never a request-selected service. */
+const hasDestructuredScopedReadLoad = (
+  owner: ReadPhaseOwner,
+  source: string,
+  phaseSource: string,
+  parameters: readonly string[],
+): boolean => {
+  const call = destructuredScopedReadCall(phaseSource, parameters);
+  if (call === undefined) {
+    return false;
+  }
+  const { method, pipeline } = call;
+  const contextImport = namedSourceImport(source, 'ReadLoadContext', true);
+  const evidence = scopedEvidenceTransform(owner, source, pipeline.transforms.at(-1));
+  const canonical =
+    evidence === undefined
+      ? undefined
+      : {
+          ...pipeline,
+          transforms: [...pipeline.transforms.slice(0, -1), evidence],
+        };
+  return hasReadProofChecks(owner, 'destructured scoped load', {
+    context:
+      readLoadContextServicesType(parameters[1] ?? '') !== undefined &&
+      contextImport?.modulePath === CORE_RUNTIME_MODULE &&
+      contextImport.imported === 'ReadLoadContext',
+    contract: hasScopedEvidenceReadContract(owner, source, parameters, method, 1),
+    evidence: evidence !== undefined && hasNativeReadEvidenceMap(evidence),
+    method: scopedReadMethods.accepts(owner, source, method),
+    references: hasDestructuredReadReferences(owner, source, call),
+    transforms:
+      canonical !== undefined &&
+      hasNativePhaseTransforms(owner, source, canonical) &&
+      pipeline.transforms.slice(0, -1).every((transform) => hasScopedLoadErrorTransform(source, transform)),
+  });
+};
+
+const hasEarlyScopedReadLoad = (
+  owner: ReadPhaseOwner,
+  source: string,
+  phaseSource: string,
+  parameters: readonly string[],
+  phase: string,
+  scopedServiceFactory: boolean,
+): boolean =>
+  phase === 'load' &&
+  scopedServiceFactory &&
+  (hasDestructuredScopedReadLoad(owner, source, phaseSource, parameters) ||
+    hasOptionalRefLoadPhase(owner, source, phaseSource, parameters));
+
 const hasOriginalBoundReadPhase = (
   source: string,
   phaseSource: string,
@@ -24835,7 +25292,7 @@ const hasOriginalBoundReadPhase = (
   scopedServiceFactory: boolean,
   owner: ReadPhaseOwner,
 ): boolean => {
-  if (phase === 'load' && scopedServiceFactory && hasOptionalRefLoadPhase(owner, source, phaseSource, parameters)) {
+  if (hasEarlyScopedReadLoad(owner, source, phaseSource, parameters, phase, scopedServiceFactory)) {
     return true;
   }
   const direct = callbackReturnedExpressionStaged(phaseSource);
