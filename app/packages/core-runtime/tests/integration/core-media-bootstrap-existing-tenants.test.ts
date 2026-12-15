@@ -34,8 +34,10 @@ import type {
   AccessChangesView,
 } from '../../src/access/changes/commands.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
-import { AccessReleasePublicationStoreLive } from '../../src/access/changes/persistence/publication-store.ts';
-import type { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
+import {
+  AccessReleasePublicationStore,
+  AccessReleasePublicationStoreLive,
+} from '../../src/access/changes/persistence/publication-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import { planRoleCellEdit } from '../../src/access/changes/role-edits.ts';
@@ -1101,6 +1103,67 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   suite.effect(
     'pins the full release when the Assortment tenant bootstraps first',
     () => verifyBootstrapOrder(ASSORTMENT, MODULE),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'concurrent first tenants with disjoint installations pin one complete release',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* concurrentBootstrap() {
+          const approved = composition([shellRead, partyRead, ruleRead]);
+          const [party, other] = yield* Effect.all(
+            [
+              bootstrapTenant(stage, approved, { offset: 0, tenantId: stage.tenantId }),
+              bootstrapTenant(stage, approved, { moduleKey: ASSORTMENT, offset: 100 }),
+            ],
+            { concurrency: 2 },
+          );
+          const store = yield* storeOf(stage);
+          const initial = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          expect((yield* store.loadReleaseHistory()).map(({ id }) => id)).toEqual([initial.id]);
+          expect(initial.entries.map(({ key }) => key).toSorted()).toEqual([RULE_READ, SHELL_READ, PARTY_READ]);
+          expect((yield* fullAccessRole(stage, party)).revision.catalogSnapshotId).toBe(initial.id);
+          expect((yield* fullAccessRole(stage, other)).revision.catalogSnapshotId).toBe(initial.id);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'reports an installation committed after handoff planning and repairs just the missing item',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* installDuringPublication() {
+          const approved = composition([shellRead, partyRead, ruleRead]);
+          const tenant = yield* bootstrapTenant(stage, approved, { offset: 0, tenantId: stage.tenantId });
+          const next = composition([shellRead, partyRead, ruleRead, noteAdd, ruleNote]);
+          const publication = yield* stage.run(AccessReleasePublicationStore);
+          const report = yield* stage.run(
+            publishAccessCatalogRelease({ modules: next }).pipe(
+              Effect.provideService(AccessReleasePublicationStore, {
+                ...publication,
+                recordItems: (tenantId, items) =>
+                  publication.recordItems(tenantId, items).pipe(
+                    Effect.tap(
+                      stage.admin`insert into core.tenant_module_states
+                (tenant_module_state_id, tenant_id, module_key, state)
+                values (gen_random_uuid(), ${tenantId}, ${ASSORTMENT}, 'active')`.pipe(Effect.orDie),
+                    ),
+                  ),
+              }),
+            ),
+          );
+          expect(report.incompleteTenants).toEqual([tenant.tenantId]);
+          const repaired = yield* publish(stage, next);
+          expect(repaired.incompleteTenants).toEqual([]);
+          expect(repaired.recordedItems).toBe(1);
+          expect((yield* viewOf(stage, tenant)).items.map(({ capabilityKey }) => capabilityKey).toSorted()).toEqual(
+            [NOTE_ADD, RULE_NOTE].toSorted(),
+          );
+          expect((yield* publish(stage, next)).recordedItems).toBe(0);
+        }),
+      ),
     { timeout: 120_000 },
   );
 
