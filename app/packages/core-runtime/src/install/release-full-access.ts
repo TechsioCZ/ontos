@@ -2,20 +2,17 @@ import { and, eq } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Option, Result, Schema } from 'effect';
 
 import { FULL_ACCESS_ROLE_TEMPLATE_KEY, compileFullAccessRole } from '../access/bootstrap/full-access-role.ts';
-import { buildAccessCatalogRelease } from '../access/catalog/release.ts';
 import { stableUuid } from '../access/catalog/stable-id.ts';
-import { lineageParents } from '../access/changes/catalog-diff.ts';
 import { AccessChangesStore } from '../access/changes/persistence/store.ts';
 import { RoleCellEditSchema, planRoleCellEdit } from '../access/changes/role-edits.ts';
 import type { RoleWithRevision } from '../access/changes/role-edits.ts';
-import { ModuleKeySchema } from '../access/ids.ts';
+import type { CatalogSnapshotId } from '../access/ids.ts';
 import { AccessProjectionWriter } from '../access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../access/intent/tenant-intent-loader.ts';
 import { retiredKeysOf } from '../access/model.ts';
-import type { CatalogRetirement, CatalogSnapshot } from '../access/model.ts';
-import type { AccessCatalogModule } from '../authorization/access-declaration.ts';
+import type { CatalogSnapshot } from '../access/model.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { accessCatalogSnapshots, principals } from '../db/schema.ts';
+import { principals } from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
@@ -23,21 +20,15 @@ import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
 /*
  * The release step of "Plný přístup" (guarantee 2 and its one exception). A capability a deploy adds reaches a role
  * only through an explicit adoption, except in a role that still is the full-access template: full access means every
- * permission, including the new ones. The migrator runs this step after every migration, against the access catalog
- * the deployed artifact ships (`topology/authorization-catalog.json`):
+ * permission, including the new ones. Only the live promotion follows the release, after publication and Novinky repair.
  *
- *   1. The catalog of the deployed modules becomes the newest published release when it is new. A catalog that is
- *      already a published release (a rollback) publishes nothing: the newest release stays. A new catalog that drops
- *      a capability of the newest release without declaring its lineage or its retirement
- *      (`topology/access-catalog-retirements.json`, stored with the release) is refused and publishes nothing, so no
- *      role is ever pinned to a release that cannot express what it holds.
- *   2. In every active Tenant, every role whose current revision is the full-access template unchanged (provenance
+ *   1. In every active Tenant, every role whose current revision is the full-access template unchanged (provenance
  *      `template`, template `full_access`) gets an additions-only successor revision over the newest release: the
  *      template's cells for every installed module. It stays `template`, so the next release finds it unchanged. A
  *      role a person has changed, a copy and every other role adopt nothing: they keep guarantee 2.
  *      Every role, custom ones included, that holds a capability the release retires gets a successor without those
  *      cells, pinned where it was and keeping its provenance and template: a retired capability grants nothing.
- *   3. The Tenant's SpiceDB projection is reconciled from intent, so the engine serves what intent now says; it is
+ *   2. The Tenant's SpiceDB projection is reconciled from intent, so the engine serves what intent now says; it is
  *      idempotent, so a deploy also repairs a projection an earlier one failed to write.
  *
  * Each revision is authored by the Tenant's release actor, a `system` principal derived from the Tenant whose
@@ -58,13 +49,7 @@ export class ReleaseFullAccessError extends Schema.TaggedError<ReleaseFullAccess
   reason: Schema.String,
 }) {}
 
-const refusal = (reason: string, cause?: unknown): ReleaseFullAccessError => {
-  const error = new ReleaseFullAccessError({ reason });
-  if (cause !== undefined) {
-    Object.defineProperty(error, 'cause', { enumerable: false, value: cause });
-  }
-  return error;
-};
+const refusal = (reason: string): ReleaseFullAccessError => new ReleaseFullAccessError({ reason });
 
 /** One Tenant's full-access roles followed to the newest release. */
 export interface ReleaseFullAccessTenant {
@@ -76,75 +61,6 @@ export interface ReleaseFullAccessTenant {
   readonly retired: number;
   readonly tenantId: string;
 }
-
-/**
- * The capabilities of `newest` that `candidate` neither declares, names as its lineage nor declares retired: a
- * candidate that drops one is not a successor of the newest release.
- */
-export const droppedCapabilities = (newest: CatalogSnapshot, candidate: CatalogSnapshot): readonly string[] => {
-  const kept = new Set([
-    ...candidate.entries.flatMap((entry) => [entry.key, ...lineageParents(entry)]),
-    ...retiredKeysOf(candidate),
-  ]);
-  return newest.entries.flatMap(({ key }) => (kept.has(key) ? [] : [key]));
-};
-
-/** Whether release `id` was ever published; a release's id derives from its entries. */
-const releasePublished = Effect.fn('ReleaseFullAccess.published')(function* releasePublished(id: string) {
-  const database = yield* CoreDatabase;
-  const rows = yield* database.executor
-    .select({ id: accessCatalogSnapshots.catalogSnapshotId })
-    .from(accessCatalogSnapshots)
-    .where(eq(accessCatalogSnapshots.catalogSnapshotId, id))
-    .limit(1);
-  return rows.length > 0;
-});
-
-/**
- * Publishes the deployed catalog as the newest release unless it already is or was published before (a rollback keeps
- * the newest release); refuses a new catalog that drops a capability of the newest release. Answers the newest
- * release.
- */
-export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(function* publishDeployedRelease(
-  modules: readonly AccessCatalogModule[],
-  retired: readonly CatalogRetirement[],
-) {
-  const store = yield* AccessChangesStore;
-  const publishedAt = DateTime.toDateUtc(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
-  const built = buildAccessCatalogRelease({
-    installedModuleKeys: modules.map(({ moduleId }) => ModuleKeySchema.make(moduleId)),
-    modules,
-    publishedAt,
-    retired,
-  });
-  if (Result.isFailure(built)) {
-    return yield* refusal(`the deployed access catalog is refused: ${built.failure.reason}`, built.failure);
-  }
-  const candidate = built.success;
-  const newest = yield* store
-    .loadPublishedCatalog()
-    .pipe(Effect.mapError((cause) => refusal('the newest release could not be read', cause)));
-  if (Option.isSome(newest)) {
-    const known = yield* releasePublished(candidate.id).pipe(
-      Effect.mapError((cause) => refusal('the published releases could not be read', cause)),
-    );
-    if (known) {
-      return newest.value;
-    }
-    const dropped = droppedCapabilities(newest.value, candidate);
-    if (dropped.length > 0) {
-      return yield* refusal(
-        `the deployed access catalog drops ${dropped.join(', ')} without declaring lineage or retirement`,
-      );
-    }
-  }
-  yield* store
-    .publishCatalog(
-      Option.isSome(newest) ? { expectedCurrentId: newest.value.id, snapshot: candidate } : { snapshot: candidate },
-    )
-    .pipe(Effect.mapError((cause) => refusal('the deployed access catalog could not be published', cause)));
-  return candidate;
-});
 
 /**
  * Whether a role still is the Tenant-wide full-access template, unchanged by any person. The database holds the release
@@ -297,10 +213,16 @@ const failureOf = (error: { readonly _tag: string }): string =>
 
 /** Every active Tenant's full-access roles followed to `release`, one report per Tenant. */
 export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(function* followReleaseFullAccess(
-  release: CatalogSnapshot,
+  expectedId: CatalogSnapshotId,
   tenantIds: readonly string[],
 ) {
-  return yield* Effect.forEach(
+  const store = yield* AccessChangesStore;
+  const current = yield* store.loadPublishedCatalog();
+  if (Option.isNone(current) || current.value.id !== expectedId) {
+    return yield* refusal(`release ${expectedId} is no longer current; retry publication`);
+  }
+  const release = current.value;
+  const report = yield* Effect.forEach(
     tenantIds,
     (tenantId) =>
       followTenant(release, tenantId).pipe(
@@ -311,6 +233,7 @@ export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(fun
       ),
     { concurrency: 1 },
   );
+  return { release, report };
 });
 
 /** One line per Tenant: ids and counts only. */

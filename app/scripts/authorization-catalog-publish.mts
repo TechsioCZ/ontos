@@ -13,6 +13,7 @@ import { Config, Console, Deferred, Effect, Exit, Layer, Option, Path, Redacted,
 import { Command, Flag } from 'effect/cli';
 
 import { readAccessCatalogRetirements } from './access-catalog-retirements.mts';
+import { followPublishedRelease } from './release-full-access.mts';
 import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
 
 /**
@@ -27,7 +28,7 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
  * states that the order was kept, and the command refuses to run without it.
  *
  * It publishes the successor release when the build's declarations differ and records each tenant's
- * pending Novinky items; it grants nothing. Running it again repairs an interrupted run and changes
+ * pending Novinky items, then follows unchanged full-access roles and applies declared retirements. Running it again repairs an interrupted run and changes
  * nothing else. No request can publish a release.
  *
  * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
@@ -158,6 +159,15 @@ const command = Command.make(
         // A kept release (an older build, with --keep-superseded) owes nothing: it is never published.
         return yield* refuse(
           `This build would be published as the next release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
+        );
+      }
+      // Bootstrap owns the first release. Unchanged and kept releases still repair interrupted follows.
+      if (!check && report.catalogSnapshotId !== undefined) {
+        yield* Layer.build(followPublishedRelease(report.catalogSnapshotId)).pipe(
+          Effect.scoped,
+          Effect.mapError((error) =>
+            publishFailure(`Full-access follow failed: ${'reason' in error ? error.reason : String(error)}`),
+          ),
         );
       }
       return yield* Effect.void;

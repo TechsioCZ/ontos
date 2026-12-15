@@ -354,6 +354,8 @@ it.effect(
       const migrator = readFileSync(MIGRATOR_SCRIPT, 'utf-8');
       expect(migrator).not.toContain("--application-live'])");
       expect(migrator).toContain("'scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']");
+      expect(migrator).toContain("runAppScript('scripts/release-staff-search.mts')");
+      expect(migrator).not.toContain('release-full-access.mts');
       const refused = spawnSync(process.execPath, [PUBLISH_SCRIPT], { encoding: 'utf-8' });
       expect(refused.status).not.toBe(0);
       expect(`${refused.stdout}${refused.stderr}`).toContain('--application-live');

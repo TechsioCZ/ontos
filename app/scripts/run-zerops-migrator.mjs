@@ -330,13 +330,9 @@ const main = (requirementsPath, verifyOnly) =>
           verification: owner.verify ? 'verified' : owner.verification,
         })),
       });
-      // The release steps of a full run (a deploy): every Tenant's OntOS Search staff units follow this release's own
-      // composition before its owners take traffic, and "Plný přístup" follows the deployed access catalog while every
-      // other role keeps guarantee 2. Both are idempotent and fail the deploy on a Tenant they could not finish. A
-      // scoped run (`--requirements`) migrates selected owners only and releases nothing.
+      // Staff search must be ready before traffic. Access follows only after live publication.
       if (requirements.mode === 'all') {
         yield* runAppScript('scripts/release-staff-search.mts');
-        yield* runAppScript('scripts/release-full-access.mts');
       }
       return yield* serveReadiness(yield* migratorPort);
     }).pipe(Effect.tapCause((cause) => Effect.logError(Cause.pretty(cause)))),

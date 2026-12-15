@@ -986,11 +986,12 @@ const isMigrationChange = (changedPath: string): boolean =>
   /(?:^|\/)(?:drizzle(?:-auth)?\/|drizzle(?:\.auth)?\.config\.ts$|schema\.ts$|prepare-[^/]+-migration\.mts$|verify-(?:auth-)?db-schema\.mts$)/u.test(
     changedPath,
   ) ||
-  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/(?:authorization-catalog-publish|access-catalog-retirements)\.mts|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|runtime-role-grants\.mts|docker-init-runtime-role\.sh))$/u.test(
+  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/(?:authorization-catalog-publish|access-catalog-retirements|release-full-access|release-staff-search)\.mts|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|runtime-role-grants\.mts|docker-init-runtime-role\.sh))$/u.test(
     changedPath,
   ) ||
   // The publish step and the migrator's reminder read the catalog the migrator artifact carries.
   CATALOG_ARTIFACT_PATH.test(changedPath) ||
+  changedPath === 'topology/staff-search-composition.json' ||
   changedPath === 'packages/core-runtime/src/install/spicedb-database-config.ts' ||
   // The migrator provisions the dedicated database identities and grants from these manifests.
   changedPath === 'packages/core-runtime/src/db/database-identities.ts' ||

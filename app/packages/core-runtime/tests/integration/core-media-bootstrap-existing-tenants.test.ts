@@ -281,6 +281,7 @@ interface Stage {
   readonly releasedFieldPaths: ReleasedFieldPathsService;
   /** Runs an effect over this installation's services: commands, stores and publication. */
   readonly run: <Value, Failure>(effect: Effect.Effect<Value, Failure, StageServices>) => Effect.Effect<Value, Failure>;
+  readonly runtimeUrl: string;
   /** The case's own tenant: random, so no case reads another case's tuples in the shared engine. */
   readonly tenantId: string;
   /** A fresh identifier for whatever else a case creates. */
@@ -380,6 +381,7 @@ const withStage = <Value, Failure>(
         }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
       releasedFieldPaths: makeReleasedFieldPaths({ executor }),
       run: (effect) => Effect.provide(effect, context),
+      runtimeUrl: replacedDatabase(connections.runtime.connectionString, database),
       tenantId: yield* crypto.uuidV4(),
       uuid: crypto.uuidV4().pipe(Effect.orDie),
     });
@@ -742,9 +744,14 @@ const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffec
     path.join(root, 'topology', 'authorization-catalog.json'),
     jsonOf({ modules: build, schemaVersion: 1 }),
   );
+  yield* fileSystem.writeFileString(
+    path.join(root, 'topology', 'access-catalog-retirements.json'),
+    jsonOf({ retired: [], schemaVersion: 1 }),
+  );
   return yield* spawner.spawn(
     ChildProcess.make(process.execPath, [PUBLISH_COMMAND, ...args, '--root', root], {
-      env: { DATABASE_ADMIN_URL: stage.adminUrl },
+      env: { DATABASE_ADMIN_URL: stage.adminUrl, DATABASE_URL: stage.runtimeUrl },
+      extendEnv: true,
       stdin: 'ignore',
     }),
   );
@@ -1759,10 +1766,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           const rerun = yield* runPublishCommand(stage, nextBuild, ['--application-live']);
           expect([rerun.status, printedBy(rerun)]).toEqual([0, expect.stringContaining('unchanged')]);
           expect(printedBy(rerun)).toContain('newItems=1');
+          expect(printedBy(rerun)).toContain('[release-full-access] 2 Tenant(s) follow release');
           expect(yield* store.loadReleaseHistory()).toHaveLength(2);
           expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
           expect(yield* items(second.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
-          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('DENIED');
+          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('ALLOWED');
         }),
       ),
     { timeout: 120_000 },

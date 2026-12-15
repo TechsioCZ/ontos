@@ -22,7 +22,6 @@ import type { CatalogSnapshot, CatalogSnapshotEntry } from '../../src/access/mod
 import { CatalogSnapshotSchema, RoleRevisionSchema, RoleSchema } from '../../src/access/model.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import {
-  droppedCapabilities,
   followReleaseFullAccess,
   releaseActorId,
   releaseFullAccessLines,
@@ -34,7 +33,7 @@ import { decodeWith, entry, fixedId, instant, TENANT, tenantScopeRecord } from '
  * The release step of "Plný přístup" (guarantee 2 and its one exception). A role that still is the full-access
  * template gains exactly the capabilities a newer release adds for the modules the Tenant has installed, in one
  * additions-only revision of the Tenant's release actor that stays `template`; a role a person changed and every other
- * role gain nothing. A release that drops a capability without lineage is not a successor.
+ * role gain nothing. A stale publication must never drive a follow.
  */
 
 const installed = 'test.access';
@@ -164,6 +163,7 @@ const harness = Effect.gen(function* harness() {
   });
   const store: AccessChangesStoreService = {
     loadPublishedCatalog: () => Effect.succeed(Option.some(newest)),
+    loadReleaseHistory: unused,
     loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
     publishCatalog: unused,
     recordAdoption: unused,
@@ -208,7 +208,10 @@ const harness = Effect.gen(function* harness() {
 it.effect('gives the unchanged full-access role exactly the installed new capabilities, as the release actor', () =>
   Effect.gen(function* fullAccessFollows() {
     const { context, reconciled, revisions } = yield* harness;
-    const follow = followReleaseFullAccess(newest, [TENANT]).pipe(Effect.provideContext(context));
+    const follow = followReleaseFullAccess(newest.id, [TENANT]).pipe(
+      Effect.provideContext(context),
+      Effect.map(({ report }) => report),
+    );
     const report = yield* follow;
 
     expect(report).toEqual([{ followed: 1, retired: 0, tenantId: TENANT }]);
@@ -235,35 +238,20 @@ it.effect('gives the unchanged full-access role exactly the installed new capabi
   }),
 );
 
-it('refuses a release that drops a capability of the newest one unless it declares the lineage', () => {
-  const dropping = release([entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] })], 3, 'c');
-  expect(droppedCapabilities(newest, dropping)).toEqual([OLD_KEY, NOT_INSTALLED_KEY]);
-  const renaming = release(
-    [
-      entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
-      entry({ key: 'test.access.invoice.view', lineage: { renamedFrom: [OLD_KEY] }, moduleKey: installed }),
-      entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
-    ],
-    4,
-    'd',
-  );
-  expect(droppedCapabilities(newest, renaming)).toEqual([]);
-  expect(droppedCapabilities(previous, newest)).toEqual([]);
-});
+it.effect('refuses a stale publication before writing a role or reconciling', () =>
+  Effect.gen(function* stalePublication() {
+    const { context, reconciled, revisions } = yield* harness;
+    const error = yield* followReleaseFullAccess(previous.id, [TENANT]).pipe(
+      Effect.provideContext(context),
+      Effect.flip,
+    );
+    expect(error.reason).toContain('no longer current');
+    expect(revisions).toEqual([]);
+    expect(reconciled).toEqual([]);
+  }),
+);
 
-it('accepts a release that drops a capability only when it declares the capability retired', () => {
-  const retiring = decodeWith('catalog snapshot', CatalogSnapshotSchema, {
-    digest: 'e'.repeat(64),
-    entries: [
-      entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
-      entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
-    ],
-    id: fixedId(905),
-    publishedAt: instant(5),
-    retired: [{ key: OLD_KEY, moduleKey: installed, reason: 'Invoices are exported, not read', retiredIn: 'test' }],
-  });
-  expect(droppedCapabilities(newest, retiring)).toEqual([]);
-  // A release may not both declare and retire a key.
+it('rejects a release that both declares and retires a key', () => {
   expect(() =>
     decodeWith('catalog snapshot', CatalogSnapshotSchema, {
       digest: 'f'.repeat(64),

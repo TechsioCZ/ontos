@@ -11,6 +11,9 @@ import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/acce
 import { compileFullAccessRole } from '../../src/access/bootstrap/full-access-role.ts';
 import { buildAccessCatalogRelease } from '../../src/access/catalog/release.ts';
 import { legalEntityScopeId, tenantContextScopeId } from '../../src/access/bootstrap/persistence.ts';
+import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
+import type { PublishAccessReleaseInput } from '../../src/access/changes/release-publication.ts';
+import { AccessReleasePublicationStoreLive } from '../../src/access/changes/persistence/publication-store.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import { writeRoleCreation } from '../../src/access/changes/role-revision.ts';
@@ -61,7 +64,6 @@ import { coreRelations } from '../../src/db/schema.ts';
 import {
   RELEASE_ACTOR_DISPLAY_NAME,
   followReleaseFullAccess,
-  publishDeployedRelease,
   releaseActorId,
 } from '../../src/install/release-full-access.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -406,12 +408,29 @@ const assignInCompany = (tenant: Tenant, actor: OperationalScope, principalId: P
 /** The capability keys of a release, in one order. */
 const keysOf = (entries: readonly CatalogSnapshotEntry[]) => entries.map(({ key }) => key).toSorted();
 
-/** The release step of a deploy of `deployed`: its catalog is published, then the tenant's full access follows it. */
-const deployRelease = (tenant: Tenant, deployed: readonly AccessCatalogModule[]) =>
+const publishBuild = (tenant: Tenant, input: PublishAccessReleaseInput) =>
+  Effect.gen(function* publishBuildEffect() {
+    const executor = yield* makeTestDatabaseFromClient(tenant.admin, coreRelations);
+    const stores = Layer.mergeAll(
+      AccessChangesStoreLive,
+      AccessReleasePublicationStoreLive,
+      TenantIntentLoaderLive,
+    ).pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor })));
+    const context = yield* Layer.build(stores);
+    return yield* publishAccessCatalogRelease({ ...input, superseded: 'keep' }).pipe(Effect.provideContext(context));
+  }).pipe(Effect.scoped);
+
+const deployRelease = (
+  tenant: Tenant,
+  deployed: readonly AccessCatalogModule[],
+  retired: PublishAccessReleaseInput['retired'] = [],
+) =>
   Effect.gen(function* deployReleaseEffect() {
-    const release = yield* publishDeployedRelease(deployed, []);
-    const report = yield* followReleaseFullAccess(release, [tenant.tenantId]);
-    return { release, report };
+    const publication = yield* publishBuild(tenant, { modules: deployed, retired });
+    if (publication.catalogSnapshotId === undefined || publication.unpublished.length > 0) {
+      return yield* Effect.die('expected a current release');
+    }
+    return yield* followReleaseFullAccess(publication.catalogSnapshotId, [tenant.tenantId]);
   }).pipe(Effect.provideContext(tenant.context), Effect.orDie);
 
 /** A deployment's modules without one capability's declaration. */
@@ -640,11 +659,8 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             moduleId: MODULE,
           },
         ];
-        const refused = yield* publishDeployedRelease(dropping, []).pipe(
-          Effect.provideContext(tenant.context),
-          Effect.flip,
-        );
-        expect(refused.reason).toContain(NOTE_DELETE);
+        const kept = yield* publishBuild(tenant, { modules: dropping });
+        expect([kept.outcome, kept.catalogSnapshotId]).toEqual(['kept_current', release.id]);
       }),
     ),
   );
@@ -662,11 +678,7 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             retiredIn: 'test',
           },
         ];
-        const deploy = Effect.gen(function* retiringDeploy() {
-          const release = yield* publishDeployedRelease(retiringModules, retired);
-          const report = yield* followReleaseFullAccess(release, [tenant.tenantId]);
-          return { release, report };
-        }).pipe(Effect.provideContext(tenant.context), Effect.orDie);
+        const deploy = deployRelease(tenant, retiringModules, retired);
         const { release, report } = yield* deploy;
         expect(release.retired).toEqual(retired);
         expect(report).toEqual([{ followed: 1, retired: 1, tenantId: tenant.tenantId }]);
