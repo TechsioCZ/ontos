@@ -352,25 +352,28 @@ const nameOf = (sql: string) =>
   Object.values(runRoutines).find((routine) => new RegExp(`\\b${routine.name}\\b`, 'u').test(sql))?.name ?? 'unknown';
 
 /** A seller transaction whose routines answer from an in-memory lane table of the enrolled slice. */
-const sqlFixture = () => {
+const sqlFixture = (verified?: { current: boolean; readonly lane: ReturnType<typeof lane> }) => {
   const dialect = new PgDialect();
   const routines: { readonly name: string; readonly params: readonly unknown[] }[] = [];
-  const stored: Schema.Json[] = [];
+  let stored: Schema.Json[] = verified === undefined ? [] : [verified.lane];
   const answer = (name: string, params: readonly unknown[]): readonly object[] => {
     if (name === runRoutines.readLaneWork.name) {
       const work = workJson();
       return [{ work: { ...work, slices: work.slices.slice(0, 1).map((slice) => ({ ...slice, lanes: stored })) } }];
     }
     if (name === runRoutines.requestLane.name) {
+      if (verified?.current === true) {
+        return [];
+      }
       const [laneId, profileFingerprint] = params.slice(3);
-      stored.push(
+      stored = [
         lane({
           laneId: String(laneId),
           profileFingerprint: String(profileFingerprint),
           sealRevision: '0',
           state: 'REQUESTED',
         }),
-      );
+      ];
       return [{ applied: true }];
     }
     if (name === runRoutines.nextSliceVersion.name) {
@@ -479,10 +482,10 @@ it.effect('the idle layout check compares the active Core generation with the ef
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 
-it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
-  Effect.gen(function* claimsAFreshRun() {
+const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
+  Effect.gen(function* makeClaimPorts() {
     const capabilities = yield* CommerceSearchCapabilities;
-    const { routines, withLease } = sqlFixture();
+    const { routines, withLease } = sqlFixture(verified);
     const ports = deliveryLaneBuildPorts(
       {
         capabilities,
@@ -499,6 +502,12 @@ it.effect('the live claim requests the lane of the default descriptor, then clai
       },
       { deadlineMs: 60_000, runnerId: 'runner', withLease },
     );
+    return { ports, routines };
+  });
+
+it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
+  Effect.gen(function* claimsAFreshRun() {
+    const { ports, routines } = yield* claimPorts();
     const work = yield* ports.readWork;
     const [enrolled] = work.slices;
     const slice = enrolled ?? (yield* Effect.die('The lane work has the enrolled slice'));
@@ -525,6 +534,25 @@ it.effect('the live claim requests the lane of the default descriptor, then clai
       '7',
       'runner',
     ]);
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+);
+
+it.effect('a seal that expires at promotion leads to a fresh claim, not repeated promotion of the same lane', () =>
+  Effect.gen(function* replacesExpiredCandidate() {
+    const verified = { current: true, lane: lane({ laneId: plannedLaneId, state: 'VERIFIED' }) };
+    const { ports, routines } = yield* claimPorts(verified);
+    const target = { rebuild: false, sliceId: plannedSliceId };
+    const first = yield* ports.claim(target, descriptor);
+    const candidate = first.kind === 'PROMOTE' ? first.lane : yield* Effect.die(`Expected PROMOTE, got ${first.kind}`);
+    expect(candidate.laneId).toBe(plannedLaneId);
+    verified.current = false;
+    expect(yield* ports.promote(candidate, descriptor)).toBe(false);
+    const second = yield* ports.claim(target, descriptor);
+    const replacement = second.kind === 'BUILD' ? second.lane : yield* Effect.die(`Expected BUILD, got ${second.kind}`);
+    expect(replacement.laneId).not.toBe(plannedLaneId);
+    expect(replacement.state).toBe('REQUESTED');
+    expect(replacement.sealRevision).toBe('0');
+    expect(routines.at(-1)?.params[2]).toBe(replacement.laneId);
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 

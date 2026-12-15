@@ -8,10 +8,9 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
-  PROMOTE_LANE_REPLACEMENT_SQL,
   RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
-  SELLER_CONFIGURATION_FENCE_SQL,
+  SELLER_LANE_REPLACEMENT_SQL,
   runRoutines,
 } from '../../src/projection/run/routines.sql.ts';
 import {
@@ -378,33 +377,29 @@ describe('projection run state', () => {
       /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
     );
     expect(promotion).toMatch(
-      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH target AS MATERIALIZED/u,
+      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;/u,
+    );
+    expect(promotion).toMatch(
+      /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_lanes l[^;]*l\.lane_id IN \(\$3, s\.serving_lane_id\)\s+ORDER BY l\.lane_id FOR UPDATE OF l;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH target AS MATERIALIZED/u,
     );
     expect(promotion).toContain('l.profile_fingerprint = $6');
     expect(promotion).toContain(
       'r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.recovery_epoch = runner.recovery_epoch',
     );
     expect(promotion).toContain("AND r.status IN ('RUNNING', 'ACTIVATED')");
-    const { name } = runRoutines.promoteLane;
-    const definition = promotion?.split('--> statement-breakpoint')[0]?.trimEnd();
-    expect(PROMOTE_LANE_REPLACEMENT_SQL).toBe(`CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition}`);
   });
 
-  it('renders only the seller fence delta and drops the stale promotion signature', () => {
-    expect(SELLER_CONFIGURATION_FENCE_SQL).toContain(
-      'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb);',
-    );
-    expect(SELLER_CONFIGURATION_FENCE_SQL).not.toContain('recovery_epoch');
-    const installed = [
-      ...SELLER_CONFIGURATION_FENCE_SQL.matchAll(/CREATE(?: OR REPLACE)? FUNCTION commerce_search\.(?<name>\w+)\(/gu),
-    ].map(([, name]) => name);
-    expect(installed).toEqual([
-      runRoutines.promoteLane.name,
-      runRoutines.retireSlice.name,
-      runRoutines.upsertSlicePlan.name,
-    ]);
-    expect(SELLER_CONFIGURATION_FENCE_SQL).toContain(
-      'GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb, integer, text) TO ontos_runtime;',
+  it('replaces only the seller promotion and request bodies, keeping both signatures and ACLs', () => {
+    const replacements = (['promoteLane', 'requestLane'] as const).map((operation) => {
+      const definition = sqlFor(operation)?.split('--> statement-breakpoint')[0]?.trimEnd();
+      return `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines[operation].name}(${definition}`;
+    });
+    expect(SELLER_LANE_REPLACEMENT_SQL).toBe(replacements.join('\n--> statement-breakpoint\n'));
+  });
+
+  it('releases only the stale VERIFIED key on a new request for the same slice, profile and bindings', () => {
+    expect(sqlFor('requestLane')).toMatch(
+      /UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM \(SELECT clock_timestamp\(\) AS checked_at\) cut\s+WHERE l\.tenant_id = \$1 AND l\.slice_id = \$3 AND l\.profile_fingerprint = \$5\s+AND l\.attribute_role_bindings = \$6 AND l\.state = 'VERIFIED' AND \(l\.valid_from <= cut\.checked_at AND cut\.checked_at < l\.valid_until\s+AND \(l\.release_deadline IS NULL OR cut\.checked_at < l\.release_deadline\)\) IS NOT TRUE;/u,
     );
   });
 
@@ -552,13 +547,17 @@ describe('projection run state', () => {
     );
   });
 
-  it('installs the pointer and activates a live parent only on verified-lane promotion', () => {
+  it('admits only a current verified lane before retiring the serving lane and moving the pointer', () => {
     const promote = sqlFor('promoteLane');
     expect(promote).toMatch(
       /s\.state <> 'RETIRED' AND l\.lane_id = \$3 AND l\.state = 'VERIFIED' AND l\.attribute_role_bindings = \$4/u,
     );
     expect(promote).toContain('l.lane_id = t.serving_lane_id');
-    expect(promote).not.toMatch(/core_(?:active|invalidation)_revision|valid_from|valid_until|release_deadline/u);
+    expect(promote).not.toMatch(/core_(?:active|invalidation)_revision/u);
+    expect(promote?.match(/clock_timestamp\(\)/gu)).toHaveLength(1);
+    expect(promote).toMatch(
+      /WITH target AS MATERIALIZED \([^;]*CROSS JOIN \(SELECT clock_timestamp\(\) AS checked_at\) cut[^;]*AND l\.valid_from <= cut\.checked_at AND cut\.checked_at < l\.valid_until\s+AND \(l\.release_deadline IS NULL OR cut\.checked_at < l\.release_deadline\)[^;]*retired AS \(\s+UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM target t/u,
+    );
     // An empty VERIFIED target cannot produce a success row: the function returns only
     // the scoped pointer update, which requires a row from the target's lane update.
     expect(promote).toMatch(
@@ -586,8 +585,8 @@ describe('projection run state', () => {
       expect(sqlFor(operation)).toContain('s.tenant_id = $1 AND s.selling_legal_entity_id = $2');
     }
     expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toMatch(/commerce_search\.\w*notice|disclosure_stale/iu);
-    const generationWriters = Object.entries(runRoutines).flatMap(([operation, { body }]) =>
-      /(?<!\.)notice_generation = /u.test(body) ? [operation] : [],
+    const generationWriters = Object.entries(runRoutines).flatMap(([operation, { source }]) =>
+      /(?<!\.)notice_generation = /u.test(source) ? [operation] : [],
     );
     expect(generationWriters).toEqual(['noteRunnerWake']);
     for (const { name } of Object.values(runRoutines)) {

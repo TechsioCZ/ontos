@@ -12,12 +12,19 @@ const routine = <const Inputs extends readonly ScopedRoutineParameter[]>(
   body: string,
   lock = '',
 ) => ({
-  body,
-  lock,
   name: `commerce_search_${key}`,
   parameters: [...scope, ...inputs] as const,
   result,
   routineKey: `projection.${key}`,
+  source: `
+BEGIN
+  IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+      AND $2 = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Commerce Search routine scope mismatch' USING ERRCODE = '42501';
+  END IF;${lock}
+  RETURN QUERY${body};
+END;
+`,
 });
 
 const uuid = { source: 'input', type: 'uuid' } as const;
@@ -135,32 +142,12 @@ const runRecordFence = `CASE $5
           AND r.lease_owner = $3 AND r.lease_expires_at > clock_timestamp()
       END`;
 
-const promoteLaneDefinition = (provenance = '', runnerLock = '', runLock = '') =>
-  routine(
-    'promote_lane',
-    [uuid, json, integer, text],
-    applied,
-    `
-    WITH target AS MATERIALIZED (
-      SELECT s.slice_id, s.serving_lane_id, l.lane_id
-      FROM commerce_search.discovery_slices s
-      JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
-      WHERE ${liveSlice} AND l.lane_id = $3 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $4
-        AND l.profile_fingerprint = $6${provenance}
-    ), retired AS (
-      UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
-      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
-    ), promoted AS (
-      UPDATE commerce_search.slice_lanes l SET state = 'SERVING'
-      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.lane_id
-      RETURNING l.slice_id, l.lane_id
-    )
-    UPDATE commerce_search.discovery_slices s SET serving_lane_id = p.lane_id, state = 'ACTIVE'
-    FROM promoted p WHERE ${liveSlice} AND s.slice_id = p.slice_id
-    RETURNING true`,
-    `
-    IF $4 IS NULL THEN RETURN; END IF;${runnerLock}${lockConfigurationHead}${generationMatches}${lockLiveSlice(sliceByLane)}${runLock}`,
-  );
+// Take one wall-clock sample after the locks. A local release edge can shorten, never extend, the owner seal.
+const sealCut = '(SELECT clock_timestamp() AS checked_at) cut';
+const currentSeal = `l.valid_from <= cut.checked_at AND cut.checked_at < l.valid_until
+        AND (l.release_deadline IS NULL OR cut.checked_at < l.release_deadline)`;
+const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_fingerprint = $5
+      AND l.attribute_role_bindings = $6 AND l.state = 'VERIFIED'`;
 
 export const runRoutines = {
   // Removes exactly the named pending entries under the live lease; receipts and other work stay in order.
@@ -283,14 +270,41 @@ export const runRoutines = {
     RETURNING ${epochMs(dueAt)}::text`,
     lockRunner(),
   ),
-  promoteLane: promoteLaneDefinition(
-    ` AND EXISTS (
+  promoteLane: routine(
+    'promote_lane',
+    [uuid, json, integer, text],
+    applied,
+    `
+    WITH target AS MATERIALIZED (
+      SELECT s.slice_id, s.serving_lane_id, l.lane_id
+      FROM commerce_search.discovery_slices s
+      JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+      CROSS JOIN ${sealCut}
+      WHERE ${liveSlice} AND l.lane_id = $3 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $4
+        AND l.profile_fingerprint = $6 AND ${currentSeal}
+        AND EXISTS (
           SELECT 1 FROM commerce_search.projection_runners runner
           JOIN commerce_search.slice_runs r ON ${laneRunEpoch}
           WHERE ${runnerScope} AND r.status IN ('RUNNING', 'ACTIVATED')
-        )`,
-    lockRunner(),
-    lockRunningLaneRun,
+        )
+    ), retired AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
+      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
+    ), promoted AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'SERVING'
+      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.lane_id
+      RETURNING l.slice_id, l.lane_id
+    )
+    UPDATE commerce_search.discovery_slices s SET serving_lane_id = p.lane_id, state = 'ACTIVE'
+    FROM promoted p WHERE ${liveSlice} AND s.slice_id = p.slice_id
+    RETURNING true`,
+    // Neither the incoming nor the outgoing lane may introduce a lock wait after the freshness check.
+    `
+    IF $4 IS NULL THEN RETURN; END IF;${lockRunner()}${lockConfigurationHead}${generationMatches}${lockLiveSlice(sliceByLane)}
+    PERFORM 1 FROM commerce_search.slice_lanes l
+    JOIN commerce_search.discovery_slices s ON s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id
+    WHERE ${liveSlice} AND ${sliceByLane} AND l.lane_id IN ($3, s.serving_lane_id)
+    ORDER BY l.lane_id FOR UPDATE OF l;${lockRunningLaneRun}`,
   ),
   // Exact status of one claim of one lane, terminal claims included.
   readClaimStatus: routine(
@@ -541,7 +555,16 @@ export const runRoutines = {
     WHERE ${liveSlice} AND ${sliceById}
     ON CONFLICT DO NOTHING
     RETURNING true`,
-    lockLiveSlice(sliceById),
+    // Only a stale VERIFIED lane blocks a new build without being claimable itself. Keep SERVING in place.
+    `${lockLiveSlice(sliceById)}
+    IF EXISTS (
+      SELECT 1 FROM commerce_search.slice_lanes l WHERE l.tenant_id = $1 AND l.lane_id = $4
+    ) THEN RETURN; END IF;
+    PERFORM 1 FROM commerce_search.slice_lanes l
+    WHERE ${requestedCandidate} FOR UPDATE OF l;
+    UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
+    FROM ${sealCut}
+    WHERE ${requestedCandidate} AND (${currentSeal}) IS NOT TRUE;`,
   ),
   // Queue one REBUILD of the lane's slice under the live lease, only while the lane still serves with
   // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry. Success
@@ -732,22 +755,14 @@ const replaceKeepAcl = 'replace-keep-acl';
 
 const renderRoutine = (
   definition: (typeof runRoutines)[keyof typeof runRoutines],
-  mode: 'create' | 'replace' | typeof replaceKeepAcl = 'create',
+  mode: 'create' | typeof replaceKeepAcl = 'create',
 ) => {
   const types = definition.parameters.map(({ type }) => type).join(', ');
   const signature = `commerce_search.${definition.name}(${types})`;
   const definitionSql = `CREATE${mode === 'create' ? '' : ' OR REPLACE'} FUNCTION ${signature}
 RETURNS TABLE (${definition.result})
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $routine$
-BEGIN
-  IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid
-      AND $2 = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid) IS NOT TRUE THEN
-    RAISE EXCEPTION 'Commerce Search routine scope mismatch' USING ERRCODE = '42501';
-  END IF;${definition.lock}
-  RETURN QUERY${definition.body};
-END;
-$routine$;`;
+AS $routine$${definition.source}$routine$;`;
   if (mode === replaceKeepAcl) {
     return definitionSql;
   }
@@ -769,16 +784,11 @@ export const SEAL_LANE_TRANSITION_SQL = [
 ].join(statementBreakpoint);
 
 export const CLAIM_SLICE_RUN_REPLACEMENT_SQL = renderRoutine(runRoutines.claimSliceRun, replaceKeepAcl);
-export const PROMOTE_LANE_REPLACEMENT_SQL = renderRoutine(runRoutines.promoteLane, replaceKeepAcl);
 export const RECOVER_SELLER_SQL = renderRoutine(runRoutines.recoverSeller);
 
-/** Apply after the historical discovery projection routines migration, not in place of it. */
-export const SELLER_CONFIGURATION_FENCE_SQL = [
-  'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb);',
-  renderRoutine(promoteLaneDefinition()),
-  renderRoutine(runRoutines.retireSlice, 'replace'),
-  renderRoutine(runRoutines.upsertSlicePlan, 'replace'),
-].join(statementBreakpoint);
+export const SELLER_LANE_REPLACEMENT_SQL = [runRoutines.promoteLane, runRoutines.requestLane]
+  .map((definition) => renderRoutine(definition, replaceKeepAcl))
+  .join(statementBreakpoint);
 
 /**
  * The runner queue, seller reads, lease release, notice wake, reconciliation pass and run write-ahead

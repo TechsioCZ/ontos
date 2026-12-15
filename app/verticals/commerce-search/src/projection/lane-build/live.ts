@@ -280,9 +280,9 @@ const claimRun = Effect.fn('CommerceSearch.claimDiscoveryLaneRun')(function* cla
 });
 
 /**
- * In one leased transaction: re-read the slice, request the descriptor's lane when it has none, and claim its
- * run. An open run of the lane at this epoch is resumed with its stored identity; otherwise a fresh run gets a
- * new run ID (the Assortment build ID), generation key and slice version.
+ * In one leased transaction, let request_lane arbitrate a missing or previously verified descriptor. The
+ * database keeps a current seal for promotion, but replaces a stale one with a fresh, claimable lane. A seal
+ * that expires between this read and promotion takes the same path on the next turn.
  */
 const claimInScope = Effect.fn('CommerceSearch.claimDiscoveryLane')(function* claimInScope(
   delivery: DeliveryLanes,
@@ -297,13 +297,14 @@ const claimInScope = Effect.fn('CommerceSearch.claimDiscoveryLane')(function* cl
   const state = delivery.runState.forScope(scope.routineInvoker, { runnerId });
   const reread = state.readLaneWork().pipe(Effect.flatMap(decodeLaneWork));
   const before = sliceOf(yield* reread, target.sliceId);
-  const requested = before !== undefined && chooseLane(before, descriptor, target.rebuild).kind === 'REQUEST';
+  const initial = before === undefined ? undefined : chooseLane(before, descriptor, target.rebuild).kind;
+  const requested = initial === 'REQUEST' || initial === 'PROMOTE';
   if (requested) {
     yield* state.requestLane({
       attributeRoleBindings: descriptor.attributeRoleBindings,
       laneId: yield* crypto.uuidV4(),
       profileFingerprint: descriptor.profileFingerprint,
-      sliceId: before.sliceId,
+      sliceId: target.sliceId,
     });
   }
   const slice = requested ? sliceOf(yield* reread, target.sliceId) : before;

@@ -504,11 +504,10 @@ const verifyProjectionRoutines = Effect.gen(function* verifyCommerceSearchProjec
     (routine) => {
       const { name, parameters, result: resultType } = routine;
       const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
-      // The pre-freshness configuration routines have exactly the same signatures and grants.
-      const sourceCheck = 'source' in routine ? sql`and p.prosrc = ${routine.source}` : sql``;
+      // The pre-freshness routines have exactly the same signatures and grants.
       return sql<Verdict>`
       select pg_get_function_result(p.oid) = ${`TABLE(${resultType.replaceAll(/\s+/gu, ' ')})`}
-        ${sourceCheck}
+        and p.prosrc = ${routine.source}
         and p.pronargdefaults = 0 and p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']
         and has_function_privilege('ontos_runtime', p.oid, 'EXECUTE')
         and not has_function_privilege('ontos_runtime', p.oid, 'EXECUTE WITH GRANT OPTION')
