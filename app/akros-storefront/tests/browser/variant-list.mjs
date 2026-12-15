@@ -103,8 +103,12 @@ try {
     /** @param {number} width The next viewport, checked in order. */
     const checkReachability = async (width) => {
       await page.setViewportSize({ height: 1000, width });
+      await page.waitForFunction(
+        (expectedWidth) =>
+          window.innerWidth === expectedWidth && document.fonts.status === "loaded",
+        width,
+      );
       await table.locator("thead").scrollIntoViewIfNeeded();
-      await page.waitForTimeout(250);
       const tail = links.last();
       await tail.evaluate((element) => element.scrollIntoView({ block: "center" }));
       await tail.focus();
