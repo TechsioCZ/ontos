@@ -1,9 +1,9 @@
 import { Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import type { ActorContextInput } from '../../src/access/decision/authority.ts';
+import type { ActorContextInput, DecisionAuthorityPort } from '../../src/access/decision/authority.ts';
 import type { AccessDecisionRequest, DecisionCapabilityPolicy } from '../../src/access/decision/contract.ts';
-import { decideAccess, resolveListAccess } from '../../src/access/decision/engine.ts';
+import { decideAccess, resolveListAccess, resolveListAccessMany } from '../../src/access/decision/engine.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type {
   ListAccessCondition,
@@ -11,6 +11,7 @@ import type {
   ListRowProjection,
 } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
+import { AccessScopeIdSchema, LegalEntityIdSchema } from '../../src/access/ids.ts';
 import { AmountCeilingSchema } from '../../src/access/model.ts';
 import {
   agent,
@@ -30,6 +31,7 @@ import {
   record,
   recordTargetOf,
   row,
+  scopeId,
   team,
   tenant,
 } from './access-decision-support.ts';
@@ -638,5 +640,30 @@ it.effect('returns UNAVAILABLE and no predicate when the engine is down', () =>
     });
     expect(resolution.decision.outcome).toBe('UNAVAILABLE');
     expect(resolution.predicate).toBeUndefined();
+  }),
+);
+
+it.effect('keeps tenant and company grants separate when search asks both scopes for the same list', () =>
+  Effect.gen(function* listInBothScopes() {
+    const legalEntityId = LegalEntityIdSchema.make('00000000-0000-4000-8000-000000000031');
+    const spec = { cells: [cell({ capability: capabilityKey, selector: { _tag: 'all' } })] };
+    const tenantPort = makeAuthority(spec).port;
+    const companyPort = makeAuthority({
+      cells: [],
+      legalEntityScope: { _tag: 'LegalEntity', legalEntityId, tenantId: tenant },
+      resolvedScopeId: AccessScopeIdSchema.make('00000000-0000-4000-8000-000000000032'),
+    }).port;
+    const authority: DecisionAuthorityPort = {
+      ...tenantPort,
+      readCellsMany: (queries) => Effect.succeed(queries.map((query) => (query.scopeId === scopeId ? spec.cells : []))),
+      readScope: (query) => (query.legalEntityId === undefined ? tenantPort : companyPort).readScope(query),
+    };
+    const check = makeCheck({ authority: spec });
+    const organization = { actor: human, capability: policy({ selectors: ['all'] }), mode: 'run', now } as const;
+    const company = { ...organization, actor: { ...human, legalEntityId } };
+    const answers = yield* resolveListAccessMany(authority, check.port, [organization, company]);
+    expect(answers.map(({ decision }) => decision.outcome)).toEqual(['ALLOWED', 'DENIED']);
+    const reversed = yield* resolveListAccessMany(authority, check.port, [company, organization]);
+    expect(reversed).toEqual(answers.toReversed());
   }),
 );
