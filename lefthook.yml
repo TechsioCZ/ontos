@@ -15,7 +15,7 @@ pre-commit:
         - 'app/tools/oxlint/effect-native/tests/*.test.mts'
       exclude: &lint_exclusions
         - 'app/tools/oxlint/effect-native/tests/fixtures/*'
-      run: pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
+      run: pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config --threads=9 --debug timings --format=default --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     # Semantic lint covers the same sources as `pnpm lint:semantic`, which excludes the storefronts.
     - name: semantic-lint
