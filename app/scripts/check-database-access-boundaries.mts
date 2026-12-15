@@ -342,6 +342,7 @@ interface ScopedProofGraph {
   readonly captureValue: (request: ScopedCapturedValueRequest) => ScopedCapturedValue | undefined;
   readonly module: (file: string) => ScopedProofModule | undefined;
   readonly provesBooleanFact: (resolved: ScopedResolvedFunction) => boolean;
+  readonly provesStaffWriterBinding: (resolved: ScopedResolvedFunction) => boolean;
   readonly resolve: (module: ScopedProofModule, name: string) => ScopedResolvedFunction | undefined;
   readonly resolveCall: (
     module: ScopedProofModule,
@@ -363,7 +364,7 @@ interface ScopedProofIndex {
   readonly modules: ReadonlyMap<string, ScopedProofModule>;
 }
 
-const nativeNamespaceClosed = (program: Program, name: string): boolean => {
+const nativeNamespaceClosed = (program: Program, name: string, additionalValueUses: readonly Span[] = []): boolean => {
   if (bindingShadowed(program, name)) {
     return false;
   }
@@ -376,7 +377,12 @@ const nativeNamespaceClosed = (program: Program, name: string): boolean => {
       }
     },
     CallExpression: (node) => {
-      escaped ||= node.arguments.some((argument) => argument.type === 'Identifier' && argument.name === name);
+      escaped ||= node.arguments.some(
+        (argument) =>
+          argument.type === 'Identifier' &&
+          argument.name === name &&
+          !additionalValueUses.some((use) => use.start === argument.start && use.end === argument.end),
+      );
     },
     VariableDeclarator: (node) => {
       escaped ||= node.init?.type === 'Identifier' && node.init.name === name;
@@ -397,11 +403,16 @@ const nativeMemberNames = (imported: string): ReadonlySet<string> => {
   return new Set();
 };
 
-const nativeNamespaceReferencesClosed = (program: Program, name: string, members: ReadonlySet<string>): boolean => {
-  if (!nativeNamespaceClosed(program, name)) {
+const nativeNamespaceReferencesClosed = (
+  program: Program,
+  name: string,
+  members: ReadonlySet<string>,
+  additionalValueUses: readonly Span[] = [],
+): boolean => {
+  if (!nativeNamespaceClosed(program, name, additionalValueUses)) {
     return false;
   }
-  const uses: Span[] = [];
+  const uses: Span[] = [...additionalValueUses];
   new Visitor({
     ImportDeclaration: (node) => {
       for (const specifier of node.specifiers) {
@@ -991,6 +1002,122 @@ const isScopedCoreFactConsumer = (name: string, program: Program): boolean => {
   return !shadowed;
 };
 
+interface StaffBindingCall {
+  readonly arguments: CallExpression['arguments'];
+  readonly receiver: string;
+}
+
+const staffBindingCall = (
+  expression: CallExpression['arguments'][number] | undefined,
+  member: string,
+  arity: number,
+): StaffBindingCall | undefined =>
+  expression?.type === 'CallExpression' &&
+  !expression.optional &&
+  expression.arguments.length === arity &&
+  expression.callee.type === 'MemberExpression' &&
+  !expression.callee.computed &&
+  !expression.callee.optional &&
+  expression.callee.object.type === 'Identifier' &&
+  expression.callee.property.type === 'Identifier' &&
+  expression.callee.property.name === member
+    ? { arguments: expression.arguments, receiver: expression.callee.object.name }
+    : undefined;
+
+const staffBindingCallback = (call: StaffBindingCall | undefined) => {
+  const callback = call?.arguments[0];
+  const parameter = callback?.type === 'ArrowFunctionExpression' ? callback.params[0] : undefined;
+  return callback?.type === 'ArrowFunctionExpression' &&
+    callback.params.length === 1 &&
+    !callback.async &&
+    callback.body.type !== 'BlockStatement' &&
+    parameter?.type === 'Identifier'
+    ? { body: callback.body, name: parameter.name }
+    : undefined;
+};
+
+const staffBindingParameters = (implementation: ImplementationFunction) => {
+  const [transaction, operation] = implementation.params;
+  return implementation.type === 'ArrowFunctionExpression' &&
+    !implementation.async &&
+    implementation.params.length === 2 &&
+    transaction?.type === 'Identifier' &&
+    operation?.type === 'Identifier' &&
+    transaction.name !== operation.name &&
+    implementation.body.type !== 'BlockStatement'
+    ? { body: implementation.body, operation: operation.name, transaction: transaction.name }
+    : undefined;
+};
+
+const staffBindingIdentifier = (expression: CallExpression['arguments'][number] | undefined, name: string) =>
+  expression?.type === 'Identifier' && expression.name === name;
+
+const staffBindingEffect = (call: StaffBindingCall | undefined, program: Program) =>
+  call !== undefined && nativeImportNamed(program, call.receiver, 'Effect', 'effect');
+
+const staffBindingTransaction = (
+  expression: CallExpression['arguments'][number] | undefined,
+  transaction: string,
+  operation: string,
+  program: Program,
+) => {
+  const acquire = staffBindingCall(expression, 'flatMap', 1);
+  const callback = staffBindingCallback(acquire);
+  const forTransaction = staffBindingCall(callback?.body, 'forTransaction', 1);
+  return (
+    callback !== undefined &&
+    callback.name !== transaction &&
+    callback.name !== operation &&
+    forTransaction?.receiver === callback.name &&
+    staffBindingIdentifier(forTransaction?.arguments[0], transaction) &&
+    staffBindingEffect(acquire, program)
+  );
+};
+
+const staffBindingOperation = (
+  expression: CallExpression['arguments'][number] | undefined,
+  transaction: string,
+  operation: string,
+  program: Program,
+) => {
+  const execute = staffBindingCall(expression, 'flatMap', 1);
+  const executeOperation = staffBindingCallback(execute);
+  if (executeOperation === undefined || executeOperation.name === transaction || executeOperation.name === operation) {
+    return false;
+  }
+  const operationPipeline = staffBindingCall(executeOperation.body, 'pipe', 1);
+  const provide = staffBindingCall(operationPipeline?.arguments[0], 'provideContext', 1);
+  const context = staffBindingCall(provide?.arguments[0], 'make', 2);
+  const writerTag = context?.arguments[0];
+  const boundWriter = context?.arguments[1];
+  return (
+    operationPipeline?.receiver === operation &&
+    context !== undefined &&
+    writerTag?.type === 'Identifier' &&
+    staffBindingIdentifier(boundWriter, executeOperation.name) &&
+    staffBindingEffect(execute, program) &&
+    staffBindingEffect(provide, program) &&
+    declaresNamedValueImport(program, context.receiver, 'Context', 'effect') &&
+    nativeNamespaceReferencesClosed(program, context.receiver, new Set(['make'])) &&
+    declaresNamedValueImport(program, writerTag.name, 'CoreSearchStaffWriter', './staff-writer.ts') &&
+    nativeNamespaceReferencesClosed(program, writerTag.name, new Set(['pipe']), [writerTag])
+  );
+};
+
+/** Prove Core binds a writer to the input transaction and returns only the supplied operation's result. */
+const staffBindingReturnsOperation = (implementation: ImplementationFunction, program: Program): boolean => {
+  const parameters = staffBindingParameters(implementation);
+  const pipeline = staffBindingCall(parameters?.body, 'pipe', 2);
+  return (
+    parameters !== undefined &&
+    pipeline !== undefined &&
+    declaresNamedValueImport(program, pipeline.receiver, 'CoreSearchStaffWriters', './contracts.ts') &&
+    nativeNamespaceReferencesClosed(program, pipeline.receiver, new Set(['pipe'])) &&
+    staffBindingTransaction(pipeline.arguments[0], parameters.transaction, parameters.operation, program) &&
+    staffBindingOperation(pipeline.arguments[1], parameters.transaction, parameters.operation, program)
+  );
+};
+
 const executorArgumentPaths = (
   argument: Expression,
   aliases: ReadonlySet<string>,
@@ -1218,10 +1345,15 @@ const executorCallExposes = (
       !requireResultWitness || value.callee.type === 'Identifier' || hasUnprovedMemberHandoff(value, program, proof)
     );
   }
-  const nativeBooleanFactArgument =
+  const soleNativeExecutorArgument =
     candidates.length > 0 && proof !== undefined && hasSoleNativeExecutorArgument(value, exposedArguments, receivers);
   return candidates.some((target) => {
-    if (proof !== undefined && nativeBooleanFactArgument && proof.graph.provesBooleanFact(target)) {
+    if (
+      proof !== undefined &&
+      soleNativeExecutorArgument &&
+      (proof.graph.provesBooleanFact(target) ||
+        (value.arguments.length === 2 && proof.graph.provesStaffWriterBinding(target)))
+    ) {
       return false;
     }
     const local = target.implementation;
@@ -2340,6 +2472,27 @@ const scopedProofGraph = (
     return undefined;
   };
   const primitiveFacts = new Map<string, boolean>();
+  const staffWriterBindings = new Map<string, boolean>();
+  const provesStaffWriterBinding = (resolved: ScopedResolvedFunction): boolean => {
+    const expected = path.join(root, 'packages/core-runtime/src/search/foundation/staff-first-build.ts');
+    const declared = resolved.module.functions.get('withStaffWriterOf');
+    if (
+      resolved.module.file !== expected ||
+      packageExports.get('@app/core-runtime/search/foundation/staff-first-build') !== expected ||
+      declared === undefined ||
+      declared.start !== resolved.implementation.start ||
+      declared.end !== resolved.implementation.end
+    ) {
+      return false;
+    }
+    const cached = staffWriterBindings.get(expected);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const proven = staffBindingReturnsOperation(resolved.implementation, resolved.module.program);
+    staffWriterBindings.set(expected, proven);
+    return proven;
+  };
   const provesBooleanFact = (resolved: ScopedResolvedFunction): boolean => {
     const relative = path.relative(root, resolved.module.file).split(path.sep).join('/');
     if (!relative.startsWith(coreRuntimeSourcePrefix)) {
@@ -2400,6 +2553,7 @@ const scopedProofGraph = (
       captureValue: (request) => factories.resolveCapturedValue(request),
       module: (file) => modules.get(file),
       provesBooleanFact,
+      provesStaffWriterBinding,
       resolve: (module, name) => resolve(module, name, false, new Set()),
       resolveCall,
       resolveDeclaredValue: (module, expression) => {
