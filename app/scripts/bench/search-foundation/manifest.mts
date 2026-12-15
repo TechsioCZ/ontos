@@ -106,7 +106,6 @@ const ListingExpectationSchema = Schema.Union([
     state: Schema.Literal('results'),
   }),
 ]);
-export type ListingExpectation = typeof ListingExpectationSchema.Type;
 
 const FullExpectationSchema = Schema.Union([
   emptyQuery,
