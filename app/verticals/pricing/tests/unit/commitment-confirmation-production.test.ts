@@ -14,15 +14,22 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { ConfigProvider, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
-import { PricingOwnerProofUnavailable } from '../../src/integrations/commitment-confirmation-owner-proof.ts';
+import {
+  pricingCommitmentOwnerProof,
+  PricingOwnerProofUnavailable,
+} from '../../src/integrations/commitment-confirmation-owner-proof.ts';
 import {
   commitmentConfirmationProductionForScope,
   pricingCommitmentAlgorithmFactoriesLive,
+  verifyRetainedQuotationValidity,
 } from '../../src/integrations/commitment-confirmation-production.ts';
 import { PricingFinalizationAuthorityUnavailable } from '../../src/integrations/order-finalization-owner-gateways.ts';
+import { PricingQuotationBackedConfirmationIssuanceFactory } from '../../src/services/quotation-backed-confirmation-issuance.service.ts';
+import { PricingQuotationRevalidationFactory } from '../../src/services/quotation-revalidation.service.ts';
 import {
   makeIssue788Binding,
   makeIssue788CommercialTotal,
@@ -304,6 +311,56 @@ it.layer(
       expect(ownerRead?.headers.get('authorization')).toBe(ownerBearer);
       expect(ownerRead?.headers.get('x-ontos-composition-revision')).toBe(revision);
       expect(installedScope.legalEntityId).toBe(legalEntityId);
+    }),
+  );
+});
+
+it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotation timing', (suite) => {
+  suite.effect('signs the Order confirmation across a clock tick and rejects the exclusive quotation end', () =>
+    Effect.gen(function* confirmAcrossTick() {
+      const terms = yield* makeIssue788CommercialTotal();
+      const quotation = makeIssue788Quotation(terms);
+      const verifiedAt = '2026-09-28T12:01:00.000Z';
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(verifiedAt)));
+      const proof = yield* pricingCommitmentOwnerProof;
+      const revalidation = (yield* PricingQuotationRevalidationFactory).make({
+        authenticity: {
+          verify: Effect.fnUntraced(function* authenticate({ quotation: retained }) {
+            const evidence = yield* proof
+              .quotationEvidence(retained, DateTime.formatIso(yield* DateTime.now))
+              .pipe(Effect.orDie);
+            yield* TestClock.adjust(1);
+            return { evidence, kind: 'QUOTATION_AUTHENTIC' as const };
+          }),
+        },
+        binding: {
+          assess: () => Effect.succeed({ kind: 'EXACT_MATCH' as const, quotationRef: quotation.quotationRef }),
+        },
+        validity: { verify: verifyRetainedQuotationValidity },
+      });
+      const issuance = (yield* PricingQuotationBackedConfirmationIssuanceFactory).make({
+        bindingAuthority: { verifyUnchangedBinding: () => Effect.void },
+        proofIssuer: { issueProof: (unsigned) => proof.issueProof(unsigned).pipe(Effect.orDie) },
+        revalidation,
+      });
+      const input = {
+        binding: makeIssue788Binding(terms),
+        materialEvidence: quotation.materialEvidence,
+        quotation,
+        requestedBinding: quotation.binding,
+      };
+      const issued = yield* Match.value(yield* issuance.issue(input)).pipe(
+        Match.tag('ISSUED', ({ confirmation }) => Effect.succeed(confirmation)),
+        Match.orElse((unexpected) => Effect.die(unexpected)),
+      );
+      expect(issued.issuedAt).toBe(verifiedAt);
+      expect(yield* proof.verifyProof(issued)).toBe(true);
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(quotation.validity.validUntil)));
+      const expiry = Match.value(yield* issuance.issue(input)).pipe(
+        Match.tag('SOURCE_INVALID', ({ reason }) => reason),
+        Match.orElse(({ _tag }) => _tag),
+      );
+      expect(expiry).toBe('QUOTATION_EXPIRED');
     }),
   );
 });
