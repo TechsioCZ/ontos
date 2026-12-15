@@ -10,6 +10,7 @@ import {
   hasCanonicalAssortmentSelectorReference,
 } from '../../../verticals/assortment/shared/domain/canonical-references.ts';
 import {
+  AssortmentCommercialScopeSchema,
   AssortmentDecisionSubjectSchema,
   AssortmentGovernedDecisionSchema,
   AssortmentTrustedCommerceContextSchema,
@@ -47,7 +48,8 @@ const Disclosure = Schema.Struct({
   request: AssortmentVisibilityRequestSchema,
 });
 const productCount = discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 4;
-const rowCount = 2 * 2 * productCount;
+const searchCount = 3;
+const rowCount = searchCount * 2 * productCount;
 const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
   onExcessProperty: 'error',
 });
@@ -57,7 +59,7 @@ const sameContext = Schema.toEquivalence(AssortmentTrustedCommerceContextSchema)
 const isAdmission = Schema.is(SignedInStorefrontDiscoveryContextSchema.fields.evidenceRef);
 const customerContext = 'commerce.customer-context';
 
-// The two requests are sequential in this disposable host. CCC commits its proof issuance before each Search.
+// The signed requests are sequential in this disposable host. CCC commits its proof issuance before each Search.
 // Use database times on both sides: each Assortment transaction records its entire roster at one instant.
 const disclosures = (input: RetailDisclosureInput) => input.admin<typeof Disclosure.Encoded>`
   with requests as (
@@ -128,6 +130,32 @@ const bindingAdmission = (
     : null;
 };
 
+const sameScope = Schema.toEquivalence(AssortmentCommercialScopeSchema);
+const hasRetailOverride = ({ decision, request }: typeof Disclosure.Type) => {
+  const candidates = decision.evidence?.candidates;
+  const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = request.trustedContext;
+  if (commerceMarketRef === undefined || storefrontRef === undefined || candidates?.length !== 2) {
+    return false;
+  }
+  const scope = { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef };
+  return (
+    candidates.every(
+      ({ commercialScope, decisionPurpose, selector }) =>
+        decisionPurpose === 'VISIBILITY' &&
+        sameScope(commercialScope, scope) &&
+        selector.kind === 'PRODUCT' &&
+        sameProduct(selector.productRef, request.productRef),
+    ) &&
+    candidates.some(({ audience, effect }) => audience.kind === 'SHARED' && effect === 'ALLOW') &&
+    candidates.some(
+      ({ audience, effect }) =>
+        audience.kind === 'SUBJECT' &&
+        effect === 'DENY' &&
+        sameSubject(request.subject, { kind: 'IDENTIFIED', subject: audience.subject }),
+    )
+  );
+};
+
 const admissionOf = (input: Fixture, row: typeof Disclosure.Type) => {
   const { decision, outcome, request } = row;
   if (wrongRequest(input, row) || decision.outcome !== outcome) {
@@ -137,6 +165,7 @@ const admissionOf = (input: Fixture, row: typeof Disclosure.Type) => {
   const { evidence } = decision;
   const { target } = evidence;
   if (
+    (productRef.resourceId === input.limitProductIds[1] && !hasRetailOverride(row)) ||
     target.kind !== 'PRODUCT' ||
     !hasCanonicalAssortmentSelectorReference(target) ||
     !sameProduct(productRef, target.productRef) ||
@@ -154,7 +183,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   const expected = new Map([
     [input.catalog.permitted, 'ELIGIBLE'],
     [input.inventoryProductId, 'ELIGIBLE'],
-    ...input.limitProductIds.map((id) => [id, 'ELIGIBLE'] as const),
+    ...input.limitProductIds.map((id, index) => [id, index === 1 ? 'INELIGIBLE' : 'ELIGIBLE'] as const),
     ...input.rankingProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     [input.catalog.hidden, 'INELIGIBLE'],
     [input.deniedProductId, 'INELIGIBLE'],
@@ -169,7 +198,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   }
   const requests = Map.groupBy(decisions, (row) => row.issuance);
   const admissions = new Set(decisions.map((row) => admissionOf(input, row)));
-  if (requests.size !== 2 || admissions.size !== 1 || admissions.has(null)) {
+  if (requests.size !== searchCount || admissions.size !== 1 || admissions.has(null)) {
     return false;
   }
   for (const request of requests.values()) {
@@ -206,7 +235,7 @@ export const verifyDiscoveryRetailDisclosure = Effect.fn('Discovery.verifyRetail
   );
   if (!hasDiscoveryRetailDisclosure(input, rows)) {
     yield* Effect.fail(
-      new Error('D24 Retail: expected identified Product decisions and release rechecks for both searches'),
+      new Error('D24 Retail: expected identified Product decisions and release rechecks for all three searches'),
     );
   }
 });

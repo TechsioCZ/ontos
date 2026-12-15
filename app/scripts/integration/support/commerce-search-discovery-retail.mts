@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
@@ -10,7 +11,9 @@ import {
   StorefrontUnavailableProblemSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import {
+  discoveryDualSku,
   discoveryEnglish,
+  discoveryLimitCorpus,
   discoveryExpectedFacts,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
@@ -18,6 +21,7 @@ import { servingRevision, verifyDiscoveryListing } from './commerce-search-disco
 
 interface Storefront {
   readonly bearer: Redacted.Redacted;
+  readonly correlations?: Set<string>;
   readonly d24BaseUrl: string;
 }
 
@@ -36,6 +40,7 @@ interface Retail {
 interface RetailInput extends Storefront {
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly cccBaseUrl: string;
+  readonly limitProductIds: readonly string[];
   readonly marketId: string;
   readonly projectionRevision: string;
   readonly retail: Retail;
@@ -44,7 +49,13 @@ interface RetailInput extends Storefront {
 
 const RetailProofSchema = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRetailProof'));
 export type DiscoveryRetailProof = typeof RetailProofSchema.Type;
-const verified = new WeakMap<object, { catalog: WeakRef<RetailInput['catalog']>; projectionRevision: string }>();
+const verified = new WeakMap<
+  object,
+  Pick<RetailInput, 'limitProductIds' | 'marketId' | 'projectionRevision'> & {
+    catalog: WeakRef<RetailInput['catalog']>;
+    readonly profileId: string;
+  }
+>();
 
 export const isDiscoveryRetailProof = (
   proof: typeof Schema.Unknown.Type,
@@ -57,6 +68,25 @@ export const isDiscoveryRetailProof = (
   const binding = verified.get(proof);
   return (
     binding !== undefined && binding.catalog.deref() === catalog && binding.projectionRevision === projectionRevision
+  );
+};
+
+export const isDiscoverySubjectProof = (
+  proof: typeof Schema.Unknown.Type,
+  catalog: RetailInput['catalog'],
+  revision: string,
+  limitProductIds: readonly string[],
+  marketId: string,
+  profileId: string,
+): boolean => {
+  const receipt = Schema.is(RetailProofSchema)(proof) ? verified.get(proof) : undefined;
+  return (
+    receipt !== undefined &&
+    receipt.catalog.deref() === catalog &&
+    receipt.projectionRevision === revision &&
+    receipt.marketId === marketId &&
+    receipt.profileId === profileId &&
+    isDeepStrictEqual(receipt.limitProductIds, limitProductIds)
   );
 };
 
@@ -114,17 +144,21 @@ const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: Retail
 
 const ask = Effect.fnUntraced(function* ask(
   storefront: Storefront,
-  question: Parameters<typeof verifyDiscoveryListing>[1],
+  question: Parameters<typeof verifyDiscoveryListing>[1] | 'subject',
   selection?: Selection,
 ) {
   const correlation = randomUUID();
+  storefront.correlations?.add(correlation);
   const session = selection?.session;
   const headers = {
     authorization: `Bearer ${Redacted.value(storefront.bearer)}`,
     'ontos-channel': 'B2C',
     'x-correlation-id': correlation,
   };
-  const query = { locale: facts.intent.languageTag, query: facts[question].query };
+  const query =
+    question === 'subject'
+      ? { locale: facts.intent.languageTag, query: discoveryLimitCorpus.query, sort: 'TITLE_ASC' }
+      : { locale: facts.intent.languageTag, query: facts[question].query };
   const response = yield* post(
     `${storefront.d24BaseUrl}/storefront/v1/product-searches`,
     session === undefined ? headers : { ...headers, 'ontos-customer-session': Redacted.value(session) },
@@ -138,12 +172,14 @@ const ask = Effect.fnUntraced(function* ask(
   const correlationId = received['x-correlation-id'];
   if (
     !isCorrelation(correlationId) ||
-    correlationId === correlation ||
+    correlationId.toLowerCase() === correlation ||
+    storefront.correlations?.has(correlationId.toLowerCase()) === true ||
     received['cache-control'] !== 'no-store' ||
     received['set-cookie'] !== undefined
   ) {
     return yield* Effect.fail(new Error(`D24 ${question}: invalid response headers`));
   }
+  storefront.correlations?.add(correlationId.toLowerCase());
   const privateValues = [Redacted.value(storefront.bearer)];
   if (selection !== undefined) {
     const { authBindingId, bindingId, email, partyId, principalId, profileId } = selection.retail;
@@ -242,30 +278,112 @@ export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* rea
 
 export const readDiscoveryPackage = (storefront: Storefront) => listing(storefront, 'packageGtin');
 
+const canonicalId = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
+const decodeSubject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const subjectListing = Effect.fnUntraced(function* subjectListing(
+  client: Storefront,
+  limitProductIds: readonly string[],
+  privateHeaders: readonly string[],
+  selection?: Selection,
+) {
+  const { body, headers, status } = yield* ask(client, 'subject', selection);
+  const order = selection === undefined ? [0, 2, 5, 1, 3, 4] : [0, 2, 5, 3, 4];
+  const items = order.map((index) => ({
+    matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+    name: discoveryLimitCorpus.products[index],
+    productId: limitProductIds[index],
+  }));
+  const fields = Object.entries(headers)
+    .flat()
+    .map((field) => field.toLowerCase());
+  if (
+    status !== 200 ||
+    headers['content-type']?.split(';')[0] !== 'application/json' ||
+    headers['www-authenticate'] !== undefined ||
+    privateHeaders.some((value) => fields.some((field) => field.includes(value.toLowerCase()))) ||
+    !isDeepStrictEqual(Option.getOrUndefined(decodeSubject(body)), {
+      items,
+      sort: 'TITLE_ASC',
+      state: 'results',
+      total: items.length,
+    })
+  ) {
+    return yield* Effect.fail(new Error('D24 subject: invalid listing or disclosure'));
+  }
+  return yield* Effect.void;
+});
+
 /** Reuse the same Portal session after revocation: only the customer's access should have changed. */
 export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {
   const { catalog, marketId, projectionRevision, retail } = input;
+  const limitProductIds = [...input.limitProductIds];
+  const privateIds = new Set([
+    catalog.hidden,
+    catalog.hiddenVariant,
+    catalog.permitted,
+    catalog.permittedVariant,
+    marketId,
+    retail.profileId,
+    retail.principalId,
+    retail.partyId,
+    retail.bindingId,
+    retail.authBindingId,
+  ]);
+  if (
+    !canonicalId(retail.profileId) ||
+    !canonicalId(marketId) ||
+    limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    !limitProductIds.every(canonicalId) ||
+    new Set(limitProductIds).size !== limitProductIds.length ||
+    limitProductIds.some((id) => privateIds.has(id))
+  ) {
+    return yield* Effect.fail(new Error('Discovery: invalid subject identities'));
+  }
+  const client = { bearer: input.bearer, correlations: new Set<string>(), d24BaseUrl: input.d24BaseUrl };
   if (!servingRevision(projectionRevision)) {
     return yield* Effect.fail(new Error('Discovery: invalid Retail serving revision'));
   }
   for (const question of questions) {
-    yield* verifyRefusal(yield* ask(input, question, { marketId, retail }), 401);
+    yield* verifyRefusal(yield* ask(client, question, { marketId, retail }), 401);
   }
   const signed = { marketId, retail, session: yield* signIn(input) };
+  const cookie = Redacted.value(signed.session);
+  const privateHeaders = [
+    ...privateIds,
+    ...limitProductIds,
+    ...discoveryLimitCorpus.products,
+    discoveryDualSku,
+    ...Object.values(discoveryPrivateFacts),
+    facts.intent.hiddenTitle,
+    discoveryEnglish.hiddenTitle,
+    retail.email,
+    Redacted.value(retail.password),
+    Redacted.value(input.bearer),
+    cookie.slice(cookie.indexOf('=') + 1),
+  ];
+  yield* subjectListing(client, limitProductIds, privateHeaders);
   for (const question of questions) {
-    const answer = yield* listing(input, question, signed);
+    const answer = yield* listing(client, question, signed);
     yield* verifyDiscoveryListing(catalog, question, answer.body);
   }
+  yield* subjectListing(client, limitProductIds, privateHeaders, signed);
   yield* input.verifyDisclosure;
+  yield* subjectListing(client, limitProductIds, privateHeaders);
   yield* retail.revokeAccess;
   for (const question of questions) {
-    yield* verifyRefusal(yield* ask(input, question, signed), 403);
+    yield* verifyRefusal(yield* ask(client, question, signed), 403);
   }
-  const guest = yield* readDiscoveryGuest(input);
+  const guest = yield* readDiscoveryGuest(client);
   for (const question of questions) {
     yield* verifyDiscoveryListing(catalog, question, guest[question].body);
   }
   const proof = RetailProofSchema.make(Object.freeze({}));
-  verified.set(proof, { catalog: new WeakRef(catalog), projectionRevision });
+  verified.set(proof, {
+    catalog: new WeakRef(catalog),
+    limitProductIds,
+    marketId,
+    profileId: retail.profileId,
+    projectionRevision,
+  });
   return proof;
 });

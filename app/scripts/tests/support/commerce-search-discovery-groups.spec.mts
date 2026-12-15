@@ -6,14 +6,13 @@ import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 
-import { catalog, title } from './commerce-search-discovery-retail.spec.mts';
+import { catalog, limitProductIds, title } from './commerce-search-discovery-retail.spec.mts';
 
 const ids = () => ({ contentId: randomUUID(), revisionId: randomUUID(), variantId: randomUUID() });
 const article = { ...ids(), useKey: 'discovery-mug-news' };
 const page = { ...ids(), useKey: 'discovery-mug-guide' };
 const hidden = ids();
 const token = 'offline-category-bearer';
-const limitProductIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()] as const;
 const limitCategoryIds = [randomUUID(), randomUUID(), randomUUID()] as const;
 const limits = [
   { ...ids(), useKey: 'discovery-set-ideas' },

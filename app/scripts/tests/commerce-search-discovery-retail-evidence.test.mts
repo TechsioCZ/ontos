@@ -56,7 +56,29 @@ const proof = {
   ownerModuleId,
 };
 const binding = { factRef: customerRef('retail-portal-profile-binding', fixture.bindingId), proof, state: 'CURRENT' };
-const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
+const assortmentRef = (kind: string) => ({
+  moduleId: 'commerce.assortment',
+  resourceId: randomUUID(),
+  resourceType: `commerce.assortment.${kind}`,
+  tenantId,
+});
+const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = trustedContext;
+const commercialScope = { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef };
+const candidate = (
+  effect: 'ALLOW' | 'DENY',
+  audience: { kind: 'SHARED' } | { kind: 'SUBJECT'; subject: typeof subject.subject },
+) => ({
+  audience,
+  bindingRef: assortmentRef('applicability-binding'),
+  commercialScope,
+  decisionPurpose: 'VISIBILITY',
+  effect,
+  ruleRevision: { ownerModuleId: 'commerce.assortment', revision: '1', sourceRef: assortmentRef('rule-revision') },
+  selector: { kind: 'PRODUCT', productRef: { ...refs.product, resourceId: fixture.limitProductIds[1], tenantId } },
+});
+const allow = candidate('ALLOW', { kind: 'SHARED' });
+const deny = candidate('DENY', { kind: 'SUBJECT', subject: subject.subject });
+const rows = [randomUUID(), randomUUID(), randomUUID()].flatMap((issuance) =>
   ['match', 'release'].flatMap((observation) =>
     [
       catalog.permitted,
@@ -68,7 +90,11 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
     ].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
       const outcome =
-        resourceId === catalog.hidden || resourceId === fixture.deniedProductId ? 'INELIGIBLE' : 'ELIGIBLE';
+        resourceId === catalog.hidden ||
+        resourceId === fixture.deniedProductId ||
+        resourceId === fixture.limitProductIds[1]
+          ? 'INELIGIBLE'
+          : 'ELIGIBLE';
       const request = {
         decisionPurpose: 'VISIBILITY',
         principalRef: { principalId, tenantId },
@@ -77,6 +103,7 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
         trustedContext,
       };
       const evidence = {
+        candidates: resourceId === fixture.limitProductIds[1] ? [allow, deny] : [],
         factCurrentness: [binding],
         operationTime,
         setCompleteness: [],
@@ -90,7 +117,7 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
 );
 
 it('requires all sixteen products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(64);
+  expect(rows).toHaveLength(96);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -113,7 +140,7 @@ it('requires all sixteen products at matching and release for each identified se
 it('rejects fifteen-product rosters and aliases or substitutions for either added Product', () => {
   for (const key of ['deniedProductId', 'inventoryProductId'] as const) {
     const shorter = rows.filter((row) => row.request.productRef.resourceId !== fixture[key]);
-    expect(shorter).toHaveLength(60);
+    expect(shorter).toHaveLength(90);
     expect(hasDiscoveryRetailDisclosure(fixture, shorter)).toBe(false);
     for (const alias of [
       catalog.hidden,
@@ -213,4 +240,32 @@ it('rejects guest rows, missing CCC evidence and decisions detached from their r
       ...rest,
     ]),
   ).toBe(false);
+});
+
+it('requires the exact Retail DENY against the shared ALLOW in every signed observation', () => {
+  const overrides = rows.filter((row) => row.request.productRef.resourceId === fixture.limitProductIds[1]);
+  expect(overrides).toHaveLength(6);
+  const otherProfile = { ...subject.subject, profileRef: customerRef('retail-customer-profile', randomUUID()) };
+  for (const row of overrides) {
+    const rest = rows.filter((other) => other !== row);
+    for (const candidates of [
+      [],
+      [allow],
+      [deny],
+      [deny, deny],
+      [allow, deny, allow],
+      [allow, { ...deny, audience: { kind: 'SHARED' } }],
+      [allow, { ...deny, audience: { kind: 'SUBJECT', subject: otherProfile } }],
+      [allow, { ...deny, effect: 'ALLOW' }],
+      [{ ...allow, effect: 'DENY' }, deny],
+      [{ ...allow, selector: { kind: 'ALL' } }, deny],
+      [allow, { ...deny, commercialScope: { channelRef, sellingLegalEntityRef } }],
+      [allow, { ...deny, decisionPurpose: 'PURCHASE' }],
+    ]) {
+      const evidence = { ...row.decision.evidence, candidates };
+      expect(
+        hasDiscoveryRetailDisclosure(fixture, [...rest, { ...row, decision: { ...row.decision, evidence } }]),
+      ).toBe(false);
+    }
+  }
 });

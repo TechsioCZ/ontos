@@ -65,6 +65,7 @@ interface DiscoveryPolicyInput extends DiscoveryScopeInput {
   readonly limitProductIds: readonly string[];
   readonly permittedProductId: string;
   readonly rankingProductIds: readonly string[];
+  readonly retailProfileId: string;
 }
 
 interface DiscoverySecondPolicyInput extends DiscoveryScopeInput {
@@ -185,6 +186,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     productId: string,
     effect: 'ALLOW' | 'DENY',
     stableCode?: string,
+    retailProfileId?: string,
   ) {
     const rulePayload = yield* Schema.decodeEffect(CreateRulePayloadSchema)({
       effect,
@@ -214,7 +216,21 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
       return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
     }
     const bindingPayload = yield* Schema.decodeEffect(CreateApplicabilityBindingPayloadSchema)({
-      audience: { kind: 'SHARED' },
+      audience:
+        retailProfileId === undefined
+          ? { kind: 'SHARED' }
+          : {
+              kind: 'SUBJECT',
+              subject: {
+                kind: 'RETAIL_CUSTOMER_PROFILE',
+                profileRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: retailProfileId,
+                  resourceType: 'commerce.customer-context.retail-customer-profile',
+                  tenantId,
+                },
+              },
+            },
       commercialScope,
       effectiveFrom: DateTime.formatIso(startsAt),
       provenanceRef,
@@ -320,6 +336,14 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     );
   }
 
+  const [, retailProductId] = input.limitProductIds;
+  if (
+    retailProductId === undefined ||
+    !isCanonicalAssortmentOwnerId(input.retailProfileId) ||
+    [...productIds, storefrontRegistrationId, tenantId, input.legalEntityId].includes(input.retailProfileId)
+  ) {
+    return yield* Effect.fail(new Error('Discovery fixture needs a distinct retail Profile'));
+  }
   const {
     association,
     bindVisibility,
@@ -331,13 +355,14 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     productSelector,
     provenanceRef,
     startsAt,
-  } = yield* preparePolicy(input, productIds);
+  } = yield* preparePolicy(input, [...productIds, input.retailProfileId]);
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
   yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
   yield* Effect.all(input.rankingProductIds.map((id) => bindVisibility(id, 'ALLOW')));
   yield* bindVisibility(deniedProductId, 'DENY');
+  yield* bindVisibility(retailProductId, 'DENY', `d26-retail-${marketId}-${retailProductId}`, input.retailProfileId);
   const revokeVisibility = yield* Effect.cached(
     Effect.gen(function* revokeVisibility() {
       const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({

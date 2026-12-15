@@ -93,7 +93,7 @@ import { isDiscoveryPublicationProof } from './commerce-search-discovery-publica
 import type { DiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
 import { isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
-import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
+import { isDiscoveryRetailProof, isDiscoverySubjectProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import { isDiscoveryTenantsProof } from './commerce-search-discovery-tenants.mts';
 import type { DiscoveryTenantPair, DiscoveryTenantsProof } from './commerce-search-discovery-tenants.mts';
@@ -140,6 +140,7 @@ export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITIO
 export const rankingScenarioKey = 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION';
 export const czechLexicalScenarioKey = 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION';
 export const englishLexicalScenarioKey = 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION';
+export const safeRelevanceScenarioKey = 'commerce/#1708/H5-R05/d24/NATIVE_COMPOSITION';
 export const facetRelevanceScenarioKey = 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION';
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
@@ -202,6 +203,7 @@ const scenarios = {
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
   revoked: { ...isolation, key: revokedScenarioKey },
+  safeRelevance: { ...correctness, key: safeRelevanceScenarioKey },
   sku: { ...ownerJourney, key: discoveryScenarioKey },
   staffRefusal: { ...isolation, key: staffRefusalScenarioKey },
   subtree: { ...correctness, key: subtreeScenarioKey },
@@ -323,6 +325,7 @@ type DiscoveryJourney = TenantObservation &
     readonly readAuditProof: DiscoveryReadAuditProof;
     readonly rebuildProof: DiscoveryRebuildProof;
     readonly restrictionProof: DiscoveryRestrictionProof;
+    readonly retailProfileId: string;
     readonly retailProof: DiscoveryRetailProof;
     readonly revocationProof: DiscoveryRevocationProof;
     readonly staffRefusalProof: DiscoveryStaffRefusalProof;
@@ -416,6 +419,17 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
                 | { readonly scenario: 'tenantB' }
                 | { readonly scenario: 'guestA' }
                 | { readonly scenario: 'guestB' }
+                | (RelevanceObservation &
+                    Pick<
+                      DiscoveryJourney,
+                      | 'compatibilityProof'
+                      | 'gtinProof'
+                      | 'privateFactsProof'
+                      | 'publicationProof'
+                      | 'questionsProof'
+                      | 'retailProfileId'
+                      | 'retailProof'
+                    > & { readonly scenario: 'safeRelevance' })
               ))
           | ({ readonly englishProjectionRevision: string; readonly lexicalProof: DiscoveryLexicalProof } & (
               | { readonly scenario: 'czechLexical' }
@@ -530,6 +544,20 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
     ['rankProduct1', 'rankProduct2', 'rankProduct3', 'rankProduct4', 'rankProduct5', 'rankProduct6', 'rankingRule'],
   ],
   ['relevance', ['setProduct4', 'setProduct5', 'setProduct6', 'redVariant', 'redSku', 'gtinVariant', 'variantGtin']],
+  [
+    'safeRelevance',
+    [
+      'hidden',
+      'denied',
+      'draftPage',
+      'withdrawnPage',
+      'secondProduct1',
+      'retailDenied',
+      'sharedSku',
+      'permittedPackage',
+      'absentVariant',
+    ],
+  ],
   ['staffRefusal', ['permitted', 'operator', 'absentOperator']],
   ['subtree', subtreeLabels],
 ]);
@@ -596,7 +624,10 @@ const isOperationsAnswer = (input: DiscoveryAnswers) =>
   isRecoveryAnswer(input);
 const isGuestTenantAnswer = (input: DiscoveryAnswers) => input.scenario === 'guestA' || input.scenario === 'guestB';
 const isTenantAnswer = (input: DiscoveryAnswers) =>
-  input.scenario === 'tenantA' || input.scenario === 'tenantB' || isGuestTenantAnswer(input);
+  input.scenario === 'tenantA' ||
+  input.scenario === 'tenantB' ||
+  isGuestTenantAnswer(input) ||
+  input.scenario === 'safeRelevance';
 
 const isLexicalAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'czechLexical' ||
@@ -911,6 +942,59 @@ const verifyCompatibilityAnswers = Effect.fnUntraced(function* verifyCompatibili
   return { caseCount, observations: {} };
 });
 
+const verifySafeRelevance = Effect.fnUntraced(function* verifySafeRelevance(
+  input: Extract<DiscoveryAnswers, { readonly scenario: 'safeRelevance' }>,
+) {
+  const { catalog, projectionRevision } = input;
+  if (
+    !isDiscoverySubjectProof(
+      input.retailProof,
+      catalog,
+      projectionRevision,
+      input.limitProductIds,
+      input.tenants.first.marketId,
+      input.retailProfileId,
+    ) ||
+    !isDiscoveryPrivateFactsProof(input.privateFactsProof, catalog, projectionRevision) ||
+    !isDiscoveryPublicationProof(input.publicationProof, input) ||
+    input.axis.productId !== input.limitProductIds[5] ||
+    !isDiscoveryRelevanceProof(
+      input.questionsProof,
+      catalog,
+      projectionRevision,
+      input.limitProductIds,
+      input.axis.redVariantId,
+      input.gtinVariantId,
+    ) ||
+    !isDiscoveryGtinProof(input.gtinProof, catalog, projectionRevision) ||
+    !isDiscoveryCompatibilityProof(input.compatibilityProof, input)
+  ) {
+    return yield* rejected();
+  }
+  // Tenant and denied-title probes (48), Guest/Retail/Guest rankings (3), private facts (6),
+  // Content lifecycle (12), impossible red + large under both policies (2), and code controls.
+  const caseCount =
+    48 + 3 + 6 + 12 + 2 + discoveryQuestionCounts.normalizedSku + discoveryQuestionCounts.attributedGtin;
+  return { caseCount, observations: {} };
+});
+
+const verifyTenantAnswers = Effect.fnUntraced(function* verifyTenantAnswers(
+  input: Extract<DiscoveryAnswers, TenantObservation & ProductsOnlyObservation>,
+) {
+  if (
+    !servingRevision(input.englishProjectionRevision) ||
+    !servingRevision(input.tenants.second.projectionRevision) ||
+    !servingRevision(input.tenants.second.englishProjectionRevision) ||
+    !isDiscoveryTenantsProof(input.tenantsProof, input)
+  ) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'safeRelevance') {
+    return yield* verifySafeRelevance(input);
+  }
+  return { caseCount: isGuestTenantAnswer(input) ? 6 : 18, observations: {} };
+});
+
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
   input: Extract<Exclude<DiscoveryAnswers, RecoveryObservation>, ProductsOnlyObservation>,
 ) {
@@ -918,15 +1002,7 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
     return yield* rejected();
   }
   if (isTenantAnswer(input)) {
-    if (
-      !servingRevision(input.englishProjectionRevision) ||
-      !servingRevision(input.tenants.second.projectionRevision) ||
-      !servingRevision(input.tenants.second.englishProjectionRevision) ||
-      !isDiscoveryTenantsProof(input.tenantsProof, input)
-    ) {
-      return yield* rejected();
-    }
-    return { caseCount: isGuestTenantAnswer(input) ? 6 : 18, observations: {} };
+    return yield* verifyTenantAnswers(input);
   }
   if (
     input.scenario === 'ranking' ||
@@ -1235,6 +1311,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
     [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
     [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
+    [{ scenario: 'safeRelevance' }, 'safe-relevance-manifest.json', 'h5-r05.jsonl'],
     [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],

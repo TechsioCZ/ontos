@@ -7,21 +7,21 @@ import { discoveryExpectedFacts } from '../../integration/support/commerce-searc
 import { startDiscoveryTenants } from '../../integration/support/commerce-search-discovery-tenants.mts';
 import { storefrontAppId } from './commerce-search-discovery-configuration.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
-import { exactSku, title } from './commerce-search-discovery-retail.spec.mts';
+import { exactSku, retailMarketId, title } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
-const scope = () => ({
+const scope = (marketId: string) => ({
   clientId: randomUUID(),
   legalEntityId: randomUUID(),
-  marketId: randomUUID(),
+  marketId,
   storefrontAppId,
   storefrontRegistrationId: randomUUID(),
   tenantId: randomUUID(),
 });
 export const tenants = {
-  first: { ...scope(), deniedProductId: randomUUID(), deniedVariantId: randomUUID() },
+  first: { ...scope(retailMarketId), deniedProductId: randomUUID(), deniedVariantId: randomUUID() },
   second: {
-    ...scope(),
+    ...scope(randomUUID()),
     englishProjectionRevision: `${randomUUID()}:2:4:0`,
     productIds: [randomUUID(), randomUUID()] as const,
     projectionRevision: `${randomUUID()}:2:4:0`,

@@ -63,6 +63,7 @@ import {
   publicationScenarioKey,
   rankingScenarioKey,
   relevanceScenarioKey,
+  safeRelevanceScenarioKey,
   retailScenarioKey,
   retryScenarioKey,
   verifyDiscoveryJourney,
@@ -171,6 +172,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
     guestProof: yield* journey().machineGuest(projectionRevision),
     limitProductIds: groupFixture.limitProductIds,
     projectionRevision,
+    retailProfileId: retail.profileId,
     runId: randomUUID(),
     scenario: 'sku' as const,
   };
@@ -178,6 +180,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
 
 // Exercise the real CLI proof reader and selection without writing an artifact or running a suite.
 const czechLexicalArtifactRef = 'h5-r03.jsonl';
+const setQuery = 'Kameninová sada';
 const manifestFile = 'manifest.json';
 const admit = (
   manifest: Effect.Success<ReturnType<typeof produceDiscoveryEvidence>>['manifest'],
@@ -965,7 +968,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         ...Object.values(catalog),
         ...groupFixture.limitProductIds,
         'Highland mug - visible',
-        'Kameninová sada',
+        setQuery,
         facts.exactSku.query,
         'nextCursor',
         'localeProof',
@@ -1092,7 +1095,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
       }
       const serialized = JSON.stringify({ manifest, row });
-      for (const value of [...groupFixture.limitProductIds, 'Kameninová sada', 'nextCursor', 'orderProof']) {
+      for (const value of [...groupFixture.limitProductIds, setQuery, 'nextCursor', 'orderProof']) {
         expect(serialized).not.toContain(value);
       }
     }),
@@ -1253,6 +1256,96 @@ describe('H1–H6 native D24 scenario evidence', () => {
         ...host.limitProductIds,
         ...rankings.map(({ query }) => query),
         'questionsProof',
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
+  it.effect('admits H5-R05 only for the same two tenants, Retail override, codes and publication lifecycle', () =>
+    Effect.gen(function* safeRelevance() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h5-r05.jsonl',
+        gtinProof: yield* journey().packaging(basis.projectionRevision),
+        questionsProof: yield* questionObservations(basis.projectionRevision),
+        retailProof: yield* journey().run(basis.projectionRevision),
+        scenario: 'safeRelevance' as const,
+      };
+      const { first, second } = host.tenants;
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), safeRelevanceScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1708/H5-R05/d24/NATIVE_COMPOSITION',
+      ]);
+      const { row: tenant } = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h2-01-tenant-a.jsonl',
+        scenario: 'tenantA',
+      });
+      const projectionRevision = `a:cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}:b:cs-CZ:${second.projectionRevision}:en-US:${second.englishProjectionRevision}`;
+      expect(row).toMatchObject({
+        caseCount: 92,
+        configRevision: tenant.configRevision,
+        fixtureId: structuredCorrectness,
+        projectionRevision,
+      });
+      const fixtureRecordRefs = [
+        'hidden',
+        'denied',
+        'draftPage',
+        'withdrawnPage',
+        'secondProduct1',
+        'retailDenied',
+        'sharedSku',
+        'permittedPackage',
+        'absentVariant',
+      ].map((label) => `fixture:guest-czech-mug:1:${label}`);
+      expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+      for (const key of [
+        tenantAScenarioKey,
+        guestAScenarioKey,
+        retailScenarioKey,
+        relevanceScenarioKey,
+        publicationScenarioKey,
+      ]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
+      }
+      for (const patch of [
+        { retailProfileId: randomUUID() },
+        { retailProof: { ...host.retailProof } },
+        { retailProof: yield* journey().run(`${randomUUID()}:2:4:0`) },
+        { questionsProof: { ...host.questionsProof } },
+        { gtinProof: { ...host.gtinProof } },
+        { gtinVariantId: randomUUID() },
+        { compatibilityProof: { ...host.compatibilityProof } },
+        { tenantsProof: { ...host.tenantsProof } },
+        { publicationProof: { ...host.publicationProof } },
+        { privateFactsProof: { ...host.privateFactsProof } },
+        { tenants: { ...host.tenants, first: { ...first, marketId: randomUUID() } } },
+        { tenants: { ...host.tenants, second: { ...second, englishProjectionRevision: host.projectionRevision } } },
+        { limitProductIds: host.limitProductIds.with(1, randomUUID()) },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        retail.profileId,
+        retail.principalId,
+        retail.email,
+        first.marketId,
+        second.tenantId,
+        ...host.limitProductIds,
+        ...second.productIds,
+        draftTitle,
+        offlinePassword,
+        cookie,
+        'retailProof',
+        setQuery,
       ]) {
         expect(serialized).not.toContain(value);
       }
@@ -1975,7 +2068,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 104 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 106 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -2065,6 +2158,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
         [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', czechLexicalArtifactRef],
         [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
+        [{ scenario: 'safeRelevance' }, 'safe-relevance-manifest.json', 'h5-r05.jsonl'],
         [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
         [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
@@ -2080,7 +2174,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(104);
+      expect(writes.size).toBe(106);
       expect([...writes]).toEqual([...expected]);
     }),
   );

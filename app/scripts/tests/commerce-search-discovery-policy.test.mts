@@ -26,7 +26,7 @@ const unexpectedReplacement = 'unexpected replacement';
 const duplicateReceipts = 'duplicate policy receipts';
 const catalogModule = 'commerce.catalog';
 const tenantId = randomUUID();
-const seedRequestCount = 2 + 2 * (3 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
+const seedRequestCount = 2 + 2 * (4 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
 const fixture = {
   compositionRevision: 'a'.repeat(64),
   deniedProductId: randomUUID(),
@@ -36,6 +36,7 @@ const fixture = {
   ownerBaseUrl: (appId: string) => `https://fixture.invalid/${appId}-api`,
   permittedProductId: randomUUID(),
   rankingProductIds: discoveryRankingCorpus.products.map(() => randomUUID()),
+  retailProfileId: randomUUID(),
   storefrontAppId: 'native-shop-cz',
   storefrontRegistrationId: randomUUID(),
   tenantId,
@@ -85,6 +86,7 @@ const exercise = (
   const permitted = policyReceipt(ownerTenant);
   const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
   const rankings = fixture.rankingProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
+  const retail = policyReceipt(ownerTenant);
   const first = policyReceipt(ownerTenant);
   const second = policyReceipt(ownerTenant);
   const lastLimit = limits.at(-1);
@@ -141,7 +143,7 @@ const exercise = (
     if (path !== createRule && path !== createBinding) {
       return new Response(null, { status: 404 });
     }
-    const receipt = [hidden, permitted, ...limits, ...rankings, denied, first, second][
+    const receipt = [hidden, permitted, ...limits, ...rankings, denied, retail, first, second][
       requests.filter((call) => call.path === path).length - 1
     ];
     if (!receipt) {
@@ -174,6 +176,7 @@ const exercise = (
     rankings,
     replacement,
     requests,
+    retail,
     revision,
     second,
     seed,
@@ -371,18 +374,23 @@ describe('Guest Czech Mug owner policy', () => {
 
   it.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
     Effect.gen(function* installPolicy() {
-      const { definitionRevisionRef, denied, hidden, limits, permitted, rankings, requests, seed } = exercise();
+      const { definitionRevisionRef, denied, hidden, limits, permitted, rankings, requests, retail, seed } = exercise();
       expect(limits).toHaveLength(6);
       expect(rankings).toHaveLength(6);
       const receipts = yield* seed;
       expect(receipts).toMatchObject({ hidden, permitted });
       const marketRef = ref(market, 'market', receipts.marketId);
       const sellingLegalEntityRef = ref('core.identity', 'legal-entity', fixture.legalEntityId);
+      const [, retailProductId] = fixture.limitProductIds;
+      if (retailProductId === undefined) {
+        throw new Error('Missing retail control');
+      }
       const policies = [
         { effect: 'DENY', productId: fixture.hiddenProductId, ...hidden },
         { effect: 'ALLOW', productId: fixture.permittedProductId, ...permitted },
         ...[...limits, ...rankings].map((control) => ({ ...control, effect: 'ALLOW' })),
         { effect: 'DENY', productId: fixture.deniedProductId, ...denied },
+        { effect: 'DENY', productId: retailProductId, ...retail },
       ];
       expect(requests.map(({ path }) => path)).toEqual([
         createMarket,
@@ -425,9 +433,19 @@ describe('Guest Czech Mug owner policy', () => {
           effect,
           purpose: 'VISIBILITY',
           selector: { kind: 'PRODUCT', productRef: ref(catalogModule, 'product', productId) },
+          stableCode: `${rule === retail.rule ? 'd26-retail' : 'd24'}-${receipts.marketId}-${productId}`,
         });
         expect(requests[index + 1]?.body).toMatchObject({
-          audience: { kind: 'SHARED' },
+          audience:
+            rule === retail.rule
+              ? {
+                  kind: 'SUBJECT',
+                  subject: {
+                    kind: 'RETAIL_CUSTOMER_PROFILE',
+                    profileRef: ref('commerce.customer-context', 'retail-customer-profile', fixture.retailProfileId),
+                  },
+                }
+              : { kind: 'SHARED' },
           commercialScope: {
             channelRef: ref('commerce.channel', 'channel', 'B2C'),
             commerceMarketRef: marketRef,
@@ -457,6 +475,7 @@ describe('Guest Czech Mug owner policy', () => {
         fixture.permittedProductId,
         ...fixture.limitProductIds,
         ...fixture.rankingProductIds,
+        fixture.retailProfileId,
         marketId,
         lastRanking.rule.stableRuleRef.resourceId,
         lastRanking.rule.initialRuleRevisionRef.sourceRef.resourceId,
@@ -691,6 +710,24 @@ describe('Guest Czech Mug owner policy', () => {
 
   it.effect('rejects missing, extra, aliased or malformed Products before asking for any authorization', () =>
     Effect.gen(function* rejectAliases() {
+      for (const retailProfileId of [
+        'invalid',
+        fixture.tenantId,
+        fixture.legalEntityId,
+        fixture.storefrontRegistrationId,
+        ...fixture.limitProductIds,
+        ...fixture.rankingProductIds,
+        fixture.permittedProductId,
+        fixture.hiddenProductId,
+        fixture.deniedProductId,
+      ]) {
+        const failure = yield* Effect.flip(
+          seedDiscoveryPolicy({ ...fixture, retailProfileId, signBuyer: unexpectedAuthorization }).pipe(
+            Effect.provide(discoveryOwnerActionLayer),
+          ),
+        );
+        expect(failure.message).toContain('distinct retail Profile');
+      }
       for (const deniedProductId of [fixture.hiddenProductId, fixture.permittedProductId, 'invalid']) {
         const failure = yield* Effect.flip(
           seedDiscoveryPolicy({

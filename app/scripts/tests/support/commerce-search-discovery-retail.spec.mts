@@ -37,7 +37,15 @@ export const retail = {
   profileId: randomUUID(),
   trustedOrigin: 'https://shop.invalid',
 };
-const marketId = randomUUID();
+export const retailMarketId = randomUUID();
+export const limitProductIds = [
+  randomUUID(),
+  randomUUID(),
+  randomUUID(),
+  randomUUID(),
+  randomUUID(),
+  randomUUID(),
+] as const;
 export const cookie = 'commerce-portal.session_token=opaque%2Bvalue%3D';
 export const revokedTitle = 'revoked:title';
 export const title = {
@@ -52,6 +60,23 @@ export const exactSku = {
 };
 const packageGtin = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 export const page = (item: Schema.JsonObject) => ({ items: [item], sort: 'RELEVANCE', state: 'results' });
+const subjectNames = [
+  'Kameninová sada bílá',
+  'Kameninová sada modrá',
+  'Kameninová sada černá',
+  'Kameninová sada zelená - držák',
+  'Kameninová sada žlutá',
+  'Kameninová sada červená',
+] as const;
+export const subjectPage = (signed: boolean) => {
+  const order = signed ? ([0, 2, 5, 3, 4] as const) : ([0, 2, 5, 1, 3, 4] as const);
+  return {
+    items: order.map((index) => ({ ...title, name: subjectNames[index], productId: limitProductIds[index] })),
+    sort: 'TITLE_ASC',
+    state: 'results',
+    total: signed ? 5 : 6,
+  };
+};
 const requestText = (request: HttpClientRequest.HttpClientRequest) =>
   Match.value(request.body).pipe(
     Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
@@ -159,15 +184,22 @@ export const journey = (
       expect(headers['ontos-channel']).toBe('B2C');
       expect(headers['origin']).toBeUndefined();
       const question = Match.value(payload['query']).pipe(
+        Match.when('Kameninová sada', () => 'subject' as const),
         Match.when(facts.title.query, () => 'title' as const),
         Match.when(facts.packageGtin.query, () => 'packageGtin' as const),
         Match.orElse(() => 'exactSku' as const),
       );
-      const query = { locale: facts.intent.languageTag, query: facts[question].query };
+      const query =
+        question === 'subject'
+          ? { locale: 'cs-CZ', query: 'Kameninová sada', sort: 'TITLE_ASC' }
+          : { locale: facts.intent.languageTag, query: facts[question].query };
       const signed = Object.hasOwn(payload, 'retail');
       const session = headers['ontos-customer-session'];
       if (signed) {
-        expect(payload).toStrictEqual({ ...query, retail: { marketId, retailProfileId: retail.profileId } });
+        expect(payload).toStrictEqual({
+          ...query,
+          retail: { marketId: retailMarketId, retailProfileId: retail.profileId },
+        });
         if (session === undefined) {
           return yield* send(`missing:${question}`, yield* problem('CUSTOMER_SESSION_REQUIRED'));
         }
@@ -184,7 +216,7 @@ export const journey = (
         }
       }
       return yield* send(`${signed ? 'retail' : 'guest'}:${question}`, {
-        body: page({ exactSku, packageGtin, title }[question]),
+        body: question === 'subject' ? subjectPage(signed) : page({ exactSku, packageGtin, title }[question]),
         headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
         status: 200,
       });
@@ -194,7 +226,8 @@ export const journey = (
     ...storefront,
     catalog,
     cccBaseUrl,
-    marketId,
+    limitProductIds,
+    marketId: retailMarketId,
     retail: { ...retail, revokeAccess: step('revoke') },
     verifyDisclosure: step('disclosure'),
   };
@@ -215,7 +248,7 @@ export const journey = (
       gtin: '4006381333931',
       languageTag: facts.intent.languageTag,
       legalEntityId: randomUUID(),
-      marketId,
+      marketId: retailMarketId,
       packageDefinitionId: randomUUID(),
       projectionRevision,
       storefrontAppId: randomUUID(),

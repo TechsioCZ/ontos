@@ -3,21 +3,28 @@ import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { isDiscoveryRetailProof } from '../integration/support/commerce-search-discovery-retail.mts';
+import {
+  isDiscoveryRetailProof,
+  isDiscoverySubjectProof,
+} from '../integration/support/commerce-search-discovery-retail.mts';
 import {
   catalog,
   cookie,
   exactSku,
   initialToken,
   journey,
+  limitProductIds,
   offlinePassword,
   page,
   retail,
+  retailMarketId,
+  subjectPage,
   revokedTitle,
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
 
+const guestSubject = 'guest:subject';
 const lane = randomUUID();
 const revision = `${lane}:1:2:0`;
 
@@ -32,7 +39,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
   );
 
   it.effect(
-    'checks both listings, waits for disclosure evidence, then replays the same session and keeps Guest separate',
+    'checks subject visibility around disclosure, waits for disclosure evidence, then replays the same session and keeps Guest separate',
     () =>
       Effect.gen(function* ordered() {
         const { events, guest, run } = journey();
@@ -41,6 +48,25 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         expect(before.exactSku.body).toContain(catalog.permittedVariant);
         const proof = yield* run(revision);
         expect(isDiscoveryRetailProof(proof, catalog, `${lane}:1:2:1`)).toBe(false);
+        expect(
+          isDiscoverySubjectProof(proof, catalog, revision, limitProductIds, retailMarketId, retail.profileId),
+        ).toBe(true);
+        expect(isDiscoverySubjectProof(proof, catalog, revision, limitProductIds, randomUUID(), retail.profileId)).toBe(
+          false,
+        );
+        expect(
+          isDiscoverySubjectProof(
+            proof,
+            catalog,
+            revision,
+            limitProductIds.toReversed(),
+            retailMarketId,
+            retail.profileId,
+          ),
+        ).toBe(false);
+        expect(isDiscoverySubjectProof(proof, catalog, revision, limitProductIds, retailMarketId, randomUUID())).toBe(
+          false,
+        );
         expect(Object.isFrozen(proof)).toBe(true);
         expect(isDiscoveryRetailProof(proof, catalog, revision)).toBe(true);
         expect(isDiscoveryRetailProof(Object.freeze({ ...proof }), catalog, revision)).toBe(false);
@@ -52,9 +78,12 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           'missing:title',
           'missing:exactSku',
           'portal',
+          guestSubject,
           'retail:title',
           'retail:exactSku',
+          'retail:subject',
           'disclosure',
+          guestSubject,
           'revoke',
           revokedTitle,
           'revoked:exactSku',
@@ -62,6 +91,40 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           'guest:title',
         ]);
       }),
+  );
+
+  it.effect('rejects a leaked denied product, wrong rank or inaccurate total on each subject probe', () =>
+    Effect.gen(function* wrongSubject() {
+      for (const [probe, signed] of [false, true, false].entries()) {
+        const expected = subjectPage(signed);
+        for (const body of [
+          subjectPage(!signed),
+          { ...expected, items: expected.items.toReversed() },
+          { ...expected, total: signed ? 6 : 5 },
+          {
+            ...expected,
+            items: expected.items.map((item, index) =>
+              index === 0 ? { ...item, productId: limitProductIds[1] } : item,
+            ),
+          },
+        ]) {
+          let seen = 0;
+          const { events, run } = journey((stage, reply) => {
+            if (!stage.endsWith(':subject')) {
+              return reply;
+            }
+            seen += 1;
+            if (seen === probe + 1) {
+              return { ...reply, body };
+            }
+            return reply;
+          });
+          yield* Effect.flip(run(revision));
+          expect(events.at(-1)).toBe(signed ? 'retail:subject' : guestSubject);
+          expect(seen).toBe(probe + 1);
+        }
+      }
+    }),
   );
 
   it.effect('stops before the next request if disclosure verification or revocation fails', () =>
