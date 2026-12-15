@@ -1,63 +1,99 @@
-import { Effect, FileSystem, Stream } from 'effect';
-import { ChildProcess } from 'effect/process';
-import { c14AppRoot } from './symmy-c14-product-runtime.mts';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { issueGatewayContext } from '@app/shared-contracts';
+import { SwitchLegalEntityResponseSchema } from '@app/shell-super-app/api';
+import { ManageSymmyRoutesPayloadSchema } from '@app/symmy-integration/actions/manage-symmy-routes';
+import { executeManageSymmyRoutesWithAuthorization } from '@app/symmy-integration/api/manage-symmy-routes-action/client';
+import { Effect, Redacted, Schema } from 'effect';
+import { Cookies, HttpBody, HttpClient } from 'effect/http';
+import { assert, expect } from 'effect-rstest';
 
-/** Production CLI entrypoints against the isolated fixture only. Never include process environment in diagnostics. */
-const run = Effect.fn('SymmyMembershipOperator.run')(function* run(
-  environment: Readonly<Record<string, string>>,
-  script: string,
-  args: readonly string[],
+import { resolveDeadOutboxDelivery } from '../../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
+import type { makeSymmyC14CustomerFixture } from './symmy-c14-customer-assignment-fixture.mts';
+import { customerFixtureUuid } from './symmy-c14-customer-native-authority.mts';
+import { customerWorkerKey } from './symmy-c14-customer-rules.mts';
+
+const symmyAppId = 'symmy-integration';
+const reason = 'Reconcile the original ERP membership pin';
+type CustomerFixture = Effect.Success<ReturnType<typeof makeSymmyC14CustomerFixture>>;
+type RouteChange = (typeof ManageSymmyRoutesPayloadSchema.Encoded)['changes'][number];
+
+/** The actual signed-in issuer operates the company routes; the API-key principal only submits work. */
+export const makeMembershipOperator = Effect.fn('SymmyMembershipOperator.make')(function* makeOperator(
+  fixture: CustomerFixture,
 ) {
-  const child = yield* ChildProcess.make('node', [script, ...args], {
-    cwd: c14AppRoot,
-    env: environment,
-    extendEnv: true,
-    stderr: 'pipe',
-    stdout: 'pipe',
+  const { admin, integration, legalEntityId, shell, tenantId } = fixture;
+  const symmy = fixture.ownerRuntimes.get(symmyAppId);
+  assert.isDefined(symmy);
+  const client = yield* HttpClient.HttpClient;
+  const session = yield* shell.fixtureHumanSession();
+  const baseUrl = `${shell.baseUrl}/shell-super-app-api`;
+  const selected = yield* client.post(`${baseUrl}/auth/legal-entity/switch`, {
+    body: yield* HttpBody.json({ legalEntityId }),
+    headers: { cookie: Redacted.value(session.cookie), origin: session.origin },
   });
-  const [code, out, err] = yield* Effect.all(
-    [
-      child.exitCode,
-      child.stdout.pipe(Stream.decodeText(), Stream.runCollect),
-      child.stderr.pipe(Stream.decodeText(), Stream.runCollect),
-    ],
-    { concurrency: 3 },
-  );
-  return { code: Number(code), errors: err.join(''), output: out.join('').trim() };
+  expect(selected.status).toBe(200);
+  expect(
+    yield* selected.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SwitchLegalEntityResponseSchema))),
+  ).toEqual({
+    selectedLegalEntityId: legalEntityId,
+  });
+  const original = Cookies.fromSetCookie(Redacted.value(session.cookie).split('; '));
+  const cookie = Redacted.make(Cookies.toCookieHeader(Cookies.merge(original, selected.cookies)));
+  const compositionRevision = fixture.snapshot.composition.revision;
+  const manage = Effect.fn('SymmyMembershipOperator.manage')(function* manage(change: RouteChange) {
+    const payload = yield* Schema.decodeEffect(ManageSymmyRoutesPayloadSchema)({
+      changes: [change],
+      integrationPrincipalId: integration.principalId,
+      reason,
+    });
+    const gateway = yield* issueGatewayContext(
+      { audience: symmyAppId, compositionRevision, legalEntityId },
+      { baseUrl, cookie: Redacted.value(cookie) },
+    );
+    const idempotencyKey = yield* customerFixtureUuid;
+    const answer = yield* executeManageSymmyRoutesWithAuthorization(
+      payload,
+      `Bearer ${gateway.token}`,
+      yield* customerFixtureUuid,
+      { baseUrl: `http://127.0.0.1:${symmy.port}/symmy-integration-api`, compositionRevision, idempotencyKey },
+    );
+    expect(answer.routes).toHaveLength(1);
+    const [route] = answer.routes;
+    assert.isDefined(route);
+    // The change token, operator and invocation must all belong to this committed, scoped runtime Action.
+    expect(
+      yield* admin`select r.database_session_user as writer, i.principal_id as actor
+      from symmy_integration.route_enrollment_records r join core.action_invocations i
+        on i.tenant_id=r.tenant_id and i.legal_entity_id=r.legal_entity_id
+        and r.stated_operator_ref=i.principal_id::text || '@' || i.action_invocation_id::text
+      where r.tenant_id=${tenantId} and r.legal_entity_id=${legalEntityId} and r.route_id=${route.routeId}
+        and r.change_token=${route.changeToken} and i.action_key='integration.symmy.manage-symmy-routes'
+        and i.idempotency_key=${idempotencyKey} and i.status='succeeded'`,
+    ).toEqual([{ actor: integration.issuerPrincipalId, writer: fixture.isolated.connections.runtime.user }]);
+    return route;
+  });
+  const workload = (_tag: 'END' | 'ENROLL', idempotencyKey: string) =>
+    client.post(`${baseUrl}/auth/identity/system-workload-enrollments`, {
+      body: HttpBody.jsonUnsafe({
+        _tag,
+        moduleKey: 'integration.symmy',
+        reason: 'Reconcile the original ERP delivery before changing executor',
+        workloadKey: customerWorkerKey,
+      }),
+      headers: { cookie: Redacted.value(cookie), 'idempotency-key': idempotencyKey, origin: session.origin },
+    });
+  // Core accepts a release only through its operator database role, not the route Action's runtime role.
+  const core = yield* testCoreDatabase;
+  const release = (outboxMessageId: string) =>
+    core.transaction((transaction) =>
+      resolveDeadOutboxDelivery(transaction, {
+        action: 'release',
+        operatorName: integration.issuerPrincipalId,
+        outboxMessageId,
+        reason,
+        tenantId,
+        workerKey: customerWorkerKey,
+      }),
+    );
+  return { manage, release, workload };
 });
-const reason = ['--operator', 'fixture-operator', '--reason', 'Reconcile the original ERP membership pin'];
-export const changeMembershipRoute = Effect.fn('SymmyMembershipOperator.route')(function* changeRoute(
-  environment: Readonly<Record<string, string>>,
-  request: string,
-  change: 'replace' | 'deactivate',
-  token: number,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'erp-route-' });
-  const path = `${dir}/route.json`;
-  yield* fs.writeFileString(path, request);
-  return yield* run(environment, 'verticals/symmy-integration/scripts/route-enrollment.mts', [
-    'apply',
-    '--request',
-    path,
-    `--${change}`,
-    String(token),
-    ...reason,
-  ]);
-});
-export const releaseMembershipDelivery = (
-  environment: Readonly<Record<string, string>>,
-  tenant: string,
-  message: string,
-  worker: string,
-) =>
-  run(environment, 'scripts/outbox-dead-delivery.mts', [
-    'release',
-    '--tenant-id',
-    tenant,
-    '--message-id',
-    message,
-    '--worker-key',
-    worker,
-    ...reason,
-  ]);

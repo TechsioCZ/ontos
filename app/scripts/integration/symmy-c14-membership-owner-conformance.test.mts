@@ -9,7 +9,7 @@ import { seedCustomerGroupMembershipSourceAuthority } from '@app/commerce-custom
 import { seedCustomerGroupSourceAuthority } from '@app/commerce-customer-context/testing/customer-group-source-authority';
 import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-context/testing/customer-group-source-observation';
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
-import { registerSystemWorkload } from '@app/core-runtime';
+import { isDatabaseGuardRefusal, registerSystemWorkload } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { matchTestCoreOutbox, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeOwnedSymmySubmitWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
@@ -21,19 +21,18 @@ import {
 } from '@app/privacy/testing/source-processing-governance-native';
 import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-processing-native';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
+import { SystemWorkloadEnrollmentResponseSchema } from '@app/shell-super-app/api';
+import { ManageSymmyRoutesActionIneligibleProblemSchema } from '@app/symmy-integration/api/manage-symmy-routes-action';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import {
-  SymmyRouteReferenceSchema,
-  SymmyRouteEnrollmentRequestSchema,
-} from '@app/symmy-integration/ops/route-enrollment';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import {
   SymmyInternalExecutionPlanSchema,
+  SymmyJobLifecyclePolicyRefSchema,
   SymmyRouteExecutionConfigurationSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { assert, expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Deferred, Effect, Fiber, Match, Option, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -53,19 +52,12 @@ import {
 } from './support/symmy-c14-membership-recovery.mts';
 import { membershipActionKey, membershipReceiptKey } from './support/symmy-c14-membership-rules.mts';
 import { startProductWorker, SymmyC14ProductFixtureUnavailable } from './support/symmy-c14-product-runtime.mts';
-import { changeMembershipRoute, releaseMembershipDelivery } from './support/symmy-membership-operator.mts';
+import { makeMembershipOperator } from './support/symmy-membership-operator.mts';
 import { internalSyncSource } from './support/symmy-c14-sync-plans.mts';
-import { recordSymmyRetentionPolicies } from './support/symmy-route-data-fixture.mts';
 
 const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
-const planJson = Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema));
 const governancePurpose = 'implementation-1096-registered-workload-gateway';
 const commerceModuleId = 'commerce.customer-context' as const;
-const groupOperation = (entrypointKey: string) => ({
-  entrypointKey,
-  moduleId: commerceModuleId,
-  schemaVersion: '1',
-});
 const receiptSchema = Schema.Struct({
   jobId: SymmyJobStatusResponseSchema.members[0].fields.jobId,
   status: Schema.Literal('queued'),
@@ -121,13 +113,6 @@ const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
   };
 });
 
-const workloadChange = (_tag: 'END' | 'ENROLL') => ({
-  _tag,
-  moduleKey: 'integration.symmy',
-  reason: 'Reconcile the original ERP delivery before changing executor',
-  workloadKey: customerWorkerKey,
-});
-
 it.live(
   'INTERNAL_C14 selected Group Membership route assigns the actual Retail profile and recovers its original native receipt',
   () =>
@@ -152,16 +137,39 @@ it.live(
           ],
         });
         const { admin, integration, isolated, legalEntityId, shell, systemId, tenantId } = fixture;
-        const sourceRouteId = yield* uuid;
-        const groupRouteId = yield* uuid;
-        const memberRouteId = yield* uuid;
+        const { environment } = fixture;
+        const manual = yield* prepareManualMembershipNativeFixture(fixture);
+        expect(manual.membership.management).toEqual({ kind: 'MANUAL' });
+        const operator = yield* makeMembershipOperator(fixture).pipe(Effect.provideService(PgClient.PgClient, admin));
         const groupRecordId = 'INTERNAL_C14_GROUP/source key:Žluťoučký';
         const selectedRouteCode = 'INTERNAL_C14_SELECTED_GROUP_ROUTE';
+        // Both routes must share the logical source the registered Action chose for this company and integration.
+        const groupRoute = yield* operator.manage({
+          kind: 'enable',
+          routeKey: 'customerGroupsBatch',
+          settings: {
+            retentionDays: 1,
+            source: { issuerId: internalSyncSource.issuerId, sourceNamespace: internalSyncSource.namespace },
+          },
+        });
+        expect(groupRoute.outcome).toBe('enrolled');
+        const [groupConfiguration] = yield* admin`select fixture_plan from symmy_integration.job_routes
+          where tenant_id=${tenantId} and route_id=${groupRoute.routeId} and active`.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Tuple([Schema.Struct({ fixture_plan: SymmyRouteExecutionConfigurationSchema })]),
+            ),
+          ),
+        );
+        const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = groupConfiguration.fixture_plan;
+        assert.isDefined(sourceRouteId);
+        assert.isDefined(sourceMappingVersion);
+        assert.isDefined(sourceRouteRevision);
         const groupSource = {
           issuer: internalSyncSource.issuerId,
-          mappingRevision: internalSyncSource.mappingVersion,
+          mappingRevision: sourceMappingVersion,
           namespace: internalSyncSource.namespace,
-          route: { id: sourceRouteId, revision: internalSyncSource.routeRevision },
+          route: { id: sourceRouteId, revision: sourceRouteRevision },
         };
         // The memberships are managed by the source that sent the customers, so its customer ids name them.
         // A namespace reserved for ERP memberships: the Symmy ledger alone issues the orders of this source.
@@ -212,50 +220,7 @@ it.live(
           },
           worker: registerSystemWorkload({ jobKey: customerWorkerKey }),
         });
-        // The group route enrolls the create and the definition read that fences each public group on the owner.
-        const groupConfiguration = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
-          items: [
-            {
-              effects: [
-                {
-                  effectKey: 'customer-group-create',
-                  operation: groupOperation('commerce.customer-context.create-customer-group'),
-                },
-                {
-                  effectKey: 'customer-group-definition-read',
-                  operation: groupOperation('commerce.customer-context.api.customer-group-definition-source'),
-                },
-              ],
-              itemKey: 'customer-group',
-              source: {
-                entityKind: 'CUSTOMER_GROUP',
-                issuerId: groupSource.issuer,
-                sourceNamespace: groupSource.namespace,
-                sourceRecordId: groupRecordId,
-              },
-            },
-          ],
-          sourceRouteId,
-        });
-        const groupPolicy = { policyId: 'INTERNAL_C14_MEMBERSHIP_GROUP_RETENTION', revision: '1' };
-        const memberPolicy = { policyId: 'INTERNAL_C14_MEMBERSHIP_ASSIGN_RETENTION', revision: '1' };
-        yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
-    values(${groupRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* planJson(groupConfiguration)}::jsonb,${internalSyncSource.mappingVersion},'customerGroupsBatch',${internalSyncSource.routeRevision},${yield* json(groupPolicy)}::jsonb)`;
-        // Each route's retention is route data the running Symmy owner reads per admission, written once its route is.
-        const retentionOf = (policy: { readonly policyId: string; readonly revision: string }, routeId: string) => ({
-          ...policy,
-          governanceLegalEntityId: legalEntityId,
-          retentionMs: 60_000,
-          routeId,
-          targetLegalEntityId: legalEntityId,
-          tenantId,
-        });
-        yield* recordSymmyRetentionPolicies(admin, [retentionOf(groupPolicy, groupRouteId)]);
-        const { environment } = fixture;
-        // The manual setup binds the human administrator's session, which then names the Group definition route reader:
-        // the Shell reads each code's current definition as the API-key integration principal before it admits.
-        const manual = yield* prepareManualMembershipNativeFixture(fixture);
-        expect(manual.membership.management).toEqual({ kind: 'MANUAL' });
+        // The same administrator names the API-key principal that reads definitions before admission.
         const commerce = fixture.ownerRuntimes.get('commerce-customer-context');
         assert.isDefined(commerce);
         yield* nameGroupDefinitionRouteReader({
@@ -331,17 +296,6 @@ it.live(
           expect(yield* observeCustomerGroupSourceNativeFixture(invalid).pipe(Effect.isFailure)).toBe(true);
         }
         const removalOccurrenceId = yield* uuid;
-        /**
-         * The occurrence the admission derives for the first customer (plan item `membership-0`) of a request on the
-         * member route that selects this group; the pinned plan of the first job checks it before it is relied on.
-         */
-        const membershipOccurrenceId = (idempotencyKey: string) =>
-          groupMembershipOccurrenceId({
-            groupId: group.value.groupRef.resourceId,
-            idempotencyKey,
-            itemKey: 'membership-0',
-            routeId: memberRouteId,
-          });
         const effectiveAdmissions = admin<{ record_id: string; role: string; subject_id: string }>`select distinct
           a.source_record->>'recordId' as record_id, a.role, a.privacy_subject_id as subject_id
           from privacy.source_processing_admissions a
@@ -376,32 +330,36 @@ it.live(
           },
           target: group.value.groupRef,
         };
-        // The selected group route enrolls the profile read and membership write; the selector binds the created group.
-        const memberConfiguration = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
-          items: [
-            {
-              effects: [
-                { effectKey: 'customer-group-assignment', operation: groupOperation(membershipActionKey) },
-                {
-                  effectKey: 'customer-profile-current',
-                  operation: groupOperation('commerce.customer-context.api.customer-profile-source'),
-                },
-              ],
-              itemKey: 'customer-group-assignment',
-              source: {
-                entityKind: 'CUSTOMER_GROUP_MEMBERSHIP',
-                issuerId: membershipSource.issuer,
-                sourceNamespace: membershipSource.namespace,
-                sourceRecordId: groupRecordId,
-              },
-            },
-          ],
-          selector,
-          sourceRouteId,
-        });
-        yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_code,route_revision,lifecycle_policy)
-    values(${memberRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['ERP_MEMBERSHIP_V1'],${yield* planJson(memberConfiguration)}::jsonb,${internalSyncSource.mappingVersion},'customerGroupCustomersBatch',${selectedRouteCode},${internalSyncSource.routeRevision},${yield* json(memberPolicy)}::jsonb)`;
-        yield* recordSymmyRetentionPolicies(admin, [retentionOf(memberPolicy, memberRouteId)]);
+        const memberRoute = { routeCode: selectedRouteCode, routeKey: 'customerGroupCustomersBatch' } as const;
+        const enable = {
+          ...memberRoute,
+          kind: 'enable',
+          settings: {
+            retentionDays: 1,
+            selector,
+            source: { issuerId: membershipSource.issuer, sourceNamespace: membershipSource.namespace },
+          },
+        } as const;
+        const enrollment = yield* operator.manage(enable);
+        expect(enrollment).toMatchObject({ ...memberRoute, outcome: 'enrolled' });
+        const memberRouteId = enrollment.routeId;
+        const [member] = yield* admin`select lifecycle_policy from symmy_integration.job_routes
+          where tenant_id=${tenantId} and route_id=${memberRouteId} and active and fixture_ids=array['ERP_MEMBERSHIP_V1']`.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Tuple([Schema.Struct({ lifecycle_policy: SymmyJobLifecyclePolicyRefSchema })]),
+            ),
+          ),
+        );
+        const memberPolicy = member.lifecycle_policy;
+        // The first pinned plan checks this occurrence before it is relied on for recovery.
+        const membershipOccurrenceId = (idempotencyKey: string) =>
+          groupMembershipOccurrenceId({
+            groupId: group.value.groupRef.resourceId,
+            idempotencyKey,
+            itemKey: 'membership-0',
+            routeId: memberRouteId,
+          });
         const selectorScope = {
           issuerId: groupSource.issuer,
           routeId: sourceRouteId,
@@ -769,7 +727,7 @@ it.live(
               effects: [
                 {
                   branchKind: 'CustomerHint',
-                  owner: groupOperation(membershipActionKey).moduleId,
+                  owner: commerceModuleId,
                   reason: 'missing_context',
                   status: 'unsupported',
                 },
@@ -920,41 +878,25 @@ it.live(
           );
         const refusalFor = (effectId: string) =>
           admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${effectId}`;
-        const routeReference = yield* Schema.decodeUnknownEffect(SymmyRouteReferenceSchema)({
-          legalEntityId,
-          principalId: integration.principalId,
-          routeCode: selectedRouteCode,
-          routeId: memberRouteId,
-          routeKey: 'customerGroupCustomersBatch',
-          tenantId,
+        // Only a committed change advances the token. A refused replacement must leave it usable for disable.
+        const routeToken = yield* Ref.make(enrollment.changeToken);
+        const changeRoute = Effect.fn('SymmyC14Membership.changeRoute')(function* changeRoute(
+          kind: 'enable' | 'disable',
+        ) {
+          const expectedChangeToken = yield* Ref.get(routeToken);
+          const answer = yield* operator.manage(
+            kind === 'enable' ? { ...enable, expectedChangeToken } : { ...memberRoute, expectedChangeToken, kind },
+          );
+          expect(answer).toMatchObject({
+            ...memberRoute,
+            outcome: kind === 'enable' ? 'replaced' : 'deactivated',
+            routeId: memberRouteId,
+          });
+          expect(answer.changeToken).not.toBe(expectedChangeToken);
+          yield* Ref.set(routeToken, answer.changeToken);
         });
-        const referenceJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteReferenceSchema))(
-          routeReference,
-        );
-        const routeToken = Effect.gen(function* routeToken() {
-          const [row] = yield* admin<{
-            token: number;
-          }>`select change_token as token from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${memberRouteId}`;
-          assert.isDefined(row);
-          return row.token;
-        });
-        const replacementConfiguration = {
-          ...(yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(memberConfiguration)),
-          sourceRouteRevision: internalSyncSource.routeRevision,
-        };
-        const replaceRequest = (revision: string) =>
-          Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
-            ...routeReference,
-            configuration: replacementConfiguration,
-            lifecyclePolicy: memberPolicy,
-            mappingVersion: internalSyncSource.mappingVersion,
-            routeRevision: revision,
-          }).pipe(Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(SymmyRouteEnrollmentRequestSchema))));
-        const deactivate = Effect.gen(function* deactivateRoute() {
-          const answer = yield* changeMembershipRoute(environment, referenceJson, 'deactivate', yield* routeToken);
-          expect(answer.code, answer.errors).toBe(0);
-          expect(answer.output).toContain('deactivated');
-        });
+        const deactivate = changeRoute('disable');
+        const replaceRoute = changeRoute('enable');
         const pinOnlyGrant = yield* enrollCustomerGrant();
         const pinModes = [
           'customer_grant',
@@ -1085,21 +1027,30 @@ it.live(
                 yield* admin`select state,owner_executor_principal_id,owner_request_hash from symmy_integration.job_effects where effect_id=${unsent.effectId}`,
               ).toEqual([{ owner_executor_principal_id: null, owner_request_hash: null, state: 'planned' }]);
             }
-            const release = releaseMembershipDelivery(environment, tenantId, delivery.message, customerWorkerKey);
-            expect((yield* release).code).not.toBe(0);
-            const replacement = yield* changeMembershipRoute(
-              environment,
-              yield* replaceRequest(`ERP_REENROLLED_${mode}`),
-              'replace',
-              yield* routeToken,
+            const release = operator.release(delivery.message);
+            expect(isDatabaseGuardRefusal(yield* release.pipe(Effect.flip))).toBe(true);
+            const resolutions = admin`select action, operator_name from core.outbox_delivery_resolutions
+              where tenant_id=${tenantId} and outbox_delivery_id=${delivery.id}`;
+            expect(yield* resolutions).toEqual([]);
+            const refusal = yield* replaceRoute.pipe(
+              Effect.flip,
+              Effect.filterOrFail(Schema.is(ManageSymmyRoutesActionIneligibleProblemSchema), () =>
+                unavailable('Expected a governed route replacement refusal'),
+              ),
             );
-            expect(replacement.code, replacement.errors).not.toBe(0);
-            expect(replacement.errors).toContain('outstanding_work');
+            expect(refusal.code).toBe('route_enrollment_refused');
+            expect(refusal.refusals?.map(({ code }) => code)).toEqual(['outstanding_work']);
+            expect(refusal.refusals?.[0]?.detail).toContain(pinOnlyJob.jobId);
             yield* deactivate;
             // No original delivery is running: the audited operator transition settled the pin itself.
             expect(yield* settledStatus(unsent.effectId)).toEqual([{ status: 'denied' }]);
-            const released = yield* release;
-            expect(released.code, released.errors).toBe(0);
+            expect(yield* release).toMatchObject({
+              action: 'release',
+              deliveryStatus: 'released',
+              outboxDeliveryId: delivery.id,
+              recordedBy: isolated.connections.admin.user,
+            });
+            expect(yield* resolutions).toEqual([{ action: 'release', operator_name: integration.issuerPrincipalId }]);
           } else {
             // Pause exactly one native Commerce route; both Privacy grants are positive.
             expect(yield* setRouteActive(false)).toHaveLength(1);
@@ -1110,13 +1061,7 @@ it.live(
           expect(yield* receiptsFor(unsent.effectId)).toEqual([]);
           expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'PURGED' }]);
           if (releaseCase) {
-            const restored = yield* changeMembershipRoute(
-              environment,
-              yield* replaceRequest(`ERP_REENROLLED_${mode}`),
-              'replace',
-              yield* routeToken,
-            );
-            expect(restored.code, restored.errors).toBe(0);
+            yield* replaceRoute;
             const followingResponse = yield* submit(selectedCode, `ERP_SUCCESSOR_AFTER_${mode}`);
             expect(followingResponse.status).toBe(202);
             const job = yield* followingResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
@@ -1160,13 +1105,7 @@ it.live(
         yield* admin`drop trigger erp_fixture_wrong_key on core.action_invocations`;
         yield* deactivate;
         expect(yield* settledStatus(wrong.effectId)).toEqual([{ status: 'denied' }]);
-        const reopened = yield* changeMembershipRoute(
-          environment,
-          yield* replaceRequest('ERP_INFLIGHT'),
-          'replace',
-          yield* routeToken,
-        );
-        expect(reopened.code, reopened.errors).toBe(0);
+        yield* replaceRoute;
 
         const inFlightResponse = yield* submit(selectedCode, 'ERP_SUCCESS_AT_FENCE');
         expect(inFlightResponse.status).toBe(202);
@@ -1202,13 +1141,7 @@ it.live(
         expect(yield* receiptsFor(inFlight.effectId)).toHaveLength(1);
         yield* inFlightWorker.child.kill();
         yield* inFlightWorker.child.exitCode;
-        const afterCommit = yield* changeMembershipRoute(
-          environment,
-          yield* replaceRequest('ERP_AFTER_FENCED_SUCCESS'),
-          'replace',
-          yield* routeToken,
-        );
-        expect(afterCommit.code, afterCommit.errors).toBe(0);
+        yield* replaceRoute;
         const probe = yield* submit(selectedCode, 'INTERNAL_VERIFIED_CUSTOMER_BEFORE_RETIREMENT');
         expect(probe.status).toBe(202);
         const prepared = yield* probe.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
@@ -1330,22 +1263,14 @@ it.live(
         expect(yield* admittedJobs).toEqual(jobsBeforeDenial);
         // END cannot archive the executor while the lost acknowledgement is pinned, even though the
         // owner invocation already holds its rejection. No bindings or archive record may escape the rollback.
-        const session = yield* shell.fixtureHumanSession();
-        const refusedEnd = yield* client.post(
-          `${shell.baseUrl}/shell-super-app-api/auth/identity/system-workload-enrollments`,
-          {
-            body: HttpBody.jsonUnsafe(workloadChange('END')),
-            headers: {
-              cookie: Redacted.value(session.cookie),
-              'idempotency-key': 'ERP_END_WITH_UNSETTLED_PIN',
-              origin: session.origin,
-            },
-          },
-        );
-        expect(refusedEnd.status).toBeGreaterThanOrEqual(400);
-        expect(
-          yield* admin`select status from core.access_workload_bindings where tenant_id=${tenantId} and principal_id=${systemId} and workload_key=${customerWorkerKey}`,
-        ).toEqual([{ status: 'active' }]);
+        const executorState = (principalId: string) =>
+          admin`select p.status as principal, b.status as binding from core.principals p
+            join core.access_workload_bindings b using (tenant_id, principal_id)
+            where p.tenant_id=${tenantId} and p.principal_id=${principalId} and p.kind='system'
+              and p.system_workload_key=${customerWorkerKey} and b.workload_key=p.system_workload_key`;
+        const refusedEnd = yield* operator.workload('END', 'ERP_END_WITH_UNSETTLED_PIN');
+        expect(refusedEnd.status).toBe(503);
+        expect(yield* executorState(systemId)).toEqual([{ binding: 'active', principal: 'active' }]);
         const submitterControl = makeOwnedSymmySubmitWorkloadControlNative({
           integrationPrincipalId: integration.principalId,
           operatorPrincipalId: integration.issuerPrincipalId,
@@ -1355,7 +1280,7 @@ it.live(
           tenantId,
         });
         const beforeFence = yield* submitterControl;
-        yield* beforeFence.revoke().pipe(Effect.flip);
+        expect((yield* beforeFence.revoke().pipe(Effect.flip)).stage).toBe('binding-revoke');
         expect(
           yield* admin`select status from core.access_workload_bindings where binding_id=${beforeFence.originalBinding.bindingId}`,
         ).toEqual([{ status: 'active' }]);
@@ -1367,25 +1292,26 @@ it.live(
         expect(
           yield* admin`select status from core.access_workload_bindings where binding_id=${afterFence.originalBinding.bindingId}`,
         ).toEqual([{ status: 'revoked' }]);
-        const ended = yield* shell.changeFixtureSystemWorkloadEnrollment({
-          idempotencyKey: 'ERP_END_RECONCILED',
-          payload: workloadChange('END'),
-        });
+        const end = yield* operator.workload('END', 'ERP_END_RECONCILED');
+        expect(end.status).toBe(200);
+        const decodeWorkload = Schema.decodeUnknownEffect(SystemWorkloadEnrollmentResponseSchema);
+        const ended = yield* end.json.pipe(Effect.flatMap(decodeWorkload));
         expect(
           Match.value(ended).pipe(
             Match.tag('ENDED', (answer) => answer.principalId),
             Match.orElse((answer) => answer._tag),
           ),
         ).toBe(systemId);
-        const enrolled = yield* shell.changeFixtureSystemWorkloadEnrollment({
-          idempotencyKey: 'ERP_ENROLL_SUCCESSOR',
-          payload: workloadChange('ENROLL'),
-        });
+        expect(yield* executorState(systemId)).toEqual([{ binding: 'revoked', principal: 'archived' }]);
+        const enroll = yield* operator.workload('ENROLL', 'ERP_ENROLL_SUCCESSOR');
+        expect(enroll.status).toBe(200);
+        const enrolled = yield* enroll.json.pipe(Effect.flatMap(decodeWorkload));
         const successorExecutor = yield* Match.value(enrolled).pipe(
           Match.tag('ENROLLED', (answer) => Effect.succeed(answer.principalId)),
           Match.orElse(() => Effect.fail(unavailable('No successor enrollment'))),
         );
         expect(successorExecutor).not.toBe(systemId);
+        expect(yield* executorState(successorExecutor)).toEqual([{ binding: 'active', principal: 'active' }]);
         expect(yield* purge(next.jobId)).toEqual([{ status: 'PURGED' }]);
         // The operator already settled the unpinned successor in the closed epoch. A new worker
         // observes that terminal refusal without impersonating either retired principal.
