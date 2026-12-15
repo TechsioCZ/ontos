@@ -135,11 +135,32 @@ const read = (store: CoreSearchRepresentationStore, identity: RepresentationIden
   store.read(identity, eligible(identity), identity.generation);
 
 const textFixtures = [
-  { format: 'txt', text: 'first\nsecond', values: ['first', 'second'] },
-  { format: 'csv', text: 'first,"second, quoted"', values: ['first', 'second, quoted'] },
+  {
+    format: 'txt',
+    second: { end: 12, kind: 'text_span', start: 6 },
+    text: 'first\nsecond',
+    values: ['first', 'second'],
+  },
+  {
+    format: 'csv',
+    second: { column: 1, kind: 'csv_cell', record: 0 },
+    text: 'first,"second, quoted"',
+    values: ['first', 'second, quoted'],
+  },
+  {
+    format: 'html',
+    second: { elementRef: 'element@12', end: 29, kind: 'html_text', offsetUnit: 'utf16_code_unit', start: 15 },
+    text: '<p>first</p><p>second &amp; 2</p><p hidden>private</p>',
+    values: ['first', 'second & 2'],
+  },
 ] as const;
 
-const checkTextFixture = Effect.fnUntraced(function* check({ format, text, values }: (typeof textFixtures)[number]) {
+const checkTextFixture = Effect.fnUntraced(function* check({
+  format,
+  second,
+  text,
+  values,
+}: (typeof textFixtures)[number]) {
   const bytes = encode(text);
   const identity = identityFor(bytes, format);
   const store = processingStore();
@@ -150,19 +171,17 @@ const checkTextFixture = Effect.fnUntraced(function* check({ format, text, value
   expect(result.kind).toBe('ready');
   if (result.kind === 'ready') {
     expect(result.content.fragments.map((fragment) => fragment.text)).toEqual(values);
-    expect(result.content.fragments[1]?.locator).toMatchObject(
-      format === 'csv' ? { column: 1, kind: 'csv_cell', record: 0 } : { end: 12, kind: 'text_span', start: 6 },
-    );
+    expect(result.content.fragments[1]?.locator).toMatchObject(second);
   }
 });
 
-it.effect('publishes the text and exact loci from TXT and CSV', () =>
+it.effect('publishes the text and exact loci from TXT, CSV and HTML', () =>
   Effect.forEach(textFixtures, checkTextFixture, { discard: true }),
 );
 
-it.effect('marks all nine other formats unsupported without opening bytes', () => {
-  const formats = REPRESENTATION_FORMATS.filter((format) => format !== 'txt' && format !== 'csv');
-  expect(formats).toHaveLength(9);
+it.effect('marks all eight other formats unsupported without opening bytes', () => {
+  const formats = REPRESENTATION_FORMATS.filter((format) => !textFixtures.some((fixture) => fixture.format === format));
+  expect(formats).toHaveLength(8);
   return Effect.forEach(
     formats,
     Effect.fnUntraced(function* unsupported(format) {
@@ -270,6 +289,20 @@ it.effect('does not publish beyond byte, character, or fragment budgets', () =>
     }),
     { discard: true },
   ),
+);
+
+it.effect('never publishes a partial HTML result when a later text node exceeds the fragment budget', () =>
+  Effect.gen(function* boundedHtml() {
+    const bytes = encode('<p>a&amp;b</p><p>later</p>');
+    const identity = identityFor(bytes, 'html');
+    const store = processingStore();
+    const input = inputFor(identity, store, readerFor(identity, Stream.make(bytes)));
+    expect(yield* processRepresentation({ ...input, limits: { ...limits, maxFragments: 1 } })).toEqual({
+      kind: 'settled',
+      reason: 'fragment_limit',
+    });
+    expect(yield* read(store, identity)).toEqual({ kind: 'unready', reason: 'failed' });
+  }),
 );
 
 it.effect('settles an unanswered byte stream at the extraction deadline', () =>

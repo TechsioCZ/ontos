@@ -1038,6 +1038,9 @@ importers:
       effect:
         specifier: 4.1.4
         version: 4.1.4
+      htmlparser2:
+        specifier: 12.0.0
+        version: 12.0.0
       react:
         specifier: 19.3.1
         version: 19.3.1

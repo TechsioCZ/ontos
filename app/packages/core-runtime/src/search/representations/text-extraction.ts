@@ -5,7 +5,7 @@ import { Hex } from 'effect/encoding';
 import type { MediaAssetRef } from '../../resources/media-asset.ts';
 import { representationCapability } from './capabilities.ts';
 import type { RepresentationTextAdapter } from './capabilities.ts';
-import { RepresentationExtractionFailure } from './extraction-error.ts';
+import { extractionFailure as fail } from './extraction-error.ts';
 import type { ExtractionFailureReason } from './extraction-error.ts';
 import { representationIdentityKey } from './contracts.ts';
 import type {
@@ -17,6 +17,7 @@ import type {
 } from './contracts.ts';
 import { MalformedCsvCell, malformedCsvCellLocus, representationFragmentLocus } from './fragment-locus.ts';
 import type { MalformedCsvCellLocus } from './fragment-locus.ts';
+import { extractHtml } from './html-extraction.ts';
 import { representationUseBarrier, snapshotRepresentationIdentity } from './source.ts';
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 
@@ -74,13 +75,9 @@ export type DeterministicExtractionOutcome =
         | 'governed_byte_read_unavailable'
         | 'authority_unready'
         | 'adapter_missing'
-        | 'html_parser_missing'
         | 'model_not_activated'
         | 'incompatible_extractor';
     };
-
-const fail = (reason: NonCsvFailureReason, cause?: unknown) =>
-  Object.assign(new RepresentationExtractionFailure({ cause, reason }), { reason });
 
 type DeterministicExtractionFailure = ReturnType<typeof fail>;
 
@@ -265,6 +262,7 @@ const extractWithAdapter = (adapter: RepresentationTextAdapter, text: string, li
   Match.value(adapter).pipe(
     Match.when('txt', () => extractTxt(text, limits)),
     Match.when('csv', () => extractCsv(text, limits)),
+    Match.when('html', () => extractHtml(text, limits.maxFragments)),
     Match.exhaustive,
   );
 
