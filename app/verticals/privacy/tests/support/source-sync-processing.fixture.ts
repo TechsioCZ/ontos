@@ -2,6 +2,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Layer } from 'effect';
+import { expect } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import type { SourceSyncProcessingPolicy } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 
@@ -30,6 +31,20 @@ export const makeSourceSyncProcessingFixture = (
       return Effect.succeed([{ record: policy }]);
     }
     if (sql.startsWith('select ') && sql.includes('anti_resurrection_protections')) {
+      return Effect.succeed([]);
+    }
+    // A non-matching sync policy falls back to the scoped route ledger, which has no grant here.
+    if (
+      sql ===
+      'select "authorization_record" from "privacy"."source_processing_authorizations" where (("privacy"."source_processing_authorizations"."tenant_id" = $1) and ("privacy"."source_processing_authorizations"."legal_entity_id" = $2) and ("privacy"."source_processing_authorizations"."source_issuer" = $3) and ("privacy"."source_processing_authorizations"."source_namespace" = $4) and ("privacy"."source_processing_authorizations"."source_route_ref" = $5))'
+    ) {
+      expect(parameters).toEqual([
+        scope.tenantId,
+        scope.legalEntityId,
+        policy.issuer,
+        policy.namespace,
+        policy.customerRouteId,
+      ]);
       return Effect.succeed([]);
     }
     return Effect.die('Unexpected SQL in readonly sourceSync-policy fixture');

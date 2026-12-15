@@ -32,6 +32,7 @@ import { CreatePrivacySubjectPayloadSchema } from '../../shared/actions/create-p
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
 
 const ids = {
   legalEntityId: '10000000-0000-4000-8000-000000000002',
@@ -776,14 +777,20 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         source: oneSource,
         target: { kind: 'PARTY', resourceId: '20000000-0000-4000-8000-000000000025' },
       });
-      let exactContextsRead = 0;
+      const unrelatedContext = makeSourceProcessingFixture({ ...ids, authMethod: scope.authMethod }).context;
+      let exactUsesCompared = 0;
       const exactOnly: SourceProcessingEligibilityServices = {
         ...services(),
         authorizations: () => Effect.die('An organization business intent never consults the route authorization'),
-        get contexts() {
-          exactContextsRead += 1;
-          return [];
-        },
+        contexts: [
+          {
+            ...unrelatedContext,
+            get request() {
+              exactUsesCompared += 1;
+              return unrelatedContext.request;
+            },
+          },
+        ],
         resolveSubject: () => Effect.die('An organization business intent never resolves an admitted subject'),
       };
       expect(
@@ -794,16 +801,21 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         ),
       ).toMatchObject({ outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' });
-      expect(exactContextsRead).toBe(1);
+      expect(exactUsesCompared).toBe(1);
       // The same signed personal intake is governed by the route and never by an exact context.
       const { organizationBusinessUse: _use, ...personal } = company;
-      let personalContextsRead = 0;
+      let personalExactUsesCompared = 0;
       const routeOnly: SourceProcessingEligibilityServices = {
         ...services(),
-        get contexts() {
-          personalContextsRead += 1;
-          return [];
-        },
+        contexts: [
+          {
+            ...unrelatedContext,
+            get request() {
+              personalExactUsesCompared += 1;
+              return personal;
+            },
+          },
+        ],
       };
       expect(
         (yield* evaluateSourceProcessingEligibility(
@@ -813,7 +825,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         )).outcome,
       ).toBe('DENIED');
-      expect(personalContextsRead).toBe(0);
+      expect(personalExactUsesCompared).toBe(0);
     }),
   );
   it('lets a first-contact customer name its own contact point, and only through its admission', () => {
