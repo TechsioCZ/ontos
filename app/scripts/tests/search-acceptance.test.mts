@@ -21,6 +21,7 @@ import {
   missingEvidence,
   missingFile,
   missingInfrastructure,
+  missingOwner,
   processFailure,
 } from '../search-evidence/inventory-h.mts';
 import { acceptanceInventoryJ } from '../search-evidence/inventory-j.mts';
@@ -725,6 +726,55 @@ describe('Search acceptance evidence runner', () => {
         expect(rows.find((row) => searchEvidenceRowKey(row) === tenantAKey)?.status).toBe(pass);
         expect(rows.find((row) => searchEvidenceRowKey(row) === tenantBKey)?.status).toBe(notRun);
         expect(summaries).toContainEqual(selectedSummary(blocked));
+      }),
+    ),
+  );
+
+  it.effect('blocks H1-09 even after a successful focused suite, except for dry-run exit status', () =>
+    runWithNode(
+      Effect.gen(function* checkMandatoryPort() {
+        const scenario = 'commerce/#1704/H1-09/d24/NATIVE_COMPOSITION';
+        const env = { ...provisioned, ...(yield* recordingPnpm) };
+        for (const flags of [[], [proof], [dryRun]]) {
+          const result = yield* invoke([...flags, scenarioFlag, scenario], env);
+          expect(result.status, result.stderr).toBe(flags.includes(dryRun) ? 0 : 1);
+          const { rows, summaries } = yield* readOutput(result.stdout);
+          const row = rows.find((item) => searchEvidenceRowKey(item) === scenario);
+          expect(row).toMatchObject({
+            dependencyIssue: 1694,
+            dependencyOwner: 'Catalog / Category',
+            reasonCode: missingOwner,
+            status: blocked,
+          });
+          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(
+            'exact Current public Category from a D24 search hit',
+          );
+          expect(summaries).toContainEqual(selectedSummary(blocked));
+        }
+        const injected = yield* proofFixture(scenario);
+        const rejected = yield* invoke(injected.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(knownMissing);
+      }),
+    ),
+  );
+
+  it.effect('keeps Category open and H1-09 blocked independently of D24 group discovery', () =>
+    runWithNode(
+      Effect.gen(function* checkCategoryOpen() {
+        const groups = yield* proofFixture('commerce/#1704/H1-05/d24/NATIVE_COMPOSITION');
+        const result = yield* invoke(groups.args);
+        expect(result.status, result.stderr).toBe(0);
+        const { rows } = yield* readOutput(result.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === groups.scenario)?.status).toBe(pass);
+        for (const variant of ['H1-09/d24', 'H1-05/category']) {
+          const key = `commerce/#1704/${variant}/NATIVE_COMPOSITION`;
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            dependencyIssue: 1694,
+            reasonCode: missingOwner,
+            status: blocked,
+          });
+        }
       }),
     ),
   );

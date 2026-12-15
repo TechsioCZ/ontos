@@ -502,11 +502,16 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
       scenarios,
     });
     const suiteFailed = diagnostics.some(({ status }) => status === failStatus || status === blockedStatus);
-    const selectedFileBlocked = rows.some(
+    const selectedPrerequisiteBlocked = rows.some(
       (row) =>
-        row.status === blockedStatus && row.reasonCode === missingFile && selectedKeys.has(searchEvidenceRowKey(row)),
+        row.status === blockedStatus &&
+        selectedKeys.has(searchEvidenceRowKey(row)) &&
+        (row.reasonCode === missingFile ||
+          (options.scenario !== undefined && row.obligation === 'mandatory' && row.reasonCode === missingOwner)),
     );
-    const executionFailed = options.proof ? !acceptable(proofRollup.status) : suiteFailed || selectedFileBlocked;
+    const executionFailed = options.proof
+      ? !acceptable(proofRollup.status)
+      : suiteFailed || selectedPrerequisiteBlocked;
     const exitCode = !options.dryRun && executionFailed ? 1 : 0;
     yield* Effect.forEach(rows, (row) => encodeRow(row).pipe(Effect.flatMap(Console.log)), { discard: true });
     yield* Effect.forEach(

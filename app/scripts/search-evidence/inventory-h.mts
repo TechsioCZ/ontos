@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v7';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v8';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -67,7 +67,7 @@ const listingMetric = blocker(
 const currentCategory = blocker(
   1694,
   category,
-  'Exercise Current Category discovery and owner-approved open through D24.',
+  'Open the exact Current public Category from a D24 search hit through the owner-approved Category port.',
 );
 const currentContent = blocker(
   1460,
@@ -426,7 +426,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ['H1-05', 'Category and Current public Content are separate locale-correct groups.'],
     ['H1-07', 'Owner changes after a hit are observed by a separate Current detail read; a hit is not a grant.'],
     ['H1-08', 'Foreign context returns no cross data and no fallback; effective I4 policies stay distinct.'],
-    ['H1-09', 'A missing mandatory owner port produces a named prerequisite, not success.'],
+    ['H1-09', 'A missing mandatory owner port produces a named prerequisite, not success.', currentCategory],
     ['H1-10', 'Full and autocomplete hybrid membership preserves hard predicates, typed source proof and bounds.'],
   ]),
   ...commerceCases(1704, marketplace, 'openCurrentDetail', nativeBoundary, 'd25', guestA, [
