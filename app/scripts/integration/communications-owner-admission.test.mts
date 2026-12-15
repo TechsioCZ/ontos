@@ -6,6 +6,9 @@ import {
   ActionRuntime,
   ContextAccessLive,
   GatewayScopeGrantRegistrar,
+  loadDatabaseConfig,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  PARTY_REGISTRY_REQUEST_IDENTITY,
   makeActionRuntimeLive,
   makeOperationalScopeRepository,
   makeOperationalScopeResolver,
@@ -21,7 +24,7 @@ import {
   TenantModuleStateService,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
-import type { GatewayAssertionRedemptionInput, TrustedPrincipalContext } from '@app/core-runtime';
+import type { DatabaseIdentity, GatewayAssertionRedemptionInput, TrustedPrincipalContext } from '@app/core-runtime';
 import {
   ActionRepositoryLive,
   ModuleEntrypointGatewayLive,
@@ -42,6 +45,13 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
+import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import { accessCatalogOwnerPin } from '../../packages/core-runtime/src/access/catalog/approval.ts';
+import { AccessChangesStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
+import {
+  AccessCatalogSnapshotWriter,
+  makeAccessCatalogSnapshotWriterLive,
+} from '../../packages/core-runtime/src/access/intent/catalog-snapshot-writer.ts';
 import { AccessScopeIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import {
   preserveSystemPrincipalContextTrust,
@@ -307,12 +317,22 @@ const transport = (targetModuleKey: string) => ({ correlationId: randomUUID(), t
 const platform = NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer));
 const connect = (url: string) =>
   Layer.build(PgClient.layer({ url: Redacted.make(url) }).pipe(Layer.provideMerge(Reactivity.layer)));
-const roleUrl = (connectionString: string, role: string) => {
-  const url = new URL(connectionString);
-  url.username = role;
-  url.password = role;
-  return url.href;
-};
+// Keep every connection on the isolated database. The source supplies only the
+// credentials for the exact identity on that same server.
+const connectAs = Effect.fn('OwnerAdmission.connectAs')(function* connectAs(
+  connectionString: string,
+  identity: DatabaseIdentity,
+) {
+  const role = yield* loadDatabaseConfig({ envPath: '/dev/null', identity });
+  const credentials = new URL(role.connectionString);
+  const target = new URL(connectionString);
+  if (credentials.host !== target.host || role.user !== identity.role) {
+    return yield* Effect.die('The owner fixture database identity belongs to a different target');
+  }
+  target.username = credentials.username;
+  target.password = credentials.password;
+  return yield* connect(target.href);
+});
 
 const scopeOnlyIntent = Layer.succeed(AccessIntent, {
   authorityFor: (scope) => ({
@@ -393,7 +413,9 @@ const world = Effect.gen(function* admissionWorld() {
   );
   expect(unpublished).toEqual([]);
   const shellDeployment = { appId: 'shell-super-app', buildMarker: shellDeliveryUnit.buildMarker } as const;
+  const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(workspaceRoot, shellDeployment.appId);
   const shellDocument = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+    accessCatalogSha256,
     contributionAbi: { id: 'ontos.shell-contributions', version: '1' },
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     deployment: shellDeployment,
@@ -410,10 +432,20 @@ const world = Effect.gen(function* admissionWorld() {
     purpose: 'implementation-1618-owner-admission',
   });
   const admin = yield* connect(isolated.connections.admin.connectionString);
+  // This schema-only fixture seeds workload bindings without bootstrapping a human
+  // owner. Publish the initial field catalog from the same approved deployments.
+  const modules = yield* readApprovedAccessCatalog(workspaceRoot, approvedCatalogPins(contracts, accessCatalogSha256));
+  const publisher = makeAccessCatalogSnapshotWriterLive(snapshot.composition.revision).pipe(
+    Layer.provide(AccessChangesStoreLive),
+    Layer.provide(Layer.succeed(CoreDatabase, { executor: yield* testCoreDatabase.pipe(Effect.provide(admin)) })),
+  );
+  const catalogWriter = Context.get(yield* Layer.build(publisher), AccessCatalogSnapshotWriter);
+  yield* catalogWriter.ensureInitialRelease({ modules });
+
   const executor = yield* testCoreDatabase.pipe(
     Effect.provide(yield* connect(isolated.connections.runtime.connectionString)),
   );
-  const issuerClient = yield* connect(roleUrl(isolated.connections.runtime.connectionString, 'shell_gateway_issuer'));
+  const issuerClient = yield* connectAs(isolated.connections.runtime.connectionString, SHELL_GATEWAY_ISSUER_IDENTITY);
   const auth = yield* makeAuthDatabase({ connectionString: isolated.connections.runtime.connectionString });
 
   const tenantId = randomUUID();
@@ -1106,7 +1138,7 @@ const world = Effect.gen(function* admissionWorld() {
 
   /** Party Registry's own runtime, over its own database role. */
   const partyExecutor = yield* testCoreDatabase.pipe(
-    Effect.provide(yield* connect(roleUrl(isolated.connections.runtime.connectionString, 'party_registry_runtime'))),
+    Effect.provide(yield* connectAs(isolated.connections.runtime.connectionString, PARTY_REGISTRY_REQUEST_IDENTITY)),
   );
   const partyPersistence = Layer.succeed(CoreDatabase, { executor: partyExecutor });
   const partyAccess = AccessDecisionLive.pipe(Layer.provideMerge(accessPorts), Layer.provide(partyPersistence));
