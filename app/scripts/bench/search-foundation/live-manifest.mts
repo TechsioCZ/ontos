@@ -282,8 +282,19 @@ export const readStaffProof = (text: string, owner: string, restricted: readonly
       }
       seen.add(refKey(ref));
     }
+    if (!proof.records.some(({ visibility }) => restricted.some((email) => visibility[email] === 'deny'))) {
+      return yield* failure('staff fixture has no verified denial for the selected actors');
+    }
     return proof;
   });
+
+// A unit may include assigned and unassigned records. Probe both even if one outcome is rare.
+export const sampleStaffReceipts = (proof: Proof, emails: readonly string[], seed: number, perUnit: number) => {
+  const groups = Map.groupBy(proof.records, ({ ref, visibility }) =>
+    [unitOf(ref), ...emails.map((email) => visibility[email])].join(':'),
+  );
+  return [...groups.values()].flatMap((records) => sample(records, seed, perUnit, ({ ref }) => refKey(ref)));
+};
 
 export const receiptQuestions = (
   proof: Proof,
@@ -334,8 +345,11 @@ const staffQuestions = (
   Effect.gen(function* staff() {
     const ownerKey = owner.account.key;
     const byUnit = Map.groupBy(proof.records, ({ ref }) => unitOf(ref));
-    const chosen = [...byUnit.values()].flatMap((records) =>
-      sample(records, options.seed, options.perUnit, ({ ref }) => refKey(ref)),
+    const chosen = sampleStaffReceipts(
+      proof,
+      restricted.map(({ account }) => account.email),
+      options.seed,
+      options.perUnit,
     );
     const questions = receiptQuestions(
       proof,
@@ -377,6 +391,7 @@ const staffQuestions = (
       },
     ];
     return {
+      opened: opened.length,
       questions: [...questions, ...opened, ...searchOperator],
       staffUnits: byUnit.size,
       units: [...byUnit.keys()].toSorted(),
@@ -635,6 +650,9 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     variants: 0,
   };
   const unmeasured = [
+    ...(staff.opened === 0
+      ? [{ gate: 'Staff record opening', reason: 'No sampled owner receipt resolved to a record-view link.' }]
+      : []),
     {
       gate: '1,000-Variant Product, 4,000 codes and deep Category chains',
       reason:
@@ -692,7 +710,10 @@ const cli = Command.make(
     manifestPath: Flag.String('out').pipe(Flag.withDescription('Where the manifest is written')),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
     ownerEmail: Flag.String('owner-email').pipe(Flag.withDefault('demo-owner@ontos.web-revolution.cz')),
-    perUnit: Flag.Int('per-unit').pipe(Flag.withDefault(3)),
+    perUnit: Flag.Int('per-unit').pipe(
+      Flag.withDefault(3),
+      Flag.withDescription('Samples per staff unit and visibility pattern'),
+    ),
     products: Flag.Int('products').pipe(Flag.withDefault(24)),
     restrictedEmails: Flag.String('restricted').pipe(
       Flag.withDefault(

@@ -1,7 +1,12 @@
 import { Effect } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
-import { readStaffProof, receiptQuestions, verifyStaffSession } from '../bench/search-foundation/live-manifest.mts';
+import {
+  readStaffProof,
+  receiptQuestions,
+  sampleStaffReceipts,
+  verifyStaffSession,
+} from '../bench/search-foundation/live-manifest.mts';
 import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
 
 const owner = { email: 'owner@example.test', key: 'owner', purpose: 'owner' };
@@ -23,7 +28,9 @@ describe('live fixture receipts', () => {
   it.effect('checks opposite grants within one unit, including unsampled denials, and never invents typed terms', () =>
     Effect.gen(function* checkGrants() {
       const proof = yield* read({ legalEntityId, records: [allowed, denied] });
-      const questions = receiptQuestions(proof, proof.records, owner, [caller]);
+      const chosen = sampleStaffReceipts(proof, [caller.email], 1599, 1);
+      expect(chosen).toEqual(proof.records);
+      const questions = receiptQuestions(proof, chosen, owner, [caller]);
       for (const question of questions) {
         yield* decodeCapacityQuestion(question);
       }
@@ -47,14 +54,19 @@ describe('live fixture receipts', () => {
   it.effect('rejects missing company, receipts, actor decisions, conflicting records or unverifiable terms', () =>
     Effect.gen(function* rejectInvalidProof() {
       for (const input of [
-        { records: [allowed] },
+        { records: [allowed, denied] },
         { legalEntityId, records: [] },
+        { legalEntityId, records: [allowed] },
+        {
+          legalEntityId,
+          records: [{ ...allowed, visibility: { ...allowed.visibility, 'other@example.test': 'deny' } }],
+        },
         ...[
           { ...allowed, visibility: { [owner.email]: 'allow' } },
           { ...allowed, terms: [] },
           record('three', 'unknown', null),
           { ...allowed, visibility: { [caller.email]: 'deny', [owner.email]: 'deny' } },
-        ].map((item) => ({ legalEntityId, records: [item] })),
+        ].map((item) => ({ legalEntityId, records: [item, denied] })),
         { legalEntityId, records: [allowed, record('one', 'deny', null)] },
       ]) {
         expect(yield* Effect.isFailure(read(input))).toBe(true);
