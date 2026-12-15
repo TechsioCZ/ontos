@@ -32,6 +32,7 @@ import {
   Order,
   Redacted,
   Schema,
+  Stream,
 } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -116,7 +117,7 @@ const scopedRoutine = <const Parameters extends Parameters_>(name: string, param
 type Parameters_ = readonly {
   readonly nullable?: true;
   readonly source: 'input';
-  readonly type: 'integer' | 'jsonb' | 'text' | 'timestamptz' | 'uuid' | 'uuid[]';
+  readonly type: 'boolean' | 'integer' | 'jsonb' | 'text' | 'timestamptz' | 'uuid' | 'uuid[]';
 }[];
 
 const text = { source: 'input', type: 'text' } as const;
@@ -132,6 +133,20 @@ const ensureRetailProfile = scopedRoutine('ensure_retail_profile', [
   uuid,
 ] as const);
 const integer = { source: 'input', type: 'integer' } as const;
+const bool = { source: 'input', type: 'boolean' } as const;
+const transitionProfile = scopedRoutine('transition_profile', [
+  uuid,
+  text,
+  text,
+  integer,
+  text,
+  at,
+  text,
+  bool,
+  bool,
+  uuid,
+  uuid,
+] as const);
 const mutatePermission = scopedRoutine('mutate_retail_portal_permission', [
   uuid,
   text,
@@ -165,6 +180,7 @@ const statesOf = (read: RetailPortalPermissionStatesResponse, ...codes: readonly
 
 type OwnerOperation<Value, Failure> = (
   invoker: ReturnType<typeof scopedRoutineInvokerFromTransaction>,
+  transaction: CommerceCustomerContextTransaction,
 ) => Effect.Effect<Value, Failure>;
 
 /** One owner transaction under the runtime role, scoped as Core scopes it. */
@@ -187,6 +203,7 @@ const freshOwnerTransaction = Effect.fnUntraced(function* freshOwnerTransaction<
               (statement) => transaction.execute<Record<string, never>>(statement, 'objects'),
               scope,
             ),
+            transaction,
           ),
         ),
       );
@@ -852,6 +869,69 @@ it.live(
           ),
         );
         expect(Exit.isFailure(rewrite)).toBe(true);
+
+        const suspending = yield* createBinding();
+        yield* mutate('revoke', suspending, PROFILE, { grantRevision: 1 });
+        const revokedOnly = [
+          {
+            source: `${retailPortalBindingActivationSource(suspending.bindingRef.resourceId, 1)}:retail.profile.read:1`,
+            status: 'revoked',
+          },
+        ];
+        expect(yield* alternatives(suspending)).toStrictEqual(revokedOnly);
+        const beforeSuspension = yield* ledger(suspending);
+        const suspensionHeld = yield* Deferred.make<null>();
+        const suspend = owner((invoker, transaction) =>
+          Effect.gen(function* suspendBeforeGrant() {
+            const [result] = yield* invoker.invoke(transitionProfile, [
+              suspending.profileRef.resourceId,
+              'RETAIL',
+              'ACTIVE',
+              1,
+              'SUSPENDED',
+              EFFECTIVE_AT,
+              'Suspend before re-grant',
+              true,
+              true,
+              randomUUID(),
+              administrator.principalId,
+            ]);
+            expect(result?.outcome).toBe('PROFILE_SUSPENDED');
+            const [holder] = yield* transaction.execute<{ pid: number }>(
+              sql`select pg_backend_pid() as pid`,
+              'objects',
+            );
+            if (!holder) {
+              return yield* Effect.die('Missing suspension backend');
+            }
+            yield* Deferred.succeed(suspensionHeld, null);
+            // Commit only once PostgreSQL confirms the permission routine is waiting on this transaction.
+            return yield* admin
+              .execute<{ pid: number }>(
+                sql`select pid from pg_stat_activity
+            where datname = current_database() and query like '%mutate_retail_portal_permission%'
+              and ${holder.pid}::integer = any(pg_blocking_pids(pid))`,
+                'objects',
+              )
+              .pipe(
+                Stream.fromEffectRepeat,
+                Stream.filter((rows) => rows.length > 0),
+                Stream.runHead,
+              );
+          }),
+        );
+        const [, denial] = yield* Effect.all(
+          [
+            suspend,
+            Deferred.await(suspensionHeld).pipe(
+              Effect.andThen(Effect.flip(mutate('grant', suspending, PROFILE, { grantRevision: 2 }))),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+        expect(denial).toMatchObject({ code: 'PROFILE_NOT_ACTIVE' });
+        expect(yield* ledger(suspending)).toStrictEqual(beforeSuspension);
+        expect(yield* alternatives(suspending)).toStrictEqual(revokedOnly);
 
         // While one of the person's profiles is ambiguous under reconciliation, none is offered in its place (#327).
         const [opened] = yield* owner((invoker) =>
