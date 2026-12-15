@@ -19,6 +19,7 @@ import { expect, it } from 'effect-rstest';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { CatalogScriptedAccess, catalogScriptedAccessLayer } from '../support/catalog-scripted-access-seam.ts';
+import { catalogReceiverBuildProcess } from '../support/actual-catalog-composition.fixture.ts';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const nativeServices = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -133,26 +134,7 @@ const bundleReceiver = (entry: string) =>
     yield* fs.makeDirectory(parent, { recursive: true });
     const cache = yield* fs.makeTempDirectoryScoped({ directory: parent, prefix: 'ontos-1274-binding-' });
     const artifact = path.join(cache, 'receiver.mjs');
-    const build = yield* ChildProcess.make(
-      process.execPath,
-      [
-        path.join(appRoot, 'node_modules/esbuild/bin/esbuild'),
-        path.join(directory, entry),
-        '--bundle',
-        '--platform=node',
-        '--format=esm',
-        '--packages=external',
-        `--outfile=${artifact}`,
-      ],
-      {
-        cwd: directory,
-        env: { APP_ENV_PATH: '/dev/null' },
-        extendEnv: false,
-        stderr: 'pipe',
-        stdin: 'ignore',
-        stdout: 'pipe',
-      },
-    );
+    const build = yield* catalogReceiverBuildProcess(path.join(directory, entry), artifact, directory);
     const [buildExit, buildStderr] = yield* Effect.all(
       [build.exitCode, build.stderr.pipe(Stream.decodeText, Stream.mkString), Stream.runDrain(build.stdout)],
       { concurrency: 3 },

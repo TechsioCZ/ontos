@@ -27,6 +27,27 @@ export const catalogSourceObservationProcess = (
     stdout: 'pipe',
   });
 
+/** Use the public build API so the package selects its native compiler on each platform. */
+export const catalogReceiverBuildProcess = (
+  entryPoint: string,
+  outfile: string,
+  directory: string,
+  define: Readonly<Record<string, string>> = {},
+) =>
+  catalogSourceObservationProcess(
+    `import { build } from 'esbuild'; await build(${JSON.stringify({
+      bundle: true,
+      define,
+      entryPoints: [entryPoint],
+      format: 'esm',
+      outfile,
+      packages: 'external',
+      platform: 'node',
+    })});`,
+    directory,
+    { APP_ENV_PATH: '/dev/null' },
+  );
+
 /** Observe the actual Shell SOURCE sharing policy when no packaged browser pair is available. */
 export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogComposition.shellSourceFederation')(
   function* shellSourceFederation(appRoot: string, environment: Readonly<Record<string, string>>) {
