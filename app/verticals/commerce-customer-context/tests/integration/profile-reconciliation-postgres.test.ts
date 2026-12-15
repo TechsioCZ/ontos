@@ -9,6 +9,8 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import { retailPortalBindingActivationSource } from '../../src/portal-access/portal-sources.ts';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import {
@@ -90,8 +92,8 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
-/** One binding activation holds this module's Retail customer role, Pricing's display price role and Privacy's own-Consent role. */
-const ROLES_PER_ACTIVATION = 3;
+/** Both retiring activations retain profile read, so each holds alternatives plus the three binding roles. */
+const ROLES_PER_ACTIVATION = 4;
 /** The real CLI over a journal prefix or the whole owner journal. */
 const migrateOwnerFrom = Effect.fn('ProfileReconciliation.migrateOwner')(function* migrateOwner(
   migrations: string,
@@ -497,6 +499,20 @@ it.live(
               from ${sql.identifier(SCHEMA)}.retail_portal_profile_bindings
               where tenant_id = ${tenantId}::uuid`,
         );
+        const alternativeSource = (binding: typeof loserBinding) =>
+          `${retailPortalBindingActivationSource(binding.resourceId, 1)}:retail.profile.read:1`;
+        const alternatives = (binding: typeof loserBinding) =>
+          admin
+            .execute<{ readonly status: string }>(
+              sql`select a.status from core.access_assignments a
+              join core.access_roles r on r.tenant_id = a.tenant_id and r.role_id = a.role_id
+              join core.access_write_provenance p on p.tenant_id = a.tenant_id and p.record_id = a.incarnation_id
+              where a.tenant_id = ${tenantId}::uuid and r.name = ${PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name}
+                and p.record_kind = 'assignment' and p.change = 'created'
+                and p.source_ref = ${alternativeSource(binding)}`,
+              'objects',
+            )
+            .pipe(Effect.map((records) => records.map(({ status }) => status)));
         const portalAssignments = (principalId: string) =>
           admin
             .execute<{ readonly active: number }>(
@@ -617,6 +633,9 @@ it.live(
         expect(yield* allowedCodes(survivor)).toStrictEqual(baselineWithoutHistory);
         expect(yield* allowedCodes(loser)).toStrictEqual([...RETAIL_PORTAL_SELF_SERVICE_BASELINE]);
         const grantsBefore = yield* grantLedger;
+        for (const binding of [survivorBinding, loserBinding, loserOnlyBinding]) {
+          expect(yield* alternatives(binding)).toStrictEqual(['active']);
+        }
         const customerAssignments = yield* portalAssignments(customer.principalId);
         const operatorAssignments = yield* portalAssignments(operator.principalId);
 
@@ -827,6 +846,9 @@ it.live(
         );
         expect(yield* bindings).toStrictEqual(bindingsBefore);
         expect(yield* retire(exact)).toMatchObject({ outcome: 'RECONCILIATION_RETAIL_BINDINGS_RETIRED' });
+        expect(yield* alternatives(survivorBinding)).toStrictEqual(['active']);
+        expect(yield* alternatives(loserBinding)).toStrictEqual(['revoked']);
+        expect(yield* alternatives(loserOnlyBinding)).toStrictEqual(['revoked']);
         expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
         expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
         const retiredIds = EffectArray.sort([loserBinding.resourceId, loserOnlyBinding.resourceId], Order.String);
@@ -1016,6 +1038,9 @@ it.live(
         expect(yield* grantLedger).toStrictEqual(grantsBefore);
         expect(yield* allowedCodes(survivor)).toStrictEqual(baselineWithoutHistory);
         expect(yield* allowedCodes(loser)).toStrictEqual([]);
+        expect(yield* alternatives(survivorBinding)).toStrictEqual(['active']);
+        expect(yield* alternatives(loserBinding)).toStrictEqual(['revoked']);
+        expect(yield* alternatives(loserOnlyBinding)).toStrictEqual(['revoked']);
         expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
         expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
 

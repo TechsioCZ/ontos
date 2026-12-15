@@ -1,15 +1,17 @@
 import type { AccessPortalError, AccessPortalGrantInput, AccessPortalWrites } from '@app/core-runtime/access/portal';
-import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import {
+  PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
+  PRICING_CUSTOMER_PORTAL_ROLE,
+} from '@app/pricing-contracts/portal-roles';
 import { PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE } from '@app/privacy-contracts/portal-roles';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 
 import { RETAIL_CUSTOMER_PORTAL_ROLE } from './portal-roles.ts';
 import { retailPortalBindingActivationSource } from './portal-sources.ts';
 
 /*
  * The portal access one activation of a Retail Portal binding stands for: this module's Retail customer role,
- * Pricing's role for their own display price and Privacy's role for their own Consent. All share the activation as
- * their source, so a replay finds them and ending the activation ends exactly them.
+ * Pricing's display prices and Privacy's own Consent. Alternatives additionally require a profile-read grant.
  */
 
 export interface RetailBindingActivation {
@@ -49,20 +51,47 @@ export const grantPricingCustomerRole = (portal: AccessPortalWrites, activation:
 export const grantPrivacyConsentSubjectRole = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
   grantOwnerRole(portal, accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation));
 
-export const grantRetailBindingPortalAccess = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
-  portal
-    .grant(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation))
-    .pipe(
-      Effect.andThen(grantPricingCustomerRole(portal, activation)),
-      Effect.andThen(grantPrivacyConsentSubjectRole(portal, activation)),
-      Effect.asVoid,
-    );
+const alternativesAccess = (activation: RetailBindingActivation, grantRevision: number): AccessPortalGrantInput => {
+  const access = accessOf(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE, activation);
+  return { ...access, source: `${access.source}:retail.profile.read:${String(grantRevision)}` };
+};
 
-export const revokeRetailBindingPortalAccess = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
-  portal
-    .revoke(accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation))
-    .pipe(
-      Effect.andThen(portal.revoke(accessOf(PRICING_CUSTOMER_PORTAL_ROLE, activation))),
-      Effect.andThen(portal.revoke(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation))),
-      Effect.asVoid,
-    );
+export const grantRetailAlternatives = (
+  portal: AccessPortalWrites,
+  activation: RetailBindingActivation,
+  revision: number,
+) => grantOwnerRole(portal, alternativesAccess(activation, revision));
+
+export const revokeRetailAlternatives = (
+  portal: AccessPortalWrites,
+  activation: RetailBindingActivation,
+  revision: number,
+) => portal.revoke(alternativesAccess(activation, revision));
+
+export const grantRetailBindingPortalAccess = Effect.fn('RetailBinding.grantPortalAccess')(function* grantBindingRoles(
+  portal: AccessPortalWrites,
+  activation: RetailBindingActivation,
+  profileGrantRevision: Option.Option<number>,
+) {
+  const { changed } = yield* portal.grant(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation));
+  yield* grantPricingCustomerRole(portal, activation);
+  if (changed && Option.isSome(profileGrantRevision)) {
+    yield* grantRetailAlternatives(portal, activation, profileGrantRevision.value);
+  }
+  yield* grantPrivacyConsentSubjectRole(portal, activation);
+});
+
+export const revokeRetailBindingPortalAccess = Effect.fn('RetailBinding.revokePortalAccess')(
+  function* revokeBindingRoles(
+    portal: AccessPortalWrites,
+    activation: RetailBindingActivation,
+    profileGrantRevision: Option.Option<number>,
+  ) {
+    yield* portal.revoke(accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation));
+    if (Option.isSome(profileGrantRevision)) {
+      yield* revokeRetailAlternatives(portal, activation, profileGrantRevision.value);
+    }
+    yield* portal.revoke(accessOf(PRICING_CUSTOMER_PORTAL_ROLE, activation));
+    yield* portal.revoke(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation));
+  },
+);

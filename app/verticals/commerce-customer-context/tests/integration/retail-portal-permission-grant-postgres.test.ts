@@ -10,7 +10,14 @@ import {
   scopedRoutineInvokerFromTransaction,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
-import { NodeCrypto } from '@effect/platform-node';
+import { PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import { retailPortalBindingActivationSource } from '../../src/portal-access/portal-sources.ts';
+import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
+import { bindRetailPortalProfileAction } from '../../src/actions/bind-retail-portal-profile.action.ts';
+import { recoverRetailPortalProfileBindingAction } from '../../src/actions/recover-retail-portal-profile-binding.action.ts';
+import { revokeRetailPortalProfileBindingAction } from '../../src/actions/revoke-retail-portal-profile-binding.action.ts';
+import { RetailPortalProfileBindingMutationPayloadSchema } from '../../shared/actions/retail-portal-profile-binding-mutation.ts';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import {
   Array as EffectArray,
@@ -92,7 +99,6 @@ const freeLoopbackPort = Effect.callback<number>((resume) => {
 const ResourceIdSchema = Schema.String.pipe(Schema.brand('ResourceId'));
 const OwnerPayloadSchema = Schema.Struct({
   authorizationState: Schema.optionalKey(Schema.String),
-  bindingRef: Schema.optionalKey(Schema.Struct({ resourceId: ResourceIdSchema })),
   profileRef: Schema.optionalKey(Schema.Struct({ resourceId: ResourceIdSchema })),
 });
 const OwnerRowSchema = Schema.Struct({ outcome: Schema.String, payload: Schema.Unknown });
@@ -119,19 +125,6 @@ const at = { source: 'input', type: 'timestamptz' } as const;
 const ensureRetailProfile = scopedRoutine('ensure_retail_profile', [
   text,
   { ...text, nullable: true },
-  text,
-  at,
-  text,
-  uuid,
-  uuid,
-] as const);
-const mutateBinding = scopedRoutine('mutate_retail_portal_binding', [
-  uuid,
-  uuid,
-  uuid,
-  text,
-  { ...text, nullable: true },
-  { nullable: true, source: 'input', type: 'integer' },
   text,
   at,
   text,
@@ -228,6 +221,9 @@ it.live(
           makeLiveOperationFixture({
             access: 'allowed',
             actionKeys: [
+              bindRetailPortalProfileAction.descriptor.actionKey,
+              revokeRetailPortalProfileBindingAction.descriptor.actionKey,
+              recoverRetailPortalProfileBindingAction.descriptor.actionKey,
               grantRetailPortalPermissionAction.descriptor.actionKey,
               revokeRetailPortalPermissionAction.descriptor.actionKey,
             ],
@@ -282,7 +278,55 @@ it.live(
         const reads = Context.get(context, ReadRuntime);
         const administrator = { ...fixture.manager, legalEntityId };
         const customer = { ...fixture.reader, legalEntityId };
-        const customerAuthBindingId = fixture.reader.authBindingId;
+        // Publish the catalog release for portal roles using the administrator's existing grant capability.
+        yield* grantTestTenantRoleAccess({
+          ...(yield* environmentTestAccessTarget),
+          holders: [
+            {
+              capabilityKeys: ['commerce.customer-context.retail-portal-permission.grant'],
+              principalId: administrator.principalId,
+            },
+          ],
+          legalEntityIds: [legalEntityId],
+          tenantId,
+        });
+        const bindingInvocation = (
+          profileId: string,
+          expectedState: 'ACTIVE' | 'REVOKED' | null,
+          expectedRevision: number | null,
+        ) => ({
+          payload: Schema.decodeUnknownSync(RetailPortalProfileBindingMutationPayloadSchema)({
+            effectiveAt: EFFECTIVE_AT,
+            enrollmentEvidenceRef: 'retail-permission-enrollment',
+            expectedRevision,
+            expectedState,
+            principalRef: {
+              moduleId: 'core.identity',
+              resourceId: customer.principalId,
+              resourceType: 'core.identity.principal',
+              tenantId,
+            },
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: profileId,
+              resourceType: 'commerce.customer-context.retail-customer-profile',
+              tenantId,
+            },
+            reason: 'PostgreSQL permission grant proof',
+            sellingLegalEntityRef: {
+              moduleId: 'core.identity',
+              resourceId: legalEntityId,
+              resourceType: 'core.identity.legal-entity',
+              tenantId,
+            },
+          }),
+          principal: customer,
+          transport: {
+            correlationId: randomUUID(),
+            idempotencyKey: randomUUID(),
+            targetModuleKey: 'commerce.customer-context',
+          },
+        });
 
         const owner = <Value, Failure>(operation: OwnerOperation<Value, Failure>) =>
           freshOwnerTransaction(runtimeClient, { legalEntityId, tenantId }, operation);
@@ -301,29 +345,11 @@ it.live(
             ]),
           );
           const profileId = ownerPayload(created)?.profileRef?.resourceId ?? (yield* Effect.die('No Retail profile'));
-          const [bound] = yield* owner((invoker) =>
-            invoker.invoke(mutateBinding, [
-              profileId,
-              customer.principalId,
-              customerAuthBindingId,
-              'retail-permission-enrollment',
-              null,
-              null,
-              'BIND',
-              EFFECTIVE_AT,
-              'PostgreSQL permission grant proof',
-              randomUUID(),
-              customer.principalId,
-            ]),
-          );
-          const bindingId = ownerPayload(bound)?.bindingRef?.resourceId ?? (yield* Effect.die('No Retail binding'));
+          const { bindingRef } = yield* actions
+            .runAction({ ...bindingInvocation(profileId, null, null), registration: bindRetailPortalProfileAction })
+            .pipe(Effect.provideContext(context));
           return {
-            bindingRef: {
-              moduleId: 'commerce.customer-context' as const,
-              resourceId: bindingId,
-              resourceType: 'commerce.customer-context.retail-portal-profile-binding' as const,
-              tenantId,
-            },
+            bindingRef,
             partyRef: {
               moduleId: 'party.registry' as const,
               resourceId: partyId,
@@ -339,22 +365,19 @@ it.live(
           };
         });
         type Bound = Effect.Success<ReturnType<typeof createBinding>>;
-        const transitionBinding = (bound: Bound, operation: 'RECOVER' | 'REVOKE', expectedRevision: number) =>
-          owner((invoker) =>
-            invoker.invoke(mutateBinding, [
-              bound.profileRef.resourceId,
-              customer.principalId,
-              customerAuthBindingId,
-              'retail-permission-enrollment',
-              operation === 'RECOVER' ? 'REVOKED' : 'ACTIVE',
-              expectedRevision,
-              operation,
-              EFFECTIVE_AT,
-              `PostgreSQL permission grant proof ${operation}`,
-              randomUUID(),
-              customer.principalId,
-            ]),
-          ).pipe(Effect.map(([row]) => row?.outcome));
+        const alternatives = (bound: Bound) =>
+          admin
+            .execute<{ readonly source: string; readonly status: string }>(
+              sql`select p.source_ref as source, a.status from core.access_assignments a
+              join core.access_roles r on r.tenant_id = a.tenant_id and r.role_id = a.role_id
+              join core.access_write_provenance p on p.tenant_id = a.tenant_id and p.record_id = a.incarnation_id
+              where a.tenant_id = ${tenantId}::uuid and a.principal_id = ${customer.principalId}::uuid
+                and r.name = ${PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name}
+                and p.record_kind = 'assignment' and p.change = 'created'
+                and split_part(p.source_ref, ':', 2) = ${bound.bindingRef.resourceId} order by p.source_ref`,
+              'objects',
+            )
+            .pipe(Effect.map((rows) => rows.map(({ source, status }) => ({ source, status }))));
 
         const mutate = (
           operation: 'grant' | 'revoke',
@@ -505,6 +528,9 @@ it.live(
         // A person without any binding is answered an empty list, never somebody else's profile.
         expect(yield* subjectsOf(customer)).toStrictEqual(listed());
         const first = yield* createBinding();
+        const original = `${retailPortalBindingActivationSource(first.bindingRef.resourceId, 1)}:retail.profile.read:1`;
+        const regrant = `${retailPortalBindingActivationSource(first.bindingRef.resourceId, 1)}:retail.profile.read:3`;
+        expect(yield* alternatives(first)).toStrictEqual([{ source: original, status: 'active' }]);
         const second = yield* createBinding();
         const baseline = sorted(RETAIL_PORTAL_SELF_SERVICE_BASELINE);
         expect(yield* subjectsOf(customer)).toStrictEqual(listed(first, second));
@@ -654,9 +680,30 @@ it.live(
         );
         expect(restarted.decision).toStrictEqual({ allowed: false, outcome: 'PERMISSION_DENIED' });
 
+        expect(yield* alternatives(first)).toStrictEqual([{ source: original, status: 'active' }]);
+        yield* mutate('revoke', first, PROFILE, { grantRevision: 1 });
+        expect(yield* alternatives(first)).toStrictEqual([{ source: original, status: 'revoked' }]);
+        yield* mutate('grant', first, PROFILE, { grantRevision: 2 });
+        expect(yield* alternatives(first)).toStrictEqual([
+          { source: original, status: 'revoked' },
+          { source: regrant, status: 'active' },
+        ]);
+        const ended = [
+          { source: original, status: 'revoked' },
+          { source: regrant, status: 'revoked' },
+        ];
+
         // Binding revocation denies everything and rewrites no grant history.
         const beforeBindingRevocation = yield* ledger(first);
-        expect(yield* transitionBinding(first, 'REVOKE', 1)).toBe('BINDING_REVOKED');
+        expect(
+          yield* actions
+            .runAction({
+              ...bindingInvocation(first.profileRef.resourceId, 'ACTIVE', 1),
+              registration: revokeRetailPortalProfileBindingAction,
+            })
+            .pipe(Effect.provideContext(context)),
+        ).toMatchObject({ outcome: 'BINDING_REVOKED' });
+        expect(yield* alternatives(first)).toStrictEqual(ended);
         expect(yield* allowedCodes(first)).toStrictEqual([]);
         expect(yield* subjectsOf(customer)).toStrictEqual(listed(second));
         expect(yield* ledger(first)).toStrictEqual(beforeBindingRevocation);
@@ -665,7 +712,15 @@ it.live(
         ).toMatchObject({ code: 'BINDING_NOT_ACTIVE' });
 
         // Recovery restores neither the revoked grant nor, blindly, the baseline.
-        expect(yield* transitionBinding(first, 'RECOVER', 2)).toBe('BINDING_RECOVERED');
+        expect(
+          yield* actions
+            .runAction({
+              ...bindingInvocation(first.profileRef.resourceId, 'REVOKED', 2),
+              registration: recoverRetailPortalProfileBindingAction,
+            })
+            .pipe(Effect.provideContext(context)),
+        ).toMatchObject({ outcome: 'BINDING_RECOVERED' });
+        expect(yield* alternatives(first)).toStrictEqual(ended);
         expect(yield* allowedCodes(first)).toStrictEqual([]);
         expect(yield* subjectsOf(customer)).toStrictEqual(listed(second));
         expect(yield* ledger(first)).toStrictEqual(beforeBindingRevocation);
@@ -681,6 +736,13 @@ it.live(
 
         // The intended set after recovery is granted explicitly, one code at a time.
         yield* mutate('grant', first, PROFILE, { bindingRevision: 3, grantRevision: null });
+        expect(yield* alternatives(first)).toStrictEqual([
+          ...ended,
+          {
+            source: `${retailPortalBindingActivationSource(first.bindingRef.resourceId, 3)}:retail.profile.read:1`,
+            status: 'active',
+          },
+        ]);
         expect(yield* allowedCodes(first)).toStrictEqual([PROFILE]);
         expect(yield* subjectsOf(customer)).toStrictEqual(listed(first, second));
 
@@ -829,6 +891,6 @@ it.live(
         ).toBeNull();
         expect(yield* subjectsOf(administrator)).toStrictEqual(listed());
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   300_000,
 );
