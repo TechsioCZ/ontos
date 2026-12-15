@@ -1159,6 +1159,9 @@ describe('commerce discovery groups', () => {
           ],
         },
       ]);
+      // H5-R05: one changed digit must not match either package code above.
+      expect(exactHits(yield* read('PACK-13'))).toEqual([]);
+      expect(exactHits(yield* read('4006381333932'))).toEqual([]);
     }),
   );
 
@@ -2193,6 +2196,16 @@ describe('commerce discovery groups', () => {
       );
       // The wrong language is seen in the owner's answer, which arrives beside the Product page's coverage call.
       expect(readyFullSearch.requests).toHaveLength(2);
+      // H5-R05: even a plausible title and representation cannot substitute for publication evidence.
+      const unpublished = first.map((hit) => ({ ...hit, identity: { ...hit.identity, publicationRevision: '' } }));
+      const draftReaders = { ...readers, content: () => Effect.succeed(unpublished) };
+      const live = yield* fixture({ states });
+      expectUnavailable(
+        yield* Effect.flip(live.provide(runFullSearch(query, live.options, live.context, draftReaders))),
+      );
+      expectUnavailable(
+        yield* Effect.flip(live.provide(runSuggestions(query, live.options, live.context, draftReaders))),
+      );
     }).pipe(Effect.provide(keyring)),
   );
 

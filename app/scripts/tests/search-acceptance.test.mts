@@ -583,9 +583,9 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
-  it.effect('requires focused discovery even for a suite assertion without proof files', () =>
+  it.effect('rejects a missing reference producer even when another Commerce unit test is discovered', () =>
     runWithNode(
-      Effect.gen(function* checkFilelessDiscovery() {
+      Effect.gen(function* checkRelevanceDiscovery() {
         const commerce = yield* discoveryFixture(commerceDirectory, 'unit', false);
         yield* commerce.configure([]);
         const scenario = 'commerce/#1708/H5-R01/reference/UNIT_REFERENCE';
@@ -603,6 +603,8 @@ describe('Search acceptance evidence runner', () => {
         yield* commerce.createTestDirectory;
         yield* assertMissing;
         yield* commerce.write(facetsFile);
+        yield* assertMissing;
+        yield* commerce.write('discovery-relevance.test.ts');
         const accepted = yield* commerce.run(imported);
         expect(accepted.exitCode).toBe(0);
         expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
