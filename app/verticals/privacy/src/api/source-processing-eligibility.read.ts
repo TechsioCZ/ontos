@@ -2158,7 +2158,10 @@ const sourceProcessingEligibilityServicesWithProofs = Effect.fn('Privacy.sourceP
   },
 );
 
-export const sourceProcessingEligibilityServices = (transaction: SourceTransaction, scope: OperationalScope) =>
+export const sourceProcessingEligibilityServices = (
+  transaction: SourceTransaction,
+  scope: OperationalScope,
+): Effect.Effect<SourceProcessingEligibilityServices, OperationContextUnavailable, SecureRandom.SecureRandom> =>
   sourceProcessingEligibilityServicesWithProofs(transaction, scope, {});
 
 const loadEligibility = (
