@@ -56,7 +56,12 @@ import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import { ModuleKeySchema, RecordKeySchema } from '../access/ids.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
-import { governByRelease, individualFieldPaths } from '../access/enforcement/released-field-paths.ts';
+import {
+  governByRelease,
+  individualFieldPaths,
+  isPendingFieldGroup,
+  pendingFieldDecision,
+} from '../access/enforcement/released-field-paths.ts';
 import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
@@ -1577,6 +1582,9 @@ const readRuntimeFromDependencies = <
       const answers = yield* Effect.forEach(
         groups,
         (group) => {
+          if (isPendingFieldGroup(group)) {
+            return Effect.succeed(pendingFieldDecision);
+          }
           // A group rides its read's caller contract: a relayed or workload caller the read admits is
           // decided on the group, not refused for a carrier that names no actor (D6).
           const carrier = withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor);

@@ -705,9 +705,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 expect(declined.status).toBe(200);
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
 
-                // Acknowledging the changed declaration adds none of its new modes to any role.
+                // Renewal pins the held run slot to the successor without acquiring propose or approve.
                 const acknowledged = yield* previewOf(handler, listed, RESERVATION_CREATE);
-                expect(addedKeysOf(acknowledged)).toEqual([]);
+                const [renewed] = acknowledged.items;
+                const slot = { cell: { capabilityKey: RESERVATION_CREATE, mode: 'run' } };
+                expect(renewed?.addedCells).toMatchObject([slot]);
+                expect(renewed?.removedCells).toMatchObject([{ ...slot, roleId: renewed?.addedCells[0]?.roleId }]);
                 const acknowledge = yield* decide(handler, listed, {
                   capabilityKey: RESERVATION_CREATE,
                   decision: 'adopt',
@@ -721,7 +724,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                   status: 200,
                   text: '',
                 });
-                expect(yield* revisionsOf(accessCase)).toEqual({ ...afterAdoption, cells: 0 });
+                expect(yield* revisionsOf(accessCase)).toEqual({ cells: 0, revisions: afterAdoption.revisions + 1 });
 
                 const undoPreview = yield* previewOf(
                   handler,

@@ -111,7 +111,10 @@ const ChangeDetails = ({ item }: { readonly item: ChangeItemView }) => {
           <h4>{t(`shell.accessAdmin.changes.history.${record.decision}`)}</h4>
           {record.roles.map(({ revisionId, roleId }) => (
             <p key={revisionId}>
-              {item.roleNames[roleId] ?? roleId} · {t('shell.accessAdmin.changes.roleRevision')} {revisionId}
+              {t('shell.accessAdmin.changes.historyRoleRevision', {
+                revision: revisionId,
+                role: item.roleNames[roleId] ?? roleId,
+              })}
             </p>
           ))}
         </div>

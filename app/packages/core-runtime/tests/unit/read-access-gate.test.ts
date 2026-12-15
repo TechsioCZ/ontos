@@ -6,7 +6,7 @@ import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import { governedFieldGroups } from '../../src/access/enforcement/released-field-paths.ts';
+import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
 import type {
   ReleasedFieldEntry,
   ReleasedFieldPathsService,
@@ -566,13 +566,20 @@ it.effect('keeps a group the deploy deleted dark until a release without it is p
   }),
 );
 
+it('keeps a retired group with a 200-character key dark without manufacturing a capability', () => {
+  const key = SALARY_KEY.padEnd(200, 'a');
+  const retired = governedFieldGroups(PERSON_KEY, [], [releasedEntry(key, PERSON_KEY, ['salary'])]);
+  expect(retired.map(isPendingFieldGroup)).toEqual([true]);
+  expect(retired.map((group) => group.key)).toEqual([key]);
+});
+
 it('governs a deleted write group under its own parent declaration only (T1-2)', () => {
   const released = [
     releasedEntry(SALARY_KEY, PERSON_KEY, ['salary'], 'field_write'),
     releasedEntry('core.shell.invoice.write-total', 'core.shell.invoice.update', ['total'], 'field_write'),
   ];
   expect(governedFieldGroups(PERSON_KEY, [], released).map(({ fields, key, kind }) => ({ fields, key, kind }))).toEqual(
-    [{ fields: ['salary'], key: `${SALARY_KEY}.pending-release`, kind: 'field_write' }],
+    [{ fields: ['salary'], key: SALARY_KEY, kind: 'field_write' }],
   );
 });
 

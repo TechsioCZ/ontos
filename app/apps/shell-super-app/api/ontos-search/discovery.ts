@@ -1,7 +1,7 @@
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContract } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
-import { PENDING_FIELD_GROUP_SUFFIX } from '@app/core-runtime/access/enforcement';
+import { isPendingFieldGroup } from '@app/core-runtime/access/enforcement';
 import type {
   ReleasedFieldPathsService,
   AccessDecisionService,
@@ -434,7 +434,7 @@ const decideQuestion = (
   }
   const predicate = row.predicate.value;
   const covered = carrier.fieldGates.map(({ group }, index) => {
-    if (group.key.endsWith(PENDING_FIELD_GROUP_SUFFIX)) {
+    if (isPendingFieldGroup(group)) {
       return false;
     }
     const field = fields[index];
@@ -701,11 +701,13 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
         return Effect.succeed([]);
       }
       return dependencies.releasedFieldPaths.governed(listRead.accessDeclaration.key, listRead.accessFieldGroups).pipe(
-        Effect.mapError((failure) => unavailable(failure._tag)),
         Effect.map((groups) => {
           const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
           return fieldGates === undefined ? [] : [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }];
         }),
+        Effect.catch((error) =>
+          error.unknownFieldMapping === true ? Effect.succeed([]) : Effect.fail(unavailable(error._tag)),
+        ),
       );
     },
     { concurrency: 1 },

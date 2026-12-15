@@ -467,3 +467,30 @@ it.effect('withholds success until the projection is verified, including on repl
     expect((yield* commands.adopt(scope, request)).decisionIds).toHaveLength(1);
   }),
 );
+
+it.effect('never restores a retired grant by undoing cleanup after the key returns at higher risk', () =>
+  Effect.gen(function* reintroducedAfterCleanup() {
+    yield* TestClock.setTime(instant(6).getTime());
+    const removed = { ...snapshot([]), id: RELEASE.id };
+    const context = {
+      history: [snapshot([entry({ key: KEY })], 2), removed],
+      items: [changeItem({ capabilityKey: KEY, kind: 'removed' })],
+      release: removed,
+      roles: [roleState({ cells: [cell(KEY)] })],
+    };
+    const { commands } = harness(context);
+    const preview = yield* commands.preview(scope, { itemIds: [ITEM_ID], mode: 'adopt' });
+    yield* commands.adopt(scope, adoptInput(preview.token));
+    context.release = snapshot([entry({ key: KEY, risk: 'critical' })], 8);
+    context.history.push(context.release);
+    const undo = yield* commands.preview(scope, { itemIds: [ITEM_ID], mode: 'undo' });
+    expect(undo.addedCells).toEqual([]);
+    const receipt = yield* commands.undo(scope, {
+      ...adoptInput(undo.token),
+      catalogSnapshotId: context.release.id,
+      idempotencyKey: 'cleanup-undo',
+    });
+    expect(receipt.skipped.map(({ reason }) => reason)).toEqual(['declaration_unsupported']);
+    expect((yield* commands.read(scope)).roles[0]?.cells).toEqual([]);
+  }),
+);

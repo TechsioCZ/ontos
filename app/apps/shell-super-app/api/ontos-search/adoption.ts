@@ -2,7 +2,7 @@ import type { AccessDeclaration, AccessFieldGroup, InstalledModuleCatalog, Legal
 import {
   LIST_ACCESS_DIMENSIONS,
   ListAccessDimensionSchema,
-  PENDING_FIELD_GROUP_SUFFIX,
+  isPendingFieldGroup,
 } from '@app/core-runtime/access/enforcement';
 import type { ListAccessDimension } from '@app/core-runtime/access/enforcement';
 import {
@@ -138,6 +138,11 @@ const gateSetKey = (keys: readonly string[]): string =>
 const governsMappedField = (path: string, field: string): boolean =>
   path === field || path.startsWith(`${field}.`) || field.startsWith(`${path}.`);
 
+// Only this local index distinguishes live and pending paths of the same key.
+// Both still carry the owner's exact declaration key into Core.
+const gateIdentity = (group: AccessFieldGroup): string =>
+  isPendingFieldGroup(group) ? `pending:${group.key}` : group.key;
+
 const gateForFields = (group: AccessFieldGroup, mapped: readonly string[]): AccessFieldGroup => {
   const paths = group.fields.filter((path) => mapped.some((field) => governsMappedField(path, field)));
   // An explicit owner gate on an alias may have no corresponding field path.
@@ -151,9 +156,15 @@ const gateForFields = (group: AccessFieldGroup, mapped: readonly string[]): Acce
  * one entry naming field read gates of the list read. All fields of one role must be gated alike
  * and identifiers must be ungated; anything else is inexpressible.
  */
-const fieldGatesOf = (registration: OntosSearchStaffRegistration, listRead: ListReadBinding): FieldGateResolution => {
+const fieldGatesOf = (
+  registration: OntosSearchStaffRegistration,
+  listRead: {
+    readonly accessFieldGroups: readonly AccessFieldGroup[];
+    readonly fieldGates: readonly { readonly field: string; readonly gates: readonly string[] }[];
+  },
+): FieldGateResolution => {
   const { fields } = registration;
-  const groups = new Map(listRead.accessFieldGroups.map((group) => [group.key, group]));
+  const groups = new Map(listRead.accessFieldGroups.map((group) => [gateIdentity(group), group]));
   if (
     groups.size !== listRead.accessFieldGroups.length ||
     listRead.accessFieldGroups.some(({ kind }) => kind !== 'field_read')
@@ -198,7 +209,7 @@ const fieldGatesOf = (registration: OntosSearchStaffRegistration, listRead: List
   ];
   const gates = [...groups.values()].flatMap((group) =>
     roles.flatMap((role): OntosSearchFieldGate[] => {
-      if (!role.keys.has(group.key)) {
+      if (!role.keys.has(gateIdentity(group))) {
         return [];
       }
       return [
@@ -219,7 +230,7 @@ const mergePendingPaths = (groups: readonly AccessFieldGroup[]): readonly Access
   const pending = new Map<string, AccessFieldGroup>();
   const live: AccessFieldGroup[] = [];
   for (const group of groups) {
-    if (group.key.endsWith(PENDING_FIELD_GROUP_SUFFIX)) {
+    if (isPendingFieldGroup(group)) {
       const fields = pending.get(group.key)?.fields ?? [];
       pending.set(group.key, { ...group, fields: [...new Set([...fields, ...group.fields])] });
     } else {
@@ -241,15 +252,18 @@ export const releasedSearchGates = (
   const groups = mergePendingPaths(released);
   const fieldGates = listRead.fieldGates.map(({ field, gates }) => {
     const required = groups.filter((group) => group.fields.some((path) => governsMappedField(path, field)));
-    // A group with only pending paths is replaced by Core's pending gate.
-    // Preserve every other key, so an unresolved gate fails the binding check.
-    const declared = gates.map(
-      (key) => required.find((group) => group.key === `${key}${PENDING_FIELD_GROUP_SUFFIX}`)?.key ?? key,
-    );
-    return { field, gates: [...new Set([...declared, ...required.map(({ key }) => key)])] };
+    // An alias has no path to narrow its gate. Require both the live and pending
+    // parts of its group, preserving unresolved keys for the binding check.
+    const aliases = gates.flatMap((key) => {
+      if (required.some((group) => group.key === key)) {
+        return [];
+      }
+      const parts = groups.filter((group) => group.key === key);
+      return parts.length === 0 ? [key] : parts.map(gateIdentity);
+    });
+    return { field, gates: [...new Set([...aliases, ...required.map(gateIdentity)])] };
   });
   const result = fieldGatesOf(registration, {
-    ...listRead,
     accessFieldGroups: groups,
     fieldGates,
   });

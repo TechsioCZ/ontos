@@ -1,10 +1,16 @@
-import { AccessDeclarationSchema, AccessFieldGroupSchema, ReadHandlerUnavailable } from '@app/core-runtime';
+import {
+  AccessKeySchema,
+  AccessDeclarationSchema,
+  AccessFieldGroupSchema,
+  ReadHandlerUnavailable,
+} from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
 import {
   accessDecisionUnavailable,
+  unknownReleasedFieldPaths,
   governedFieldGroups,
   makeTestAccessDecision,
 } from '@app/core-runtime/access/enforcement';
@@ -747,6 +753,21 @@ it.effect('a gate covering an exact identifier excludes only that unit from the 
   }),
 );
 
+it.effect('an unknown legacy mapping excludes only the affected unit before retrieval', () =>
+  Effect.gen(function* unknownLegacyPaths() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: {
+        governed: (parent, groups) =>
+          parent === PARTY_LIST ? Effect.fail(unknownReleasedFieldPaths()) : Effect.succeed(groups),
+      },
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+    expect((yield* world.search.suggest({ now, scope }, 'nova')).suggestions).toEqual([]);
+  }),
+);
+
 it.effect('a release lookup failure makes discovery unavailable without querying the corpus', () =>
   Effect.gen(function* unavailableRelease() {
     const world = recordingWorld(yield* staffCorpus, allowedLists, {
@@ -828,6 +849,20 @@ const PAGE_ENTRIES: readonly EntrySpec[] = Array.from({ length: 25 }, (_entry, i
 }));
 const pagedCorpus = corpusOf(gatedSlots, [partyUnit], PAGE_ENTRIES);
 
+it.effect('a declared field group ending in .pending-release remains grantable', () =>
+  Effect.gen(function* legitimateSuffix() {
+    const key = `${PARTY_IDENTITY}.pending-release`;
+    const group = { ...identityGroup, key: AccessKeySchema.make(key) };
+    const slots: Slots = new Map([[PARTY, [registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [group])]]]);
+    const world = recordingWorld(
+      yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES),
+      { ...allowedLists, [key]: { outcome: 'ALLOWED' } },
+      { catalog: installedCatalogOf(installedModules.slice(0, 2), slots) },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+  }),
+);
+
 it.effect('Party search rechecks release and actor on every admission before matching or exposing a title', () =>
   Effect.gen(function* adoptedTitle() {
     const store = yield* pagedCorpus;
@@ -848,6 +883,23 @@ it.effect('Party search rechecks release and actor on every admission before mat
     expect((yield* discover(adopted, scope, 'smlouva')).total).toBe(25);
     const revoked = recordingWorld(store, { ...allowed, [PARTY_IDENTITY]: { outcome: 'DENIED' } }, published);
     expect((yield* revoked.search.suggest({ now, scope }, 'smlou')).suggestions).toEqual([]);
+  }),
+);
+
+it.effect('an explicit title alias requires the whole group including its pending paths', () =>
+  Effect.gen(function* pendingAlias() {
+    const group = { ...identityGroup, fields: ['old', 'new'] };
+    const slots: Slots = new Map([[PARTY, [registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [group])]]]);
+    const world = recordingWorld(
+      yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES),
+      { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } },
+      {
+        catalog: installedCatalogOf(installedModules.slice(0, 2), slots),
+        releasedFieldPaths: releasedPartyFields('old'),
+      },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(0);
+    expect((yield* discover(world, scope, QUERY)).total).toBe(25);
   }),
 );
 

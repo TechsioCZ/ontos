@@ -19,7 +19,7 @@ import {
   makePublishedApplicationCompositionSnapshotFixture,
 } from '../../src/testing/module-contract.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
-import { makeReleasedFieldPaths } from '../../src/access/enforcement/released-field-paths.ts';
+import { isPendingFieldGroup, makeReleasedFieldPaths } from '../../src/access/enforcement/released-field-paths.ts';
 import type { ReleasedFieldPathsService } from '../../src/access/enforcement/released-field-paths.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
@@ -28,7 +28,11 @@ import {
   makeAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
 import { AccessChangesCommands, AccessChangesCommandsLive } from '../../src/access/changes/commands.ts';
-import type { AccessChangesCommandsService, AccessChangesItemView, AccessChangesView } from '../../src/access/changes/commands.ts';
+import type {
+  AccessChangesCommandsService,
+  AccessChangesItemView,
+  AccessChangesView,
+} from '../../src/access/changes/commands.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessReleasePublicationStoreLive } from '../../src/access/changes/persistence/publication-store.ts';
 import type { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
@@ -369,10 +373,14 @@ const withStage = <Value, Failure>(
       Layer.mergeAll(base, AccessDecisionLive.pipe(Layer.provide(ports), Layer.provide(base))),
     );
     // Only the writer loses its transport. The actual decision reader still reaches SpiceDB.
-    const unavailable = Layer.succeed(AccessProjectionCompiler,
-      makeAccessProjectionCompiler(makeAccessProjectionTransport({...spiceDb, endpoint:'localhost:1'})));
-    const offlineWriter = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(intent,journal,unavailable)));
-    const offline = yield* Layer.build(AccessChangesCommandsLive.pipe(Layer.provide(Layer.mergeAll(changes,memberships,intent,offlineWriter))));
+    const unavailable = Layer.succeed(
+      AccessProjectionCompiler,
+      makeAccessProjectionCompiler(makeAccessProjectionTransport({ ...spiceDb, endpoint: 'localhost:1' })),
+    );
+    const offlineWriter = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(intent, journal, unavailable)));
+    const offline = yield* Layer.build(
+      AccessChangesCommandsLive.pipe(Layer.provide(Layer.mergeAll(changes, memberships, intent, offlineWriter))),
+    );
     const offlineCommands = Context.get(offline, AccessChangesCommands);
     const gate = Context.get(context, AccessDecisionGate);
     const projectionWriter = Context.get(context, AccessProjectionWriter);
@@ -1276,6 +1284,31 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   );
 
   suite.effect(
+    'rejects a corrupt published identity even on an unchanged check or retry',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* inconsistentCatalogIdentity() {
+          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const [first] = yield* (yield* storeOf(stage)).loadReleaseHistory();
+          if (first === undefined) {
+            throw new Error('Expected the initial release');
+          }
+          const corrupt = yield* stage.uuid;
+          yield* stage.admin`insert into core.access_catalog_snapshots (catalog_snapshot_id,digest,published_at)
+            values (${corrupt},repeat('f',64),now()+interval '1 day')`;
+          yield* stage.admin`insert into core.access_catalog_entries (catalog_snapshot_id,capability_key,entry_json)
+            select ${corrupt},capability_key,entry_json from core.access_catalog_entries
+            where catalog_snapshot_id = ${first.id}`;
+          for (const check of [true, false]) {
+            const failure = yield* Effect.flip(publish(stage, FIRST_BUILD, 'refuse', { check }));
+            expect(failure.code).toBe('access_catalog_release_snapshot_refused');
+          }
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
     'never publishes before a tenant exists, reverts silently or forks the release history',
     () =>
       withStage((stage) =>
@@ -1631,6 +1664,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect(yield* governed(['salary'])).toEqual([['salary'], ['bonus']]);
           expect(yield* governed(['salary', 'tips'])).toEqual([['salary'], ['tips'], ['bonus']]);
 
+          // A renamed read still returns the protected paths even after its descriptor
+          // drops the whole group. The next publication need not repeat the rename.
+          const successor = 'party.registry.party.inspect';
+          const renamed = declared(successor, { kind: 'read', lineage: { renamedFrom: [PARTY_READ] } });
+          const later = declared(successor, { kind: 'read' });
+          for (const declaration of [renamed, later]) {
+            const next = composition([shellRead, declaration, partyChange, tagChange, noteAdd]);
+            expect((yield* publish(stage, next)).outcome).toBe('published');
+            const inherited = yield* stage.releasedFieldPaths.governed(successor, []);
+            expect(inherited.flatMap(({ fields }) => fields).toSorted()).toEqual(['bonus', 'salary']);
+            expect(inherited.every(isPendingFieldGroup)).toBe(true);
+          }
+
           // A legacy publication might have governed a different path under the same key.
           // Only the affected parent becomes unavailable without a proven historical mapping.
           const legacy = yield* stage.uuid;
@@ -1641,6 +1687,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             where capability_key = ${SALARY_GROUP}
             limit 1`;
           expect(Exit.isFailure(yield* Effect.exit(governed(['salary'])))).toBe(true);
+          const inheritedFailure = yield* Effect.flip(stage.releasedFieldPaths.governed(successor, []));
+          expect(inheritedFailure.unknownFieldMapping).toBe(true);
           expect(yield* stage.releasedFieldPaths.governed(SHELL_READ, [])).toEqual([]);
           return yield* Effect.void;
         }),
@@ -1921,40 +1969,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
   suite.effect(
     'recovers the skipped handoff after a lost publication commit reply and a later release',
-    () => withFaultyStage((stage,proxy)=>Effect.gen(function* lostPublicationReply(){
-      const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
-      const second = composition([shellRead,partyRead,partyChange,tagChange,noteAdd]);
-      const third = composition([shellRead,partyRead,partyChange,tagChange,noteAdd,partyExport]);
-      proxy.dropReplyToCommitAfter('insert into "core"."access_catalog_entries"');
-      const unknown = yield* Effect.flip(publish(stage,second));
-      expect(unknown.code).toBe('access_catalog_release_store_refused');
-      expect(proxy.dropped()).toBe(1);
-      const store = yield* storeOf(stage);
-      const history = yield* store.loadReleaseHistory();
-      expect(history).toHaveLength(2);
-      const actual = yield* publish(stage,second,'refuse',{check:true});
-      expect(actual.outcome).toBe('unchanged');
-      expect(actual.catalogSnapshotId).toBe(history[1]?.id);
-      expect(actual.incompleteTenants).toEqual([tenant.tenantId]);
-      // A new tenant starts on R2 and is owed only R3. The first is owed both.
-      const later = yield* bootstrapTenant(stage,second,{offset:100,tenantId:yield* stage.uuid});
-      const completed = yield* publish(stage,third);
-      expect(completed.recordedItems).toBe(3);
-      expect(completed.incompleteTenants).toEqual([]);
-      const view = yield* viewOf(stage,tenant);
-      expect(itemOf(view,NOTE_ADD,'new').catalogSnapshotId).toBe(actual.catalogSnapshotId);
-      expect(itemOf(view,PARTY_EXPORT,'new').catalogSnapshotId).toBe(completed.catalogSnapshotId);
-      expect((yield* viewOf(stage,later)).items).toHaveLength(1);
-      expect(yield* gateOutcome(stage,tenant,NOTE_ADD)).toBe('DENIED');
-      expect((yield* publish(stage,third)).recordedItems).toBe(0);
-      expect((yield* store.loadReleaseHistory())).toHaveLength(3);
-    })),
-    {timeout:120_000},
+    () =>
+      withFaultyStage((stage, proxy) =>
+        Effect.gen(function* lostPublicationReply() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const second = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const third = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport]);
+          proxy.dropReplyToCommitAfter('insert into "core"."access_catalog_entries"');
+          const unknown = yield* Effect.flip(publish(stage, second));
+          expect(unknown.code).toBe('access_catalog_release_store_refused');
+          expect(proxy.dropped()).toBe(1);
+          const store = yield* storeOf(stage);
+          const history = yield* store.loadReleaseHistory();
+          expect(history).toHaveLength(2);
+          const actual = yield* publish(stage, second, 'refuse', { check: true });
+          expect(actual.outcome).toBe('unchanged');
+          expect(actual.catalogSnapshotId).toBe(history[1]?.id);
+          expect(actual.incompleteTenants).toEqual([tenant.tenantId]);
+          // A new tenant starts on R2 and is owed only R3. The first is owed both.
+          const later = yield* bootstrapTenant(stage, second, { offset: 100, tenantId: yield* stage.uuid });
+          const completed = yield* publish(stage, third);
+          expect(completed.recordedItems).toBe(3);
+          expect(completed.incompleteTenants).toEqual([]);
+          const view = yield* viewOf(stage, tenant);
+          expect(itemOf(view, NOTE_ADD, 'new').catalogSnapshotId).toBe(actual.catalogSnapshotId);
+          expect(itemOf(view, PARTY_EXPORT, 'new').catalogSnapshotId).toBe(completed.catalogSnapshotId);
+          expect((yield* viewOf(stage, later)).items).toHaveLength(1);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('DENIED');
+          expect((yield* publish(stage, third)).recordedItems).toBe(0);
+          expect(yield* store.loadReleaseHistory()).toHaveLength(3);
+        }),
+      ),
+    { timeout: 120_000 },
   );
 
   suite.effect(
     'reports a committed Adoption as unavailable while SpiceDB cannot project and reconciles once on retry',
-    () => withStage(stage=>Effect.gen(function* projectionOutage(){
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* projectionOutage() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
           yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
           const view = yield* viewOf(stage, tenant);
@@ -1971,18 +2024,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           const before = (yield* fullAccessRole(stage, tenant)).revisions;
 
           const unavailable = stage.offlineCommands;
-          const failed = yield* Effect.flip(unavailable.adopt(tenant.scope,request));
+          const failed = yield* Effect.flip(unavailable.adopt(tenant.scope, request));
           expect(failed.code).toBe('access_changes_command_unavailable');
-          const committed = yield* viewOf(stage,tenant);
+          const committed = yield* viewOf(stage, tenant);
           expect(committed.decisions).toHaveLength(1);
-          expect(yield* gateOutcome(stage,tenant,NOTE_ADD)).not.toBe('ALLOWED');
-          const repaired = yield* commands.adopt(tenant.scope,request);
-          expect(repaired.decisionIds).toEqual(committed.decisions.map(({id})=>id));
-          expect((yield* fullAccessRole(stage,tenant)).revisions).toBe(before+1);
-          expect((yield* viewOf(stage,tenant)).decisions).toHaveLength(1);
-          expect(yield* gateOutcome(stage,tenant,NOTE_ADD)).toBe('ALLOWED');
-    })),
-    {timeout:120_000},
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).not.toBe('ALLOWED');
+          const repaired = yield* commands.adopt(tenant.scope, request);
+          expect(repaired.decisionIds).toEqual(committed.decisions.map(({ id }) => id));
+          expect((yield* fullAccessRole(stage, tenant)).revisions).toBe(before + 1);
+          expect((yield* viewOf(stage, tenant)).decisions).toHaveLength(1);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
   );
 
   suite.effect(

@@ -1,6 +1,6 @@
 import { Match, Predicate, Result, Schema } from 'effect';
 
-import { CapabilityKeySchema, RoleIdSchema } from '../ids.ts';
+import { AccessChangeDecisionIdSchema, CapabilityKeySchema, RoleIdSchema } from '../ids.ts';
 import type { CapabilityKey, PrincipalId, RoleId } from '../ids.ts';
 import type {
   AccessChangeDecision,
@@ -65,6 +65,8 @@ export type UndoSkip = typeof UndoSkipSchema.Type;
 
 /** A revocation recorded after an adoption; undo never restores one (D7d). */
 export const CellRevocationSchema = Schema.Struct({
+  /** Derived from revision order, which remains reliable across clock skew. */
+  afterDecisionId: Schema.optionalKey(AccessChangeDecisionIdSchema),
   revokedAt: Schema.Date,
   roleId: RoleIdSchema,
   /** The grant slot removed, explicit targets included: a revoked target slot stays revoked too. */
@@ -216,10 +218,22 @@ const roleDeltasOf = (
         : acceptedSlots.get(revisionId)?.has(slotOf(cell)) === true;
     const beforeContents = new Set(beforeCells.map(cellContentKey));
     const afterContents = new Set(after.cells.map(cellContentKey));
+    const added = after.cells.filter(
+      (cell) => keys.has(cell.capabilityKey) && (renew(cell) || !beforeContents.has(cellContentKey(cell))),
+    );
+    const superseded = revisions.some(
+      (revision) =>
+        revision.roleId === after.roleId &&
+        revision.revision > after.revision &&
+        added.some((cell) => acceptedSlots?.get(revision.id)?.has(slotOf(cell)) === true),
+    );
+    if (superseded) {
+      return Result.fail(
+        accessChangesError('access_changes_undo_conflict', 'A newer acceptance now governs this slot'),
+      );
+    }
     deltas.push({
-      added: after.cells.filter(
-        (cell) => keys.has(cell.capabilityKey) && (renew(cell) || !beforeContents.has(cellContentKey(cell))),
-      ),
+      added,
       afterRevision: after,
       removed: beforeCells.filter(
         (cell) => keys.has(cell.capabilityKey) && (renew(cell) || !afterContents.has(cellContentKey(cell))),
@@ -238,7 +252,11 @@ const revokedLater = (
 ): boolean =>
   revocations.some(
     (revocation) =>
-      revocation.roleId === roleId && revocation.slot === slotOf(cell) && adoption.decidedAt < revocation.revokedAt,
+      revocation.roleId === roleId &&
+      revocation.slot === slotOf(cell) &&
+      (revocation.afterDecisionId === undefined
+        ? adoption.decidedAt < revocation.revokedAt
+        : revocation.afterDecisionId === adoption.id),
   );
 
 /**
@@ -271,7 +289,12 @@ export const laterRevocationsOf = (
         const kept = new Set(next.cells.map(slotOf));
         for (const cell of held.cells) {
           if (keys.has(cell.capabilityKey) && !kept.has(slotOf(cell))) {
-            revocations.push({ revokedAt: next.createdAt, roleId: adopted.roleId, slot: slotOf(cell) });
+            revocations.push({
+              afterDecisionId: adoption.id,
+              revokedAt: next.createdAt,
+              roleId: adopted.roleId,
+              slot: slotOf(cell),
+            });
           }
         }
       }
@@ -331,6 +354,10 @@ const roleOperation = (
       skips.push(skipped(cell, delta.roleId, 'capability_not_published'));
     } else if (revokedLater(request.revocations, selection.adoption, delta.roleId, cell)) {
       skips.push(skipped(cell, delta.roleId, 'cell_revoked_later'));
+    } else if (selection.item.kind === 'removed') {
+      // Publication ended this grant's continuity. A new appearance requires its own
+      // named adoption even when the new declaration still accepts this mode and selector.
+      skips.push(skipped(cell, delta.roleId, 'declaration_unsupported'));
     } else if (undeclaredCellIssue(entry, cell) === null) {
       restore.push(cell);
     } else {
