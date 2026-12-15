@@ -12,6 +12,7 @@ const fixture = {
     permitted: randomUUID(),
     permittedVariant: randomUUID(),
   },
+  inventoryProductId: randomUUID(),
   legalEntityId: randomUUID(),
   limitProductIds: Array.from({ length: 6 }, () => randomUUID()),
   marketId: randomUUID(),
@@ -56,7 +57,13 @@ const proof = {
 const binding = { factRef: customerRef('retail-portal-profile-binding', fixture.bindingId), proof, state: 'CURRENT' };
 const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ['match', 'release'].flatMap((observation) =>
-    [catalog.permitted, catalog.hidden, ...fixture.limitProductIds, ...fixture.rankingProductIds].map((resourceId) => {
+    [
+      catalog.permitted,
+      catalog.hidden,
+      ...fixture.limitProductIds,
+      ...fixture.rankingProductIds,
+      fixture.inventoryProductId,
+    ].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
       const outcome = resourceId === catalog.hidden ? 'INELIGIBLE' : 'ELIGIBLE';
       const request = {
@@ -79,8 +86,8 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all fourteen products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(56);
+it('requires all fifteen products at matching and release for each identified search', () => {
+  expect(rows).toHaveLength(60);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -98,6 +105,21 @@ it('requires all fourteen products at matching and release for each identified s
       rows.map((row) => ({ ...row, registration: randomUUID() })),
     ),
   ).toBe(false);
+});
+
+it('rejects the original fourteen-product roster and an aliased or substituted inventory Product', () => {
+  const original = rows.filter((row) => row.request.productRef.resourceId !== fixture.inventoryProductId);
+  expect(original).toHaveLength(56);
+  expect(hasDiscoveryRetailDisclosure(fixture, original)).toBe(false);
+  for (const inventoryProductId of [
+    catalog.hidden,
+    catalog.permitted,
+    ...fixture.limitProductIds,
+    ...fixture.rankingProductIds,
+    randomUUID(),
+  ]) {
+    expect(hasDiscoveryRetailDisclosure({ ...fixture, inventoryProductId }, rows)).toBe(false);
+  }
 });
 
 it('requires six distinct limit controls and six separate ranking products', () => {

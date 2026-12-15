@@ -326,7 +326,17 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   }
   const conflictFirst = yield* Effect.cached(conflict(first));
   const conflictSecond = yield* Effect.cached(conflict(second));
+  let inventoryClaimed = false;
+  const allowInventoryProduct = (productId: string): Effect.Effect<void, Error> =>
+    Effect.suspend(() => {
+      if (inventoryClaimed || !isCanonicalAssortmentOwnerId(productId) || !claimIdentity(productId)) {
+        return Effect.fail(new Error('Discovery fixture needs one distinct inventory Product'));
+      }
+      inventoryClaimed = true;
+      return Effect.asVoid(bindVisibility(productId, 'ALLOW'));
+    });
   return {
+    allowInventoryProduct,
     association,
     commercialScope,
     conflictFirst,

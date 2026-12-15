@@ -42,6 +42,8 @@ import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryInventoryProof } from './commerce-search-discovery-inventory.mts';
+import type { DiscoveryInventoryProof } from './commerce-search-discovery-inventory.mts';
 import { discoveryLexicalCounts, isDiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
 import type { DiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
 import { isDiscoveryLossProof } from './commerce-search-discovery-loss.mts';
@@ -112,6 +114,7 @@ export const partialOmissionScenarioKey = 'commerce/#1707/H4-04/d24/NATIVE_COMPO
 export const allOmittedScenarioKey = 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITION';
 export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
+export const inventoryScenarioKey = 'commerce/#1707/H4-10/worker/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
 export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
 export const rankingScenarioKey = 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION';
@@ -144,6 +147,7 @@ const scenarios = {
   guest: { ...ownerJourney, key: guestScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
+  inventory: { ...outcomes, key: inventoryScenarioKey },
   localeChanged: { ...isolation, key: localeChangedScenarioKey },
   loss: { ...correctness, key: lossScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
@@ -196,6 +200,15 @@ interface ProductsOnlyObservation {
   readonly groupsProof: DiscoveryGroupsProof;
   readonly productsOnlyProof: DiscoveryProductsOnlyProof;
 }
+interface InventoryObservation {
+  readonly initialProjectionRevision: string;
+  readonly inventoryProductId: string;
+  readonly inventoryProof: DiscoveryInventoryProof;
+  readonly inventoryStartRevision: string;
+  readonly inventoryVariantId: string;
+  readonly knownVariantId: string;
+  readonly rankingProductIds: readonly string[];
+}
 interface LossObservation {
   readonly initialProjectionRevision: string;
   readonly lossProof: DiscoveryLossProof;
@@ -229,6 +242,7 @@ interface RankingObservation {
 }
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
+  InventoryObservation &
   LossObservation &
   DualMatchObservation &
   RelevanceObservation &
@@ -337,6 +351,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         ))
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
+    | (InventoryObservation & { readonly scenario: 'inventory' })
     | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
@@ -356,6 +371,7 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
   ['englishLexical', englishLabels],
   ['englishSlots', englishLabels],
+  ['inventory', ['rankProduct1', 'knownVariant', 'revokedSku', 'inventoryProduct', 'inventoryVariant', 'newSku']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
   ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
@@ -458,6 +474,9 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
 };
 
 const projectionPin = (input: DiscoveryEvidenceInput) => {
+  if (input.scenario === 'inventory') {
+    return `before:${input.inventoryStartRevision}:after:${input.initialProjectionRevision}`;
+  }
   if (input.scenario === 'loss') {
     return `before:${input.initialProjectionRevision}:after:${input.projectionRevision}`;
   }
@@ -775,6 +794,17 @@ const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
     }
     return { caseCount: questions.length, observations: { httpStatus: 200, total } };
   }
+  if (input.scenario === 'inventory') {
+    if (
+      !servingRevision(input.inventoryStartRevision) ||
+      !servingRevision(input.initialProjectionRevision) ||
+      !isDiscoveryInventoryProof(input.inventoryProof, input)
+    ) {
+      return yield* rejected();
+    }
+    // Known and late SKUs: exact/absent before pause, both unavailable, then absent/exact after recovery.
+    return { caseCount: 6, observations: { httpStatus: 503 } };
+  }
   if (input.scenario === 'loss') {
     if (
       !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
@@ -805,6 +835,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   if (
     input.scenario === 'guest' ||
     input.scenario === 'sku' ||
+    input.scenario === 'inventory' ||
     input.scenario === 'loss' ||
     input.scenario === 'packaging' ||
     input.scenario === 'retail'
@@ -902,6 +933,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
     [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
+    [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
     [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
     [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],

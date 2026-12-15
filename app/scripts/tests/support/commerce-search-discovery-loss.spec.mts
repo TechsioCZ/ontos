@@ -24,8 +24,9 @@ export const lossFaults = [
 export const runLoss = Effect.fnUntraced(function* runLoss(
   projectionRevision: string,
   fault?: (typeof lossFaults)[number],
+  priorRevision?: string,
 ) {
-  const initialProjectionRevision = `${projectionRevision.split(':')[0]}:1:2:0`;
+  const initialProjectionRevision = priorRevision ?? `${projectionRevision.split(':')[0]}:1:2:0`;
   const slice = {
     languageTag: 'cs-CZ',
     legalEntityId: randomUUID(),

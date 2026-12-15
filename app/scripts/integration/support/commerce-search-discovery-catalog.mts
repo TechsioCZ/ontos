@@ -72,6 +72,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryFormerSku,
+  discoveryInventory,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
@@ -901,7 +902,35 @@ export const seedDiscoveryRankingProducts = Effect.fn('Discovery.seedRankingProd
   for (const [index, product] of products.entries()) {
     yield* activateMug(act, product, `Table cover ${index + 1}`);
   }
-  return Object.freeze(products.map(({ productRef }) => productRef.resourceId));
+  const [known] = products;
+  if (!known) {
+    return yield* Effect.fail(new Error('Discovery fixture needs a known ranking Product'));
+  }
+  const knownVariantId = known.variantRef.resourceId;
+  yield* assignCurrentSku(act, known.variantRef, discoveryInventory.oldSku);
+  const lookup = yield* grantCode(act, known.variantRef, knownVariantId, 'SKU');
+  const revokeKnownLookup = yield* Effect.cached(reviseLookup(act, lookup, 'REVOKED'));
+  return {
+    knownVariantId,
+    rankingProductIds: Object.freeze(products.map(({ productRef }) => productRef.resourceId)),
+    revokeKnownLookup,
+  };
+});
+
+export const seedDiscoveryInventoryProduct = Effect.fn('Discovery.seedInventoryProduct')(function* seedInventoryProduct(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  const product = yield* createMug(access, discoveryInventory.newTitle);
+  const productId = product.productRef.resourceId;
+  const variantId = product.variantRef.resourceId;
+  if (productId === variantId) {
+    return yield* Effect.fail(new Error('Discovery fixture needs distinct Catalog identities'));
+  }
+  yield* activateMug(act, product, 'Porcelain teapot');
+  yield* assignCurrentSku(act, product.variantRef, discoveryInventory.newSku);
+  yield* grantCode(act, product.variantRef, variantId, 'SKU');
+  return { productId, variantId };
 });
 
 export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(

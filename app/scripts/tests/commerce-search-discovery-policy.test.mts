@@ -18,6 +18,8 @@ import { discoveryOwnerActionLayer } from '../integration/support/commerce-searc
 import { seedDiscoveryPolicy } from '../integration/support/commerce-search-discovery-policy.mts';
 
 const unexpectedReplacement = 'unexpected replacement';
+const duplicateReceipts = 'duplicate policy receipts';
+const catalogModule = 'commerce.catalog';
 const tenantId = randomUUID();
 const seedRequestCount = 2 + 2 * (2 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
 const fixture = {
@@ -141,6 +143,7 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
       }),
   }).pipe(provideOwner);
   return {
+    assertionCount: () => assertions,
     definitionRevisionRef,
     first,
     hidden,
@@ -213,7 +216,7 @@ describe('Guest Czech Mug owner policy', () => {
         expect(requests[index]?.body).toMatchObject({
           effect,
           purpose: 'VISIBILITY',
-          selector: { kind: 'PRODUCT', productRef: ref('commerce.catalog', 'product', productId) },
+          selector: { kind: 'PRODUCT', productRef: ref(catalogModule, 'product', productId) },
         });
         expect(requests[index + 1]?.body).toMatchObject({
           audience: { kind: 'SHARED' },
@@ -229,6 +232,63 @@ describe('Guest Czech Mug owner policy', () => {
           },
           ruleRevisionRef: rule.initialRuleRevisionRef,
         });
+      }
+    }),
+  );
+
+  it.effect('authorizes exactly one late Product in the original shared scope', () =>
+    Effect.gen(function* inventory() {
+      const { assertionCount, first, lastRanking, provideOwner, requests, seed } = exercise();
+      const { allowInventoryProduct, commercialScope, marketId } = yield* seed;
+      const id = randomUUID();
+      const allow = allowInventoryProduct(id);
+      for (const alias of [
+        'invalid',
+        fixture.hiddenProductId,
+        fixture.permittedProductId,
+        ...fixture.limitProductIds,
+        ...fixture.rankingProductIds,
+        marketId,
+        lastRanking.rule.stableRuleRef.resourceId,
+        lastRanking.rule.initialRuleRevisionRef.sourceRef.resourceId,
+        lastRanking.binding.applicabilityBindingRef.resourceId,
+      ]) {
+        expect((yield* Effect.flip(provideOwner(allowInventoryProduct(alias)))).message).toContain(
+          'distinct inventory Product',
+        );
+      }
+      expect(assertionCount()).toBe(seedRequestCount);
+      yield* provideOwner(allow);
+      expect(requests.slice(seedRequestCount).map(({ path }) => path)).toEqual([createRule, createBinding]);
+      expect(requests[seedRequestCount]?.body).toMatchObject({
+        effect: 'ALLOW',
+        purpose: 'VISIBILITY',
+        selector: { kind: 'PRODUCT', productRef: ref(catalogModule, 'product', id) },
+      });
+      expect(requests[seedRequestCount + 1]?.body).toMatchObject({
+        audience: { kind: 'SHARED' },
+        commercialScope,
+        ruleRevisionRef: first.rule.initialRuleRevisionRef,
+      });
+      for (const repeat of [allow, allowInventoryProduct(randomUUID())]) {
+        expect((yield* Effect.flip(provideOwner(repeat))).message).toContain('distinct inventory Product');
+      }
+      expect(assertionCount()).toBe(seedRequestCount + 2);
+    }),
+  );
+
+  it.effect('rejects late Rule and Binding receipts aliasing the Product or prior receipts', () =>
+    Effect.gen(function* collisions() {
+      for (const binding of [false, true]) {
+        const { first, hidden, provideOwner, seed } = exercise();
+        const { allowInventoryProduct } = yield* seed;
+        const id = randomUUID();
+        if (binding) {
+          first.binding.applicabilityBindingRef.resourceId = hidden.rule.stableRuleRef.resourceId;
+        } else {
+          first.rule.initialRuleRevisionRef.sourceRef.resourceId = id;
+        }
+        expect((yield* Effect.flip(provideOwner(allowInventoryProduct(id)))).message).toContain(duplicateReceipts);
       }
     }),
   );
@@ -252,7 +312,7 @@ describe('Guest Czech Mug owner policy', () => {
         effect: 'DENY',
         expectedLatestRevision: 1,
         purpose: 'VISIBILITY',
-        selector: { kind: 'PRODUCT', productRef: ref('commerce.catalog', 'product', fixture.permittedProductId) },
+        selector: { kind: 'PRODUCT', productRef: ref(catalogModule, 'product', fixture.permittedProductId) },
         stableRuleRef: permitted.rule.stableRuleRef,
       });
       const { effectiveAt } = Schema.decodeUnknownSync(Schema.Struct({ effectiveAt: Schema.DateTimeUtcFromString }))(
@@ -393,7 +453,7 @@ describe('Guest Czech Mug owner policy', () => {
       const bindings = exercise();
       bindings.lastLimit.binding = bindings.hidden.binding;
       for (const { seed } of [rules, revisions, bindings]) {
-        expect((yield* Effect.flip(seed)).message).toContain('duplicate policy receipts');
+        expect((yield* Effect.flip(seed)).message).toContain(duplicateReceipts);
       }
     }),
   );
@@ -407,7 +467,7 @@ describe('Guest Czech Mug owner policy', () => {
       const bindings = exercise();
       bindings.lastRanking.binding = bindings.lastLimit.binding;
       for (const { seed } of [rules, revisions, bindings]) {
-        expect((yield* Effect.flip(seed)).message).toContain('duplicate policy receipts');
+        expect((yield* Effect.flip(seed)).message).toContain(duplicateReceipts);
       }
       const replacement = exercise();
       replacement.replacement.createdBindingRef = replacement.lastRanking.binding.applicabilityBindingRef;

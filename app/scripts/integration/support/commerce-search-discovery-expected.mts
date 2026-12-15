@@ -50,6 +50,12 @@ export const discoveryExpectedFacts = Object.freeze({
 export const lookupDiscoveryExpectedFacts = (identity: { readonly id: string; readonly revision: number }) =>
   identity.id === fixtureId && identity.revision === revision ? discoveryExpectedFacts[fixtureId][revision] : undefined;
 
+export const discoveryInventory = Object.freeze({
+  newSku: 'QUARTZ-NEW-962',
+  newTitle: 'Porcelánová konvice',
+  oldSku: 'QUARTZ-OLD-804',
+});
+
 /** Equal public titles force the final identity tie-break independently of the lexical tier. */
 export const discoveryRankingCorpus = Object.freeze({
   products: Object.freeze([

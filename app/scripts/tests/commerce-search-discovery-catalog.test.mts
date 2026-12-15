@@ -11,6 +11,7 @@ import {
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
+  seedDiscoveryInventoryProduct,
   seedDiscoveryRankingProducts,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
@@ -97,13 +98,15 @@ const category = {
   changed: true,
   hierarchyRevision: 1,
 };
+const lookupGrantId = '22222222-2222-4222-8222-222222222222';
 const changes = [
-  '22222222-2222-4222-8222-222222222222',
+  lookupGrantId,
   '33333333-3333-4333-8333-333333333333',
   '44444444-4444-4444-8444-444444444444',
   '55555555-5555-4555-8555-555555555555',
 ].map((id) => ({ id, kind: 'FIELD_GRANT', revision: 1 }));
 
+const partial = (at: number) => ({ at, reply: Response.json({ changes: changes.slice(1) }) });
 const activation = (item: typeof permitted) =>
   [
     ['govern-variant-axes', item.axes],
@@ -200,7 +203,7 @@ const variantGrants = (variantId: string, effectiveFrom: string, code: 'SKU' | '
 };
 
 describe('Guest Czech mug Catalog setup', () => {
-  const grantId = '22222222-2222-4222-8222-222222222222';
+  const grantId = lookupGrantId;
   const revoked = { id: grantId, kind: 'FIELD_GRANT', revision: 2 };
   const restored = { ...revoked, revision: 3 };
   const lifecycle = [
@@ -480,12 +483,25 @@ describe('Guest Czech ranking', () => {
   const replies = [
     ...products.map(({ created }) => [createProductAction, created] as const),
     ...products.flatMap(activation),
-  ];
+    [assignSkuAction, { revision: 1 }],
+    [authorityAction, { changes }],
+  ] as const;
 
   it.effect('publishes identical Czech titles under distinct owner Product IDs', () =>
     Effect.gen(function* seedRanking() {
       const { calls, seed } = exerciseSeed(seedDiscoveryRankingProducts, replies);
-      expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
+      const { knownVariantId, rankingProductIds } = yield* seed;
+      expect(rankingProductIds).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
+      expect(Object.isFrozen(rankingProductIds)).toBe(true);
+      expect(knownVariantId).toBe(fixtureId(1));
+      expect(calls.at(-2)?.body).toStrictEqual({
+        code: 'QUARTZ-OLD-804',
+        evidenceRefs,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
+      });
+      expect(calls.at(-1)?.body).toStrictEqual(variantGrants(fixtureId(1), DateTime.formatIso(yield* DateTime.now)));
       expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
       for (const [index, { productRef }] of products.entries()) {
         const start = products.length + index * 5;
@@ -504,6 +520,75 @@ describe('Guest Czech ranking', () => {
           });
         }
       }
+    }),
+  );
+
+  const grantId = lookupGrantId;
+  const revoke = (id: string) =>
+    exerciseSeed(
+      (access) =>
+        Effect.gen(function* revokeKnown() {
+          const { revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
+          yield* TestClock.adjust('1 second');
+          expect(yield* revokeKnownLookup).toBeUndefined();
+          yield* revokeKnownLookup;
+        }),
+      [...replies, [authorityAction, { changes: [{ id, kind: 'FIELD_GRANT', revision: 2 }] }]],
+    );
+  it.effect('revokes only the known LOOKUP once, without restoration', () =>
+    Effect.gen(function* checkRevocation() {
+      const { calls, seed } = revoke(grantId);
+      yield* seed;
+      expect(calls).toHaveLength(replies.length + 1);
+      const [lookup] = variantGrants(fixtureId(1), DateTime.formatIso(yield* DateTime.now)).changes;
+      expect(calls.at(-1)?.body).toStrictEqual({
+        changes: [
+          { ...lookup, decision: { ...lookup?.decision, grantId, revision: 2, state: 'REVOKED' }, expectedRevision: 1 },
+        ],
+        reason,
+      });
+    }),
+  );
+  it.effect('rejects a revocation receipt for another grant', () =>
+    Effect.gen(function* wrongGrant() {
+      expect((yield* Effect.flip(revoke(fixtureId(99)).seed)).message).toContain(unexpectedReceipt);
+    }),
+  );
+  const teapot = mug('Porcelánová konvice', fixtureId(12), fixtureId(13));
+  const inventoryReplies = [
+    [createProductAction, teapot.created],
+    ...activation(teapot),
+    [assignSkuAction, { revision: 1 }],
+    [authorityAction, { changes }],
+  ] as const;
+  it.effect('activates and discloses a separate teapot only during inventory seeding', () =>
+    Effect.gen(function* inventory() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryInventoryProduct, inventoryReplies);
+      expect(yield* seed).toStrictEqual({ productId: fixtureId(12), variantId: fixtureId(13) });
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(inventoryReplies.map(([action]) => action));
+      expect(calls[3]?.body).toMatchObject({ facts: { name: 'Porcelánová konvice' }, locale: 'cs-CZ' });
+      expect(calls[4]?.body).toMatchObject({ facts: { name: 'Porcelain teapot' }, locale: 'en-US' });
+      expect(calls[6]?.body).toStrictEqual({
+        code: 'QUARTZ-NEW-962',
+        evidenceRefs,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'VARIANT', tenantId, variantId: fixtureId(13) },
+      });
+      expect(calls[7]?.body).toStrictEqual(variantGrants(fixtureId(13), DateTime.formatIso(yield* DateTime.now)));
+    }),
+  );
+  it.effect('requires complete grants for both inventory SKUs', () =>
+    Effect.gen(function* partialGrants() {
+      expect(
+        (yield* Effect.flip(exerciseSeed(seedDiscoveryRankingProducts, replies, partial(replies.length - 1)).seed))
+          .message,
+      ).toContain(unexpectedReceipt);
+      expect(
+        (yield* Effect.flip(
+          exerciseSeed(seedDiscoveryInventoryProduct, inventoryReplies, partial(inventoryReplies.length - 1)).seed,
+        )).message,
+      ).toContain(unexpectedReceipt);
     }),
   );
 

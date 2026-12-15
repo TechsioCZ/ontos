@@ -24,6 +24,7 @@ interface RetailDisclosureInput {
   readonly authBindingId: string;
   readonly bindingId: string;
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
+  readonly inventoryProductId: string;
   readonly legalEntityId: string;
   readonly limitProductIds: readonly string[];
   readonly marketId: string;
@@ -44,7 +45,7 @@ const Disclosure = Schema.Struct({
   registration: uuid,
   request: AssortmentVisibilityRequestSchema,
 });
-const productCount = discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2;
+const productCount = discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 3;
 const rowCount = 2 * 2 * productCount;
 const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
   onExcessProperty: 'error',
@@ -151,6 +152,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   const decisions = Option.getOrUndefined(decode(rows));
   const expected = new Map([
     [input.catalog.permitted, 'ELIGIBLE'],
+    [input.inventoryProductId, 'ELIGIBLE'],
     ...input.limitProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     ...input.rankingProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     [input.catalog.hidden, 'INELIGIBLE'],

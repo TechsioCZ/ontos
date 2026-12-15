@@ -29,6 +29,7 @@ import {
   discoveryPackageGtin,
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
+  seedDiscoveryInventoryProduct,
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
@@ -58,6 +59,7 @@ import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-
 import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
+import { startDiscoveryInventory } from './commerce-search-discovery-inventory.mts';
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -298,7 +300,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     definitionRef,
     population.generation,
   );
-  const rankingProductIds = yield* seedDiscoveryRankingProducts(access);
+  const { knownVariantId, rankingProductIds, revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
   const packaging = yield* seedDiscoveryPackage(access, permittedSources);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
@@ -312,10 +314,11 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefrontRegistrationId,
     tenantId,
   };
-  const { commercialScope, conflictFirst, conflictSecond, marketId, revokeVisibility } = yield* seedDiscoveryPolicy({
-    ...access,
-    ...policy,
-  });
+  const { allowInventoryProduct, commercialScope, conflictFirst, conflictSecond, marketId, revokeVisibility } =
+    yield* seedDiscoveryPolicy({
+      ...access,
+      ...policy,
+    });
   // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
   const guest = {
     catalog,
@@ -335,20 +338,39 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   // One seller owns both slices. Finish and stop each worker before starting another.
   const slice = { languageTag, marketId, storefrontAppId };
-  const initial = yield* publishSlice(host, 'ENROLL', slice);
-  const finishLoss = yield* startDiscoveryLoss({
-    ...(yield* mintDiscoveryGuestClient(guest)),
-    ...initial,
+  const enrolled = yield* publishSlice(host, 'ENROLL', slice);
+  const fenceProbe = {
     ...slice,
     admin,
     catalog,
     legalEntityId,
-    observeFence: (sourceEpoch, productId) =>
+    observeFence: (sourceEpoch: string, productId: string) =>
       observeCatalog(host, { productId, sourceEpoch }).pipe(
         Effect.mapError(() => new Error('Discovery fixture: Catalog fence unavailable')),
       ),
-    revokeSkuLookup,
     tenantId,
+  };
+  // Starting from a stopped worker, remove a known lookup and introduce an entirely new Product.
+  const finishInventory = yield* startDiscoveryInventory({
+    ...(yield* mintDiscoveryGuestClient(guest)),
+    ...enrolled,
+    ...fenceProbe,
+    createInventoryProduct: seedDiscoveryInventoryProduct(access).pipe(
+      Effect.tap(({ productId }) => allowInventoryProduct(productId)),
+    ),
+    knownVariantId,
+    limitProductIds,
+    rankingProductIds,
+    revokeKnownLookup,
+  });
+  const initial = yield* publishSlice(host, 'RECONCILE', slice);
+  const inventory = yield* finishInventory(initial);
+  // Independently exercise a reversible grant gap with the now-complete inventory held constant.
+  const finishLoss = yield* startDiscoveryLoss({
+    ...(yield* mintDiscoveryGuestClient(guest)),
+    ...initial,
+    ...fenceProbe,
+    revokeSkuLookup,
   });
   const reconciled = yield* publishSlice(host, 'RECONCILE', slice);
   const lossProof = yield* finishLoss(reconciled);
@@ -441,6 +463,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       authBindingId,
       bindingId,
       catalog,
+      inventoryProductId: inventory.inventoryProductId,
       legalEntityId,
       limitProductIds,
       marketId,
@@ -508,6 +531,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     }),
   });
   return {
+    ...inventory,
     axis,
     browseCategory: categories.browseCategory,
     browseChild: categories.browseChild,
@@ -524,6 +548,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     gtinVariantId,
     guestProof,
     initialProjectionRevision: initial.projectionRevision,
+    inventoryStartRevision: enrolled.projectionRevision,
+    knownVariantId,
     lexicalProof,
     limitProductIds,
     localeProof,

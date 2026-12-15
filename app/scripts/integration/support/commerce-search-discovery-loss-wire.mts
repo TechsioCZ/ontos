@@ -8,7 +8,9 @@ import { storefrontProblemCatalogue } from '../../../packages/commerce-storefron
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryInventory,
   discoveryPrivateFacts,
+  discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
@@ -66,14 +68,25 @@ const unavailable = (correlationId: string) => ({
   type: 'https://ontos.dev/problems/commerce-storefront/search-unavailable',
 });
 
-export const verifyDiscoveryLossWire = Effect.fnUntraced(function* verifyDiscoveryLossWire(
+const exchange = Effect.fnUntraced(function* exchange(
   input: LossInput,
-  expected: 200 | 503,
   correlations: Set<string>,
+  {
+    answer,
+    protectedValues,
+    query,
+    route,
+  }: {
+    readonly answer: object | undefined;
+    readonly protectedValues: readonly string[];
+    readonly query: string;
+    readonly route: (typeof routes)[number];
+  },
 ) {
+  const expected = answer === undefined ? 503 : 200;
   const { catalog, projectionRevision } = input;
   const bearer = Redacted.value(input.bearer);
-  const answers = ready(catalog);
+
   const privateValues = [
     bearer,
     projectionRevision.split(':')[0] ?? projectionRevision,
@@ -85,45 +98,108 @@ export const verifyDiscoveryLossWire = Effect.fnUntraced(function* verifyDiscove
   ];
   const headerSecrets = [
     ...privateValues,
+    ...protectedValues,
     catalog.permitted,
     catalog.permittedVariant,
     facts.intent.permittedTitle,
     facts.exactSku.query,
   ];
-  for (const route of routes) {
-    const sent = randomUUID();
-    const response = yield* HttpBody.json({ locale: facts.intent.languageTag, query: facts.exactSku.query }).pipe(
-      Effect.flatMap((body) =>
-        HttpClient.post(`${input.d24BaseUrl}/storefront/v1/${route}`, {
-          body,
-          headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
-        }),
-      ),
-      Effect.withTracerEnabled(false),
-      Effect.mapError(() => new Error(`D24 ${route}: transport failure`)),
-    );
-    const { headers, status } = response;
-    const failure = () => new Error(`D24 ${route}: HTTP ${status}`);
-    const text = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(failure));
-    const received = headers['x-correlation-id'];
-    const fields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
-    if (
-      status !== expected ||
-      headers['cache-control'] !== 'no-store' ||
-      headers['set-cookie'] !== undefined ||
-      headers['www-authenticate'] !== undefined ||
-      headers['authorization'] !== undefined ||
-      headers['content-type']?.split(';')[0] !== (expected === 200 ? 'application/json' : 'application/problem+json') ||
-      !isCorrelation(received) ||
-      received === sent ||
-      correlations.has(received) ||
-      headerSecrets.some((value) => fields.some((field) => field.includes(normalize(value)))) ||
-      (expected === 503 ? headerSecrets : privateValues).some((value) => normalize(text).includes(normalize(value))) ||
-      !isDeepStrictEqual(Option.getOrUndefined(decode(text)), expected === 200 ? answers[route] : unavailable(received))
-    ) {
-      return yield* Effect.fail(failure());
-    }
-    correlations.add(received);
+
+  const sent = randomUUID();
+  const response = yield* HttpBody.json({ locale: facts.intent.languageTag, query }).pipe(
+    Effect.flatMap((body) =>
+      HttpClient.post(`${input.d24BaseUrl}/storefront/v1/${route}`, {
+        body,
+        headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
+      }),
+    ),
+    Effect.withTracerEnabled(false),
+    Effect.mapError(() => new Error(`D24 ${route}: transport failure`)),
+  );
+  const { headers, status } = response;
+  const failure = () => new Error(`D24 ${route}: HTTP ${status}`);
+  const text = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(failure));
+  const received = headers['x-correlation-id'];
+  const fields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
+  if (
+    status !== expected ||
+    headers['cache-control'] !== 'no-store' ||
+    headers['set-cookie'] !== undefined ||
+    headers['www-authenticate'] !== undefined ||
+    headers['authorization'] !== undefined ||
+    headers['content-type']?.split(';')[0] !== (expected === 200 ? 'application/json' : 'application/problem+json') ||
+    !isCorrelation(received) ||
+    received === sent ||
+    correlations.has(received) ||
+    headerSecrets.some((value) => fields.some((field) => field.includes(normalize(value)))) ||
+    (expected === 503 ? headerSecrets : privateValues).some((value) => normalize(text).includes(normalize(value))) ||
+    !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer ?? unavailable(received))
+  ) {
+    return yield* Effect.fail(failure());
   }
+  correlations.add(received);
   return yield* Effect.void;
+});
+
+export const verifyDiscoveryLossWire = Effect.fnUntraced(function* verifyDiscoveryLossWire(
+  input: LossInput,
+  expected: 200 | 503,
+  correlations: Set<string>,
+) {
+  const answers = ready(input.catalog);
+  for (const route of routes) {
+    yield* exchange(input, correlations, {
+      answer: expected === 200 ? answers[route] : undefined,
+      protectedValues: [],
+      query: facts.exactSku.query,
+      route,
+    });
+  }
+});
+
+type InventoryInput = LossInput & {
+  readonly knownProductId: string;
+  readonly knownVariantId: string;
+} & (
+    | { readonly phase: 'before' }
+    | {
+        readonly inventoryProductId: string;
+        readonly inventoryVariantId: string;
+        readonly phase: 'paused' | 'recovered';
+      }
+  );
+
+const currentSku = (productId: string, variantId: string, name: string) => ({
+  items: [{ exactTarget: { kind: 'variant', variantId }, matches: facts.exactSku.codeMatches, name, productId }],
+  sort: 'RELEVANCE',
+  state: 'results',
+  total: 1,
+});
+const empty = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+
+export const verifyDiscoveryInventoryWire = Effect.fnUntraced(function* verifyDiscoveryInventoryWire(
+  input: InventoryInput,
+  correlations: Set<string>,
+) {
+  const { newSku, newTitle, oldSku } = discoveryInventory;
+  const [knownTitle] = discoveryRankingCorpus.products;
+  const protectedValues = [oldSku, newSku, knownTitle, newTitle, input.knownProductId, input.knownVariantId];
+  if (input.phase !== 'before') {
+    protectedValues.push(input.inventoryProductId, input.inventoryVariantId);
+  }
+  const oldAnswer =
+    input.phase === 'before' ? currentSku(input.knownProductId, input.knownVariantId, knownTitle) : empty;
+  const newAnswer =
+    input.phase === 'recovered' ? currentSku(input.inventoryProductId, input.inventoryVariantId, newTitle) : empty;
+  for (const [query, answer] of [
+    [oldSku, oldAnswer],
+    [newSku, newAnswer],
+  ] as const) {
+    yield* exchange(input, correlations, {
+      answer: input.phase === 'paused' ? undefined : answer,
+      protectedValues,
+      query,
+      route: 'product-searches',
+    });
+  }
 });

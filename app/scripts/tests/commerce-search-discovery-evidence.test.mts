@@ -43,6 +43,7 @@ import {
   gtinScenarioKey,
   guestScenarioKey,
   localeChangedScenarioKey,
+  inventoryScenarioKey,
   lossScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
@@ -53,13 +54,17 @@ import {
   retryScenarioKey,
   verifyDiscoveryJourney,
 } from '../integration/support/commerce-search-discovery-evidence.mts';
-import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryInventory,
+} from '../integration/support/commerce-search-discovery-expected.mts';
 import { runSearchAcceptance } from '../search-acceptance.mts';
 import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
+import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
@@ -128,7 +133,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
     },
     validityMs: 60_000,
   });
-  const projectionRevision = `${randomUUID()}:2:4:0`;
+  const projectionRevision = `${randomUUID()}:3:6:0`;
   return {
     artifactRef: 'artifacts/native/h1-03.jsonl',
     browseCategory,
@@ -177,13 +182,17 @@ const admit = (
     }),
   );
 
+const lossAfterInventory = (revision: string) => runLoss(revision, undefined, `${revision.split(':')[0]}:2:4:0`);
+
 const observations = Effect.fnUntraced(function* observations(host: Effect.Success<ReturnType<typeof input>>) {
   const groups = yield* exerciseRefusal(host.composition.revision, host.projectionRevision).run;
   const controls = yield* isolationObservations(host.projectionRevision, groups.configurationProof);
+  const loss = yield* lossAfterInventory(host.projectionRevision);
   return {
     ...groups,
     ...controls,
-    ...(yield* runLoss(host.projectionRevision)),
+    ...(yield* runInventory(loss.initialProjectionRevision)),
+    ...loss,
     axis,
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     lexicalProof: yield* runLexical({ ...host, ...groups, ...controls }),
@@ -1149,12 +1158,79 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('admits only the pinned inventory recovery, separately from later lookup loss', () =>
+    Effect.gen(function* inventory() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h4-10.jsonl',
+        scenario: 'inventory' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), inventoryScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1707/H4-10/worker/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 6,
+        configRevision: host.composition.revision,
+        fixtureId: truthfulOutcomes,
+        projectionRevision: `before:${host.inventoryStartRevision}:after:${host.initialProjectionRevision}`,
+        scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
+      });
+      expect(row.observedSafeFields).toStrictEqual({
+        fixtureRecordRefs: [
+          'rankProduct1',
+          'knownVariant',
+          'revokedSku',
+          'inventoryProduct',
+          'inventoryVariant',
+          'newSku',
+        ].map((label) => `fixture:guest-czech-mug:1:${label}`),
+        httpStatus: 503,
+      });
+      for (const key of [lossScenarioKey, unavailableScenarioKey, orderScenarioKey]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
+      }
+      const replay = yield* runInventory(`${randomUUID()}:2:4:0`);
+      for (const patch of [
+        { inventoryProof: { ...host.inventoryProof } },
+        { inventoryProof: replay.inventoryProof },
+        { catalog: { ...catalog } },
+        { inventoryStartRevision: replay.inventoryStartRevision },
+        { initialProjectionRevision: host.projectionRevision },
+        { inventoryProductId: randomUUID() },
+        { inventoryVariantId: randomUUID() },
+        { knownVariantId: randomUUID() },
+        { rankingProductIds: rankingProductIds.toReversed() },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        ...Object.values(catalog),
+        ...rankingProductIds,
+        ...Object.values(discoveryInventory),
+        host.inventoryProductId,
+        host.inventoryVariantId,
+        host.knownVariantId,
+        'inventoryProof',
+        'lossProof',
+        offlineStorefront,
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
   it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
     Effect.gen(function* loss() {
       const basis = yield* input();
       const host = {
         ...basis,
-        ...(yield* runLoss(basis.projectionRevision)),
+        ...(yield* lossAfterInventory(basis.projectionRevision)),
         artifactRef: 'h5-r09.jsonl',
         scenario: 'loss' as const,
       };
@@ -1180,7 +1256,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
       });
       yield* Effect.flip(admit(manifest, JSON.stringify(row), unavailableScenarioKey));
       const other = yield* input();
-      const replay = yield* runLoss(other.projectionRevision);
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), inventoryScenarioKey));
+      const replay = yield* lossAfterInventory(other.projectionRevision);
       const guestOnA = yield* journey().machineGuest(initialProjectionRevision);
       for (const patch of [
         { lossProof: { ...host.lossProof } },
@@ -1210,7 +1287,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 76 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 78 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1288,6 +1365,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
         [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
+        [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
         [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
@@ -1301,7 +1379,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(76);
+      expect(writes.size).toBe(78);
       expect(writes).toEqual(expected);
     }),
   );
