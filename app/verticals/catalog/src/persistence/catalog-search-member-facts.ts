@@ -232,7 +232,7 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
         (snapshot.change_kind = r.current_state and case when i.value_kind = ${measurement}
           then jsonb_typeof(${snapshotAmount}) = 'number' and (${snapshotAmount}) = to_jsonb(i.numeric_value)
           else true end) is true as complete,
-        i.ordinal, i.value_kind as "valueKind", i.text_value as "textValue", i.numeric_value as "numericValue",
+        i.ordinal, i.value_kind as "valueKind", i.text_value as "textValue", i.numeric_value::text as "numericValue",
         i.unit, i.controlled_attribute_value_id as "controlledAttributeValueId", i.special_state as "specialState",
         cvh.revision as "controlledRevision"
       from ${attributeValueSets} r

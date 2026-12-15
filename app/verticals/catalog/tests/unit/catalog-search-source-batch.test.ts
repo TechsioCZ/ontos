@@ -39,7 +39,7 @@ import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
 import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
-import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+import { allowedValueKeyHash, recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
 import { DiscoveryResourceIdSchema } from '../../shared/domain/discovery-field-use.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { catalogSearchMemberPopulation } from '../support/catalog-search-member-population.ts';
@@ -676,6 +676,180 @@ const readBrandHistory = Effect.fn('Test.readBrandHistory')(function* readBrandH
   return result;
 });
 
+const measuredWidth = () => {
+  const attributeDefinitionId = uuid('73333333', 1);
+  const typeId = uuid('73333333', 2);
+  const productId = product(1);
+  const subject = { attributeDefinitionId, productId, tenantId };
+  const effectiveFrom = grantedSince;
+  const rule = {
+    ...subject,
+    allowsNone: 0,
+    allowsNotApplicable: 0,
+    allowsUnknown: 0,
+    applicabilityRemoved: false,
+    applicabilityVerified: true,
+    canonicalUnit: 'cm',
+    controlledKind: null,
+    decimalPlaces: 2,
+    definitionEligible: true,
+    definitionRevision: 1,
+    effectiveFrom,
+    levels: ['PRODUCT'],
+    maximumValue: '1000',
+    meaning: 'Width',
+    measuredQuantity: 'length',
+    minimumValue: '0',
+    multiplicity: 'SINGLE',
+    name: 'Width',
+    productRule: 'OPTIONAL',
+    typeEligible: true,
+    typeId,
+    typeRevision: 1,
+    typeRevisionId: uuid('73333333', 3),
+    valueKind: 'MEASUREMENT',
+    variantRule: 'NOT_APPLICABLE',
+    verifiedDefinitionRevision: 1,
+  };
+  const set = {
+    ...subject,
+    amount: '1.00',
+    controlledEligible: null,
+    controlledId: null,
+    controlledKind: null,
+    controlledRevision: null,
+    kind: 'MEASUREMENT',
+    ordinal: 0,
+    revision: 1,
+    revisionState: 'SET',
+    setId: uuid('73333333', 4),
+    snapshot: {
+      attributeDefinitionRevision: 1,
+      classification: null,
+      productTypeId: typeId,
+      productTypeRevision: 1,
+      sourceProductValueRevision: null,
+      values: [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
+    },
+    snapshotAmount: '1',
+    special: null,
+    state: 'SET',
+    text: null,
+    unit: 'cm',
+    variantId: null,
+  };
+  const unit = {
+    ...subject,
+    dimension: 'length',
+    effectiveFrom,
+    effectiveTo: '2026-12-07T00:00:00.004Z',
+    evidenceRefs: [],
+    meaning: 'Centimetre',
+    revision: 1,
+    unitId: uuid('73333333', 5),
+    unitRevision: 2,
+    unitSymbol: 'cm',
+    verifiedBindingRevision: 1,
+  };
+  return { rule, set, unit };
+};
+
+const measuredAxis = (sourceVariantId?: string) => {
+  const { rule, set, unit } = measuredWidth();
+  const { attributeDefinitionId, productId } = rule;
+  const variantId = uuid('74444444', 1);
+  const rows = catalogSearchMemberPopulation({
+    attributeDefinitionId,
+    count: 1,
+    productId,
+    tenantId,
+    variantId: () => variantId,
+  });
+  const snapshot = { amount: 1, kind: 'MEASUREMENT', unit: 'cm' } as const;
+  const item = {
+    attributeDefinitionId,
+    attributeValueSetId: set.setId,
+    controlledAttributeValueId: null,
+    numericValue: set.amount,
+    ordinal: 0,
+    specialState: null,
+    tenantId,
+    textValue: null,
+    unit: snapshot.unit,
+    valueKind: snapshot.kind,
+  };
+  const combinationKey = recordedVariantCombinationKey(
+    [
+      {
+        attributeDefinitionId,
+        definitionRevision: 1,
+        items: [item],
+        source: 'VARIANT',
+        sourceRevision: 1,
+        sourceValueSetRef: { attributeValueSetId: set.setId, tenantId },
+      },
+    ],
+    tenantId,
+  );
+  const levels = ['VARIANT'];
+  const currentDefinition = {
+    label: rule.name,
+    levels,
+    meaning: rule.meaning,
+    measurement: { canonicalUnit: snapshot.unit, decimalPlaces: 2, maximum: 1000, minimum: 0, quantity: 'length' },
+    multiplicity: rule.multiplicity,
+    ref: {
+      moduleId: 'commerce.catalog',
+      resourceId: attributeDefinitionId,
+      resourceType: 'commerce.catalog.attribute-definition',
+      tenantId,
+    },
+    specialStates: [],
+    valueKind: snapshot.kind,
+  };
+  const member = { memberVariantId: variantId, resourceType: 'commerce.catalog.variant' };
+  const identity = { ...categoryGrant(variantId, 0, 'VARIANT_IDENTITY', null), ...member };
+  const facet = {
+    ...categoryGrant(variantId, 1, 'VARIANT_AXIS_VALUE', null),
+    ...member,
+    attributeDefinitionId,
+    use: 'FACET',
+  };
+  const run = (
+    grants: readonly object[],
+    units: readonly object[] = [{ ...unit, eligible: true }],
+    now = instant,
+    nextBoundary: string | null = unit.effectiveTo,
+  ) => {
+    const owner = { ...ownerRow, nextBoundary: nextBoundary === null ? null : microseconds(nextBoundary) };
+    return read(
+      root(),
+      sourceFixture({
+        bases: [owner, owner],
+        families: {
+          'members.allowances': rows.allowances.map((row) => ({
+            ...row,
+            valueKey: allowedValueKeyHash(snapshot),
+            valueSnapshot: snapshot,
+          })),
+          'members.axes': rows.axes.map((row) => ({ ...row, currentDefinition, valueKind: snapshot.kind })),
+          'members.axisHeads': rows.axisHeads,
+          'members.values': rows.values.map((row) => ({ ...row, ...item, snapshotElement: snapshot })),
+          'members.variants': rows.variants.map((row) => ({ ...row, combinationKey })),
+          'profile.grants': [identity, ...grants],
+          'values.rules': [{ ...rule, levels, productRule: null, variantRule: 'OPTIONAL' }],
+          'values.sets': [{ ...set, variantId: sourceVariantId ?? variantId }],
+          'values.units': units,
+          'values.variants': [{ productId, tenantId, variantId }],
+        },
+        inventory: [titled(1)],
+        now,
+      }),
+    );
+  };
+  return { facet, run, unit, variantId };
+};
+
 describe('catalog search source batch reader', () => {
   it.effect('answers an empty inventory with an empty SUFFIX_EXHAUSTED page and no set statement', () =>
     Effect.gen(function* empty() {
@@ -996,90 +1170,101 @@ describe('catalog search source batch reader', () => {
     }),
   );
 
+  it.effect('publishes measured axes only for the exact member FACET grant, independently of descriptive values', () =>
+    Effect.gen(function* measuredPublication() {
+      const { facet, run, unit, variantId } = measuredAxis();
+      const published = candidateOf(pageOf(yield* run([facet])).rows[0]);
+      expect(published.productValues).toEqual([]);
+      expect(published.variants).toMatchObject([
+        {
+          axes: [
+            {
+              definitionRef: { resourceId: facet.attributeDefinitionId, tenantId },
+              definitionRevision: 1,
+              values: [
+                {
+                  uses: ['FACET'],
+                  value: {
+                    amount: '1.00',
+                    dimension: 'length',
+                    kind: 'MEASUREMENT',
+                    unit: {
+                      revision: 2,
+                      unitRef: { resourceId: unit.unitId, resourceType: 'commerce.catalog.unit', tenantId },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+          effectiveValues: [],
+          variantRef: { resourceId: variantId, tenantId },
+        },
+      ]);
+      expect(published.validUntil).toEqual({ at: unit.effectiveTo, kind: 'BOUNDED' });
+      const revoked = candidateOf(pageOf(yield* run([{ ...facet, state: 'REVOKED' }])).rows[0]);
+      expect(revoked.variants).toMatchObject([{ axes: [], effectiveValues: [] }]);
+      for (const family of ['attributes', 'measurementUnits'] as const) {
+        expect(published.vector[family].state).toBe('PRESENT');
+        expect(published.vector[family].digest).not.toBe(revoked.vector[family].digest);
+      }
+      const expiry = '2026-12-06T00:00:00.002Z';
+      const limited = { ...facet, effectiveTo: expiry };
+      expect(candidateOf(pageOf(yield* run([limited], undefined, instant, expiry)).rows[0]).validUntil).toEqual({
+        at: expiry,
+        kind: 'BOUNDED',
+      });
+      for (const grants of [
+        [],
+        [limited],
+        [{ ...facet, attributeDefinitionId: uuid('73333333', 9) }],
+        [{ ...facet, memberVariantId: uuid('74444444', 2), resourceId: uuid('74444444', 2) }],
+      ]) {
+        expect(candidateOf(pageOf(yield* run(grants, undefined, expiry)).rows[0]).variants).toMatchObject([
+          { axes: [], effectiveValues: [] },
+        ]);
+      }
+    }),
+  );
+
+  it.effect('withholds measured axes without an exact effective Unit binding', () =>
+    Effect.gen(function* measuredAuthority() {
+      const { facet, run, unit } = measuredAxis();
+      const bound = { ...unit, eligible: true };
+      const invalidUnits = [
+        [],
+        [{ ...bound, dimension: 'mass' }],
+        [{ ...bound, unitSymbol: 'mm' }],
+        [{ ...bound, attributeDefinitionId: uuid('73333333', 9) }],
+        [{ ...bound, verifiedBindingRevision: null }],
+        [{ ...bound, unitRevision: null }],
+        [{ ...bound, eligible: false }],
+      ];
+      for (const attempt of [
+        ...invalidUnits.map((units) => run([facet], units)),
+        run([{ ...facet, scope: 'OTHER' }]),
+        measuredAxis(uuid('74444444', 2)).run([facet]),
+      ]) {
+        const response = yield* attempt;
+        if (responseKind(response) === 'unavailable') {
+          expectUnavailable(response);
+        } else {
+          expect(candidateOf(pageOf(response).rows[0]).variants).toMatchObject([{ axes: [], effectiveValues: [] }]);
+        }
+      }
+      const ended = yield* run([facet], [{ ...bound, eligible: false }], unit.effectiveTo, null);
+      expect(candidateOf(pageOf(ended).rows[0]).variants).toMatchObject([{ axes: [], effectiveValues: [] }]);
+    }),
+  );
+
   it.effect('moves through grant starts, grant expiry and unit expiry without an epoch change', () =>
     Effect.gen(function* effectiveEdges() {
       const start = '2026-12-05T00:00:00.001001Z';
       const expiry = '2026-12-06T00:00:00.002500Z';
       const unitEnd = '2026-12-07T00:00:00.003500Z';
       const expiryFloor = '2026-12-06T00:00:00.002Z';
-      const attributeDefinitionId = uuid('73333333', 1);
-      const typeId = uuid('73333333', 2);
-      const productId = product(1);
-      const subject = { attributeDefinitionId, productId, tenantId };
-      const effectiveFrom = grantedSince;
-      const rules = [
-        {
-          ...subject,
-          allowsNone: 0,
-          allowsNotApplicable: 0,
-          allowsUnknown: 0,
-          applicabilityRemoved: false,
-          applicabilityVerified: true,
-          canonicalUnit: 'cm',
-          controlledKind: null,
-          decimalPlaces: 2,
-          definitionEligible: true,
-          definitionRevision: 1,
-          effectiveFrom,
-          levels: ['PRODUCT'],
-          maximumValue: '1000',
-          meaning: 'Width',
-          measuredQuantity: 'length',
-          minimumValue: '0',
-          multiplicity: 'SINGLE',
-          name: 'Width',
-          productRule: 'OPTIONAL',
-          typeEligible: true,
-          typeId,
-          typeRevision: 1,
-          typeRevisionId: uuid('73333333', 3),
-          valueKind: 'MEASUREMENT',
-          variantRule: 'NOT_APPLICABLE',
-          verifiedDefinitionRevision: 1,
-        },
-      ];
-      const sets = [
-        {
-          ...subject,
-          amount: '1.00',
-          controlledEligible: null,
-          controlledId: null,
-          controlledKind: null,
-          controlledRevision: null,
-          kind: 'MEASUREMENT',
-          ordinal: 0,
-          revision: 1,
-          revisionState: 'SET',
-          setId: uuid('73333333', 4),
-          snapshot: {
-            attributeDefinitionRevision: 1,
-            classification: null,
-            productTypeId: typeId,
-            productTypeRevision: 1,
-            sourceProductValueRevision: null,
-            values: [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
-          },
-          snapshotAmount: '1',
-          special: null,
-          state: 'SET',
-          text: null,
-          unit: 'cm',
-          variantId: null,
-        },
-      ];
-      const unit = {
-        ...subject,
-        dimension: 'length',
-        effectiveFrom,
-        effectiveTo: '2026-12-07T00:00:00.004Z',
-        evidenceRefs: [],
-        meaning: 'Centimetre',
-        revision: 1,
-        unitId: uuid('73333333', 5),
-        unitRevision: 2,
-        unitSymbol: 'cm',
-        verifiedBindingRevision: 1,
-      };
+      const { rule, set, unit } = measuredWidth();
+      const { attributeDefinitionId, productId } = rule;
       const description = {
         ...categoryGrant(productId, 1, 'PRODUCT_DESCRIPTION', 'cs'),
         effectiveFrom: '2026-12-05T00:00:00.002Z',
@@ -1103,8 +1288,8 @@ describe('catalog search source batch reader', () => {
           bases: [owner, owner],
           families: {
             'profile.grants': [description, value],
-            'values.rules': rules,
-            'values.sets': sets,
+            'values.rules': [rule],
+            'values.sets': [set],
             'values.units': [{ ...unit, eligible: now < unit.effectiveTo }],
           },
           inventory: [{ ...titled(1), description: 'Popis' }],
