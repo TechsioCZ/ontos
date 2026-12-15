@@ -45,6 +45,8 @@ import { isDiscoveryGtinProof } from './commerce-search-discovery-code-evidence.
 import type { DiscoveryGtinProof } from './commerce-search-discovery-code-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
+import { isDiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
+import type { DiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { isDiscoveryInterruptionProof } from './commerce-search-discovery-interruption.mts';
@@ -116,6 +118,7 @@ export const tenantAScenarioKey = 'commerce/#1705/H2-01/d24-tenant-a/NATIVE_COMP
 export const tenantBScenarioKey = 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION';
 export const guestAScenarioKey = 'commerce/#1705/H2-02/d24-guest-a/NATIVE_COMPOSITION';
 export const guestBScenarioKey = 'commerce/#1705/H2-02/d24-guest-b/NATIVE_COMPOSITION';
+export const hiddenScenarioKey = 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION';
 export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION';
 export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
 export const policyIsolationScenarioKey = 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION';
@@ -189,6 +192,7 @@ const scenarios = {
   guest: { ...ownerJourney, key: guestScenarioKey },
   guestA: { ...isolation, key: guestAScenarioKey },
   guestB: { ...isolation, key: guestBScenarioKey },
+  hidden: { ...isolation, key: hiddenScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
   interruption: { ...outcomes, key: interruptionScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
@@ -328,6 +332,7 @@ type DiscoveryJourney = TenantObservation &
     readonly fieldsetProof: DiscoveryFieldsetProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly hiddenProof: DiscoveryHiddenProof;
     readonly lexicalProof: DiscoveryLexicalProof;
     readonly maximumPolicyProof: DiscoveryMaximumPolicyProof;
     readonly omissionProof: DiscoveryOmissionProof;
@@ -345,6 +350,12 @@ type DiscoveryJourney = TenantObservation &
   };
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
+    | (Pick<
+        DiscoveryJourney,
+        'axis' | 'composition' | 'groupsProof' | 'hiddenProof' | 'limitProductIds' | 'tenants'
+      > & {
+        readonly scenario: 'hidden';
+      })
     | {
         readonly groupsProof: DiscoveryGroupsProof;
         readonly privateFactsProof: DiscoveryPrivateFactsProof;
@@ -555,6 +566,20 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['tenantB', tenantLabels],
   ['guestA', guestLabels],
   ['guestB', guestLabels],
+  [
+    'hidden',
+    [
+      'permitted',
+      'hidden',
+      'permittedCategory',
+      'selectedPage',
+      'selectedArticle',
+      ...setProducts,
+      'colorAxis',
+      'sizeAxis',
+      'capacityAxis',
+    ],
+  ],
   ['foreignContext', [...tenantLabels, 'setProduct6', ...colorControls]],
   ['compatibility', compatibilityLabels],
   ['czechLexical', czechLabels],
@@ -772,6 +797,9 @@ const scenarioLocale = (input: DiscoveryAnswers) =>
     ? discoveryEnglish.languageTag
     : facts.intent.languageTag;
 
+const scenarioTenantSuffix = (input: DiscoveryAnswers) =>
+  input.scenario === 'recoveryB' || input.scenario === 'tenantB' || input.scenario === 'guestB' ? 'b' : 'a';
+
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
   const { fixtureId, key: scenarioKey, subject } = scenarios[input.scenario];
@@ -786,9 +814,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  if (isTenantAnswer(input) || isOperationsAnswer(input)) {
-    const suffix =
-      input.scenario === 'recoveryB' || input.scenario === 'tenantB' || input.scenario === 'guestB' ? 'b' : 'a';
+  if (input.scenario === 'hidden' || isTenantAnswer(input) || isOperationsAnswer(input)) {
+    const suffix = scenarioTenantSuffix(input);
     const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
     if (
       tenant !== `synthetic-tenant-${suffix}` ||
@@ -1137,6 +1164,13 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
     // Five Full/Suggest pairs and the same detail before and after withdrawal.
     return { caseCount: 12, observations: {} };
   }
+  if (input.scenario === 'hidden') {
+    if (!isDiscoveryHiddenProof(input.hiddenProof, input)) {
+      return yield* rejected();
+    }
+    // Twice: three listing pages, three Full/Suggest pairs and one refusal. Replay both old cursors and follow page two.
+    return { caseCount: 23, observations: {} };
+  }
   if (input.scenario === 'privateFacts') {
     if (!isDiscoveryPrivateFactsProof(input.privateFactsProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
@@ -1366,6 +1400,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
     [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
     [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
+    [{ scenario: 'hidden' }, 'hidden-manifest.json', 'h2-03.jsonl'],
     [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
     [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
     [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],

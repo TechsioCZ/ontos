@@ -1353,6 +1353,7 @@ jobs:
           verify_discovery 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION' tenant-b-manifest.json h2-01-tenant-b.jsonl
           verify_discovery 'commerce/#1705/H2-02/d24-guest-a/NATIVE_COMPOSITION' guest-a-manifest.json h2-02-guest-a.jsonl
           verify_discovery 'commerce/#1705/H2-02/d24-guest-b/NATIVE_COMPOSITION' guest-b-manifest.json h2-02-guest-b.jsonl
+          verify_discovery 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION' hidden-manifest.json h2-03.jsonl
           verify_discovery 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION' revoked-manifest.json h2-05-revoked.jsonl
           verify_discovery 'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION' locale-changed-manifest.json h2-05-locale-changed.jsonl
           verify_discovery 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION' private-facts-manifest.json h2-06.jsonl
@@ -1429,6 +1430,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h2-02-guest-a.jsonl
             ${{ runner.temp }}/commerce-search-evidence/guest-b-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-02-guest-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/hidden-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/revoked-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/locale-changed-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-05-revoked.jsonl

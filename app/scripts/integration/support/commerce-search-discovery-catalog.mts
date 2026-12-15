@@ -210,6 +210,8 @@ const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: D
   };
 });
 
+export { createMug };
+
 type Mug = Effect.Success<ReturnType<typeof createMug>>;
 
 const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localizeProduct(

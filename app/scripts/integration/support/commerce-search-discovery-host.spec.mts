@@ -66,6 +66,7 @@ import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-disc
 import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
 import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
+import { runDiscoveryHidden } from './commerce-search-discovery-hidden.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { interruptDiscoveryReplacement } from './commerce-search-discovery-barrier.mts';
@@ -710,6 +711,17 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     tenants,
   });
   yield* verifyUnaffected;
+  // Keep A's sealed lane serving across one draft insert, before any A policy activation.
+  const hiddenProof = yield* runDiscoveryHidden({
+    ...access,
+    ...groups,
+    ...fenceProbe,
+    ...reconciled,
+    axis,
+    composition: host.composition,
+    groupsProof,
+    tenants,
+  });
   const observeGuestVisibility = Effect.gen(function* observeVisibility() {
     const first = yield* observeDiscoveryGuestVisibility({
       ...tenants.first,
@@ -905,6 +917,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     gtinProof,
     gtinVariantId,
     guestProof,
+    hiddenProof,
     initialProjectionRevision: initial.projectionRevision,
     ...interruption,
     knownVariantId,

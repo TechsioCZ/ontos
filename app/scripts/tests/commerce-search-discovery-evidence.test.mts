@@ -53,6 +53,7 @@ import {
   tenantBScenarioKey,
   guestAScenarioKey,
   guestBScenarioKey,
+  hiddenScenarioKey,
   localeChangedScenarioKey,
   inventoryScenarioKey,
   interruptionScenarioKey,
@@ -94,6 +95,7 @@ import { runDiagnostics } from './support/commerce-search-discovery-diagnostics.
 import { runRestriction } from './support/commerce-search-discovery-restriction.spec.mts';
 import { runRebuild } from './support/commerce-search-discovery-rebuild.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
+import { hiddenDraft, runHidden } from './support/commerce-search-discovery-hidden.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
   browseCategory,
@@ -242,6 +244,7 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     diagnosticsProof: yield* runDiagnostics({ ...host, ...controls, tenants: pair }),
     fieldsetProof: yield* runFieldset({ ...host, ...groups, ...controls, tenants: pair }),
+    hiddenProof: yield* runHidden({ ...host, ...groups, axis, tenants: pair }),
     lexicalProof,
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
@@ -1194,11 +1197,33 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('binds the hidden draft to the observed groups, scope and unchanged serving seal', () =>
+    Effect.gen(function* hidden() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)), scenario: 'hidden' as const };
+      const other = yield* observations(basis);
+      for (const patch of [
+        { hiddenProof: other.hiddenProof },
+        { groupsProof: other.groupsProof },
+        { axis: { ...axis, redId: randomUUID() } },
+        { limitProductIds: host.limitProductIds.toReversed() },
+        { tenants: other.tenants },
+        { composition: (yield* input()).composition },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      for (const fault of ['touched', 'missing count', 'changed seal', 'changed manifest', 'draft leaked'] as const) {
+        yield* Effect.flip(runHidden(host, fault));
+      }
+    }),
+  );
+
   it.effect('admits each disclosure control only with matching positive controls and publication pins', () =>
     Effect.gen(function* isolation() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
       for (const [scenario, key, status, proof, count] of [
+        ['hidden', hiddenScenarioKey, undefined, 'hiddenProof', 23],
         ['revoked', revokedScenarioKey, undefined, 'revocationProof', 3],
         ['privateFacts', privateFactsScenarioKey, 200, 'privateFactsProof', 6],
         ['staffRefusal', staffRefusalScenarioKey, 400, 'staffRefusalProof', 24],
@@ -1227,6 +1252,11 @@ describe('H1–H6 native D24 scenario evidence', () => {
           ...Object.values(catalog),
           ...groupFixture.limitProductIds,
           groupFixture.content.draftRevisionId,
+          ...Object.values(hiddenDraft),
+          'draftInsertCount',
+          'oldestImpactAt',
+          'offline-catalog',
+          ...Object.values({ ...axis }),
           'Redakčníkartotéka',
           'ARCHIVEX92741',
           'Privátníobklad',
@@ -2317,7 +2347,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 112 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 114 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const observed = { ...basis, ...(yield* observations(basis)) };
@@ -2380,6 +2410,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
         [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
         [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
+        [{ scenario: 'hidden' }, 'hidden-manifest.json', 'h2-03.jsonl'],
         [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
         [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
@@ -2428,7 +2459,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(112);
+      expect(writes.size).toBe(114);
       expect([...writes]).toEqual([...expected]);
     }),
   );
