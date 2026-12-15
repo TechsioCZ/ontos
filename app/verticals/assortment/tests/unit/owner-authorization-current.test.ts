@@ -834,6 +834,7 @@ it.effect('requires the exact unretired local revision and its stored Current Pr
       purpose: 'VISIBILITY',
       recordedAt: at,
       revisionNumber: 1,
+      ruleRevisionId: revisionRef.resourceId,
       selectorKind: 'PRODUCT',
       selectorTargetOwnerModuleId: proposedProduct.moduleId,
       selectorTargetResourceId: proposedProduct.resourceId,
@@ -1164,6 +1165,7 @@ it.effect('requires a live Binding in the same scope and unretired revisions sel
         old: { ...oldProductRevision, selectorTargetResourceId: '50000000-0000-4000-8000-000000000002' },
       }),
       replacementTransaction({ next: { ...newProductRevision, revisionNumber: 3 } }),
+      replacementTransaction({ next: { ...newProductRevision, ruleRevisionId: oldProductRevision.ruleRevisionId } }),
       replacementTransaction({ oldRetirements: [{ effectiveAt: at }] }),
       replacementTransaction({ newRetirements: [{ effectiveAt: at }] }),
     ]) {

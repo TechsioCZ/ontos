@@ -325,6 +325,7 @@ const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(fu
     .limit(1);
   if (
     row === undefined ||
+    row.ruleRevisionId !== sourceRef.resourceId ||
     String(row.revisionNumber) !== revision ||
     row.recordedAt.getTime() > DateTime.toEpochMillis(at) ||
     row.purpose !== 'VISIBILITY' ||
