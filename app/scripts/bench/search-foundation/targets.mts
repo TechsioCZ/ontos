@@ -13,9 +13,10 @@ import { GatewayContextResponseSchema } from '../../../packages/shared-contracts
 import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
 import type { OperatorOperation, StaffAccount, StaffRef } from './manifest.mts';
-import type { AttemptOutcome, AttemptRecord } from './measure.mts';
+import type { AttemptOutcome, AttemptRecord, CapacityStop, MeasuredAttempt } from './measure.mts';
 import { judgeAnswer } from './oracles.mts';
-import type { ScheduledAttempt } from './schedule.mts';
+import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT } from './schedule.mts';
+import type { ScheduledAttempt, ScheduleSegment } from './schedule.mts';
 
 /*
  * The real entries the capacity job measures, to the last byte: the Commerce Storefront API edge (D24 identity: the
@@ -547,9 +548,8 @@ export const routeOf = (question: ScheduledAttempt['question']): string =>
  * Runs one scheduled attempt exactly once. The clock covers sending the request and reading the last byte of the
  * answer; decoding and the oracle run after it stops. A timeout ends the attempt as a failure at the timeout.
  */
-export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+const measureSend = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send) =>
   Effect.gen(function* attemptOnce() {
-    const send = yield* prepareSend(target, clients, attempt);
     const { elapsedMs, result } = yield* timed(send.pipe(Effect.timeoutOption(target.timeout)));
     return {
       capacityClass: attempt.question.class,
@@ -563,3 +563,76 @@ export const runAttempt = (target: CapacityTarget, clients: CapacityClients, att
       window: attempt.window,
     } satisfies AttemptRecord;
   });
+
+export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+  prepareSend(target, clients, attempt).pipe(Effect.flatMap((send) => measureSend(target, attempt, send)));
+
+/** Bracket only the timed HTTP attempt (including a governed read's mint), never setup or the oracle. */
+const observeAttempt = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send, segment: { active: number }) =>
+  Effect.gen(function* observe() {
+    let inFlightAtStart = 0;
+    const observed = Effect.suspend(() => {
+      segment.active += 1;
+      inFlightAtStart = segment.active;
+      return send.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            segment.active -= 1;
+          }),
+        ),
+      );
+    });
+    const record = yield* measureSend(target, attempt, observed);
+    return { ...record, inFlightAtStart };
+  });
+
+/** One safety latch for the whole run, including failures separated by successes or segment boundaries. */
+export const capacityDispatcher = (target: CapacityTarget, clients: CapacityClients) => {
+  let failures = 0;
+  let stop: CapacityStop | null = null;
+  return (segment: ScheduleSegment) =>
+    Effect.gen(function* dispatchSegment() {
+      const records: MeasuredAttempt[] = [];
+      let next = 0;
+      const inFlight = { active: 0 };
+      const dispatch = Effect.gen(function* dispatchNext() {
+        const attempt = segment.attempts[next];
+        next += 1;
+        if (attempt === undefined || stop !== null) {
+          return null;
+        }
+        const send = yield* prepareSend(target, clients, attempt);
+        // The worker may have been preparing a body when another request tripped the latch.
+        return stop === null ? yield* observeAttempt(target, attempt, send, inFlight) : null;
+      });
+      // Stop pulling, not the workers already in HTTP. Their original deadlines still bound the drain.
+      const worker = Effect.whileLoop({
+        body: () => dispatch,
+        step: (record) => {
+          if (record === null) {
+            return;
+          }
+          records.push(record);
+          if (record.outcome.kind === 'answered') {
+            return;
+          }
+          failures += 1;
+          if (failures === CAPACITY_FAILURE_STOP) {
+            stop = {
+              failureCount: failures,
+              label: segment.label,
+              outcome: record.outcome.kind,
+              sequence: record.sequence,
+              window: segment.window,
+            };
+          }
+        },
+        while: () => stop === null && next < segment.attempts.length,
+      });
+      yield* Effect.forEach(segment.attempts.slice(0, CAPACITY_IN_FLIGHT), () => worker, {
+        concurrency: CAPACITY_IN_FLIGHT,
+        discard: true,
+      });
+      return { records: records.toSorted((a, b) => a.sequence - b.sequence), stop };
+    });
+};

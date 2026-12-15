@@ -14,15 +14,15 @@ import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fix
 import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
-import type { AttemptRecord } from './measure.mts';
-import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
+import type { MeasuredAttempt } from './measure.mts';
+import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
   CapacityTargetError,
   issueStorefrontToken,
+  capacityDispatcher,
   measureNetworkFloor,
   readDeployedMarker,
-  runAttempt,
   signInStaff,
 } from './targets.mts';
 import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCredentials } from './targets.mts';
@@ -38,7 +38,7 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  *   failures of their class and rank above every latency.
  * - Pinned and recorded: the expected SHA against what DEV reports, the schema heads of this checkout, the fixture
  *   (seed, digest, population), the schedule digest, the pool limits and the edge's client limits the run needs.
- * - Each window runs every class mixed over the 50 workers, then each class alone at 50 in flight (sustained).
+ * - Verify the timed peak for every mixed and sustained segment. A safety stop drains only work already in flight.
  * - p50/p95/p99/max per phase, class, route, window and cohort, PASS only when the class failed no attempt and every
  *   p99 is inside the owner's bound: 800 ms full search and listing, 300 ms suggestions, under 1 s for operators.
  * - App CPU per request of every process per segment, when the operator gives a snapshot command (`--cpu-snapshot`).
@@ -159,6 +159,7 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
     retries: 0,
+    safetyStopFailures: CAPACITY_FAILURE_STOP,
     schedule: {
       digest: schedule.digest,
       interleaveSeed: schedule.interleaveSeed,
@@ -226,14 +227,15 @@ const renewTokens = (
  * Runs the windows, each segment after the previous one drained, with the app's CPU snapshotted around each segment.
  * A redeploy during the run would mix two releases into one report, so the deployed SHA is checked after every window.
  */
-const runWindows = (
+export const runWindows = (
   target: CapacityTarget,
   clients: CapacityClients,
   schedule: CapacitySchedule,
-  options: RunOptions,
+  options: Pick<RunOptions, 'cpuSnapshot' | 'expectedSha' | 'windowGapSeconds'>,
 ) =>
   Effect.gen(function* windows() {
-    const records: AttemptRecord[] = [];
+    const dispatch = capacityDispatcher(target, clients);
+    const records: MeasuredAttempt[] = [];
     const cpu: SegmentCpu[] = [];
     for (const [window, segments] of schedule.windows.entries()) {
       if (window > 0) {
@@ -241,14 +243,16 @@ const runWindows = (
       }
       for (const segment of segments) {
         yield* Console.log(
-          `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} attempts, ${String(CAPACITY_IN_FLIGHT)} in flight`,
+          `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} planned, target ${String(CAPACITY_IN_FLIGHT)} in flight`,
         );
         const before = yield* takeSnapshot(options.cpuSnapshot);
-        const answered = yield* Effect.forEach(segment.attempts, (attempt) => runAttempt(target, clients, attempt), {
-          concurrency: CAPACITY_IN_FLIGHT,
-        });
-        const after = yield* takeSnapshot(options.cpuSnapshot);
+        const { records: answered, stop } = yield* dispatch(segment);
         records.push(...answered);
+        if (stop !== null) {
+          // Do not contact the target again or publish CPU for an incomplete segment.
+          return { cpu, records, stop };
+        }
+        const after = yield* takeSnapshot(options.cpuSnapshot);
         if (Option.isSome(before) && Option.isSome(after)) {
           cpu.push(
             segmentCpu(
@@ -261,7 +265,7 @@ const runWindows = (
       }
       yield* requireDeployedSha(target, options.expectedSha);
     }
-    return { cpu, records };
+    return { cpu, records, stop: null };
   });
 
 type CapacityPins = Effect.Success<ReturnType<typeof recordedPins>>;
@@ -290,11 +294,13 @@ interface CapacityReport {
   readonly outcome: ReturnType<typeof judgeCapacity>['outcome'];
   readonly pass: boolean;
   readonly pins: CapacityPins;
-  readonly records: readonly AttemptRecord[];
+  readonly records: readonly MeasuredAttempt[];
   readonly schemaVersion: 2;
   readonly startedAtEpochMs: number;
+  readonly stop: ReturnType<typeof judgeCapacity>['stop'];
   readonly target: string;
   readonly verdicts: ReturnType<typeof judgeCapacity>['verdicts'];
+  readonly windows: ReturnType<typeof judgeCapacity>['windows'];
 }
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -325,7 +331,6 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(target, manifest, passwords);
   const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const failedRenewals = yield* Ref.make(0);
-  yield* Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals));
   const networkFloor = yield* measureNetworkFloor(target, STOREFRONT_READINESS);
   const clients: CapacityClients = { http: yield* HttpClient.HttpClient, staff, storefrontToken };
   const layout = Option.match(yield* takeSnapshot(options.cpuSnapshot), {
@@ -333,13 +338,21 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     onSome: layoutOf,
   });
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
-  const { cpu, records } = yield* runWindows(target, clients, schedule, options);
-  const { missing, outcome, verdicts } = judgeCapacity(manifest, records);
+  const { cpu, records, stop } = yield* Effect.scoped(
+    Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals)).pipe(
+      Effect.andThen(runWindows(target, clients, schedule, options)),
+    ),
+  );
+  const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop);
   const failed = verdicts.reduce((total, verdict) => total + failuresOf(verdict.overall), 0);
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
-    `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries, no answer caching. Failed attempts: ${String(failed)}.`,
+    `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}.`,
+    ...windows.map(({ complete, completed, omitted, segments, window }) => {
+      const peaks = segments.map(({ label, peakInFlight }) => `${label} ${String(peakInFlight ?? 'unknown')}`);
+      return `Window ${String(window + 1)} ${complete ? 'complete' : 'INCOMPLETE'}: ${String(completed)} measured, ${String(omitted)} omitted. Timed peaks: ${peaks.join(', ')}.`;
+    }),
     layout === null
       ? 'Layout: not sampled.'
       : `Layout: ${String(layout.cores)} cores (cpu.max ${layout.cpuMax}); processes ${Object.entries(layout.processes)
@@ -369,8 +382,10 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
       records,
       schemaVersion: 2,
       startedAtEpochMs,
+      stop,
       target: target.origin.origin,
       verdicts,
+      windows,
     },
     markdown,
   );
@@ -419,7 +434,7 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
       `dry run: ${String(plan.attemptsPerWindow)} attempts per window, schedule ${schedule.digest}`,
     );
   }
-  const outcome = yield* Effect.scoped(measure(options, manifest, schedule, pins));
+  const outcome = yield* measure(options, manifest, schedule, pins);
   if (outcome === 'BLOCKED') {
     return yield* new CapacityTargetError({ reason: 'capacity evidence is incomplete; see the report' });
   }
