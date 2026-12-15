@@ -76,10 +76,6 @@ const runBoundaryLint = (
         path.join(root, 'node_modules', '@babel', dependency),
       );
     }
-    symlinkSync(
-      path.dirname(packageRequire.resolve('resolve.exports/package.json')),
-      path.join(root, 'node_modules', 'resolve.exports'),
-    );
     const fixtureDirectory = path.join(root, 'verticals', 'fixture', 'api', 'modules');
     mkdirSync(fixtureDirectory, { recursive: true });
     for (const [name, source] of Object.entries(sources)) {
