@@ -1,5 +1,6 @@
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -229,12 +230,11 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
 });
 
 it('declares the discovery-disclosure owner requirements outside the read, classification first', () => {
-  const disclosureCondition = 'commerce.assortment.condition.guest-discovery-disclosure';
   const disclosureEntrypoint = 'commerce.assortment.api.discovery-disclosure';
   expect(assortmentDiscoveryRequirements).toStrictEqual([
     {
       callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-      condition: disclosureCondition,
+      condition: 'commerce.assortment.condition.discovery-requires-classification',
       entrypointKey: disclosureEntrypoint,
       evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
       key: 'commerce.assortment.requirement.guest-catalog-classification',
@@ -242,11 +242,19 @@ it('declares the discovery-disclosure owner requirements outside the read, class
     },
     {
       callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-      condition: disclosureCondition,
+      condition: 'commerce.assortment.condition.guest-discovery-disclosure',
       entrypointKey: disclosureEntrypoint,
       evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
       key: 'commerce.assortment.requirement.guest-discovery-admission',
       provider: guestStorefrontDiscoveryContextOperation.provider,
+    },
+    {
+      callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+      condition: 'commerce.assortment.condition.signed-in-discovery-disclosure',
+      entrypointKey: disclosureEntrypoint,
+      evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
+      key: 'commerce.assortment.requirement.signed-in-discovery-admission',
+      provider: signedInStorefrontDiscoveryContextOperation.provider,
     },
   ]);
   expect(assortmentDiscoveryRequirements.map(({ key }) => key)).toStrictEqual(

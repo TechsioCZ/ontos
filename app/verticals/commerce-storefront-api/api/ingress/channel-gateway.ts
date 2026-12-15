@@ -52,6 +52,7 @@ import type { Types } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import {
   FetchHttpClient,
+  HttpClient,
   HttpEffect,
   HttpMiddleware,
   HttpServerRequest,
@@ -88,7 +89,7 @@ import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-t
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
-import { sanitizeChannelDefect } from './http-error-seam.ts';
+import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
 import { SearchReadShares } from './search-read-shares.ts';
 import {
   mapOwnerChangeFailure,
@@ -198,8 +199,8 @@ const noteAnswer = <Answer>(answer: Answer) =>
   );
 
 /**
- * A public read: no customer session and no Action. The declaration names the route and exactly the Channels its
- * definition admits, so a handler cannot be published without them. A question (ADR-0037, decision 8, proposed) is a
+ * A public read: no Action. Only an explicit Retail Product question also requires a proven customer. The declaration
+ * names the route and exactly the Channels its definition admits. A question (ADR-0037, decision 8, proposed) is a
  * public read sent as a `POST`.
  */
 export const publicRead = <const Key extends QuestionRouteKey | ReadRouteKey, Request, Success, Requirements>(
@@ -352,7 +353,7 @@ type VerifiedToken = Effect.Success<ReturnType<typeof verifyStorefrontToken>>;
 type ChannelEntrypoint = TenantModuleEntrypoint<'api', 'read' | 'write'>;
 
 /**
- * The tenant state of this module, evaluated for the route before its implementation runs. A storefront search route
+ * The tenant state of this module, evaluated for the route before its implementation runs. A Guest search route
  * shares an admitting answer for five seconds (`SearchReadShares`).
  */
 const requireModuleState = Effect.fn('ChannelGateway.moduleState')(function* moduleState(
@@ -398,21 +399,46 @@ const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
 
 interface DelegationInput {
   readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
+  /** Only Guest discovery may share a binding read or a storefront search read assertion across requests. */
+  readonly discovery: 'guest' | 'retail' | undefined;
   readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
-  /**
-   * Present exactly for a read-only storefront search route: its exchanges Shell may serve on a shared binding read,
-   * and its Commerce Search credential is the client's shared storefront search read assertion.
-   */
-  readonly searchRead: boolean;
   readonly token: VerifiedToken;
 }
 
-/** The read-only storefront search routes (owner decision: they share answers across requests for five seconds). */
-const SEARCH_READ_ROUTES: ReadonlySet<string> = new Set(['search.full', 'search.list', 'search.suggestions']);
-const isSearchRead = (routeKey: ChannelRouteKey): boolean => SEARCH_READ_ROUTES.has(routeKey);
+/**
+ * Decide whether sharing is allowed before even the module-state lookup. Inspect only the presence of the selector
+ * in the bounded body, after token and client admission. HttpApi still decodes the whole question strictly from
+ * those same buffered bytes. A header alone never selects a customer (ADR-0034).
+ */
+const discoveryOf = (
+  routeKey: ChannelRouteKey,
+  request: HttpServerRequest.HttpServerRequest,
+  refuse: Refuse,
+): Effect.Effect<DelegationInput['discovery'], StorefrontProblem> => {
+  if (routeKey !== 'search.list') {
+    return Effect.succeed(routeKey === 'search.full' || routeKey === 'search.suggestions' ? 'guest' : undefined);
+  }
+  return request.json.pipe(
+    Effect.map((body) =>
+      Predicate.isObject(body) && Object.hasOwn(body, 'retail') ? ('retail' as const) : ('guest' as const),
+    ),
+    Effect.catchTag('HttpServerError', (failure) =>
+      refuse({ code: isBodyTooLarge(failure) ? 'REQUEST_TOO_LARGE' : 'REQUEST_INVALID' }),
+    ),
+  );
+};
+
+/**
+ * A failed session or Shell transport can quote the cookie or exchange payload in its HTTP exception span before the
+ * client maps it. Keep the enclosing verification/delegation span and the request trace, not that raw client span.
+ */
+const discoveryCredentialTransport = Context.add(channelOutboundTransport, HttpClient.TracerDisabledWhen, () => true);
+const credentialTransport = ({ discovery }: DelegationInput) =>
+  discovery === 'retail' ? discoveryCredentialTransport : channelOutboundTransport;
+
 /** The owner a storefront search read assertion is for. */
 const SEARCH_AUDIENCE = 'commerce-search';
 
@@ -444,11 +470,18 @@ const refuseExchange = (input: DelegationInput, failure: { readonly _tag: string
 const ownerDelegation = (
   issued: { readonly apiBaseUrl: string; readonly compositionRevision: string; readonly token: string },
   shellBaseUrl: URL,
-): StorefrontOwnerDelegation => ({
-  apiBaseUrl: new URL(issued.apiBaseUrl, shellBaseUrl),
-  authorization: Redacted.make(`Bearer ${issued.token}`),
-  compositionRevision: issued.compositionRevision,
-});
+  input: DelegationInput,
+): Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem> => {
+  // The customer proof and its use by Search must both name the release admitted by the storefront token.
+  if (input.discovery === 'retail' && issued.compositionRevision !== input.token.compositionRevision) {
+    return refuseUnreachableOwner(input, authorizationUnavailable);
+  }
+  return Effect.succeed({
+    apiBaseUrl: new URL(issued.apiBaseUrl, shellBaseUrl),
+    authorization: Redacted.make(`Bearer ${issued.token}`),
+    compositionRevision: issued.compositionRevision,
+  });
+};
 
 /**
  * The delegated credential of the storefront workload: this deployment's module credential and the access token as
@@ -465,7 +498,8 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
   ) {
-    const { claimAttempt, owners, refuse, searchRead, token } = input;
+    const { claimAttempt, owners, refuse, token } = input;
+    const searchRead = input.discovery === 'guest';
     yield* claimAttempt;
     yield* noteOwnerCalled(owners, audience);
     const configuration = yield* ownerCallConfiguration.pipe(
@@ -489,15 +523,15 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
           storefrontSearchRead: searchRead,
         },
       ).pipe(
-        Effect.provideContext(channelOutboundTransport),
+        Effect.provideContext(credentialTransport(input)),
         Effect.catch((error) => refuseExchange(input, error)),
       );
       return {
-        delegation: ownerDelegation(issued, configuration.shellBaseUrl),
+        delegation: yield* ownerDelegation(issued, configuration.shellBaseUrl, input),
         expiresAtEpochSeconds: issued.expiresAt,
       };
     });
-    // A search route reads Commerce Search with the client's storefront search read assertion, which Shell mints for
+    // A Guest search route reads Commerce Search with the client's storefront search read assertion, which Shell mints for
     // the client and selling company at most once per its short life in this process.
     if (searchRead && audience === SEARCH_AUDIENCE && legalEntityScope === 'subject') {
       return yield* shares.searchDelegation(searchDelegationKey(token), yield* Clock.currentTimeMillis, issue);
@@ -545,10 +579,10 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
       baseUrl: configuration.shellBaseUrl,
       requestCorrelation: correlationId,
     }).pipe(
-      Effect.provideContext(channelOutboundTransport),
+      Effect.provideContext(credentialTransport(input)),
       Effect.catch((error) => refuseUnreachableOwner(input, customerGatewayRefusal(error, change))),
     );
-    return ownerDelegation(issued, configuration.shellBaseUrl);
+    return yield* ownerDelegation(issued, configuration.shellBaseUrl, input);
   });
 });
 
@@ -636,7 +670,7 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
- * Storefront Registry's Current registration and Channel, asked on every request; a storefront search route shares a
+ * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
  * Current answer for at most five seconds (`SearchReadShares`).
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
@@ -744,7 +778,7 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
   const session = yield* verifyCustomerSession(Redacted.make(presented), correlationId).pipe(
-    Effect.provideContext(channelOutboundTransport),
+    Effect.provideContext(credentialTransport(input)),
     Effect.catchTag('CustomerSessionRefused', ({ code }) => refuse({ code })),
   );
   const customer = { delegate: yield* makeCustomerDelegate({ ...input, change, session }) };
@@ -820,6 +854,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     );
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
+    const bodyLimit = channelBodyLimit(limits.maxBodyBytes);
 
     const [inFlightLimit, requestRate, namedLimits] = yield* Config.all([
       clientInFlightLimit,
@@ -827,16 +862,17 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       clientLimitEntries,
     ]).pipe(Effect.catchTag('ConfigError', () => fail(configurationUnavailable)));
     const slots = yield* ChannelClientSlots;
-    const searchRead = isSearchRead(routeKey);
 
     /** What costs more than verifying the token, so it runs in a slot of the verified application. */
     const serve = Effect.fnUntraced(function* serveClient(token: VerifiedToken) {
+      const discovery = yield* discoveryOf(routeKey, request, fail).pipe(Effect.provideContext(bodyLimit));
+      const searchRead = discovery === 'guest';
       yield* requireModuleState(entrypoint, token.tenantId, fail, searchRead);
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, searchRead, token };
+      const delegation = { claimAttempt, discovery, owners, refuse: fail, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -851,7 +887,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const registration = yield* requireCurrentApplication(application, searchRead);
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
-      const guest = route.form === 'publicRead' || route.form === 'publicAction';
+      const guest = discovery !== 'retail' && (route.form === 'publicRead' || route.form === 'publicAction');
       // A visitor has no customer: a presented session is neither verified nor refused.
       const customer: CustomerContext = guest
         ? publicChangeOf(idempotencyKey, sent)
@@ -882,7 +918,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
         ),
-        Effect.provideContext(channelBodyLimit(limits.maxBodyBytes)),
+        Effect.provideContext(bodyLimit),
       );
     });
 

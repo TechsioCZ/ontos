@@ -145,7 +145,11 @@ import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-ba
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
@@ -326,6 +330,7 @@ const partyContactPointProviderEntrypoint = 'party.registry.api.party-contact-po
 const relayedBuyerCallers = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
 const marketCatalogModuleId = 'commerce.market-catalog';
 const guestDiscoveryCondition = 'commerce.customer-context.condition.guest-storefront-discovery';
+const signedInDiscoveryCondition = 'commerce.customer-context.condition.signed-in-storefront-discovery';
 const marketEligibleTuplesEntrypoint = 'commerce.market-catalog.api.eligible-market-tuples';
 const marketResolveEntrypoint = 'commerce.market-catalog.api.resolve-commerce-market';
 const storefrontContextMarketCondition = 'commerce.customer-context.condition.storefront-purchasing-context-market';
@@ -515,6 +520,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
       'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi,
       'invoice-recipient-resolution': InvoiceRecipientResolutionApi,
+      'issue-storefront-discovery-proof': IssueStorefrontDiscoveryProofApi,
       'market-affected-use-assessment': MarketAffectedUseAssessmentApi,
       'market-bootstrap-policy-current': MarketBootstrapPolicyCurrentApi,
       'market-bootstrap-resolution': MarketBootstrapResolutionApi,
@@ -559,6 +565,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-detail': SavedAddressDetailApi,
       'saved-address-list': SavedAddressListApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
+      'signed-in-storefront-discovery-context': SignedInStorefrontDiscoveryContextApi,
       'source-profile-subject': SourceProfileSubjectApi,
       'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
@@ -728,6 +735,16 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'guest-storefront-discovery-context',
         operationKey: 'guestStorefrontDiscoveryContext.execute',
         registration: guestStorefrontDiscoveryContextRead,
+      },
+      {
+        apiKey: 'issue-storefront-discovery-proof',
+        operationKey: 'issueStorefrontDiscoveryProof.execute',
+        registration: issueStorefrontDiscoveryProofRead,
+      },
+      {
+        apiKey: 'signed-in-storefront-discovery-context',
+        operationKey: 'signedInStorefrontDiscoveryContext.execute',
+        registration: signedInStorefrontDiscoveryContextRead,
       },
       {
         apiKey: 'market-affected-use-assessment',
@@ -1676,6 +1693,42 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey: guestStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
         evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
         key: 'commerce.customer-context.requirement.guest-market-resolve',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.storefront-application-current'],
+        key: 'commerce.customer-context.requirement.signed-in-storefront-current',
+        provider: {
+          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+          moduleId: 'commerce.storefront-registry',
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.eligible-tuples-current'],
+        key: 'commerce.customer-context.requirement.signed-in-market-eligible',
+        provider: {
+          entrypointKey: marketEligibleTuplesEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+        key: 'commerce.customer-context.requirement.signed-in-market-resolve',
         provider: {
           entrypointKey: marketResolveEntrypoint,
           moduleId: marketCatalogModuleId,

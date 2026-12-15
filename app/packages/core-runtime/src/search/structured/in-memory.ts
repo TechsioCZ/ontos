@@ -88,10 +88,12 @@ import {
   coreSearchStableDigest,
   coreSearchStableJson,
   CoreSearchStructuredPageRequestSchema,
+  matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
   CoreSearchStructuredDocument,
   CoreSearchStructuredProfile,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredStoreService,
 } from './contracts.ts';
 import { evaluateStructuredPage } from './evaluate.ts';
@@ -1010,6 +1012,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
     const openPublicScope = Effect.fnUntraced(function* openPublicScope(
       request: Pick<typeof CoreSearchStructuredPageRequestSchema.Type, 'unit' | 'profileFingerprint'>,
       scope: OperationalScope,
+      constraint: CoreSearchStructuredReadConstraint | undefined,
     ) {
       const generation = yield* inner.readGeneration(request.unit, scope);
       const { active } = stateOf(unitKeyOf(request.unit));
@@ -1033,6 +1036,14 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       if (!coreSearchStructuredSliceReadable(binding.lexicalScope, scope)) {
         return yield* unavailable();
       }
+      if (
+        constraint !== undefined &&
+        (!matchesStructuredReadFence(constraint, generation) ||
+          constraint.resourceIds.length !== indexed.documents.size ||
+          !constraint.resourceIds.every((id) => indexed.documents.has(id)))
+      ) {
+        return yield* unavailable();
+      }
       const { keyIds, scopeId } = indexed;
       const { profile } = binding;
       const readiness = Option.getOrUndefined(decodeReadiness(dictionary?.readiness));
@@ -1048,11 +1059,11 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
 
     const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
       'CoreSearchStructuredStore.readFacetDictionaryMemory',
-    )(function* readFacetDictionary(input, scope) {
+    )(function* readFacetDictionary(input, scope, constraint) {
       const request = yield* decodeFacetRequest(input).pipe(
         Effect.catchTag('SchemaError', () => Effect.fail(invalid('Invalid facet dictionary request'))),
       );
-      const { generation, scopeId, view } = yield* openPublicScope(request, scope);
+      const { generation, scopeId, view } = yield* openPublicScope(request, scope, constraint);
       const { activeRevision, invalidationRevision } = generation;
       const basis = { activeRevision, invalidationRevision, scopeId };
       return { basis, entries: facetManifestEntries(view.facetManifest, request.binding) };
@@ -1060,7 +1071,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
 
     const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
       'CoreSearchStructuredStore.queryPageMemory',
-    )(function* queryStructuredPage(input, scope) {
+    )(function* queryStructuredPage(input, scope, constraint) {
       // A schema issue retains the submitted value; keep the error identity, not customer query text.
       const request = yield* decodeRequest(input).pipe(
         Effect.mapError(
@@ -1072,7 +1083,11 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
             }),
         ),
       );
-      const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(request, scope);
+      const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(
+        request,
+        scope,
+        constraint,
+      );
       const compiled = yield* compileStructuredQuery({
         lexicalScope: binding.lexicalScope,
         lexicon: Option.getOrUndefined(lexicon),

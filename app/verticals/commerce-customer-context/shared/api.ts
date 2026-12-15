@@ -96,6 +96,8 @@ import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { IssueGuestSessionActionApi } from './apis/issue-guest-session-action.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
@@ -310,6 +312,8 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
   | typeof GuestStorefrontDiscoveryContextApi
+  | typeof IssueStorefrontDiscoveryProofApi
+  | typeof SignedInStorefrontDiscoveryContextApi
   | typeof InvoiceRecipientResolutionApi
   | typeof MarketAffectedUseAssessmentApi
   | typeof MarketBootstrapPolicyCurrentApi
@@ -487,6 +491,8 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
+  .addHttpApi(IssueStorefrontDiscoveryProofApi)
+  .addHttpApi(SignedInStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(IssueGuestSessionActionApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)

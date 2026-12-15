@@ -126,6 +126,71 @@ const fixtureEffect = (facetDictionaryBinding?: string) =>
   );
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
+  suite.effect('fences the dictionary and filtered counts on the exact active public resource set', () =>
+    Effect.gen(function* constrainedCorpus() {
+      const binding = 'b'.repeat(64);
+      const fixture = yield* fixtureEffect(binding);
+      const { postgres, product, requestOf, scope, unit } = fixture;
+      const { projectionStore, structuredStore } = postgres;
+      const colored = (id: string, term: string) =>
+        product(id, 'Shirt', {
+          facetDictionary: { binding, entries: [entry(term)] },
+          facets: [{ facet: color, values: [{ kind: 'term', value: term }] }],
+        });
+      const first = 'item,blue';
+      const second = 'item"red';
+      const active = generationOps(fixture, projectionStore, generationOne);
+      yield* active.begin('1');
+      yield* active.activate(yield* active.stage([colored(first, blue), colored(second, red)]));
+      const staging = generationOps(fixture, projectionStore, generationTwo, { active: '1', invalidation: '0' });
+      yield* staging.begin('2');
+      yield* staging.stage([colored('staged', blue)]);
+
+      const request = requestOf({
+        counts: [{ facet: color, kind: 'terms', limit: 10 }],
+        filters: [filterTerm(color, blue)],
+      });
+      const dictionary = { binding, profileFingerprint: request.profileFingerprint, unit };
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        resourceIds: [second, first],
+      };
+      const page = yield* structuredStore.queryPage(request, scope, approved);
+      const indexed = yield* structuredStore.readFacetDictionary(dictionary, scope, approved);
+      expect(ids(page)).toEqual([first]);
+      expect(indexed.entries).toEqual([entry(blue), entry(red)]);
+      expect(indexed.basis).toEqual(Struct.omit(page.basis, ['fingerprint']));
+      expect(page.counts).toEqual([
+        {
+          facet: color,
+          kind: 'terms',
+          values: [
+            { count: 2, value: red },
+            { count: 1, value: blue },
+          ],
+        },
+      ]);
+
+      // The second resource is absent from the hits but contributes to the vocabulary and prospective counts.
+      for (const constraint of [
+        { ...approved, resourceIds: [first] },
+        { ...approved, resourceIds: [first, second, 'staged'] },
+        { ...approved, resourceIds: [first, 'staged'] },
+        { ...approved, resourceIds: [first, first] },
+        { ...approved, activeGenerationKey: generationTwo },
+        { ...approved, activeRevision: '2' },
+        { ...approved, invalidationRevision: '1' },
+      ]) {
+        const pageError = yield* Effect.flip(structuredStore.queryPage(request, scope, constraint));
+        const dictionaryError = yield* Effect.flip(structuredStore.readFacetDictionary(dictionary, scope, constraint));
+        expect(Schema.is(CoreSearchProjectionUnavailable)(pageError)).toBe(true);
+        expect(Schema.is(CoreSearchProjectionUnavailable)(dictionaryError)).toBe(true);
+      }
+    }),
+  );
+
   suite.effect('publishes the matching facet dictionary with the page, never the staged or deleted vocabulary', () =>
     Effect.gen(function* facetGenerations() {
       const binding = 'b'.repeat(64);

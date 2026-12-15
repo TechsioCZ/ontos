@@ -96,6 +96,11 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
+      // The signed-in Product listing asks Registry, Customer Context, then Search.
+      expect(channelRouteOwnerAttempts('search.list')).toBe(3);
+      expect(
+        yield* rejectsLimits({ ...limits, 'search.list': { ...limits['search.list'], maxOwnerAttempts: 2 } }),
+      ).toBe(true);
       // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
       const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
       expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);

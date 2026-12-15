@@ -47,6 +47,7 @@ import {
   structuredCodeProbesSql,
   structuredKeyLookupStatement,
   structuredNumberSummaryKey,
+  structuredPublicResourcesStatement,
   structuredStaffTypoFrequencyStatement,
   structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
@@ -1794,6 +1795,7 @@ describe('statement grammar', () => {
       structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko', "o'neil"], [0]),
     ],
     ['public typo lookup', structuredTypoLookupStatement(scope, [1n])],
+    ['public resource coverage', structuredPublicResourcesStatement(scope, ['item,1', "o'neil"])],
     [
       'staff visible keys',
       structuredStaffVisibleKeysStatement({ scope, visibility: staffVisibility }, [4, 5], (keyId) =>

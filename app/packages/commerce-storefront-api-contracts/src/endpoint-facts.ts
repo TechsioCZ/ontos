@@ -201,11 +201,12 @@ interface CustomerEndpoint {
   readonly purpose: string;
 }
 
-/** One public read of the storefront's own credential, without a customer session. */
+/** A public read uses the storefront workload. A signed-in selection also needs its owner's permission. */
 export const publicRead = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly ownerOperations: readonly string[];
+  readonly permission?: string;
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
   readonly waitingComponents?: readonly StorefrontWaitingComponent[];
@@ -215,7 +216,7 @@ export const publicRead = (entry: {
   errorCodes: entry.errorCodes,
   ownerIssues: [],
   ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
-  permission: STOREFRONT_WORKLOAD_PERMISSION,
+  permission: entry.permission ?? STOREFRONT_WORKLOAD_PERMISSION,
   purpose: entry.purpose,
   waitingComponents: entry.waitingComponents ?? [],
 });

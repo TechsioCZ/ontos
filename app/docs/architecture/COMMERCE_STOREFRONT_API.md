@@ -193,7 +193,7 @@ _Implemented_ for every published route.
   A read whose input is free text a person typed is a `POST` of the whole question as one strict JSON body to a
   plural noun. It answers `200`, never `201` or `Location`, takes no `Idempotency-Key`, `ETag` or `If-Match`, and has
   no query string and no part of the question in its path. Only a `publicRead` in a `read` group may be one; the
-  route table marks it `body: 'question'` (a guest endpoint sent as `POST`). The three Search routes are the only
+  route table marks it `body: 'question'` (a read sent as `POST`). The three Search routes are the only
   questions; see [Search](#search).
 
 **Where the shipped routes differ from these rules.** The interface is frozen as shipped
@@ -1303,7 +1303,7 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
 
 ## Search
 
-_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous. The routes are
+_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous by default. The routes are
 mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is proposed; the owner of ADR-0037 decides it.
 
 | Route                     | Route key            | Commerce Search read            |
@@ -1316,6 +1316,15 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   asked first. Commerce Search is then asked once with the edge's delegated assertion: actor the edge, subject the
   storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
   M-2 of #1599). There is no separate Guest enrollment.
+- **Signed-in public listing.** Only `search.list` accepts `retail: { marketId, retailProfileId }`. The edge
+  requires `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context
+  for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
+  session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
+  header alone does not select Retail. Failed admission never retries as Guest.
+- **Disclosure.** Signed-in listing requires one complete published Catalog page (1–30 Products). Search
+  checks identified public inclusion for every Product before matching, counting or reading facets, pins
+  the exact set in Core and rechecks it before release. It rejects a partial roster or stale decision rather
+  than filtering the returned page. No protected Retail or B2B visibility or pricing follows from this proof.
 - **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
   body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
   and checks it with Search's published codec before any Search credential is taken: a question Search would refuse
@@ -1324,6 +1333,8 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
   `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+  An optional `exactTarget` names a uniquely resolved current Variant or Package Option. Never infer one from
+  match reasons or substitute a different selection.
 - **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
   first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
   (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.

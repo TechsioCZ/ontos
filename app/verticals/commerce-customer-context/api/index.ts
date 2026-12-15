@@ -167,6 +167,7 @@ import {
 } from './portal-auth/provider/recovery/provider-service.ts';
 import { CommercePortalAuthRecoveryServiceLive } from './portal-auth/provider/recovery/service.ts';
 import { CommercePortalAuthVerificationResendServiceLive } from './portal-auth/provider/recovery/verification-resend.ts';
+import { StorefrontDiscoveryAuthLive } from '../src/portal-auth/storefront-discovery-proof.ts';
 import { CommercePortalAuthSessionReaderLive } from '../src/portal-auth/persistence/portal-auth-session-reader.ts';
 import {
   CommercePortalAuthVerifiedAddressLive,
@@ -305,6 +306,8 @@ import { guestAttributionStatusReadApiLive } from './guest-attribution-status-re
 import { guestDiscoverySliceBasisReadApiLive } from './guest-discovery-slice-basis-read-server.ts';
 import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-resolution-read-server.ts';
 import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-discovery-context-read-server.ts';
+import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
+import { signedInStorefrontDiscoveryContextReadApiLive } from './signed-in-storefront-discovery-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { issueGuestSessionActionApiLive } from './issue-guest-session-action-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
@@ -1262,7 +1265,25 @@ export const commerceCustomerContextActionRuntimeAwaitingOwnerPreparation =
   commerceCustomerContextActionRuntimeAwaitingOwnerPreflight.pipe(
     Layer.provide(commerceCustomerContextInvitationClaimPreflightLive),
   );
+// A deployment without either owner cannot establish signed-in discovery. Other Reads remain available.
+const discoveryAuthRealmLive = StorefrontDiscoveryAuthLive.pipe(
+  Layer.provide(CommercePortalAuthSessionReaderLive.pipe(Layer.provide(CommercePortalAuthDatabaseLive))),
+  Layer.provide(
+    Layer.mergeAll(
+      CommercePortalAuthConfigLive,
+      configuredTrustedScopeLayer,
+      commerceCoreIdentityRealmLive,
+      commercePortalAuthPlatformCryptoLive,
+    ),
+  ),
+);
+const deploymentDiscoveryAuthLive = Layer.unwrap(
+  Effect.all({ identity: coreIdentityTransportConfigured, realm: portalAuthRealmConfigured }, { concurrency: 2 }).pipe(
+    Effect.map(({ identity, realm }) => (realm && identity ? discoveryAuthRealmLive : Layer.empty)),
+  ),
+);
 const productionReadRuntimeLive = commerceCustomerContextReadRuntime.pipe(
+  Layer.provideMerge(deploymentDiscoveryAuthLive),
   Layer.provideMerge(configuredProductionExternalPortsLive),
   // the issuance-source and protected-release Reads answer from Auth's own protected handoff when the deployment routes its
   // e-mails through Communications, and typed unavailable when it does not (#1406)
@@ -1499,6 +1520,8 @@ export const makeCommerceCustomerContextApiRuntime = (
     guestDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestPaymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    signedInStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issueGuestSessionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

@@ -17,7 +17,7 @@ The binding of a client Principal to its Tenant, Storefront application and Sell
 **Storefront Registry record**, not deployment configuration: adding or removing an e-shop is the command below, and
 needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
 binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
-record on every token request and every exchange; read-only storefront searches (`search.list`, `search.full`,
+record on every token request and every exchange; only anonymous storefront searches (`search.list`, `search.full`,
 `search.suggestions`) share one read per calling credential and client for up to five seconds, and read Commerce
 Search with a *storefront search read* assertion that lives at most five seconds and is reused by the edge and
 Search within that life ([ADR-0034](../adr/0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read),
@@ -47,6 +47,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 | `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
 | `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0036](../adr/0036-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
 | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
+| `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID`, `COMMERCE_CORE_IDENTITY_BASE_URL`, `COMMERCE_CORE_IDENTITY_API_KEY` | Commerce Customer Context | Tenant UUID, Shell API base, **secret** service key | Signed-in listing requires the [matching Shell `read` grant](./commerce-portal-auth-fresh-deploy.md#signed-in-retail-listing-preflight). | none |
 | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` | Availability | JSON, not secret | One entry per Tenant; a Tenant without one gets no stock conclusion. | none |
 | `delegation-revalidate` grants (entries of `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants` on Shell and of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` on Customer Context) and the revalidation Principal's managed key | Shell, Customer Context | grant entries plus one managed API key | Removing an entry turns the delegation off, and disabling the key stops the Tenant's delegations; nobody needs to keep the key's value. See [Delegating a signed-in customer](#delegating-a-signed-in-customer-between-owners). | none |
 
@@ -115,9 +116,10 @@ limits are **per instance**: N instances together admit N times a limit that say
   `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
   `counterparty-invitation.deliver` (2 each).
 
-  The Search release (#1599) adds `search.list`, `search.full` and `search.suggestions` (at least 2 each:
-  Storefront Registry, then Commerce Search). Their `maxBodyBytes` bounds the question, which is the JSON
-  body of a `POST`.
+  Set `search.list` to **at least 3** owner attempts (Registry, Customer Context for a Retail selection,
+  then Search). `search.full` and `search.suggestions` need at least 2 each (Registry, Search). Their
+  `maxBodyBytes` bounds the JSON question. [Signed-in Retail listings](#signed-in-retail-listing)
+  never share the Guest assertion or binding cache.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
@@ -284,11 +286,11 @@ provisioned by the owner, not by this runbook.
 
 ## Deployment configuration (signed-in customer routes)
 
-Public routes need none of this. The customer routes need all of it; each missing part fails closed.
+Guest requests need none of this. Customer routes and `search.list` with `retail` need all of it.
 
 1. **Commerce Portal realm** on Customer Context: see
-   [portal-auth fresh deployment](./commerce-portal-auth-fresh-deploy.md). `zerops.yaml` sets no
-   `COMMERCE_PORTAL_AUTH_*` value, so a Zerops deployment has no realm until an operator adds them.
+   [portal-auth fresh deployment](./commerce-portal-auth-fresh-deploy.md). `zerops.yaml` does not
+   set the three realm admission keys.
 2. **`COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS`** on Customer Context: which workload may ask the
    realm to verify a session, one grant per Tenant and storefront. Absent or unreadable grants nobody,
    and so does a `providerEndpointAudience` other than `commerce-customer-context`.
@@ -369,6 +371,44 @@ keys begin with `retail-payment-terms.` and
 `counterparty-payment-terms.`; they replace the earlier unmounted `retail-profile.payment-terms.read`
 and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
 makes up to three owner calls.
+
+### Signed-in Retail listing
+
+Only `POST /storefront/v1/product-searches` (`search.list`, B2C) accepts `retail`. This is a public
+Product listing only: no private visibility, B2B access or prices. Full Search and suggestions remain Guest-only.
+
+1. **Preflight.** In `ONTOS_STOREFRONT_ROUTE_LIMITS`, check `maxOwnerAttempts` ≥ 3 for `search.list`
+   **even for Guest**; 2 gives `503 STOREFRONT_CONFIGURATION_UNAVAILABLE`. Keep the Storefront
+   Client's `gateway-context` grant targeting `commerce-customer-context` above. Separately verify
+   [CCC's trusted Tenant, Core identity key and namespace `read` grant](./commerce-portal-auth-fresh-deploy.md#signed-in-retail-listing-preflight).
+   Search receives the storefront workload and a fresh proof, not the customer session; it needs
+   no customer `gateway-context` or `delegation-revalidate` grant.
+2. **Check access.** Verify the published catalog includes
+   `commerce.customer-context.issue-storefront-discovery-proof.read`. Core applies the template for
+   `commerce.customer-context.retail-customer` (Zákazník e-shopu) only when creating the Tenant's Role.
+   **An existing Retail Role gains no new access automatically**, even on a new binding. If the cell
+   is missing, an authorized administrator can adopt the pending item in **Novinky** (`/{lang}/access/changes`)
+   only for that Retail Role. Deselect every other Role. If the item is absent or cannot target just
+   that Role, use the **Role** editor (`/{lang}/access/roles`) with edit authority instead. In either
+   preview verify exactly one added `run` / `all` cell for this capability, the affected holders and
+   no other changes. Confirm only that diff. Check the new revision and an existing holder's effective
+   access in **Proč?**.
+3. **Check the data.** Use an active Retail profile with the customer's active binding and current
+   `retail.profile.read`, a permitted Market and the matching seller and Storefront. The whole serving
+   generation must fit one complete Catalog publication page (1–30 Products), not just the requested
+   hits. Search checks public Assortment inclusion for every Product before matching or counting and
+   again before release. Missing, stale or partial coverage fails closed (`503 SEARCH_UNAVAILABLE`);
+   reducing `limit` cannot fix it.
+4. **Verify two pages** from the backend. Use a query matching two Products, `limit: 1`, the client
+   Bearer token, `Ontos-Channel: B2C`, the live portal cookie in `Ontos-Customer-Session` and
+   `retail: { retailProfileId, marketId }` in the JSON question. Repeat with `nextCursor` as `cursor`,
+   keeping the session, locale and selectors. Expect `200` and a fresh proof internally on each page.
+   A session header alone selects Guest.
+5. **Verify refusals.** Keep `retail` but omit the session on continuation: expect
+   `401 CUSTOMER_SESSION_REQUIRED`. An invalid session gives `401 CUSTOMER_SESSION_INVALID`; denial
+   at proof issuance gives `403 PROFILE_ACCESS_DENIED`. An unavailable proof issuer gives
+   `503 CUSTOMER_DATA_UNAVAILABLE`. Never retry as Guest or treat a failed check as an empty result.
+   On `409 SEARCH_RESTART_REQUIRED`, restart signed in without the cursor.
 
 ### Repeated changes
 
@@ -518,8 +558,10 @@ whole new set with `revise-storefront-application` against that revision (the MC
 both; in approval mode the change is a proposal a person approves in Shell). Each origin is exactly what a browser
 sends, `https://host[:port]` without a path or a trailing slash; at most 20.
 
-Verify: a request with a listed `Origin` answers `200` with `Access-Control-Allow-Origin`; with
-`Origin: https://evil.example` it answers `403` `ORIGIN_NOT_ALLOWED` without CORS headers. The Commerce Portal realm
+Verify the actual request: a valid `OPTIONS` preflight returns `204` for any well-formed origin and
+does not check the session or registration. A valid request with a listed `Origin` answers `200` with
+`Access-Control-Allow-Origin`; with `Origin: https://evil.example` it answers `403` `ORIGIN_NOT_ALLOWED`
+without CORS headers. The Commerce Portal realm
 still checks its own `COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS`, so a new shopper origin goes on both lists.
 
 ## Verify

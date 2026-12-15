@@ -1,0 +1,350 @@
+import {
+  DiscoveryDisclosureResponseSchema,
+  MAX_DISCOVERY_DISCLOSURE_PRODUCTS,
+  SignedInDiscoveryDisclosureResponseSchema,
+} from '@app/assortment-contracts/discovery-disclosure';
+import type { DiscoveryDisclosureResponse } from '@app/assortment-contracts/discovery-disclosure';
+import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
+import {
+  GuestStorefrontDiscoveryContextSchema,
+  guestDiscoveryEvidenceType,
+  guestDiscoveryOwner,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { trustStorefrontSearchReadPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import type { ExecutionStandInAnswers } from '@app/core-runtime/testing/sdk';
+import { STOREFRONT_SEARCH_READ_TTL_SECONDS } from '@app/shared-contracts';
+import { DateTime, Effect, Result, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { discoveryQueryCalls, retailQueryCalls } from '../../src/requirements/query-calls.ts';
+import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
+import { admitStorefrontRetail } from '../../src/services/retail-admission.ts';
+
+const epoch = 1_800_000_000_000;
+const at = (offset: number) => DateTime.makeUnsafe(epoch + offset);
+const id = (n: number) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const tenantId = id(1);
+const storefrontAppId = 'shop-cz';
+const sellingLegalEntityId = id(2);
+const client = {
+  authBindingId: id(3),
+  authContextRef: 'unit:shop-cz',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod: 'api_key',
+  correlationId: id(4),
+  legalEntityId: sellingLegalEntityId,
+  principalId: id(5),
+  tenantId,
+  trustedStorefrontId: storefrontAppId,
+} as const;
+const trusted = trustVerifiedGatewayPrincipalContext(client, 'a'.repeat(64), undefined, {
+  appId: 'commerce-storefront-api',
+  buildMarker: 'retail-test',
+  principalId: id(6),
+});
+const guestScope = trustStorefrontSearchReadPrincipalContext(trusted, {
+  expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
+  jti: id(13),
+});
+const selection = { discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`, marketId: id(7) };
+const tuple = { channel: 'B2C', languageTag: 'cs-CZ', marketId: selection.marketId } as const;
+const admitted: SignedInStorefrontDiscoveryContext = {
+  ...tuple,
+  evaluatedAt: at(-30),
+  evidenceRef: `v1:${'c'.repeat(64)}`,
+  nextApplicabilityBoundary: at(500),
+  principalId: id(8),
+  retailProfileId: id(9),
+  sellingLegalEntityId,
+  storefrontAppId,
+  storefrontApplicationId: id(10),
+  subject: { bindingId: id(11), kind: 'RETAIL', profileId: id(9) },
+  tenantId,
+  visibility: 'PUBLIC',
+};
+const renewed = { ...admitted, evaluatedAt: at(-10), nextApplicabilityBoundary: at(400) };
+const policyGeneration = id(12);
+const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType,
+  tenantId,
+});
+const product = (n: number): ProductRef => ({
+  moduleId: 'commerce.catalog',
+  resourceId: id(100 + n),
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+});
+const products = [product(1), product(2)];
+const disclosure = (refs: readonly ProductRef[], admission = renewed) => {
+  const context = {
+    decisionPurpose: 'VISIBILITY',
+    subject: {
+      kind: 'IDENTIFIED',
+      subject: {
+        kind: 'RETAIL_CUSTOMER_PROFILE',
+        profileRef: ref(
+          'commerce.customer-context',
+          'commerce.customer-context.retail-customer-profile',
+          admission.retailProfileId,
+        ),
+      },
+    },
+    trustedContext: {
+      channelRef: ref('commerce.channel', 'commerce.channel.channel', admission.channel),
+      commerceMarketRef: ref('commerce.market-catalog', 'commerce.market-catalog.market', admission.marketId),
+      operationTime: at(-20),
+      sellingLegalEntityRef: ref('core.identity', 'core.identity.legal-entity', admission.sellingLegalEntityId),
+      storefrontRef: ref(
+        'commerce.storefront-registry',
+        'commerce.storefront-registry.storefront-application',
+        admission.storefrontApplicationId,
+      ),
+      tenantId,
+    },
+  };
+  return Schema.decodeUnknownSync(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))({
+    admission,
+    context,
+    inclusions: refs.map((productRef, index) => ({
+      context,
+      coverage: {
+        context,
+        productRef,
+        proof: {
+          evidenceRef: ref('commerce.assortment', 'commerce.assortment.decision-evidence', id(200 + index)),
+          ownerModuleId: 'commerce.assortment',
+        },
+        state: 'ESTABLISHED',
+      },
+      decision: 'INCLUDE',
+      productRef,
+    })),
+    policyGeneration,
+  });
+};
+
+const ok = <const A>(value: A) => Effect.succeed({ _tag: 'Ok', value } as const);
+const fixture = (answers: ExecutionStandInAnswers<typeof retailQueryCalls> = {}) => {
+  const { call, steps } = makeExecutionStandIn(retailQueryCalls, {
+    answers: { signedIn: () => ok({ context: admitted, outcome: 'ADMITTED' }), ...answers },
+    operationAt: at(0),
+    services: () => ({}),
+  });
+  return {
+    admit: admitStorefrontRetail('cs-cz', selection, { call, scope: trusted }),
+    call,
+    steps,
+  };
+};
+const disclose = (response: DiscoveryDisclosureResponse) =>
+  fixture({ disclosure: () => ok(response) }).admit.pipe(Effect.flatMap((admission) => admission.disclose(products)));
+
+const expectGuestScopeRefused = Effect.gen(function* refuseGuestAssertion() {
+  const { call, steps } = fixture();
+  const outcome = yield* Effect.result(admitStorefrontRetail('cs-CZ', selection, { call, scope: guestScope }));
+  expect(steps).toHaveLength(0);
+  expect(Result.isFailure(outcome) && outcome.failure).toBeInstanceOf(ReadPermissionDenied);
+});
+
+it.effect('refuses a reusable Guest assertion on first use even with the same correlation as a Retail relay', () =>
+  Effect.andThen(TestClock.setTime(epoch), expectGuestScopeRefused),
+);
+
+it.effect('refuses Retail before any owner call when Core reuses a successfully admitted Guest scope', () =>
+  Effect.gen(function* refuseWarmGuest() {
+    yield* TestClock.setTime(epoch);
+    const guest = Schema.decodeUnknownSync(Schema.toType(GuestStorefrontDiscoveryContextSchema))({
+      ...tuple,
+      evaluatedAt: at(0),
+      guestEvidence: {
+        evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, admitted.evidenceRef),
+        ownerModuleId: guestDiscoveryOwner,
+      },
+      sellingLegalEntityId,
+      storefrontAppId,
+      subject: { kind: 'GUEST', subjectRef: admitted.evidenceRef },
+      tenantId,
+    });
+    const listing = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
+      answers: { guest: () => ok({ context: guest, outcome: 'ADMITTED' }) },
+      operationAt: at(0),
+      services: () => ({}),
+    });
+    expect(yield* admitStorefrontGuest('cs-CZ', { call: listing.call, scope: guestScope })).toEqual(guest);
+    yield* Effect.andThen(TestClock.setTime(epoch + 100), expectGuestScopeRefused);
+  }),
+);
+
+it.effect(
+  'admits only a signed storefront relay, binds both owner calls to one canonical tuple and rechecks every time',
+  () =>
+    Effect.gen(function* verifyCalls() {
+      yield* TestClock.setTime(epoch);
+      const batch = Array.from({ length: MAX_DISCOVERY_DISCLOSURE_PRODUCTS }, (_, i) => product(i));
+      const { admit, call, steps } = fixture({
+        disclosure: ({ productRefs }) => ok(disclosure(productRefs.toReversed())),
+      });
+      const refused = yield* Effect.flip(admitStorefrontRetail('cs-CZ', selection, { call, scope: { ...trusted } }));
+      expect(refused).toBeInstanceOf(ReadPermissionDenied);
+      expect(steps).toEqual([]);
+      const admission = yield* admit;
+      expect(admission.context).toEqual(admitted);
+      expect(Object.keys(admission)).toEqual(['context', 'disclose']);
+      for (const productRefs of [batch, products]) {
+        expect(yield* admission.disclose(productRefs)).toEqual({ policyGeneration, validUntil: at(400) });
+      }
+      expect(steps).toEqual([
+        { input: { ...tuple, ...selection, storefrontAppId, tenantId }, kind: 'call', name: 'signedIn' },
+        ...[batch, products].map((productRefs) => ({
+          input: { ...tuple, ...selection, evidenceRef: admitted.evidenceRef, productRefs },
+          kind: 'call',
+          name: 'disclosure',
+        })),
+      ]);
+    }),
+);
+
+it.effect('rejects a stale, future, foreign or mismatched CCC admission before consulting Assortment', () =>
+  Effect.gen(function* refuseScope() {
+    yield* TestClock.setTime(epoch);
+    for (const patch of [
+      { tenantId: id(21) },
+      { sellingLegalEntityId: id(22) },
+      { storefrontAppId: 'another-shop' },
+      { marketId: id(23) },
+      { languageTag: 'en' },
+      { retailProfileId: id(24) },
+      { nextApplicabilityBoundary: at(0) },
+      { evaluatedAt: at(1) },
+    ]) {
+      const { admit, steps } = fixture({
+        signedIn: () => ok({ context: { ...admitted, ...patch }, outcome: 'ADMITTED' }),
+      });
+      expect(yield* Effect.flip(admit)).toBeInstanceOf(QueryUnavailable);
+      expect(steps).toHaveLength(1);
+    }
+  }),
+);
+
+it.effect('never submits an empty, oversized, duplicate, foreign or noncanonical Product set', () =>
+  Effect.gen(function* refuseBatch() {
+    yield* TestClock.setTime(epoch);
+    const { admit, steps } = fixture();
+    const admission = yield* admit;
+    for (const refs of [
+      [],
+      Array.from({ length: MAX_DISCOVERY_DISCLOSURE_PRODUCTS + 1 }, (_, i) => product(i)),
+      [product(1), product(1)],
+      [{ ...product(1), tenantId: id(99) }],
+      [{ ...product(1), resourceId: id(123).toUpperCase() }],
+    ]) {
+      expect(yield* Effect.flip(admission.disclose(refs))).toBeInstanceOf(QueryUnavailable);
+    }
+    yield* TestClock.setTime(epoch + 500);
+    expect(yield* Effect.flip(admission.disclose(products))).toBeInstanceOf(QueryUnavailable);
+    expect(steps).toHaveLength(1);
+  }),
+);
+
+it.effect('requires one matching inclusion per requested Product, never Guest, partial or substituted coverage', () =>
+  Effect.gen(function* refuseIncomplete() {
+    yield* TestClock.setTime(epoch);
+    const answer = disclosure(products);
+    const guest = Schema.decodeUnknownSync(Schema.toType(DiscoveryDisclosureResponseSchema))({
+      context: {
+        ...answer.context,
+        subject: {
+          guestEvidence: {
+            evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, admitted.evidenceRef),
+            ownerModuleId: guestDiscoveryOwner,
+          },
+          kind: 'GUEST_PURCHASE_CONTEXT',
+        },
+      },
+      inclusions: [],
+    });
+    for (const response of [
+      guest,
+      disclosure([]),
+      disclosure([product(1)]),
+      disclosure([product(1), product(1)]),
+      disclosure([product(1), product(3)]),
+      disclosure([...products, product(3)]),
+      {
+        ...answer,
+        inclusions: answer.inclusions.map((item) => ({
+          ...item,
+          coverage: { ...item.coverage, productRef: product(3) },
+        })),
+      },
+    ]) {
+      expect(yield* Effect.flip(disclose(response))).toBeInstanceOf(QueryUnavailable);
+    }
+  }),
+);
+
+it.effect('refuses even self-consistent Assortment answers for a different CCC evidence ref, subject or scope', () =>
+  Effect.gen(function* pinAdmission() {
+    yield* TestClock.setTime(epoch);
+    for (const patch of [
+      { evidenceRef: `v1:${'d'.repeat(64)}` },
+      { principalId: id(25) },
+      { subject: { ...renewed.subject, bindingId: id(26) } },
+      { retailProfileId: id(27), subject: { ...renewed.subject, profileId: id(27) } },
+      { sellingLegalEntityId: id(28) },
+      { storefrontApplicationId: id(29) },
+      { storefrontAppId: 'another-shop' },
+      { marketId: id(30) },
+      { languageTag: 'en' },
+      { nextApplicabilityBoundary: at(0) },
+      { evaluatedAt: at(1) },
+    ]) {
+      expect(yield* Effect.flip(disclose(disclosure(products, { ...renewed, ...patch })))).toBeInstanceOf(
+        QueryUnavailable,
+      );
+    }
+  }),
+);
+
+it.effect('uses the earliest exclusive boundary and rejects a window that closes during disclosure', () =>
+  Effect.gen(function* boundaries() {
+    yield* TestClock.setTime(epoch);
+    const answer = disclosure(products, { ...renewed, nextApplicabilityBoundary: at(600) });
+    expect(yield* disclose(answer)).toEqual({ policyGeneration, validUntil: at(500) });
+    const scheduled = { ...answer, policyBoundary: at(100) };
+    expect(yield* disclose(scheduled)).toEqual({ policyGeneration, validUntil: at(100) });
+    const admission = yield* fixture({
+      disclosure: () => TestClock.setTime(epoch + 100).pipe(Effect.andThen(ok(scheduled))),
+    }).admit;
+    expect(yield* Effect.flip(admission.disclose(products))).toBeInstanceOf(QueryUnavailable);
+  }),
+);
+
+it.effect('preserves explicit denials and discards all provider diagnostics at both calls', () =>
+  Effect.gen(function* ownerFailures() {
+    yield* TestClock.setTime(epoch);
+    expect(yield* Effect.flip(fixture({ signedIn: () => ok({ outcome: 'DENIED' }) }).admit)).toBeInstanceOf(
+      ReadPermissionDenied,
+    );
+    for (const [failure, expected] of [
+      [{ _tag: 'Forbidden', reason: selection.discoveryProof }, ReadPermissionDenied],
+      [{ _tag: 'Unavailable', reason: selection.discoveryProof, retryable: true }, QueryUnavailable],
+    ] as const) {
+      const initial = yield* Effect.flip(fixture({ signedIn: () => Effect.succeed(failure) }).admit);
+      const admission = yield* fixture({ disclosure: () => Effect.succeed(failure) }).admit;
+      const rechecked = yield* Effect.flip(admission.disclose(products));
+      for (const refused of [initial, rechecked]) {
+        expect(refused).toBeInstanceOf(expected);
+        expect(refused).not.toHaveProperty('cause');
+        expect(String(refused)).not.toContain(selection.discoveryProof);
+      }
+    }
+  }),
+);

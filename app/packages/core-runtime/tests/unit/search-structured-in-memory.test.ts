@@ -405,6 +405,72 @@ const checkMetricPages = (
   });
 
 describe('structured reads of the active generation', () => {
+  it.effect('checks owner evidence for the entire corpus even when a typo matches only one hit', () =>
+    Effect.gen(function* constrainedReads() {
+      const search = yield* stores();
+      yield* rebuild(search, generationOne, catalog);
+      const { queryPage, readFacetDictionary } = search.structuredStore;
+      const request = requestOf({ lexical: lexicalOf('phnoe', { prefix: false, typo: true }), order: relevance });
+      const dictionary = { binding: 'b'.repeat(64), profileFingerprint, unit };
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        resourceIds: ['p-phone', 'p-shelf', 'p-holder'],
+      };
+      expect(ids(yield* queryPage(request, scope, approved))).toEqual(['p-phone']);
+      expect(yield* readFacetDictionary(dictionary, scope, approved)).toEqual(
+        yield* readFacetDictionary(dictionary, scope),
+      );
+      for (const constraint of [
+        { ...approved, activeGenerationKey: generationTwo },
+        { ...approved, activeRevision: '2' },
+        { ...approved, invalidationRevision: '1' },
+        { ...approved, resourceIds: ['p-phone'] },
+        { ...approved, resourceIds: [...approved.resourceIds, 'extra'] },
+        { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-Holder'] },
+        { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-shelf'] },
+      ]) {
+        expect(yield* failureTag(queryPage(request, scope, constraint))).toBe(UNAVAILABLE);
+        expect(yield* failureTag(readFacetDictionary(dictionary, scope, constraint))).toBe(UNAVAILABLE);
+      }
+      const wirePage = { ...request, constraint: approved };
+      const wireDictionary = { ...dictionary, constraint: approved };
+      expect(yield* failureTag(queryPage(wirePage, scope))).toBe(INVALID);
+      expect(yield* failureTag(readFacetDictionary(wireDictionary, scope))).toBe(INVALID);
+    }),
+  );
+
+  it.effect('requires a nonempty approval of at most 30 resources even for an exact match', () =>
+    Effect.gen(function* boundedApproval() {
+      for (const size of [0, 30, 31]) {
+        const search = yield* stores();
+        const resourceIds = Array.from({ length: size }, (_, i) => `resource-${i}`);
+        const started = yield* begin(search, generationOne, '1');
+        const staged =
+          size === 0
+            ? started
+            : yield* stage(
+                search,
+                generationOne,
+                resourceIds.map((id) => product(id, id)),
+              );
+        yield* activate(search, generationOne, staged);
+        const constrained = search.structuredStore.queryPage(requestOf(), scope, {
+          activeGenerationKey: generationOne,
+          activeRevision: '1',
+          invalidationRevision: '0',
+          resourceIds,
+        });
+        if (size === 30) {
+          expect((yield* constrained).total).toBe(size);
+        } else {
+          expect(yield* failureTag(constrained)).toBe(UNAVAILABLE);
+        }
+      }
+    }),
+  );
+
   it.effect('answers text through the builder, the compiler and the evaluator', () =>
     Effect.gen(function* lexicalRead() {
       const search = yield* stores();

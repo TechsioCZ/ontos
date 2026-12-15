@@ -19,6 +19,10 @@
     "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
     "./guest-storefront-discovery-context": "./src/apis/guest-storefront-discovery-context.ts",
     "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
+    "./issue-storefront-discovery-proof": "./src/apis/issue-storefront-discovery-proof.ts",
+    "./issue-storefront-discovery-proof/client": "./src/api/issue-storefront-discovery-proof-client.ts",
+    "./signed-in-storefront-discovery-context": "./src/apis/signed-in-storefront-discovery-context.ts",
+    "./signed-in-storefront-discovery-context/client": "./src/api/signed-in-storefront-discovery-context-client.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
     "./outbox/commerce-customer-context-market-bootstrap-policy-changed": "./src/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts",
@@ -58,7 +62,9 @@
     "appId": "commerce-customer-context",
     "moduleApis": [
       "guest-discovery-slice-basis",
-      "guest-storefront-discovery-context"
+      "guest-storefront-discovery-context",
+      "issue-storefront-discovery-proof",
+      "signed-in-storefront-discovery-context"
     ],
     "moduleId": "commerce.customer-context",
     "packageName": "@app/commerce-customer-context"

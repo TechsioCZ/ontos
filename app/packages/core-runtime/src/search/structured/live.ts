@@ -48,12 +48,14 @@ import {
   coreSearchStableJson,
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredStore,
+  matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
   CoreSearchStructuredScopeIdSchema,
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredPageRequestInput,
   CoreSearchStructuredProfile,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredRetireInput,
   CoreSearchStructuredRetireResult,
   CoreSearchStructuredStoreService,
@@ -62,7 +64,7 @@ import { STRUCTURED_MAX_RETIRE_ROWS, StructuredMorphologyLexicons } from './mode
 import type { MorphologyLexicon } from './model.ts';
 import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
-import { readStructuredPage } from './persistence-read.ts';
+import { readStructuredPage, verifyStructuredPublicResources } from './persistence-read.ts';
 import { FacetManifestSchema, facetManifestEntries } from './facet-manifest.ts';
 import type { StructuredHitDocumentRow } from './persistence-read.ts';
 import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
@@ -157,8 +159,8 @@ const decodeHitDocument = (row: StructuredHitDocumentRow) =>
  * invalidation beyond the covered one), then the lexical scope the active generation began under,
  * which must be the one the slice resolves to now (a unit rebound to another storefront serves
  * nothing of the generation built for the first), then the scope row of the active generation,
- * whose profile must be the one the unit resolves to now. Nothing of the index is read before
- * all three hold.
+ * whose profile must be the one the unit resolves to now. With owner evidence, check the fence
+ * and the complete public resource index before reading even the active facet vocabulary.
  */
 const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   transaction: CoreTransaction,
@@ -166,6 +168,7 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   binding: CoreSearchStructuredBinding,
   scope: OperationalScope,
   includeFacets: boolean,
+  constraint: CoreSearchStructuredReadConstraint | undefined,
 ) {
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
@@ -173,7 +176,7 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
       Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
     ),
   );
-  const active = yield* readCoreSearchPublicFence(transaction, unit, includeFacets);
+  const active = yield* readCoreSearchPublicFence(transaction, unit, includeFacets && constraint === undefined);
   if (active === undefined || !coreSearchReadFenceOpen(active)) {
     return yield* unavailable();
   }
@@ -189,13 +192,25 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
     return yield* unavailable();
   }
+  if (constraint !== undefined) {
+    if (!matchesStructuredReadFence(constraint, active)) {
+      return yield* unavailable();
+    }
+    yield* verifyStructuredPublicResources(transaction, structuredScope.value, constraint.resourceIds);
+  }
+  // The manifest lives on the fence row. A constrained dictionary defers it within this same snapshot.
+  const published =
+    includeFacets && constraint !== undefined ? yield* readCoreSearchPublicFence(transaction, unit, true) : active;
+  if (published === undefined) {
+    return yield* unavailable();
+  }
   return {
     basis: {
       activeRevision: active.activeRevision.toString(),
       invalidationRevision: active.invalidationRevision.toString(),
       scopeId: structuredScope.value.scopeId,
     },
-    manifest: active.manifest,
+    manifest: published.manifest,
     structuredScope: structuredScope.value,
   };
 });
@@ -240,12 +255,19 @@ export const makePostgresCoreSearchStructuredStore = (
 
   const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
     'CoreSearchStructuredStore.queryPagePostgres',
-  )(function* queryStructuredPage(input, scope) {
+  )(function* queryStructuredPage(input, scope, constraint) {
     const request = yield* decodeRequest(input);
     const { binding, lexicon } = yield* admit(request, scope);
     return yield* runOwnedTransaction(
       Effect.fnUntraced(function* pageTransaction(transaction: CoreTransaction) {
-        const { basis, structuredScope } = yield* openPublicScope(transaction, request.unit, binding, scope, false);
+        const { basis, structuredScope } = yield* openPublicScope(
+          transaction,
+          request.unit,
+          binding,
+          scope,
+          false,
+          constraint,
+        );
         const { page } = yield* readStructuredPage(transaction, {
           binding,
           corpus: {
@@ -270,14 +292,14 @@ export const makePostgresCoreSearchStructuredStore = (
 
   const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
     'CoreSearchStructuredStore.readFacetDictionaryPostgres',
-  )(function* readFacetDictionary(input, scope) {
+  )(function* readFacetDictionary(input, scope, constraint) {
     const request = yield* decodeFacetRequest(input).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(invalid('Invalid facet dictionary request'))),
     );
     const { binding } = yield* admit(request, scope);
     return yield* runOwnedTransaction(
       Effect.fnUntraced(function* dictionaryTransaction(transaction: CoreTransaction) {
-        const { basis, manifest } = yield* openPublicScope(transaction, request.unit, binding, scope, true);
+        const { basis, manifest } = yield* openPublicScope(transaction, request.unit, binding, scope, true, constraint);
         const entries = facetManifestEntries(Option.getOrUndefined(decodeManifest(manifest)), request.binding);
         return { basis, entries };
       }),
