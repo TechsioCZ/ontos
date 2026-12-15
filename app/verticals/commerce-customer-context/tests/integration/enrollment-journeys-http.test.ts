@@ -32,7 +32,6 @@ import {
 import { makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import {
-  accessWorkloadBindings,
   actionInvocations,
   auditEvents,
   dataAccessEvents,
@@ -88,7 +87,6 @@ import {
 } from '../../src/enrollment/attempts/attempt-persistence.ts';
 import {
   CommerceEnrollmentAttemptConflict,
-  CommerceEnrollmentAttemptIndeterminate,
   CommerceEnrollmentAttemptNotFound,
 } from '../../src/enrollment/attempts/errors.ts';
 import { CommercePortalAuthAccountLookupLive } from '../../src/portal-auth/persistence/portal-auth-account-lookup.ts';
@@ -2232,8 +2230,7 @@ it.live(
             authContextRef: `portal-session:${subject.principalId}`,
             authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
             authMethod: 'session',
-            // The two governed Actions the start runs both forbid a Legal Entity in the caller's
-            // operational scope, so the enrolling portal session carries none.
+            // A tenant-scoped start authorizes the seller named by the request.
             principalId: subject.principalId,
             tenantId,
           });
@@ -2299,52 +2296,69 @@ const StartedEnrollmentResponseSchema = Schema.Struct({
 });
 
 /** The Storefront API edge, approved in the composition by its release alone, as a calling module is. */
-const STOREFRONT_EDGE = 'commerce-storefront-api';
-const STOREFRONT_EDGE_BUILD = 'enrollment-journeys-http-edge';
+/** The Shell's staff namespace, where a Storefront client's API key is bound to its `service` principal. */
+const STOREFRONT_KEY_NAMESPACE_ID = STAFF_AUTHENTICATION_NAMESPACE_ID;
+const STOREFRONT_WORKLOAD_KEY = 'commerce.storefront-client';
 
-/**
- * The Storefront client of one Tenant as Shell relays it for the Storefront API edge: a service Principal with the
- * staff binding of its managed key and the `commerce.storefront-client` workload binding its owners admit.
- */
-const seedRelayedStorefrontClient = Effect.fnUntraced(function* seedRelayedStorefrontClient(tenantId: string) {
+/** One Storefront client: a `service` principal of the Tenant with an active API-key binding in the staff namespace. */
+const seedStorefrontClient = Effect.fnUntraced(function* seedStorefrontClient(tenantId: string, label: string) {
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
-  const client = { authBindingId: randomUUID(), principalId: randomUUID() };
-  const cleanup = admin.executor.delete(accessWorkloadBindings).where(eq(accessWorkloadBindings.tenantId, tenantId));
-  yield* Effect.acquireRelease(cleanup, () => cleanup.pipe(Effect.orDie));
+  const client = { authBindingId: randomUUID(), principalId: randomUUID(), tenantId };
   yield* admin.executor.insert(principals).values({
-    displayName: 'Enrollment storefront client',
+    displayName: `Enrollment storefront client ${label}`,
     kind: 'service',
     principalId: client.principalId,
     status: 'active',
     tenantId,
   });
   yield* admin.executor.insert(principalAuthBindings).values({
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authenticationNamespaceId: STOREFRONT_KEY_NAMESPACE_ID,
     principalAuthBindingId: client.authBindingId,
     principalId: client.principalId,
     provider: 'better_auth',
-    providerSubjectId: `enrollment-storefront-key-${client.principalId}`,
+    providerSubjectId: `enrollment-storefront-${label}-${client.principalId}`,
     status: 'active',
     subjectType: 'api_key',
     tenantId,
   });
-  yield* admin.executor.insert(accessWorkloadBindings).values({
-    bindingId: randomUUID(),
-    incarnation: randomUUID(),
-    principalId: client.principalId,
-    status: 'active',
-    tenantId,
-    workloadKey: 'commerce.storefront-client',
-  });
   return client;
 });
 
+/** Core's own registry rows: an active `commerce.storefront-client` binding, registered for the given companies (D6). */
+const bindStorefrontWorkload = (
+  fixture: EnrollmentAcceptanceFixture,
+  client: { readonly principalId: string; readonly tenantId: string },
+  registeredCompanies: readonly string[],
+) =>
+  Effect.gen(function* bindWorkload() {
+    yield* fixture.admin.execute(
+      sql`insert into core.access_workload_bindings
+            (binding_id, tenant_id, principal_id, workload_key, status, incarnation, created_at)
+          values (gen_random_uuid(), ${client.tenantId}::uuid, ${client.principalId}::uuid, ${STOREFRONT_WORKLOAD_KEY},
+                  'active', gen_random_uuid(), now())`,
+      'objects',
+    );
+    for (const legalEntityId of registeredCompanies) {
+      yield* fixture.admin.execute(
+        sql`insert into core.access_workload_company_bindings
+              (company_binding_id, tenant_id, workload_binding_id, legal_entity_id, status, incarnation, created_at)
+            select gen_random_uuid(), tenant_id, binding_id, ${legalEntityId}::uuid, 'active', gen_random_uuid(), now()
+              from core.access_workload_bindings
+             where tenant_id = ${client.tenantId}::uuid and principal_id = ${client.principalId}::uuid
+               and workload_key = ${STOREFRONT_WORKLOAD_KEY} and status = 'active'`,
+        'objects',
+      );
+    }
+  }).pipe(Effect.orDie);
+
+const STOREFRONT_EDGE = 'commerce-storefront-api';
+const STOREFRONT_EDGE_BUILD = 'enrollment-journeys-http-edge';
+
 /**
  * The start the Storefront API edge relays, under the assertion Shell issues the edge for it rather than a portal
- * session's own: the Storefront client is the subject and the edge the calling module. Both enrollment Actions forbid
- * a Legal Entity in the caller's scope, so the edge asks for its Tenant and names the storefront's seller in the
- * payload; the same client relayed with the access token's Legal Entity is refused before anything starts.
+ * session's own: the Storefront client is the subject and the edge the calling module. The edge asks for its
+ * Tenant and names the registered seller in the payload. Relaying the token's company is refused before start.
  */
 it.live(
   'starts the Retail enrollment the Storefront API edge relays for its Tenant, and refuses it relayed for a company',
@@ -2365,7 +2379,8 @@ it.live(
         const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId }, release.compositionRevision);
         const subject = yield* seedGovernedStartSubject(tenantId);
         yield* seedGovernedStartAuthorization(subject);
-        const client = yield* seedRelayedStorefrontClient(tenantId);
+        const client = yield* seedStorefrontClient(tenantId, 'relayed');
+        yield* bindStorefrontWorkload(fixture, client, [subject.legalEntityId]);
         const gateway = yield* makeAcceptanceGatewayIssuer(GOVERNED_START_ISSUER, GOVERNED_START_KEY_ID, composition);
         const runtime = yield* authenticatedRuntime(
           gateway,
@@ -2474,7 +2489,6 @@ it.live(
           authContextRef: `portal-session:${subject.principalId}`,
           authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
           authMethod: 'session',
-          legalEntityId: subject.legalEntityId,
           principalId: subject.principalId,
           tenantId,
         });
@@ -2594,8 +2608,8 @@ it.live(
 
 /**
  * A caller that lost the answer of a committed start sends it again unchanged, under the same Idempotency-Key. Core
- * answers the start Action its saved reply and reports the claim Action committed, so the repeat answers the same
- * Attempt as `EXISTING`, marked `replayed`, and creates no second Attempt, provider account or owner operation.
+ * answers the start Action with its saved reply. The journal and live session prove whose account it is, so only
+ * its owner gets the current Attempt as `EXISTING`, marked `replayed`, without a new claim or provider effect.
  */
 it.live(
   'answers a start repeated under the same Idempotency-Key with its Attempt, replayed, and starts nothing again',
@@ -2627,8 +2641,7 @@ it.live(
           sellingLegalEntityId: subject.legalEntityId,
         };
         const idempotencyKey = `enrollment-http-${randomUUID()}`;
-        /** One send of the same start; each carries its own single-use assertion, as each relayed request does. */
-        const send = Effect.fnUntraced(function* send() {
+        const send = Effect.fnUntraced(function* send(cookie?: string) {
           const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, READ_AUDIENCE, {
             authBindingId: subject.authBindingId,
             authContextRef: `portal-session:${subject.principalId}`,
@@ -2637,21 +2650,28 @@ it.live(
             principalId: subject.principalId,
             tenantId,
           });
-          const response = yield* Effect.promise(
-            async () => await runtime.handler(governedStartRequest(body, assertion, { idempotencyKey })),
-          );
-          const answer: unknown = yield* Effect.promise(async () => await response.clone().json());
+          const request = governedStartRequest(body, assertion, { idempotencyKey });
+          if (cookie !== undefined) {
+            request.headers.set('cookie', cookie);
+          }
+          return yield* Effect.promise(async () => await runtime.handler(request));
+        });
+        const started = Effect.fnUntraced(function* started(response: Response) {
+          const answer: unknown = yield* Effect.promise(async () => await response.json());
           expect(response.status, JSON.stringify(answer)).toBe(200);
           return Schema.decodeUnknownSync(StartedEnrollmentResponseSchema)(answer);
         });
 
-        const first = yield* send();
-        const repeated = yield* send();
+        const first = yield* started(yield* send());
+        // The key and the initiating principal alone never prove ownership of the created account.
+        expect((yield* send()).status).toBe(404);
+        const owner = yield* makeSignedInPortalAccount(email);
+        const repeated = yield* started(yield* send(owner.cookie));
 
         expect(first.outcome).toBe('CREATED');
         expect(first.replayed).toBeUndefined();
         expect(repeated).toMatchObject({
-          attempt: { portalEnrollmentAttemptId: first.attempt.portalEnrollmentAttemptId },
+          attempt: first.attempt,
           outcome: 'EXISTING',
           replayed: true,
         });
@@ -2775,7 +2795,6 @@ it.live(
           authContextRef: `portal-session:${first.principalId}`,
           authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
           authMethod: 'session',
-          legalEntityId: first.legalEntityId,
           principalId: first.principalId,
           tenantId,
         });
@@ -2795,13 +2814,14 @@ it.live(
           authContextRef: `portal-session:${second.principalId}`,
           authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
           authMethod: 'session',
-          legalEntityId: second.legalEntityId,
           principalId: second.principalId,
           tenantId,
         });
-        const secondResponse = yield* Effect.promise(
-          async () => await runtime.handler(governedStartRequest(startBody, secondAssertion)),
-        );
+        // Even a valid session for this account must not substitute for the initiating principal.
+        const owner = yield* makeSignedInPortalAccount(email);
+        const secondRequest = governedStartRequest(startBody, secondAssertion);
+        secondRequest.headers.set('cookie', owner.cookie);
+        const secondResponse = yield* Effect.promise(async () => await runtime.handler(secondRequest));
 
         expect(secondResponse.status).toBe(404);
         expect(yield* Effect.promise(async () => await secondResponse.clone().json())).toMatchObject({
@@ -3231,15 +3251,22 @@ it.live(
           portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
           tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
         });
-        const unavailableFailure = yield* Effect.flip(advance);
-        expect(Schema.is(CommerceEnrollmentAttemptIndeterminate)(unavailableFailure)).toBe(true);
-        yield* Effect.flip(advance);
+        const parked = yield* advance;
+        expect(parked).toMatchObject({ halt: { reason: 'RECONCILIATION_REQUIRED' }, outcome: 'HALTED' });
+        expect(yield* advance).toStrictEqual(parked);
         const unavailableOperations = yield* readEnrollmentAcceptanceOperations(
           fixture,
           attempt.portalEnrollmentAttemptId,
         );
-        expect(unavailableOperations).toHaveLength(1);
-        expect(unavailableOperations[0]?.status).toBe('INDETERMINATE');
+        expect(unavailableOperations).toStrictEqual([
+          {
+            outcome_code: 'provider_account_verification_pending',
+            reconciliation_ref: attempt.portalEnrollmentAttemptId,
+            result_reference: attempt.portalEnrollmentAttemptId,
+            status: 'FAILED',
+            transition_key: PORTAL_ACCOUNT_CREATION_TRANSITION_KEY,
+          },
+        ]);
         expect(deliveryAttempts).toBe(1);
         expect(delivered).toStrictEqual([]);
 
@@ -3292,63 +3319,6 @@ it.live(
   180_000,
 );
 
-/** The Shell's staff namespace, where a Storefront client's API key is bound to its `service` principal. */
-const STOREFRONT_KEY_NAMESPACE_ID = STAFF_AUTHENTICATION_NAMESPACE_ID;
-const STOREFRONT_WORKLOAD_KEY = 'commerce.storefront-client';
-
-/** One Storefront client: a `service` principal of the Tenant with an active API-key binding in the staff namespace. */
-const seedStorefrontClient = Effect.fnUntraced(function* seedStorefrontClient(tenantId: string, label: string) {
-  const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
-  const client = { authBindingId: randomUUID(), principalId: randomUUID(), tenantId };
-  yield* admin.executor.insert(principals).values({
-    displayName: `Enrollment storefront client ${label}`,
-    kind: 'service',
-    principalId: client.principalId,
-    status: 'active',
-    tenantId,
-  });
-  yield* admin.executor.insert(principalAuthBindings).values({
-    authenticationNamespaceId: STOREFRONT_KEY_NAMESPACE_ID,
-    principalAuthBindingId: client.authBindingId,
-    principalId: client.principalId,
-    provider: 'better-auth',
-    providerSubjectId: `enrollment-storefront-${label}-${client.principalId}`,
-    status: 'active',
-    subjectType: 'api_key',
-    tenantId,
-  });
-  return client;
-});
-
-/** Core's own registry rows: an active `commerce.storefront-client` binding, registered for the given companies (D6). */
-const bindStorefrontWorkload = (
-  fixture: EnrollmentAcceptanceFixture,
-  client: { readonly principalId: string; readonly tenantId: string },
-  registeredCompanies: readonly string[],
-) =>
-  Effect.gen(function* bindWorkload() {
-    yield* fixture.admin.execute(
-      sql`insert into core.access_workload_bindings
-            (binding_id, tenant_id, principal_id, workload_key, status, incarnation, created_at)
-          values (gen_random_uuid(), ${client.tenantId}::uuid, ${client.principalId}::uuid, ${STOREFRONT_WORKLOAD_KEY},
-                  'active', gen_random_uuid(), now())`,
-      'objects',
-    );
-    for (const legalEntityId of registeredCompanies) {
-      yield* fixture.admin.execute(
-        sql`insert into core.access_workload_company_bindings
-              (company_binding_id, tenant_id, workload_binding_id, legal_entity_id, status, incarnation, created_at)
-            select gen_random_uuid(), tenant_id, binding_id, ${legalEntityId}::uuid, 'active', gen_random_uuid(), now()
-              from core.access_workload_bindings
-             where tenant_id = ${client.tenantId}::uuid and principal_id = ${client.principalId}::uuid
-               and workload_key = ${STOREFRONT_WORKLOAD_KEY} and status = 'active'`,
-        'objects',
-      );
-    }
-  }).pipe(Effect.orDie);
-
-/** A Retail self-enrollment start naming the company the Attempt is for, with a fresh address each time. */
 /** A Storefront visitor's Retail self-enrollment start for one company, with a fresh address each time. */
 const storefrontRetailStart = (company: string, email: string) => ({
   displayName: START_DISPLAY_NAME,
@@ -3375,10 +3345,8 @@ const storefrontInvitationStart = (company: string, invitationId: string) => ({
 /**
  * The Storefront client's own visitor start, over the very route a Storefront calls.
  *
- * A Retail start carries the visitor's registration, which the start Action accepts only in a company context whose
- * company is the target, so the client presents its company in its scope and the gate's own workload rule decides it:
- * a key bound with no registration, or registered for another company, is refused there. The tenant-context rule the
- * start's preparation guards has its own scenario below, because it needs a claimable invitation.
+ * A Retail start names its seller in the payload, never in the assertion. Start preparation checks the seller
+ * against the workload's registered companies, and claim preparation checks the durable Attempt's seller again.
  *
  * The route answers every refusal with the same `enrollment_rejected` problem on purpose: a public start never says
  * why it refused. The reason a refused workload gets (`deny.workload_unbound`, or `action_permission_check_failed`
@@ -3468,10 +3436,12 @@ it.live(
 
         // A key bound with no company registered is refused in the Tenant's own company: a workload is never
         // Tenant-wide by omission (D6, `deny.workload_unbound` at the gate).
-        yield* refusedWithoutAttempt(yield* start(unregistered, retailIn(companyA), companyA));
+        yield* refusedWithoutAttempt(yield* start(unregistered, retailIn(companyA)));
 
-        // The client registered for company A is refused in company B of the same Tenant (D6, at the gate).
-        yield* refusedWithoutAttempt(yield* start(registered, retailIn(companyB), companyB));
+        // Even a direct client registered for the exact seller must present a tenant-only assertion.
+        yield* refusedWithoutAttempt(yield* start(registered, retailIn(companyA), companyA));
+        // A tenant assertion must not let the same client choose an unregistered seller.
+        yield* refusedWithoutAttempt(yield* start(registered, retailIn(companyB)));
 
         // An unreadable registry is never an admission: the start answers a refusal and writes nothing
         // (`action_permission_check_failed`). Only the read privilege on the registry is taken away, and it is given
@@ -3487,7 +3457,7 @@ it.live(
         ).pipe(
           Effect.flatMap(() =>
             Effect.gen(function* unreadableRegistry() {
-              const response = yield* start(registered, retailIn(companyA), companyA);
+              const response = yield* start(registered, retailIn(companyA));
               expect(response.status).toBeGreaterThanOrEqual(400);
               expect(yield* enrollmentAttemptCount(fixture)).toBe(0);
             }),
@@ -3495,11 +3465,11 @@ it.live(
           Effect.scoped,
         );
 
-        // The client registered for A, in A, gets through: the start Action and the transition claim it runs both
+        // The client registered for A, naming A, gets through: the start Action and the transition claim it runs both
         // admit the Storefront workload, and the Attempt is committed.
         const email = `enrollment-storefront-${randomUUID()}@example.test`;
         yield* removePortalAccountsOnClose(email);
-        const admitted = yield* start(registered, storefrontRetailStart(companyA, email), companyA);
+        const admitted = yield* start(registered, storefrontRetailStart(companyA, email));
         expect(admitted.status, yield* Effect.promise(async () => await admitted.clone().text())).toBe(200);
         const started = yield* Schema.decodeUnknownEffect(StartedEnrollmentResponseSchema)(
           yield* Effect.promise(async () => await admitted.clone().json()),

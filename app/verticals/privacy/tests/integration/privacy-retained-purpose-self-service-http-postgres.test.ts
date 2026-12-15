@@ -1845,13 +1845,10 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
   expect(actualPartyRef.tenantId).toBe(fixture.tenantId);
   // Enrollment's governed Actions are Tenant-only. The selling entity remains
   // an explicit journey input, rather than a selected Legal Entity on the caller.
-  // Enrollment forbids selected LE; the actual session endpoint selects one, so retain
-  // the genuine API-key tenant assertion for this exact declared tenant-only Action.
   const credential = yield* issueApiKeyGatewayContext(
     {
       audience: 'commerce-customer-context',
       compositionRevision: admitted.composition.revision,
-      legalEntityId: fixture.legalEntityId,
     },
     {
       apiKey: issued.secret,

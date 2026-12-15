@@ -54,7 +54,11 @@ import {
 } from '../../../src/enrollment/journeys/retail-enrollment-restart.ts';
 import type { StartPortalEnrollmentPayload } from '../../../shared/actions/start-portal-enrollment.ts';
 import { readCurrentRetailEnrollment } from '../../../src/enrollment/attempts/registration-persistence.ts';
-import { attemptUnavailable, CommerceEnrollmentAttemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
+import {
+  attemptUnavailable,
+  CommerceEnrollmentAttemptNotFound,
+  CommerceEnrollmentAttemptUnavailable,
+} from '../../../src/enrollment/attempts/errors.ts';
 import type { CommerceEnrollmentAttemptError } from '../../../src/enrollment/attempts/errors.ts';
 import { readCounterpartyInvitationClaimability } from '../../../src/persistence/access-persistence.ts';
 import type {
@@ -765,6 +769,72 @@ export const enrollmentSubjectOwnsAttempt = (
   attempt.accountSubject.subjectType === subject.subjectType &&
   attempt.accountSubject.providerSubjectId === subject.providerSubjectId;
 
+const sameRetailStart = (attempt: EnrollmentAttemptSnapshot, saved: EnrollmentAttemptSnapshot) =>
+  attempt.tenantId === saved.tenantId &&
+  attempt.portalEnrollmentAttemptId === saved.portalEnrollmentAttemptId &&
+  attempt.journey === 'RETAIL_SELF_ENROLLMENT' &&
+  attempt.createdByPrincipalId === saved.createdByPrincipalId &&
+  attempt.targetLegalEntityId !== undefined &&
+  attempt.targetLegalEntityId === saved.targetLegalEntityId &&
+  attempt.intentKey === saved.intentKey &&
+  attempt.intentDigest === saved.intentDigest &&
+  attempt.originatorActionInvocationId !== undefined &&
+  attempt.originatorActionInvocationId === saved.originatorActionInvocationId;
+
+/** Core saves the start before signup. Only its exact provider operation can prove the outcome. */
+export const readRetailEnrollmentReplay = Effect.fn('CommercePortalAuthEnrollmentHttp.readRetailReplay')(
+  function* readRetailReplay(
+    store: Pick<CommerceEnrollmentOwnerAttemptStore, 'read' | 'readOwnerOperation'>,
+    saved: EnrollmentAttemptSnapshot,
+    claim: CommercePortalAuthEnrollmentTransitionClaim,
+    replayInvocationId: string,
+  ) {
+    const { portalEnrollmentAttemptId, tenantId } = saved;
+    const { attempt, operation } = yield* Effect.all(
+      {
+        attempt: store.read({ portalEnrollmentAttemptId, tenantId }),
+        operation: store.readOwnerOperation({
+          ownerModuleKey: claim.ownerModuleKey,
+          portalEnrollmentAttemptId,
+          tenantId,
+          transitionKey: claim.transitionKey,
+        }),
+      },
+      { concurrency: 2 },
+    ).pipe(
+      Effect.mapError((error) =>
+        Schema.is(CommerceEnrollmentAttemptNotFound)(error)
+          ? commercePortalAuthEnrollmentNotFoundProblem()
+          : commercePortalAuthEnrollmentUnavailableProblem(),
+      ),
+    );
+    if (
+      !sameRetailStart(attempt, saved) ||
+      operation.tenantId !== tenantId ||
+      operation.portalEnrollmentAttemptId !== portalEnrollmentAttemptId ||
+      operation.actorPrincipalId !== attempt.createdByPrincipalId ||
+      operation.ownerModuleKey !== claim.ownerModuleKey ||
+      operation.transitionKey !== claim.transitionKey ||
+      operation.ownerInvocationId !== claim.ownerInvocationId ||
+      operation.requestDigest !== claim.requestDigest
+    ) {
+      return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
+    }
+    // Only the original start key may replay a refusal without a live account session.
+    if (
+      attempt.originatorActionInvocationId === replayInvocationId &&
+      operation.status === 'FAILED' &&
+      operation.failureCode === PORTAL_ACCOUNT_CREATION_REJECTED_FAILURE_CODE
+    ) {
+      return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
+    }
+    if (operation.status !== 'SUCCEEDED') {
+      return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
+    }
+    return attempt;
+  },
+);
+
 /** A committed start is recovered from current native lineage, never from a cached Action answer. */
 export const readRestartEnrollmentForIntent = Effect.fn('CommercePortalAuthEnrollmentHttp.readRestartForIntent')(
   function* readRestartForIntent(
@@ -890,16 +960,16 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
       ))),
     storefrontOrigin,
   };
-  // A same-key repeat of a start is answered the Attempt Core saved for its first send: nothing is started again, and
-  // the answer says it is a repeat, so a caller that lost the first answer learns its Attempt.
-  const replay = yield* Ref.make(false);
+  // Keep the original invocation identity: a replay of a converging start is not the creating start.
+  const replay = yield* Ref.make(Option.none<string>());
   const savedStart = yield* runActionHttp({
     ...actionTransport,
-    onReplay: () => Ref.set(replay, true),
+    onReplay: ({ invocationId }) => Ref.set(replay, Option.some(invocationId)),
     payload: intent,
     registration: startPortalEnrollmentAction,
   });
-  const replayed = yield* Ref.get(replay);
+  const replayInvocation = yield* Ref.get(replay);
+  const replayed = Option.isSome(replayInvocation);
   const started =
     replayed && restart !== undefined
       ? yield* readRestartEnrollmentForIntent(
@@ -911,40 +981,69 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
         ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem))
       : savedStart;
 
-  const checkExistingAttempt = Effect.fnUntraced(function* checkExistingAttempt() {
-    // Convergence names an Attempt this request did not create; only its own creator may claim its
-    // next transition, so a second Principal is refused exactly as the read route refuses a foreign
-    // Attempt, before any transition is claimed or any provider account is dispatched under it.
-    const callerPrincipalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(caller.principalId).pipe(
-      Effect.mapError(commercePortalAuthEnrollmentInvalidProblem),
-    );
-    if (!commercePortalAuthEnrollmentReadableBy(started.attempt, { principalId: callerPrincipalId })) {
-      return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
-    }
-    if (input.journey === 'RETAIL_SELF_ENROLLMENT') {
-      const provider = yield* CommercePortalAuthService;
-      const lifecycle = yield* CommercePortalAuthSessionLifecycle;
-      const subject = yield* commercePortalAuthEnrollmentSessionSubject(
-        provider,
-        lifecycle,
-        requestHeaders(request.headers),
-      );
-      // A repeated signup is not proof of account ownership, even behind the same workload.
-      if (Option.isNone(subject) || !enrollmentSubjectOwnsAttempt(started.attempt, subject.value)) {
-        return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
-      }
-    }
-    return yield* Effect.void;
-  });
-  if (started.outcome === 'EXISTING' || replayed) {
-    yield* checkExistingAttempt();
-  }
-
   /** The start's answer: a repeat of an earlier start under this key created nothing, so it is `EXISTING`. */
   const startAnswer = (attempt: EnrollmentAttemptSnapshot) =>
     replayed
       ? { attempt: commercePortalAuthEnrollmentAttemptProjection(attempt), outcome: 'EXISTING' as const, replayed }
       : { attempt: commercePortalAuthEnrollmentAttemptProjection(attempt), outcome: started.outcome };
+
+  const checkExistingAttempt = Effect.fnUntraced(function* checkExistingAttempt() {
+    // A converging principal cannot claim a transition or learn another caller's provider outcome.
+    const principalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(caller.principalId).pipe(
+      Effect.mapError(commercePortalAuthEnrollmentInvalidProblem),
+    );
+    if (
+      started.attempt.tenantId !== caller.tenantId ||
+      !commercePortalAuthEnrollmentReadableBy(started.attempt, {
+        legalEntityId: input.sellingLegalEntityId,
+        principalId,
+      }) ||
+      started.attempt.journey !== intent.journey ||
+      started.attempt.intentKey !== intent.intentKey ||
+      started.attempt.intentDigest !== intent.intentDigest
+    ) {
+      return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
+    }
+    if (input.journey === 'RETAIL_SELF_ENROLLMENT') {
+      let current = started.attempt;
+      if (Option.isSome(replayInvocation)) {
+        if (started.outcome === 'CREATED' && current.originatorActionInvocationId !== replayInvocation.value) {
+          return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
+        }
+        const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
+        const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(
+          input,
+          current.portalEnrollmentAttemptId,
+        ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
+        current = yield* readRetailEnrollmentReplay(
+          commerceEnrollmentOwnerAttemptStoreForRun({ tenantId: current.tenantId }, runner.run),
+          current,
+          claim,
+          replayInvocation.value,
+        );
+      }
+      const subject = yield* commercePortalAuthEnrollmentSessionSubject(
+        yield* CommercePortalAuthService,
+        yield* CommercePortalAuthSessionLifecycle,
+        requestHeaders(request.headers),
+      );
+      // A repeated signup is not proof of account ownership, even behind the same workload.
+      if (Option.isNone(subject) || !enrollmentSubjectOwnsAttempt(current, subject.value)) {
+        return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
+      }
+      if (replayed) {
+        // A replay reads the committed result; only an explicit resume may advance a verified account.
+        return Option.some(current);
+      }
+    }
+    return Option.none<EnrollmentAttemptSnapshot>();
+  });
+  if (started.outcome === 'EXISTING' || replayed) {
+    const recovered = yield* checkExistingAttempt();
+    if (Option.isSome(recovered)) {
+      return startAnswer(recovered.value);
+    }
+  }
 
   /**
    * Claims the one owner transition this start owns. Its effect may only follow the request that committed the claim,

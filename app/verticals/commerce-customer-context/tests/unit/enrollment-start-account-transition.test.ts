@@ -8,6 +8,7 @@ import {
   commercePortalAuthEnrollmentReadableBy,
   commercePortalAuthEnrollmentResumeOnRead,
   enrollmentSubjectOwnsAttempt,
+  readRetailEnrollmentReplay,
 } from '../../api/portal-auth/enrollment/http.ts';
 import { commercePortalAuthEnrollmentAccountCreationClaim } from '../../api/portal-auth/enrollment/intent.ts';
 import type { CommercePortalAuthEnrollmentTransitionClaim } from '../../api/portal-auth/enrollment/intent.ts';
@@ -19,6 +20,7 @@ import {
   EnrollmentEvidenceReferenceSchema,
   EnrollmentKeySchema,
   EnrollmentLeaseTokenSchema,
+  EnrollmentLegalEntityIdSchema,
   EnrollmentOwnerOperationIdSchema,
   EnrollmentPrincipalIdSchema,
   EnrollmentTenantIdSchema,
@@ -224,6 +226,64 @@ it.effect('a start whose transition is already recorded dispatches no second acc
         claim,
       ),
     ).toBe(false);
+  }),
+);
+
+it.effect('replays only the exact creator, seller and provider claim from the live journal', () =>
+  Effect.gen(function* replayUsesJournal() {
+    const claim = yield* claimFor();
+    const saved = attempt({
+      originatorActionInvocationId: otherInvocationId,
+      targetLegalEntityId: startInput.sellingLegalEntityId,
+    });
+    const current = {
+      ...saved,
+      accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+        providerSubjectId: PROVIDER_SUBJECT_ID,
+        subjectType: 'user',
+      }),
+      revision: 3,
+    };
+    const replay = (
+      attemptChanges: Partial<EnrollmentAttemptSnapshot>,
+      operationChanges: Partial<EnrollmentOwnerOperationSnapshot>,
+      invocationId: string = otherInvocationId,
+    ) =>
+      readRetailEnrollmentReplay(
+        {
+          read: () => Effect.succeed({ ...current, ...attemptChanges }),
+          readOwnerOperation: () =>
+            Effect.succeed(unleasedOperation(claim, { status: 'SUCCEEDED', ...operationChanges })),
+        },
+        saved,
+        claim,
+        invocationId,
+      );
+    expect(yield* replay({}, {})).toStrictEqual(current);
+    const otherSeller = Schema.decodeSync(EnrollmentLegalEntityIdSchema)('88000000-0000-4000-8000-000000000002');
+    for (const mismatch of [
+      replay({ createdByPrincipalId: otherPrincipalId }, {}),
+      replay({ targetLegalEntityId: otherSeller }, {}),
+      replay({ tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)('11000000-0000-4000-8000-000000000002') }, {}),
+      replay({ originatorActionInvocationId: claim.ownerInvocationId }, {}),
+      replay({ intentDigest: 'a'.repeat(64) }, {}),
+      replay({}, { actorPrincipalId: otherPrincipalId }),
+      replay({}, { ownerInvocationId: otherInvocationId }),
+      replay({}, { requestDigest: 'a'.repeat(64) }),
+      replay({}, { status: 'IN_PROGRESS' }),
+    ]) {
+      expect((yield* Effect.flip(mismatch)).code).toBe('attempt_not_found');
+    }
+    const rejected = {
+      failureCode: Schema.decodeSync(EnrollmentKeySchema)('provider_account_rejected'),
+      status: 'FAILED' as const,
+    };
+    expect((yield* Effect.flip(replay({}, rejected))).code).toBe('enrollment_rejected');
+    expect((yield* Effect.flip(replay({}, rejected, claim.ownerInvocationId))).code).toBe('attempt_not_found');
+    expect((yield* Effect.flip(replay({}, { ...rejected, actorPrincipalId: otherPrincipalId }))).code).toBe(
+      'attempt_not_found',
+    );
   }),
 );
 
