@@ -850,15 +850,16 @@ const runRow = (runId: string, status: string, startedAt: string, updatedAt: str
 });
 const projectionRows: Respond = ({ sql }) => {
   expect(sql).toContain('statement_timestamp()');
-  expect(sql).toContain(
-    `${table('slice_lanes')}."valid_until" is null or ${table('slice_lanes')}."valid_until" > read_instant.read_at`,
+  const lane = table('slice_lanes');
+  expect(sql.replaceAll(/[()]/gu, '')).toContain(
+    `${lane}."valid_from" <= read_instant.read_at and ${lane}."valid_until" > read_instant.read_at and ${lane}."release_deadline" is null or ${lane}."release_deadline" > read_instant.read_at`,
   );
   return [
     {
       lanes: [
         { ...laneRow(laneOne, sliceOne, 'SERVING', '2026-12-04T10:00:00.000500Z'), current: true },
         { ...laneRow(laneTwo, sliceTwo, 'SERVING', '2026-12-04T10:00:00.000000Z'), current: false },
-        { ...laneRow(laneThree, sliceThree, 'REQUESTED', null), current: true },
+        { ...laneRow(laneThree, sliceThree, 'REQUESTED', null), current: null },
       ],
       runners: [{ heartbeatAt: heartbeat, nextReconcileAt: nextReconcile }],
       runs: [
@@ -954,6 +955,31 @@ describe('projection status', () => {
       }),
   );
 
+  it.effect('never reports a serving pointer with missing or non-serving evidence as ready', () =>
+    Effect.gen(function* missingServingEvidence() {
+      const { projection } = yield* harness(
+        () => [
+          {
+            lanes: [
+              { ...laneRow(laneOne, sliceOne, 'VERIFIED', nextReconcile), current: true },
+              { ...laneRow(laneTwo, sliceTwo, 'REQUESTED', null), current: null },
+            ],
+            runners: [],
+            runs: [],
+            slices: [
+              sliceRow(sliceOne, 'ACTIVE', laneOne),
+              sliceRow(sliceTwo, 'ACTIVE', laneTwo),
+              sliceRow(sliceThree, 'ACTIVE', laneThree),
+            ],
+          },
+        ],
+        sellerId,
+      );
+      const { slices } = yield* projection;
+      expect(slices.map(({ freshness }) => freshness)).toEqual(['UNVERIFIED', 'UNVERIFIED', 'UNVERIFIED']);
+    }),
+  );
+
   it.effect('cuts runs per slice before reporting and never mixes retirement with the previous serving lanes', () =>
     Effect.gen(function* rankedStatusTransition() {
       let calls = 0;
@@ -983,8 +1009,8 @@ describe('projection status', () => {
         return [
           {
             lanes: [
-              { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', null), current: true },
-              { ...laneRow(laneTwo, sliceTwo, 'SERVING', null), current: true },
+              { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', nextReconcile), current: true },
+              { ...laneRow(laneTwo, sliceTwo, 'SERVING', nextReconcile), current: true },
             ],
             runners: [],
             runs: ranked,

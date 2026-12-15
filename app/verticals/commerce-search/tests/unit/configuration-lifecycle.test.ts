@@ -283,7 +283,9 @@ const promoteLane = (store: Store, params: readonly Parameter[], refused: Readon
 };
 
 /** A scripted PostgreSQL session over an in-memory store, with BEGIN/ROLLBACK snapshots. */
-const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
+const harness = Effect.fn('test.lifecycleHarness')(function* harness(
+  currentSeal: (lane: Lane, store: Store) => boolean = () => true,
+) {
   const statements: Statement[] = [];
   let store: Store = {
     lanes: initialSlices().map(({ servingLaneId, sliceId }) => ({
@@ -389,7 +391,10 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
   };
   const routine = (name: string, params: readonly Parameter[]): readonly object[] => {
     if (name === INVENTORY) {
-      return inventoryRows(store);
+      return inventoryRows({
+        ...store,
+        lanes: store.lanes.filter((lane) => lane.state === 'REQUESTED' || currentSeal(lane, store)),
+      });
     }
     return name === REQUEST ? requestLane(store, params) : promoteLane(store, params, refusedPromotions);
   };
@@ -1097,6 +1102,49 @@ describe('configuration lifecycle commands', () => {
       expect(routineCalls(window, REQUEST).map(({ params }) => params[1])).toEqual([sliceA1, sliceA2]);
       expect(promotions(window).map((laneId) => laneSlice(h.store(), laneId))).toEqual([sliceA1, sliceA2]);
       expect(servingOf(h.store(), sliceB1)).toBe(winterServing);
+    }),
+  );
+
+  it.effect('rolls back if an already-serving seal expires while the last promotion waits', () =>
+    Effect.gen(function* expiredDuringSwitch() {
+      const h = yield* harness(
+        (lane, store) => lane.laneId !== laneUuid(1) || servingOf(store, sliceB1) !== laneUuid(3),
+      );
+      const { revisionId } = yield* h.save(tenantOptions({}), tenant);
+      const { validationId } = yield* h.readyValidation(revisionId, tenant);
+      // The runner already switched the first slice. Expiry hides its lane, not the serving pointer.
+      expect(promoteLane(h.store(), [tenantId, laneUuid(1), {}], new Set())).toEqual([{ applied: true }]);
+      const operation = { kind: 'ACTIVATE', revisionId, validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, tenant))).toBeInstanceOf(StaleValidation);
+      const attempt = lastTransaction(h.statements);
+      expect(promotions(attempt)).toEqual([laneUuid(2), laneUuid(3)]);
+      expect(attempt.at(-1)?.sql).toBe('ROLLBACK');
+      expect(h.generation()).toBe(0);
+      expect(h.store().rows.activations).toEqual([]);
+      expect([sliceA1, sliceA2, sliceB1].map((sliceId) => servingOf(h.store(), sliceId))).toEqual([
+        laneUuid(1),
+        legacyLane(sliceA2),
+        legacyLane(sliceB1),
+      ]);
+    }),
+  );
+
+  it.effect('rechecks serving seals after the head write even when no lane needs promotion', () =>
+    Effect.gen(function* expiredWithoutSwitch() {
+      const h = yield* harness((lane, store) => lane.sliceId !== sliceA2 || store.rows.activations.length < 2);
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const { revisionId } = yield* h.save(summerOptions(queryChange), summerTarget);
+      const { outcome, validationId } = yield* h.validate(revisionId, summerTarget);
+      expect(outcome).toBe('READY');
+      const operation = { kind: 'ACTIVATE', revisionId, validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, summerTarget))).toBeInstanceOf(StaleValidation);
+      const attempt = lastTransaction(h.statements);
+      expect(headUpdates(attempt)).toHaveLength(1);
+      expect(promotions(attempt)).toEqual([]);
+      expect(attempt.at(-1)?.sql).toBe('ROLLBACK');
+      expect(h.generation()).toBe(1);
+      expect(h.store().rows.activations).toHaveLength(1);
     }),
   );
 
