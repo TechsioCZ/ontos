@@ -4,7 +4,6 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import topology from '../topology/reference-topology.json' with { type: 'json' };
 import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-deployment.mjs';
-import { stageNodeOutput } from './materialize-node-output.mjs';
 import { normalizeAndSealNodeRuntime } from './materialize-node-runtime-envelope.mts';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
 
@@ -55,13 +54,17 @@ export const verifyDemoManifest = Effect.fn('Demo.verifyManifest')(function* ver
   }
 });
 
-const pnpm = Effect.fn('Demo.pnpm')(function* pnpm(args: string[], env: Record<string, string>) {
+const run = Effect.fn('Demo.run')(function* run(
+  command: 'pnpm' | 'cp',
+  args: string[],
+  env: Record<string, string> = {},
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const code = yield* spawner.exitCode(
-    ChildProcess.make('pnpm', args, { env, extendEnv: true, stderr: 'inherit', stdin: 'ignore', stdout: 'inherit' }),
+    ChildProcess.make(command, args, { env, extendEnv: true, stderr: 'inherit', stdin: 'ignore', stdout: 'inherit' }),
   );
   if (code !== 0) {
-    yield* new DemoBuildError({ message: `pnpm ${args.join(' ')} exited with ${String(code)}` });
+    yield* new DemoBuildError({ message: `${command} ${args.join(' ')} exited with ${String(code)}` });
   }
 });
 
@@ -69,19 +72,31 @@ const buildDemo = Effect.gen(function* buildDemo() {
   const fs = yield* FileSystem.FileSystem;
   const revision = (yield* fs.readFileString('../.revision')).trim();
   const plan = yield* demoBuildPlan(yield* Config.String('ONTOS_PUBLIC_ORIGIN'), revision);
+  yield* run(
+    'pnpm',
+    ['run', 'zerops:materialize', '--app', OUTBOX_WORKER_HOST.id, '--package', 'app', '--package-dir', '.', '--worker'],
+    { ULTRAMODERN_SOURCE_REVISION: revision },
+  );
+  yield* fs.access(`.zerops/runtime/${OUTBOX_WORKER_HOST.id}/${OUTBOX_WORKER_BUNDLE}`);
   yield* Effect.forEach(
     plan,
     ({ env, unit }) =>
       Effect.gen(function* buildUnit() {
-        yield* pnpm(['--filter', unit.package, 'run', 'build'], env);
-        const options = {
-          appId: unit.id,
-          packageDir: unit.path,
-          packageName: unit.package,
-          workspaceRoot: process.cwd(),
-        };
-        const runtime = yield* stageNodeOutput(options);
-        yield* normalizeAndSealNodeRuntime({ ...options, runtimeDir: runtime, sourceRevision: revision });
+        yield* run('pnpm', ['--filter', unit.package, 'run', 'build'], env);
+        const runtime = `.zerops/runtime/${unit.id}`;
+        // Preserve the framework's relative package links when relocating the output.
+        yield* fs.remove(runtime, { force: true, recursive: true });
+        yield* run('cp', ['-a', `${unit.path}/.output`, runtime]);
+        // Browser entries reference the build machine's renderer. Headless entries are already portable.
+        if (unit.moduleFederation !== undefined) {
+          yield* normalizeAndSealNodeRuntime({
+            packageDir: unit.path,
+            packageName: unit.package,
+            workspaceRoot: process.cwd(),
+            runtimeDir: runtime,
+            sourceRevision: revision,
+          });
+        }
         yield* fs.copyFile('topology/reference-topology.json', `${runtime}/topology.json`);
         yield* fs.copyFile('topology/local-overlays/development.json', `${runtime}/local-overlay.json`);
         const contract = unit.kind === 'shell' ? 'ontos-shell-runtime' : 'ontos-module-manifest';
@@ -92,11 +107,6 @@ const buildDemo = Effect.gen(function* buildDemo() {
       }),
     { concurrency: 2, discard: true },
   );
-  yield* pnpm(
-    ['run', 'zerops:materialize', '--app', OUTBOX_WORKER_HOST.id, '--package', 'app', '--package-dir', '.', '--worker'],
-    { ULTRAMODERN_SOURCE_REVISION: revision },
-  );
-  yield* fs.access(`.zerops/runtime/${OUTBOX_WORKER_HOST.id}/${OUTBOX_WORKER_BUNDLE}`);
 });
 
 if (import.meta.main) {
