@@ -1,13 +1,14 @@
+import { useAtomSet, useAtomSuspense } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { CatchBoundary, useLoaderData, useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Effect, Schema } from 'effect';
-import { Suspense, use, useEffect, useMemo } from 'react';
-import type { Usable } from 'react';
+import { Atom } from 'effect/reactivity';
+import { Suspense, useEffect, useMemo } from 'react';
 
 import { renderElement } from '../../../module-document.ts';
 import { useHydrated } from '../../../use-hydrated.ts';
-import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
+import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { reportModuleEntrypointFailure } from '../../../../module-diagnostics.ts';
 import { loadRemotePage, moduleEntrypointLoadIdentity } from '../../../module-entrypoint-loader.ts';
 import type { RemoteState } from '../../../module-entrypoint-loader.ts';
@@ -20,9 +21,15 @@ type ResolvedModel = Extract<ModuleTargetPageModel, { state: 'resolved' }>;
 
 // React keeps the server DOM in this Suspense boundary until the admitted browser
 // remote is ready to hydrate it. The Shell server never imports an owner component.
-const RemotePage = ({ model, pending }: { readonly model: ResolvedModel; readonly pending: Usable<RemoteState> }) => {
+const RemotePage = ({
+  model,
+  page,
+}: {
+  readonly model: ResolvedModel;
+  readonly page: Atom.AtomResultFn<void, RemoteState>;
+}) => {
   const { t } = useModernI18n();
-  const remote = use(pending);
+  const remote = useAtomSuspense(page).value;
   const hydrated = useHydrated();
   return remote.state === 'ready' ? (
     <div data-module-ready={hydrated}>
@@ -37,15 +44,12 @@ const RemotePage = ({ model, pending }: { readonly model: ResolvedModel; readonl
 
 const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
   const { t } = useModernI18n();
-  const pending = useMemo(() => ({ target: model.target, ...Promise.withResolvers<RemoteState>() }), [model.target]);
+  const page = useMemo(() => browserAtomRuntime.fn(() => loadRemotePage(model.target)), [model.target]);
+  const load = useAtomSet(page);
   useEffect(() => {
-    const controller = new AbortController();
-    const load = loadRemotePage(pending.target).pipe(
-      Effect.tap((result) => Effect.sync(() => pending.resolve(result))),
-    );
-    void browserRuntime.runPromiseExit(load, { signal: controller.signal });
-    return () => controller.abort();
-  }, [pending]);
+    load();
+    return () => load(Atom.Interrupt);
+  }, [load]);
 
   const loading = (
     <StatusText aria-live="polite" showIcon status="default">
@@ -57,11 +61,7 @@ const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
     initial === undefined ? loading : <div data-module-ready={false}>{renderElement(initial)}</div>;
   return (
     <Suspense fallback={loading}>
-      {import.meta.env.MODERN_TARGET === 'browser' ? (
-        <RemotePage model={model} pending={pending.promise} />
-      ) : (
-        serverPage()
-      )}
+      {import.meta.env.MODERN_TARGET === 'browser' ? <RemotePage model={model} page={page} /> : serverPage()}
     </Suspense>
   );
 };

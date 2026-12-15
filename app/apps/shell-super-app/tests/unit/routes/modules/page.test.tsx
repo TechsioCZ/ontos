@@ -823,6 +823,27 @@ it.live('does not load a remote when native registration fails', () =>
   }),
 );
 
+it.live('keeps one pending load across route revalidation and renders only the current route parameters', () =>
+  Effect.gen(function* revalidatesPendingPage() {
+    const held = heldExpose();
+    const request = exposeRequest(resolvedModel.target);
+    const fx = yield* federation({ scripted: answering({ [request]: Deferred.await(held) }) });
+    try {
+      const { show } = yield* renderModulePage(resolvedModel);
+      expect(yield* fx.nextRequest).toBe(request);
+      const next = { ...resolvedModel, routeParams: { id: 'customer-2' } };
+      yield* show(next);
+      expect(fx.renders).toEqual([]);
+      yield* settle(fx, request, held, { default: fx.page });
+      expect(yield* Effect.promise(() => screen.findByText('contacts.core.page-customers:customer-2'))).toBeTruthy();
+      expect(fx.requests).toEqual([request]);
+      expect(fx.renders).not.toContainEqual({ routeParams: resolvedModel.routeParams, target: resolvedModel.target });
+    } finally {
+      Deferred.doneUnsafe(held, Effect.succeed({ default: fx.page }));
+    }
+  }),
+);
+
 it.live('ignores a previous remote load that settles after navigation to another approved target', () =>
   Effect.gen(function* ignoresStaleLoadAfterNavigation() {
     const oldRemote = heldExpose();
