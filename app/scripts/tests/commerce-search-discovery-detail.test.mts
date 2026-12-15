@@ -54,6 +54,44 @@ describe('D24 Guest detail rechecks visibility independently of Search', () => {
       }
     }),
   );
+  it.effect('reports only catalogue codes and numeric statuses on the failing GET', () =>
+    Effect.gen(function* statuses() {
+      for (const [target, stage, expected] of [
+        ['visible', 'visible', 200],
+        ['hidden', 'after revocation', 404],
+      ] as const) {
+        for (const code of [
+          'PRODUCT_NOT_FOUND_OR_VISIBLE',
+          'constructor',
+          '__proto__',
+          `${token}/${catalog.permitted}?marketId=private`,
+        ]) {
+          const { run } = detailJourney('revision', (at, reply) =>
+            at === target ? { ...reply, body: { code, detail: token }, status: 503 } : reply,
+          );
+          const suffix = code === 'PRODUCT_NOT_FOUND_OR_VISIBLE' ? ' (PRODUCT_NOT_FOUND_OR_VISIBLE)' : '';
+          expect((yield* Effect.flip(run)).message).toBe(
+            `D24 Guest Product detail ${stage}: expected HTTP ${expected}, received HTTP 503${suffix}`,
+          );
+        }
+      }
+    }),
+  );
+  it.effect('distinguishes body assertions from privacy and owner failures', () =>
+    Effect.gen(function* diagnostics() {
+      for (const [target, body, reason] of [
+        ['visible', { ...visible, variants: [] }, 'visible: product body mismatch'],
+        ['hidden', { detail: 'private owner response' }, 'after revocation: refusal body mismatch'],
+        ['visible', { extra: token }, 'visible: privacy violation'],
+      ] as const) {
+        const { run } = detailJourney('revision', (at, reply) => (at === target ? { ...reply, body } : reply));
+        expect((yield* Effect.flip(run)).message).toBe(`D24 Guest Product detail ${reason}`);
+      }
+      expect((yield* Effect.flip(detailJourney('revision', undefined, true).run)).message).toBe(
+        'D24 Guest: visibility revocation failed',
+      );
+    }),
+  );
   it.effect('rejects unsafe headers on both GETs without echoing private data', () =>
     Effect.gen(function* unsafe() {
       for (const target of ['visible', 'hidden']) {
@@ -72,7 +110,14 @@ describe('D24 Guest detail rechecks visibility independently of Search', () => {
             return reply;
           });
           const error = yield* Effect.flip(run);
-          expect(error.message).not.toContain(value);
+          const phase = target === 'visible' ? 'visible' : 'after revocation';
+          let reason = 'invalid response headers';
+          if (key === 'x-correlation-id') {
+            reason = 'correlation mismatch';
+          } else if (key.startsWith('x-')) {
+            reason = 'privacy violation';
+          }
+          expect(error.message).toBe(`D24 Guest Product detail ${phase}: ${reason}`);
           expect(events.at(-1)).toBe(target);
         }
       }

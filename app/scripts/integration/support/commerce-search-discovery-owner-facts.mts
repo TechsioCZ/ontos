@@ -20,6 +20,7 @@ import { ConfirmVariantCombinationActionApi } from '../../../verticals/catalog/s
 import { SetProductAttributeValuesActionApi } from '../../../verticals/catalog/shared/apis/set-product-attribute-values-action.ts';
 import { SetProductLocalizedFactsActionApi } from '../../../verticals/catalog/shared/apis/set-product-localized-facts-action.ts';
 import { SetProductTypeActionApi } from '../../../verticals/catalog/shared/apis/set-product-type-action.ts';
+import { SetProductUnitTargetDivisibilityActionApi } from '../../../verticals/catalog/shared/apis/set-product-unit-target-divisibility-action.ts';
 import { UpdateProductActionApi } from '../../../verticals/catalog/shared/apis/update-product-action.ts';
 import { AssignSkuActionApi } from '../../../verticals/catalog/shared/apis/assign-sku-action.ts';
 import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/shared/apis/govern-discovery-authority-action.ts';
@@ -96,6 +97,7 @@ const actionApis = {
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),
+  'set-product-unit-target-divisibility': actionContract(SetProductUnitTargetDivisibilityActionApi),
   'update-product': actionContract(UpdateProductActionApi),
   'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
 };

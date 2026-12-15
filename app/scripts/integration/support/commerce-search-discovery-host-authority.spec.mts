@@ -57,6 +57,7 @@ const capabilityKeys = [
   'commerce.catalog.product.update',
   'commerce.catalog.sku.assign',
   'commerce.catalog.product-unit.create',
+  'commerce.catalog.product-unit-target-divisibility.set',
   'commerce.catalog.package-definition.create',
   'commerce.catalog.package-definition.activate',
   'commerce.catalog.gtin.confirm',

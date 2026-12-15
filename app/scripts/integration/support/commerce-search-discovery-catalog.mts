@@ -16,12 +16,16 @@ import {
   executeSetProductLocalizedFactsWithAuthorization,
   executeCreateProductTypeWithAuthorization,
   executeSetProductTypeWithAuthorization,
+  executeSetProductUnitTargetDivisibilityWithAuthorization,
   executeGovernProductAttributeApplicabilityWithAuthorization,
   executeSetProductAttributeValuesWithAuthorization,
   executeUpdateProductWithAuthorization,
 } from '@app/catalog/api/client';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
+import {
+  CatalogResourceRefSchema,
+  CatalogRevisionNumberSchema,
+} from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
@@ -42,6 +46,7 @@ import { CreateProductTypeResultSchema } from '../../../verticals/catalog/shared
 import { SetProductTypeResultSchema } from '../../../verticals/catalog/shared/actions/set-product-type.ts';
 import { GovernProductAttributeApplicabilityResultSchema } from '../../../verticals/catalog/shared/actions/govern-product-attribute-applicability.ts';
 import { SetProductAttributeValuesResultSchema } from '../../../verticals/catalog/shared/actions/set-product-attribute-values.ts';
+import { SetProductUnitTargetDivisibilityResultSchema } from '../../../verticals/catalog/shared/actions/set-product-unit-target-divisibility.ts';
 import { UpdateProductResultSchema } from '../../../verticals/catalog/shared/actions/update-product.ts';
 import {
   DiscoveryResourceIdSchema,
@@ -170,6 +175,31 @@ const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: D
 
 type Mug = Effect.Success<ReturnType<typeof createMug>>;
 
+const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localizeProduct(
+  act: ReturnType<typeof catalogActions>,
+  productRef: Mug['productRef'],
+  locale: string,
+  name: string,
+) {
+  const localized = yield* act('set-product-localized-facts', SetProductLocalizedFactsResultSchema, (...args) =>
+    executeSetProductLocalizedFactsWithAuthorization(
+      {
+        evidenceRefs,
+        expectedRevision: 0,
+        facts: { name },
+        locale,
+        productRef,
+        reason,
+      },
+      ...args,
+    ),
+  );
+  if (!localized.changed || localized.revision !== 1) {
+    return yield* unexpected('set-product-localized-facts');
+  }
+  return yield* Effect.void;
+});
+
 const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   act: ReturnType<typeof catalogActions>,
   { initialVariantRevision, name, productRef, revision, variantRef }: Mug,
@@ -214,22 +244,7 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   ) {
     return yield* unexpected('confirm-variant-combination');
   }
-  const localized = yield* act('set-product-localized-facts', SetProductLocalizedFactsResultSchema, (...args) =>
-    executeSetProductLocalizedFactsWithAuthorization(
-      {
-        evidenceRefs,
-        expectedRevision: 0,
-        facts: { name },
-        locale: intent.languageTag,
-        productRef,
-        reason,
-      },
-      ...args,
-    ),
-  );
-  if (!localized.changed || localized.revision !== 1) {
-    return yield* unexpected('set-product-localized-facts');
-  }
+  yield* localizeProduct(act, productRef, intent.languageTag, name);
   const { changed, product } = yield* act('update-product', UpdateProductResultSchema, (...args) =>
     executeUpdateProductWithAuthorization(
       { expectedRevision: revision, productRef, reason, targetLifecycle: 'ACTIVE' },
@@ -240,6 +255,7 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   if (
     !changed ||
     product.lifecycle !== 'ACTIVE' ||
+    !Schema.is(CatalogRevisionNumberSchema)(product.revision) ||
     product.revision !== revision + 1 ||
     !sameProduct(product.productRef, productRef) ||
     product.variants.length !== 1 ||
@@ -248,7 +264,10 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   ) {
     return yield* unexpected('update-product');
   }
-  return product;
+  return {
+    product: { resourceRef: product.productRef, revision: product.revision },
+    variant: { resourceRef: variant.variantRef, revision: confirmed.variantRevision },
+  };
 });
 
 const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
@@ -355,11 +374,11 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
     return yield* Effect.fail(new Error('Discovery fixture needs four distinct Catalog identities'));
   }
   // Both localized Products must be candidates. Only Assortment decides which one a Guest can see.
-  yield* activateMug(act, permitted);
+  const permittedSources = yield* activateMug(act, permitted);
   yield* activateMug(act, hidden);
   yield* assignCurrentSku(act, permitted.variantRef, intent.permittedSku);
   yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
-  return ids;
+  return { catalog: ids, permittedSources };
 });
 
 type PrivateDefinition = Effect.Success<ReturnType<typeof seedDiscoveryPrivateDefinition>>;
@@ -474,10 +493,11 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
 
 export const discoveryPackageGtin = '4006381333931';
 const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
+const sameUnitAssignment = Schema.toEquivalence(SetProductUnitTargetDivisibilityResultSchema);
 
 export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function* seedPackage(
   access: DiscoveryCatalogAccess,
-  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
+  expectedSources: Effect.Success<ReturnType<typeof activateMug>>,
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;
@@ -505,10 +525,32 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
     resourceId: randomUUID(),
     resourceType: 'commerce.catalog.package-definition',
   } as const;
-  const form = {
-    productRef: { ...scope, resourceId: catalog.permitted, resourceType: 'commerce.catalog.product' },
-    variantRef: { ...scope, resourceId: catalog.permittedVariant, resourceType: 'commerce.catalog.variant' },
-  } as const;
+  // Current Product detail checks the bare Variant, independently of its package content.
+  const form = { productRef: expectedSources.product.resourceRef, variantRef: expectedSources.variant.resourceRef };
+  const target = {
+    targetId: form.variantRef.resourceId,
+    targetType: form.variantRef.resourceType,
+    tenantId,
+    unit: unit.unit,
+  };
+  const assignment = yield* act(
+    'set-product-unit-target-divisibility',
+    SetProductUnitTargetDivisibilityResultSchema,
+    (...args) =>
+      executeSetProductUnitTargetDivisibilityWithAuthorization(
+        { divisible: false, evidenceRefs, expectedSources, reason, target },
+        ...args,
+      ),
+  );
+  if (
+    !sameUnitAssignment(assignment, {
+      ...unit,
+      changed: true,
+      targetDivisibility: { ...target, divisible: false, revision: 1 },
+    })
+  ) {
+    return yield* unexpected('set-product-unit-target-divisibility');
+  }
   const content = { amount: '6', effectiveAt: DateTime.formatIso(yield* DateTime.now), form, unitRef: unit.unit };
   const draft = yield* act('create-package-definition', CreatePackageDefinitionResultSchema, (...args) =>
     executeCreatePackageDefinitionWithAuthorization({ content, definitionRef, evidenceRefs, reason }, ...args),
@@ -548,13 +590,13 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
   if (confirmed.revision !== 1) {
     return yield* unexpected('confirm-gtin');
   }
-  yield* grantCode(act, active.definitionRef, catalog.permittedVariant);
+  yield* grantCode(act, active.definitionRef, form.variantRef.resourceId);
   return { contentRevision: active.contentRevision.revision, packageDefinitionId };
 });
 
 export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(function* seedCategories(
   access: DiscoveryCatalogAccess,
-  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
+  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>['catalog'],
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;

@@ -237,10 +237,10 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   if (population.tenantId !== tenantId || population.generation !== '0') {
     return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
   }
-  const catalog = yield* seedDiscoveryCatalog(access);
+  const { catalog, permittedSources } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
   const limitProductIds = yield* seedDiscoveryLimitProducts(access, definitionRef, population.generation);
-  const packaging = yield* seedDiscoveryPackage(access, catalog);
+  const packaging = yield* seedDiscoveryPackage(access, permittedSources);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
   const { marketId, revokeVisibility } = yield* seedDiscoveryPolicy({

@@ -2,6 +2,7 @@ import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
+import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../verticals/catalog/shared/actions/set-product-unit-target-divisibility.ts';
 import {
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
@@ -67,6 +68,12 @@ const permitted = mug(
   intent.permittedTitle,
   'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+);
+const permittedSources = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema.fields.expectedSources)(
+  {
+    product: { resourceRef: permitted.productRef, revision: permitted.active.product.revision },
+    variant: { resourceRef: permitted.variantRef, revision: permitted.confirmed.variantRevision },
+  },
 );
 const hidden = mug(intent.hiddenTitle, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
 const category = {
@@ -145,7 +152,9 @@ describe('Guest Czech mug Catalog setup', () => {
   it.effect('uses fresh tenant authorizations and activates both independently issued Products with Czech names', () =>
     Effect.gen(function* seedProducts() {
       const { calls, seed } = exercise();
-      expect(yield* seed).toStrictEqual({
+      const seeded = yield* seed;
+      expect(seeded.permittedSources).toStrictEqual(permittedSources);
+      expect(seeded.catalog).toStrictEqual({
         hidden: hidden.productRef.resourceId,
         hiddenVariant: hidden.variantRef.resourceId,
         permitted: permitted.productRef.resourceId,
@@ -199,7 +208,7 @@ describe('Guest Czech mug Catalog setup', () => {
     Effect.gen(function* seedSku() {
       const { calls, seed } = exercise();
       const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
-      const { permittedVariant } = yield* seed;
+      const { permittedVariant } = (yield* seed).catalog;
       expect(calls.at(-2)?.body).toMatchObject({
         code: 'NATIVE-MUG-CS-001',
         expectedRevision: 0,
@@ -214,7 +223,7 @@ describe('Guest Czech mug Catalog setup', () => {
             field,
             memberVariantId: permittedVariant,
             resourceId: permittedVariant,
-            resourceType: 'commerce.catalog.variant',
+            resourceType: permitted.variantRef.resourceType,
             scope: 'B2C_GUEST_DISCOVERY',
             tenantId,
           },
@@ -432,7 +441,25 @@ describe('Guest Czech result limit', () => {
 });
 
 const createDefinition = 'create-package-definition';
+const assignUnit = 'set-product-unit-target-divisibility';
 const packageRequest = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
+const unitAssignmentReceipt = (unit: Schema.Json | undefined, fault?: string) =>
+  Response.json({
+    changed: fault !== 'unchanged',
+    ruleRevision: { revision: fault === 'wrong rule' ? 2 : 1, rounding: 'UP', step: '1', unit },
+    targetDivisibility:
+      fault === 'missing assignment'
+        ? undefined
+        : {
+            divisible: fault === 'divisible',
+            revision: fault === 'assignment revision' ? 2 : 1,
+            targetId: (fault === 'wrong variant' ? hidden : permitted).variantRef.resourceId,
+            targetType: permitted.variantRef.resourceType,
+            tenantId,
+            unit: fault === 'wrong unit' ? ref('product-unit', hidden.variantRef.resourceId) : unit,
+          },
+    unit,
+  });
 const exercisePackage = (fault?: string) => {
   const calls: { action: string; body: typeof packageRequest.Type }[] = [];
   const send: typeof fetch = async (input, init) => {
@@ -448,8 +475,12 @@ const exercisePackage = (fault?: string) => {
         unit: fault === 'unit' ? other : unit,
       });
     }
+    if (action === assignUnit) {
+      const unit = calls[0]?.body['unitRef'];
+      return unitAssignmentReceipt(unit, fault);
+    }
     if (action === createDefinition || action === 'activate-package-definition') {
-      const definitionRef = calls[1]?.body['definitionRef'];
+      const definitionRef = calls[2]?.body['definitionRef'];
       const other = ref('package-definition', hidden.variantRef.resourceId);
       const stage = action === createDefinition ? 'draft' : 'active';
       return Response.json({
@@ -472,12 +503,7 @@ const exercisePackage = (fault?: string) => {
       signBuyer: () => Effect.succeed(Redacted.make('Bearer catalog-tenant')),
       tenantId,
     },
-    {
-      hidden: hidden.productRef.resourceId,
-      hiddenVariant: hidden.variantRef.resourceId,
-      permitted: permitted.productRef.resourceId,
-      permittedVariant: permitted.variantRef.resourceId,
-    },
+    permittedSources,
   ).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
   return { calls, seed };
 };
@@ -490,23 +516,36 @@ describe('Guest package GTIN', () => {
       expect(contentRevision).toBe(2);
       expect(calls.map(({ action }) => action)).toEqual([
         'create-product-unit',
+        assignUnit,
         createDefinition,
         'activate-package-definition',
         'confirm-gtin',
         authorityAction,
       ]);
       const definitionRef = ref('package-definition', packageDefinitionId);
-      expect(calls[1]?.body).toMatchObject({
+      expect(calls[1]?.body).toStrictEqual({
+        divisible: false,
+        evidenceRefs,
+        expectedSources: permittedSources,
+        reason,
+        target: {
+          targetId: permitted.variantRef.resourceId,
+          targetType: permitted.variantRef.resourceType,
+          tenantId,
+          unit: calls[0]?.body['unitRef'],
+        },
+      });
+      expect(calls[2]?.body).toMatchObject({
         content: {
           form: { productRef: permitted.productRef, variantRef: permitted.variantRef },
           unitRef: calls[0]?.body['unitRef'],
         },
         definitionRef,
       });
-      expect(calls[2]?.body['expectedCurrent']).toStrictEqual({ resourceRef: definitionRef, revision: 1 });
+      expect(calls[3]?.body['expectedCurrent']).toStrictEqual({ resourceRef: definitionRef, revision: 1 });
       expect(discoveryPackageGtin).toBe('4006381333931');
-      expect(calls[3]?.body).toMatchObject({ code: discoveryPackageGtin, expectedRevision: 0 });
-      expect(calls[3]?.body['target']).toStrictEqual({ kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
+      expect(calls[4]?.body).toMatchObject({ code: discoveryPackageGtin, expectedRevision: 0 });
+      expect(calls[4]?.body['target']).toStrictEqual({ kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
       const grant = (field: string, use: string) => ({
         decision: {
           revision: 1,
@@ -524,7 +563,7 @@ describe('Guest package GTIN', () => {
         expectedRevision: 0,
         kind: 'FIELD_GRANT',
       });
-      expect(calls[4]?.body['changes']).toMatchObject([
+      expect(calls[5]?.body['changes']).toMatchObject([
         grant('GTIN', 'LOOKUP'),
         grant('GTIN', 'MATCH'),
         grant('GTIN', 'DISPLAY'),
@@ -535,13 +574,20 @@ describe('Guest package GTIN', () => {
   for (const [fault, count] of [
     ['unit', 1],
     ['rule', 1],
-    ['draft', 2],
-    ['draft content', 2],
-    ['active', 3],
-    ['active content', 3],
-    ['stale', 3],
-    ['gtin', 4],
-    ['partial', 5],
+    ['unchanged', 2],
+    ['wrong rule', 2],
+    ['missing assignment', 2],
+    ['divisible', 2],
+    ['assignment revision', 2],
+    ['wrong variant', 2],
+    ['wrong unit', 2],
+    ['draft', 3],
+    ['draft content', 3],
+    ['active', 4],
+    ['active content', 4],
+    ['stale', 4],
+    ['gtin', 5],
+    ['partial', 6],
   ] as const) {
     it.effect(`rejects a mismatched ${fault} receipt`, () =>
       Effect.gen(function* rejectPackage() {

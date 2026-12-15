@@ -40,34 +40,50 @@ const problem = Schema.decodeUnknownOption(StorefrontNotFoundProblemSchema, { on
 const search = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResponseSchema));
 const detail = Schema.decodeUnknownOption(StorefrontProductsDetailResponseSchema, { onExcessProperty: 'error' });
 const json = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
-const failure = () => new Error('D24 Guest: invalid Product detail exchange');
+const failure = (expected: 200 | 404, reason: string) =>
+  new Error(`D24 Guest Product detail ${expected === 200 ? 'visible' : 'after revocation'}: ${reason}`);
 
 const readDetail = Effect.fnUntraced(function* readDetail(input: DetailInput, url: string, expected: 200 | 404) {
   const correlationId = randomUUID();
   const token = Redacted.value(input.bearer);
   const response = yield* HttpClient.get(url, {
     headers: { authorization: `Bearer ${token}`, 'ontos-channel': 'B2C', 'x-correlation-id': correlationId },
-  }).pipe(Effect.withTracerEnabled(false), Effect.mapError(failure));
+  }).pipe(
+    Effect.withTracerEnabled(false),
+    Effect.mapError(() => failure(expected, 'transport failure')),
+  );
   const { headers, status } = response;
-  const body = Option.getOrUndefined(json(yield* response.text.pipe(Effect.mapError(failure))));
-  if (body === undefined) {
-    return yield* Effect.fail(failure());
+  const text = yield* response.text.pipe(Effect.mapError(() => failure(expected, 'response read failed')));
+  const body = Option.getOrUndefined(json(text));
+  if (status !== expected) {
+    const code = body?.['code'];
+    const suffix =
+      Schema.is(Schema.String)(code) && Object.hasOwn(storefrontProblemCatalogue, code) ? ` (${code})` : '';
+    return yield* Effect.fail(failure(expected, `expected HTTP ${expected}, received HTTP ${status}${suffix}`));
   }
-  const fields = [
-    ...Object.values(headers),
-    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))(body).pipe(Effect.mapError(failure)),
-  ];
-  const privateValues = [token, input.catalog.hidden, input.catalog.hiddenVariant, intent.hiddenTitle];
+  if (headers['x-correlation-id'] !== correlationId) {
+    return yield* Effect.fail(failure(expected, 'correlation mismatch'));
+  }
   if (
-    status !== expected ||
-    headers['x-correlation-id'] !== correlationId ||
     headers['cache-control'] !== 'no-store' ||
     headers['set-cookie'] !== undefined ||
     headers['www-authenticate'] !== undefined ||
-    headers['content-type']?.split(';')[0] !== (expected === 200 ? 'application/json' : 'application/problem+json') ||
-    privateValues.some((value) => fields.some((field) => field.includes(value)))
+    headers['content-type']?.split(';')[0] !== (expected === 200 ? 'application/json' : 'application/problem+json')
   ) {
-    return yield* Effect.fail(failure());
+    return yield* Effect.fail(failure(expected, 'invalid response headers'));
+  }
+  if (body === undefined) {
+    return yield* Effect.fail(failure(expected, 'invalid JSON object'));
+  }
+  const fields = [
+    ...Object.values(headers),
+    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))(body).pipe(
+      Effect.mapError(() => failure(expected, 'body encoding failed')),
+    ),
+  ];
+  const privateValues = [token, input.catalog.hidden, input.catalog.hiddenVariant, intent.hiddenTitle];
+  if (privateValues.some((value) => fields.some((field) => field.includes(value)))) {
+    return yield* Effect.fail(failure(expected, 'privacy violation'));
   }
   return { body, correlationId };
 });
@@ -80,7 +96,7 @@ export const runDiscoveryDetail = Effect.fn('Discovery.runDetail')(function* run
   const answer = Option.getOrUndefined(search(title.body));
   const hit = answer?.state === 'results' ? answer.items[0] : undefined;
   if (hit === undefined) {
-    return yield* Effect.fail(failure());
+    return yield* Effect.fail(failure(200, 'missing Search hit'));
   }
   const query = new URLSearchParams({ locale: intent.languageTag, marketId });
   const url = `${d24BaseUrl}/storefront/v1/products/${hit.productId}?${query}`;
@@ -95,7 +111,7 @@ export const runDiscoveryDetail = Effect.fn('Discovery.runDetail')(function* run
     product.variants.length !== 1 ||
     product.variants[0]?.variantId !== catalog.permittedVariant
   ) {
-    return yield* Effect.fail(failure());
+    return yield* Effect.fail(failure(200, 'product body mismatch'));
   }
 
   // A Search hit is a selector, not authority. Replay it even if Search has already caught up.
@@ -112,7 +128,7 @@ export const runDiscoveryDetail = Effect.fn('Discovery.runDetail')(function* run
     refusal.title !== 'product not found or visible' ||
     refusal.type !== 'https://ontos.dev/problems/commerce-storefront/product-not-found-or-visible'
   ) {
-    return yield* Effect.fail(failure());
+    return yield* Effect.fail(failure(404, 'refusal body mismatch'));
   }
   const proof = DetailProof.make(Object.freeze({}));
   verified.set(proof, { catalog: new WeakRef(catalog), revision: projectionRevision });
