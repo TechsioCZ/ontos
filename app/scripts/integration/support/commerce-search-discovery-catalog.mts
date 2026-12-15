@@ -74,6 +74,7 @@ import {
   discoveryFormerSku,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
+  discoveryRankingCorpus,
   discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
@@ -874,15 +875,13 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   };
 });
 
-export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
+const createDistinctProducts = Effect.fn('Discovery.createDistinctProducts')(function* createDistinctProducts(
   access: DiscoveryCatalogAccess,
-  definitionRef: PrivateDefinition,
-  generation: string,
+  names: readonly string[],
 ) {
-  const act = catalogActions(access);
   const identities = new Set<string>();
   const products: Mug[] = [];
-  for (const name of discoveryLimitCorpus.products) {
+  for (const name of names) {
     const product = yield* createMug(access, name);
     identities.add(product.productRef.resourceId);
     identities.add(product.variantRef.resourceId);
@@ -891,6 +890,27 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs distinct Catalog identities'));
     }
   }
+  return { identities, products };
+});
+
+export const seedDiscoveryRankingProducts = Effect.fn('Discovery.seedRankingProducts')(function* seedRankingProducts(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  const { products } = yield* createDistinctProducts(access, discoveryRankingCorpus.products);
+  for (const [index, product] of products.entries()) {
+    yield* activateMug(act, product, `Table cover ${index + 1}`);
+  }
+  return Object.freeze(products.map(({ productRef }) => productRef.resourceId));
+});
+
+export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
+  access: DiscoveryCatalogAccess,
+  definitionRef: PrivateDefinition,
+  generation: string,
+) {
+  const act = catalogActions(access);
+  const { identities, products } = yield* createDistinctProducts(access, discoveryLimitCorpus.products);
   const [, dual] = products;
   const gtin = products.at(4);
   if (dual === undefined) {

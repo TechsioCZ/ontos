@@ -78,6 +78,17 @@ describe('Products-only discovery configuration', () => {
                 to: ['yellow'],
               },
             },
+            {
+              kind: 'ADD',
+              rule: {
+                from: 'stolu',
+                kind: 'ONE_WAY',
+                languageTag: 'cs-CZ',
+                revision: '1',
+                ruleId: 'discovery-cs-board',
+                to: ['desky'],
+              },
+            },
           ],
           expectedDraftVersion: 1,
           target,

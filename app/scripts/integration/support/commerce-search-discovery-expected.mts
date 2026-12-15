@@ -50,6 +50,19 @@ export const discoveryExpectedFacts = Object.freeze({
 export const lookupDiscoveryExpectedFacts = (identity: { readonly id: string; readonly revision: number }) =>
   identity.id === fixtureId && identity.revision === revision ? discoveryExpectedFacts[fixtureId][revision] : undefined;
 
+/** Equal public titles force the final identity tie-break independently of the lexical tier. */
+export const discoveryRankingCorpus = Object.freeze({
+  products: Object.freeze([
+    'Potah stolu',
+    'Potah stolu bílý',
+    'Potah stolu bílý',
+    'Potah na stůl',
+    'Potah desky',
+    'Potah stoku',
+  ] as const),
+  query: 'Potah stolu',
+});
+
 /** Each enabled group has one more eligible title than its default suggestion limit. */
 export const discoveryLimitCorpus = Object.freeze({
   categories: Object.freeze(['Kameninová sada misek', 'Kameninová sada talířů', 'Kameninová sada šálků'] as const),

@@ -162,6 +162,17 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
           to: ['yellow'],
         },
       },
+      {
+        kind: 'ADD',
+        rule: {
+          from: 'stolu',
+          kind: 'ONE_WAY',
+          languageTag: 'cs-CZ',
+          revision: '1',
+          ruleId: 'discovery-cs-board',
+          to: ['desky'],
+        },
+      },
     ]);
     const edited = yield* runDiscoveryOwnerAction(
       lexicon,

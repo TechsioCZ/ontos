@@ -11,6 +11,7 @@ import {
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
+  seedDiscoveryRankingProducts,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import {
@@ -471,6 +472,52 @@ describe('Guest Czech mug Catalog setup', () => {
 });
 
 const fixtureId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+describe('Guest Czech ranking', () => {
+  const tiedTitle = 'Potah stolu bílý';
+  const names = ['Potah stolu', tiedTitle, tiedTitle, 'Potah na stůl', 'Potah desky', 'Potah stoku'];
+  const products = names.map((name, index) => mug(name, fixtureId(index * 2), fixtureId(index * 2 + 1)));
+  const replies = [
+    ...products.map(({ created }) => [createProductAction, created] as const),
+    ...products.flatMap(activation),
+  ];
+
+  it.effect('publishes identical Czech titles under distinct owner Product IDs', () =>
+    Effect.gen(function* seedRanking() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryRankingProducts, replies);
+      expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
+      for (const [index, { productRef }] of products.entries()) {
+        const start = products.length + index * 5;
+        expect(calls[start]?.body).toMatchObject({ axes: [], productRef });
+        for (const [offset, locale, name] of [
+          [2, 'cs-CZ', names[index]],
+          [3, 'en-US', `Table cover ${index + 1}`],
+        ] as const) {
+          expect(calls[start + offset]?.body).toStrictEqual({
+            evidenceRefs,
+            expectedRevision: 0,
+            facts: { name },
+            locale,
+            productRef,
+            reason,
+          });
+        }
+      }
+    }),
+  );
+
+  it.effect('rejects a reused owner identity for the second identical title before activation', () =>
+    Effect.gen(function* rejectDuplicateTitleIdentity() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryRankingProducts, replies, {
+        at: 2,
+        reply: Response.json(mug(tiedTitle, fixtureId(2), fixtureId(5)).created),
+      });
+      expect((yield* Effect.flip(seed)).message).toContain('distinct Catalog identities');
+      expect(calls).toHaveLength(3);
+    }),
+  );
+});
 
 describe('Guest Czech result limit', () => {
   const products = discoveryLimitCorpus.products.map((name, index) =>
