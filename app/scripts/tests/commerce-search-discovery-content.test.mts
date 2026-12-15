@@ -4,13 +4,17 @@ import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
-import { seedDiscoveryContent } from '../integration/support/commerce-search-discovery-content.mts';
+import {
+  seedDiscoveryContent,
+  startDiscoveryPublication,
+} from '../integration/support/commerce-search-discovery-content.mts';
 import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
 const compositionRevision = 'b'.repeat(64);
 const target = { kind: 'TENANT' };
 const language = 'cs-CZ';
+const saveRevision = 'save-revision';
 const unit = (kind: string, title: string, position: number, useKey?: string, internalName = title) => {
   const contentId = randomUUID();
   const variantId = randomUUID();
@@ -24,7 +28,7 @@ const unit = (kind: string, title: string, position: number, useKey?: string, in
       body: { contentId, language, scope: target },
       reply: { contentId, publicationVersion: 0, variantId },
     },
-    { action: 'save-revision', body: { contentId, document, variantId }, reply: { ...ids, sequence: 1 } },
+    { action: saveRevision, body: { contentId, document, variantId }, reply: { ...ids, sequence: 1 } },
     {
       action: 'publish-revision',
       body: { ...ids, expectedPublicationVersion: 0 },
@@ -46,7 +50,7 @@ const page = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide', 'R
 const draftRevisionId = randomUUID();
 const draftTitle = 'Rozpracovaná zirkonelka';
 const draft = {
-  action: 'save-revision',
+  action: saveRevision,
   body: {
     contentId: page.expected.contentId,
     document: {
@@ -83,7 +87,7 @@ const exercise = (
     return Response.json(override?.at === index ? { ...reply, ...override.patch } : reply);
   };
   let signatures = 0;
-  const seed = seedDiscoveryContent({
+  const access: Parameters<typeof seedDiscoveryContent>[0] = {
     compositionRevision,
     ownerBaseUrl: (app) => `https://fixture.invalid/${app}-api`,
     signBuyer: (audience, legalEntity) =>
@@ -92,8 +96,10 @@ const exercise = (
         return Redacted.make(`Bearer ${audience}-${String(legalEntity)}-${signatures}`);
       }),
     tenantId: randomUUID(),
-  }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
-  return { calls, seed };
+  };
+  const run = <A, E>(effect: Effect.Effect<A, E>) =>
+    effect.pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  return { calls, run, seed: run(seedDiscoveryContent(access)), start: run(startDiscoveryPublication(access)) };
 };
 describe('Guest Czech mug Content setup', () => {
   it.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
@@ -165,6 +171,83 @@ describe('Guest Czech mug Content setup', () => {
       ] as const) {
         const { calls, seed } = exercise({ at, patch });
         expect((yield* Effect.flip(seed)).message).toContain(`Discovery fixture ${steps[at]?.action}:`);
+        expect(calls).toHaveLength(at + 1);
+      }
+    }),
+  );
+});
+
+describe('Staged Czech glaze publication', () => {
+  const glaze = unit('PAGE', 'Glazurování', 11, 'discovery-glaze-notes');
+  const { contentId, revisionId, variantId } = glaze.expected;
+  const successor = randomUUID();
+  const title = 'Malachitováglazura';
+  const stages = [
+    ...glaze.steps,
+    {
+      action: saveRevision,
+      body: {
+        contentId,
+        document: { blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], type: 'paragraph' }], title },
+        expectedHeadRevisionId: revisionId,
+        variantId,
+      },
+      reply: { contentId, revisionId: successor, sequence: 2, variantId },
+    },
+    {
+      action: 'withdraw-publication',
+      body: { contentId, expectedPublicationVersion: 1, variantId },
+      reply: { changePosition: 15, contentId, publicationVersion: 2, revisionId, variantId },
+    },
+  ];
+  it.effect('defers selection and withdrawal and withdraws the published revision, not the successor', () =>
+    Effect.gen(function* staged() {
+      const { calls, run, start } = exercise(undefined, stages);
+      const { select, ...published } = yield* start;
+      expect(published).toStrictEqual(glaze.expected);
+      expect(calls).toHaveLength(4);
+      const selected = yield* run(select);
+      expect(selected.draftRevisionId).toBe(successor);
+      expect(calls).toHaveLength(6);
+      yield* run(selected.withdraw);
+      expect(calls.map(({ body, method, url }) => ({ body, method, url }))).toStrictEqual(
+        stages.map(({ action, body }) => ({
+          body,
+          method: 'POST',
+          url: `https://fixture.invalid/content-api/content/actions/${action}`,
+        })),
+      );
+    }),
+  );
+  it.effect('refuses invalid or stale positions, mismatched revisions and private excess fields', () =>
+    Effect.gen(function* refuse() {
+      for (const [at, patch] of [
+        [3, { changePosition: null }],
+        [4, { changePosition: null }],
+        [4, { changePosition: 11 }],
+        [4, { changePosition: 10 }],
+        [5, { revisionId }],
+        [6, { contentId: randomUUID() }],
+        [6, { variantId: randomUUID() }],
+        [6, { revisionId: successor }],
+        [6, { publicationVersion: 1 }],
+        [6, { changePosition: null }],
+        [6, { changePosition: 12 }],
+        [6, { changePosition: 11 }],
+        [6, { privateTitle: title }],
+      ] as const) {
+        const { calls, run, start } = exercise({ at, patch }, stages);
+        const failure = yield* Effect.flip(
+          run(
+            Effect.gen(function* lifecycle() {
+              const published = yield* start;
+              const selected = yield* published.select;
+              yield* selected.withdraw;
+            }),
+          ),
+        );
+        expect(String(failure)).toContain(`Discovery fixture ${stages[at]?.action}:`);
+        expect(String(failure)).not.toContain(title);
         expect(calls).toHaveLength(at + 1);
       }
     }),

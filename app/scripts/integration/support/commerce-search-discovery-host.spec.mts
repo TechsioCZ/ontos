@@ -37,7 +37,7 @@ import {
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
-import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
+import { seedDiscoveryContent, startDiscoveryPublication } from './commerce-search-discovery-content.mts';
 import {
   startDiscoveryCursor,
   startDiscoveryOrder,
@@ -60,6 +60,7 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
 import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
+import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
@@ -361,6 +362,14 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     projectionRevision: englishProjectionRevision,
   });
   yield* englishAttribution;
+  const publicationProof = yield* verifyDiscoveryPublication({
+    ...client,
+    catalog,
+    englishProjectionRevision,
+    groupsProof,
+    projectionRevision,
+    publication: yield* startDiscoveryPublication(access),
+  });
   const gtinProof = yield* runDiscoveryPackage(gtin);
   const questionsProof = yield* runDiscoveryQuestions({
     ...groups,
@@ -377,6 +386,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     catalog,
     cccBaseUrl: ownerBaseUrl(customerContext),
     marketId,
+    projectionRevision,
     retail: host.retail,
     verifyDisclosure: verifyDiscoveryRetailDisclosure({
       admin,
@@ -461,6 +471,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     privateFactsProof,
     productsOnlyProof,
     projectionRevision,
+    publicationProof,
     questionsProof,
     retailProof,
     revocationProof,

@@ -45,6 +45,7 @@ import { CreateContentActionApi } from '../../../verticals/content/shared/apis/c
 import { CreateVariantActionApi } from '../../../verticals/content/shared/apis/create-variant-action.ts';
 import { PublishRevisionActionApi } from '../../../verticals/content/shared/apis/publish-revision-action.ts';
 import { SaveRevisionActionApi } from '../../../verticals/content/shared/apis/save-revision-action.ts';
+import { WithdrawPublicationActionApi } from '../../../verticals/content/shared/apis/withdraw-publication-action.ts';
 import { RegisterStorefrontApplicationActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-application-action.ts';
 import { RegisterStorefrontClientBindingActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-client-binding-action.ts';
 
@@ -104,6 +105,7 @@ const actionApis = {
   'set-product-unit-target-divisibility': actionContract(SetProductUnitTargetDivisibilityActionApi),
   'update-product': actionContract(UpdateProductActionApi),
   'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
+  'withdraw-publication': actionContract(WithdrawPublicationActionApi),
 };
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });
 const decodeProblemFields = Schema.decodeUnknownOption(Schema.fromJsonString(problemFields));

@@ -6,6 +6,7 @@ import {
   executeSaveRevisionWithAuthorization,
   executePublishRevisionWithAuthorization,
   executeChangeSelectionWithAuthorization,
+  executeWithdrawPublicationWithAuthorization,
 } from '../../../verticals/content/shared/content-client.ts';
 import { ContentDocumentSchema } from '../../../packages/content-contracts/src/document/document.ts';
 import { Effect, Redacted, Schema } from 'effect';
@@ -16,8 +17,13 @@ import {
   SaveRevisionResultSchema,
   PublishRevisionResultSchema,
   ChangeSelectionResultSchema,
+  WithdrawPublicationResultSchema,
 } from '../../../verticals/content/shared/action-contracts.ts';
-import { discoveryLimitCorpus, discoveryPrivateFacts } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryLimitCorpus,
+  discoveryPrivateFacts,
+  discoveryPublication,
+} from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryContentAccess {
@@ -67,9 +73,7 @@ const makeDocument = (title: string) =>
     title,
   });
 
-export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function* seedContent(
-  access: DiscoveryContentAccess,
-) {
+const publicationActions = (access: DiscoveryContentAccess) => {
   const act = contentActions(access);
   const publish = Effect.fnUntraced(function* publish(
     kind: 'PAGE' | 'ARTICLE',
@@ -109,29 +113,105 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
       published.variantId !== variantId ||
       published.revisionId !== revisionId ||
       published.publicationVersion !== 1 ||
-      (published.changePosition ?? 0) === 0
+      published.changePosition === undefined ||
+      published.changePosition <= 0
     ) {
       return yield* unexpected('publish-revision');
     }
-    return { contentId, revisionId, variantId };
+    return { position: published.changePosition, unit: { contentId, revisionId, variantId } };
   });
-  const select = Effect.fnUntraced(function* select(
-    kind: 'PAGE' | 'ARTICLE',
-    title: string,
-    useKey: string,
-    internalName: string = title,
-  ) {
-    const unit = yield* publish(kind, title, internalName);
+  type Published = Effect.Success<ReturnType<typeof publish>>;
+  const select = Effect.fnUntraced(function* select({ position, unit }: Published, useKey: string) {
     const selected = yield* act('change-selection', ChangeSelectionResultSchema, (...args) =>
       executeChangeSelectionWithAuthorization(
         { choice: 'VARIANT', expectedVersion: 0, language, target, use: { useKey }, variantId: unit.variantId },
         ...args,
       ),
     );
-    if (selected.version !== 1 || (selected.changePosition ?? 0) === 0) {
+    if (selected.version !== 1 || selected.changePosition === undefined || selected.changePosition <= position) {
       return yield* unexpected('change-selection');
     }
-    return { ...unit, useKey };
+    return selected.changePosition;
+  });
+  const saveDraft = Effect.fnUntraced(function* saveDraft(page: Published['unit'], title: string) {
+    const document = yield* makeDocument(title);
+    const draft = yield* act(saveAction, SaveRevisionResultSchema, (...args) =>
+      executeSaveRevisionWithAuthorization(
+        { contentId: page.contentId, document, expectedHeadRevisionId: page.revisionId, variantId: page.variantId },
+        ...args,
+      ),
+    );
+    if (
+      draft.contentId !== page.contentId ||
+      draft.variantId !== page.variantId ||
+      draft.sequence !== 2 ||
+      draft.revisionId === page.revisionId
+    ) {
+      return yield* unexpected(saveAction);
+    }
+    return draft.revisionId;
+  });
+  const withdraw = Effect.fnUntraced(function* withdraw(
+    { contentId, revisionId, variantId }: Published['unit'],
+    position: number,
+  ) {
+    const receipt = yield* act('withdraw-publication', WithdrawPublicationResultSchema, (...args) =>
+      executeWithdrawPublicationWithAuthorization({ contentId, expectedPublicationVersion: 1, variantId }, ...args),
+    );
+    if (
+      receipt.contentId !== contentId ||
+      receipt.variantId !== variantId ||
+      receipt.revisionId !== revisionId ||
+      receipt.publicationVersion !== 2 ||
+      receipt.changePosition <= position
+    ) {
+      yield* unexpected('withdraw-publication');
+    }
+  });
+  return { publish, saveDraft, select, withdraw };
+};
+
+export interface DiscoveryPublication {
+  readonly contentId: string;
+  readonly revisionId: string;
+  readonly select: Effect.Effect<
+    { readonly draftRevisionId: string; readonly withdraw: Effect.Effect<void, unknown> },
+    unknown
+  >;
+  readonly useKey: string;
+  readonly variantId: string;
+}
+
+export const startDiscoveryPublication = Effect.fn('Discovery.startPublication')(function* startPublication(
+  access: DiscoveryContentAccess,
+) {
+  const { publish, saveDraft, select, withdraw } = publicationActions(access);
+  const { draftTitle, title, useKey } = discoveryPublication;
+  const published = yield* publish('PAGE', title);
+  return {
+    ...published.unit,
+    select: Effect.gen(function* selectPublication() {
+      const position = yield* select(published, useKey);
+      const draftRevisionId = yield* saveDraft(published.unit, draftTitle);
+      return { draftRevisionId, withdraw: withdraw(published.unit, position) };
+    }),
+    useKey,
+  } satisfies DiscoveryPublication;
+});
+
+export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function* seedContent(
+  access: DiscoveryContentAccess,
+) {
+  const { publish, saveDraft, select: changeSelection } = publicationActions(access);
+  const select = Effect.fnUntraced(function* select(
+    kind: 'PAGE' | 'ARTICLE',
+    title: string,
+    useKey: string,
+    internalName: string = title,
+  ) {
+    const published = yield* publish(kind, title, internalName);
+    yield* changeSelection(published, useKey);
+    return { ...published.unit, useKey };
   });
   const page = yield* select(
     'PAGE',
@@ -139,23 +219,9 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
     'discovery-mug-guide',
     discoveryPrivateFacts.internalTitle,
   );
-  const document = yield* makeDocument(discoveryPrivateFacts.draftTitle);
-  const draft = yield* act(saveAction, SaveRevisionResultSchema, (...args) =>
-    executeSaveRevisionWithAuthorization(
-      { contentId: page.contentId, document, expectedHeadRevisionId: page.revisionId, variantId: page.variantId },
-      ...args,
-    ),
-  );
-  if (
-    draft.contentId !== page.contentId ||
-    draft.variantId !== page.variantId ||
-    draft.sequence !== 2 ||
-    draft.revisionId === page.revisionId
-  ) {
-    return yield* unexpected(saveAction);
-  }
+  const draftRevisionId = yield* saveDraft(page, discoveryPrivateFacts.draftTitle);
   const article = yield* select('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
-  const hidden = yield* publish('PAGE', 'Horní hrnek tajný');
+  const { unit: hidden } = yield* publish('PAGE', 'Horní hrnek tajný');
   const limits = yield* Effect.all(
     discoveryLimitCorpus.content.map(({ title, useKey }) => select('PAGE', title, useKey)),
   );
@@ -165,8 +231,8 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
       return yield* unexpected('duplicate content identity');
     }
   }
-  if (units.some((unit) => unit.revisionId === draft.revisionId)) {
+  if (units.some((unit) => unit.revisionId === draftRevisionId)) {
     return yield* unexpected('duplicate content identity');
   }
-  return { article, draftRevisionId: draft.revisionId, hidden, limits: Object.freeze(limits), page };
+  return { article, draftRevisionId, hidden, limits: Object.freeze(limits), page };
 });

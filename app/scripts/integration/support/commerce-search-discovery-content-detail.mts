@@ -31,6 +31,50 @@ const detail = Schema.decodeUnknownOption(StorefrontContentSchema, { onExcessPro
 const problem = Schema.decodeUnknownOption(StorefrontNotFoundProblemSchema, { onExcessProperty: 'error' });
 const language = 'cs-CZ';
 
+export const isDiscoveryContentDetail = (
+  body: Schema.JsonObject,
+  seed: ContentDetailInput['content']['page'],
+  kind: 'PAGE' | 'ARTICLE',
+  title: string,
+) => {
+  const text = Option.getOrUndefined(detail(body));
+  return (
+    text !== undefined &&
+    text.changePosition > 0 &&
+    isDeepStrictEqual(text, {
+      ...seed,
+      blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], subjects: [], type: 'paragraph' }],
+      changePosition: text.changePosition,
+      dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
+      kind,
+      language,
+      title,
+    })
+  );
+};
+
+export const isDiscoveryContentMissing = ({
+  body,
+  correlationId,
+}: {
+  readonly body: Schema.JsonObject;
+  readonly correlationId: string;
+}) => {
+  const code = 'CONTENT_NOT_FOUND';
+  const entry = storefrontProblemCatalogue[code];
+  return isDeepStrictEqual(Option.getOrUndefined(problem(body)), {
+    _tag: 'StorefrontNotFoundProblem',
+    code,
+    correlationId,
+    detail: entry.csCZ,
+    messageKey: entry.messageKey,
+    severity: 'error',
+    status: 404,
+    title: 'content not found',
+    type: 'https://ontos.dev/problems/commerce-storefront/content-not-found',
+  });
+};
+
 const read = Effect.fnUntraced(function* read(
   input: ContentDetailInput,
   useKey: string,
@@ -95,36 +139,13 @@ export const verifyDiscoveryContentDetails = Effect.fn('Discovery.verifyContentD
       return yield* Effect.fail(failure());
     }
     const { body } = yield* read(input, hit.useKey, hit.contentId, 200);
-    const text = Option.getOrUndefined(detail(body));
-    if (
-      text === undefined ||
-      text.changePosition < 1 ||
-      !isDeepStrictEqual(text, {
-        ...seed,
-        blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], subjects: [], type: 'paragraph' }],
-        changePosition: text.changePosition,
-        dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
-        kind,
-        language,
-        title,
-      })
-    ) {
+    if (!isDiscoveryContentDetail(body, seed, kind, title)) {
       return yield* Effect.fail(failure());
     }
   }
   // Reuse a known selected key so a missing route or unknown use cannot explain the refusal.
   const refused = yield* read(input, page.useKey, hidden.contentId, 404);
-  const refusal = Option.getOrUndefined(problem(refused.body));
-  const code = 'CONTENT_NOT_FOUND';
-  const entry = storefrontProblemCatalogue[code];
-  if (
-    refusal?.code !== code ||
-    refusal.correlationId !== refused.correlationId ||
-    refusal.messageKey !== entry.messageKey ||
-    refusal.detail !== entry.csCZ ||
-    refusal.title !== 'content not found' ||
-    refusal.type !== 'https://ontos.dev/problems/commerce-storefront/content-not-found'
-  ) {
+  if (!isDiscoveryContentMissing(refused)) {
     return yield* Effect.fail(failure());
   }
   return yield* Effect.void;

@@ -72,6 +72,7 @@ const capabilityKeys = [
   'commerce.content.variant.create',
   'commerce.content.revision.save',
   'commerce.content.publication.publish',
+  'commerce.content.publication.withdraw',
   'commerce.content.selection.change',
   'commerce.assortment.rule.create',
   'commerce.assortment.rule-revision.create',

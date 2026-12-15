@@ -240,6 +240,7 @@ export const journey = (
         Effect.provideService(HttpClient.HttpClient, client),
       ),
     packaging,
-    run: runDiscoveryRetail(input).pipe(Effect.provideService(HttpClient.HttpClient, client)),
+    run: (projectionRevision: string) =>
+      runDiscoveryRetail({ ...input, projectionRevision }).pipe(Effect.provideService(HttpClient.HttpClient, client)),
   };
 };

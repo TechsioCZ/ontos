@@ -59,6 +59,12 @@ export const discoveryLimitCorpus = Object.freeze({
   query: 'Kameninová sada',
 });
 
+export const discoveryPublication = Object.freeze({
+  draftTitle: 'Malachitováglazura',
+  title: 'Glazurování',
+  useKey: 'discovery-glaze-notes',
+});
+
 export const discoveryPrivateFacts = Object.freeze({
   draftQuery: 'zirkonelka',
   draftTitle: 'Rozpracovaná zirkonelka',

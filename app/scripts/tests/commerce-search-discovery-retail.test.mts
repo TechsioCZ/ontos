@@ -18,7 +18,19 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
 
+const lane = randomUUID();
+const revision = `${lane}:1:2:0`;
+
 describe('D24 signed-in Retail discovery over the Portal and the public Storefront routes', () => {
+  it.effect('rejects an invalid serving revision before sending requests', () =>
+    Effect.gen(function* invalidRevision() {
+      const { events, run } = journey();
+      const error = yield* Effect.flip(run('invalid'));
+      expect(error.message).toBe('Discovery: invalid Retail serving revision');
+      expect(events).toEqual([]);
+    }),
+  );
+
   it.effect(
     'checks both listings, waits for disclosure evidence, then replays the same session and keeps Guest separate',
     () =>
@@ -27,12 +39,13 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         const before = yield* guest;
         expect(before.title.status).toBe(200);
         expect(before.exactSku.body).toContain(catalog.permittedVariant);
-        const proof = yield* run;
+        const proof = yield* run(revision);
+        expect(isDiscoveryRetailProof(proof, catalog, `${lane}:1:2:1`)).toBe(false);
         expect(Object.isFrozen(proof)).toBe(true);
-        expect(isDiscoveryRetailProof(proof, catalog)).toBe(true);
-        expect(isDiscoveryRetailProof(Object.freeze({ ...proof }), catalog)).toBe(false);
-        expect(isDiscoveryRetailProof(Object.freeze({}), catalog)).toBe(false);
-        expect(isDiscoveryRetailProof(proof, { ...catalog })).toBe(false);
+        expect(isDiscoveryRetailProof(proof, catalog, revision)).toBe(true);
+        expect(isDiscoveryRetailProof(Object.freeze({ ...proof }), catalog, revision)).toBe(false);
+        expect(isDiscoveryRetailProof(Object.freeze({}), catalog, revision)).toBe(false);
+        expect(isDiscoveryRetailProof(proof, { ...catalog }, revision)).toBe(false);
         expect(events).toStrictEqual([
           'guest:exactSku',
           'guest:title',
@@ -55,9 +68,9 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
     Effect.gen(function* stopped() {
       for (const stage of ['disclosure', 'revoke'] as const) {
         const { events, run } = journey(undefined, stage);
-        const refusal = yield* Effect.flip(run);
+        const refusal = yield* Effect.flip(run(revision));
         expect(refusal.message).toBe(stage);
-        expect(isDiscoveryRetailProof(refusal, catalog)).toBe(false);
+        expect(isDiscoveryRetailProof(refusal, catalog, revision)).toBe(false);
         expect(events.at(-1)).toBe(stage);
       }
     }),
@@ -73,7 +86,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         { headers: new Headers({ 'set-cookie': 'commerce-portal.session_token=; Max-Age=0' }) },
       ]) {
         const { events, run } = journey((stage, reply) => (stage === 'portal' ? { ...reply, ...change } : reply));
-        yield* Effect.flip(run);
+        yield* Effect.flip(run(revision));
         expect(events.at(-1)).toBe('portal');
       }
     }),
@@ -108,7 +121,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           ];
           for (const change of changes) {
             const { events, run } = journey((stage, reply) => (stage === target ? change(reply) : reply));
-            const error = yield* Effect.flip(run);
+            const error = yield* Effect.flip(run(revision));
             expect(events.at(-1)).toBe(target);
             expect(error.message).not.toContain(cookie);
           }
@@ -128,7 +141,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
             ['exactSku', page({ ...exactSku, matches: [{ code: 'SKU', historical: true, kind: 'code' }] })],
           ] as const) {
             const { run } = journey((stage, reply) => (stage === `${actor}:${question}` ? { ...reply, body } : reply));
-            const failure = yield* Effect.flip(run);
+            const failure = yield* Effect.flip(run(revision));
             expect(failure.message).not.toContain(catalog.hidden);
             expect(failure.message).not.toContain(catalog.hiddenVariant);
           }
@@ -140,7 +153,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
     Effect.gen(function* noLeaks() {
       for (const target of ['portal', 'retail:title', revokedTitle]) {
         const { run } = journey((stage, reply) => (stage === target ? 'offline' : reply));
-        const failure = yield* Effect.flip(run);
+        const failure = yield* Effect.flip(run(revision));
         expect(failure.message).toBe('Discovery: transport failure');
         expect(failure.cause).toBeUndefined();
       }
@@ -151,7 +164,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           }
           return reply;
         });
-        expect((yield* Effect.flip(run)).message).toBe('D24 exactSku: private data in public response');
+        expect((yield* Effect.flip(run(revision))).message).toBe('D24 exactSku: private data in public response');
       }
     }),
   );
@@ -159,7 +172,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
 
 describe('Guest discovery across search enrollment', () => {
   const unavailable = 'unavailable:title';
-  const revision = `${randomUUID()}:1:2:0`;
+
   it.effect('requires a correlated, retryable SEARCH_UNAVAILABLE without private data before enrollment', () =>
     Effect.gen(function* refusals() {
       const changes: readonly ((reply: Reply) => Reply | 'offline')[] = [

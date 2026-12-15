@@ -4,7 +4,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import type { Statement } from 'effect/sql';
 
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
-import { servingRevision } from './commerce-search-discovery-evidence.mts';
+import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import { startDiscoveryWorker, waitForDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 interface DiscoveryDeliveryInput {

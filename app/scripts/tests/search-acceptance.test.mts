@@ -43,6 +43,7 @@ const defaultOptions = {
 };
 const pass = 'PASS';
 const fail = 'FAIL';
+const invalidManifest = 'Invalid or missing trusted run manifest';
 const blocked = 'BLOCKED';
 const notRun = 'NOT RUN';
 const selected = 'selected';
@@ -358,7 +359,40 @@ describe('Search acceptance evidence runner', () => {
         });
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain('Invalid or missing trusted run manifest');
+        expect(rejected.stderr).toContain(invalidManifest);
+      }),
+    ),
+  );
+
+  it.effect('requires fresh native evidence for localized Content without unblocking recovery or capacity', () =>
+    runWithNode(
+      Effect.gen(function* inspectContentProof() {
+        const localized = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
+        const unchecked = yield* invoke([proof, scenarioFlag, localized]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === localized)).toMatchObject({
+          reasonCode: missingEvidence,
+          status: notRun,
+        });
+        for (const key of [
+          'commerce/#1707/H4-12/worker/NATIVE_COMPOSITION',
+          'commerce/#1708/H5-F01/content/CAPACITY',
+        ]) {
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            reasonCode: 'OWNER_PREREQUISITE',
+            status: blocked,
+          });
+        }
+        const stale = yield* proofFixture(localized, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v8',
+          ),
+        });
+        const rejected = yield* invoke(stale.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );
@@ -449,7 +483,7 @@ describe('Search acceptance evidence runner', () => {
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
         expect(rejected.stdout).toBe('');
-        expect(rejected.stderr).toContain('Invalid or missing trusted run manifest');
+        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );

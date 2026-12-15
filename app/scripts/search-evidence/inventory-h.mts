@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v8';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v9';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -600,11 +600,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ),
   ...commerceCases(1706, correctness, storefrontSearch, nativeBoundary, d24, guestA, [
     ...h3,
-    [
-      'H3-07',
-      'Current localized Content only: no draft, withdrawn publication or implicit locale fallback.',
-      currentContent,
-    ],
+    ['H3-07', 'Current localized Content only: no draft, withdrawn publication or implicit locale fallback.'],
     ['H3-09', 'Matching Selections vs Product-level minima differ exactly as approved in I4.', listingMetric],
     ['H3-10', 'Range, ASC and DESC share one comparable verified metric; unknown is not zero.', listingMetric],
   ]),

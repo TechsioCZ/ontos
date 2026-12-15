@@ -38,7 +38,9 @@ import {
   localeChangedScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
+  publicationScenarioKey,
   retailScenarioKey,
+  retryScenarioKey,
   verifyDiscoveryJourney,
 } from '../integration/support/commerce-search-discovery-evidence.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
@@ -52,6 +54,13 @@ import {
   dualVariantId,
   questionObservations,
 } from './support/commerce-search-discovery-questions.spec.mts';
+import {
+  runPublication,
+  detail,
+  draftRevisionId,
+  draftTitle,
+  token,
+} from './support/commerce-search-discovery-publication.spec.mts';
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
 import { searchEvidenceRowKey } from '../search-evidence/schema.mts';
 import {
@@ -151,7 +160,12 @@ const admit = (
 
 const observations = Effect.fnUntraced(function* observations(host: Effect.Success<ReturnType<typeof input>>) {
   const groups = yield* exerciseRefusal(host.composition.revision, host.projectionRevision).run;
-  return { ...groups, ...(yield* isolationObservations(host.projectionRevision, groups.configurationProof)) };
+  const controls = yield* isolationObservations(host.projectionRevision, groups.configurationProof);
+  return {
+    ...groups,
+    ...controls,
+    publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
+  };
 });
 
 describe('H1–H4 native D24 scenario evidence', () => {
@@ -275,7 +289,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
   it.effect('admits only Retail for the complete signed journey, without exposing customer or Catalog data', () =>
     Effect.gen(function* signed() {
       const host = yield* input();
-      const retailProof = yield* journey().run;
+      const retailProof = yield* journey().run(host.projectionRevision);
       const signedInput = { ...host, artifactRef: 'h1-02-retail.jsonl', retailProof, scenario: 'retail' as const };
       const { manifest, row } = yield* produceDiscoveryEvidence(signedInput);
       const result = yield* admit(manifest, JSON.stringify(row), retailScenarioKey);
@@ -459,6 +473,108 @@ describe('H1–H4 native D24 scenario evidence', () => {
       yield* Effect.flip(admit(manifest, JSON.stringify(row)));
       yield* Effect.flip(produceDiscoveryEvidence({ ...scenario, detailProof: { ...detailProof } }));
       yield* Effect.flip(produceDiscoveryEvidence({ ...scenario, projectionRevision: `${randomUUID()}:2:4:0` }));
+    }),
+  );
+
+  it.effect('requires the live Content lifecycle and both locale publications, not just group hits', () =>
+    Effect.gen(function* publication() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h3-07.jsonl',
+        scenario: 'publication' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), publicationScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        publicationScenarioKey,
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 12,
+        configRevision: host.composition.revision,
+        fixtureId: 'structured-correctness',
+        projectionRevision: `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`,
+        scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
+      });
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs: manifest.fixtures[0]?.recordRefs });
+      const other = yield* observations(basis);
+      for (const patch of [
+        { publicationProof: { ...host.publicationProof } },
+        { publicationProof: other.publicationProof },
+        { englishProjectionRevision: other.englishProjectionRevision },
+        { groupsProof: other.groupsProof },
+        { catalog: { ...catalog } },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        detail.contentId,
+        detail.variantId,
+        detail.revisionId,
+        detail.title,
+        detail.useKey,
+        draftRevisionId,
+        draftTitle,
+        token,
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
+  it.effect('requires same-session Retail, recovered Guest and both policy and locale retries together', () =>
+    Effect.gen(function* retry() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h4-13.jsonl',
+        retailProof: yield* journey().run(basis.projectionRevision),
+        scenario: 'retry' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), retryScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        retryScenarioKey,
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 26,
+        fixtureId: truthfulOutcomes,
+        projectionRevision: `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`,
+        scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
+      });
+      expect(row.configRevision).not.toBe(host.composition.revision);
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs: manifest.fixtures[0]?.recordRefs });
+      const other = yield* observations(basis);
+      for (const patch of [
+        { retailProof: { ...host.retailProof } },
+        { retailProof: yield* journey().run(other.englishProjectionRevision) },
+        { guestProof: { ...host.guestProof } },
+        { englishProjectionRevision: other.englishProjectionRevision },
+        { localeProof: other.localeProof },
+        { cursorProof: other.cursorProof },
+        { configurationProof: other.configurationProof },
+        { productsOnlyProof: other.productsOnlyProof },
+        { policyIsolationProof: other.policyIsolationProof },
+        { groupsProof: other.groupsProof },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        cookie,
+        retail.principalId,
+        retail.profileId,
+        offlineStorefront,
+        'nextCursor',
+        ...Object.values(catalog),
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
     }),
   );
 
@@ -727,7 +843,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 52 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 56 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -735,7 +851,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ...(yield* observations(basis)),
         gtinProof: yield* journey().packaging(basis.projectionRevision),
         questionsProof: yield* questionObservations(basis.projectionRevision),
-        retailProof: yield* journey().run,
+        retailProof: yield* journey().run(basis.projectionRevision),
       };
       const writes = new Map<string, string>();
       const directory = '/run/discovery';
@@ -794,6 +910,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
         [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
         [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
+        [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
         [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
         [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
         [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
@@ -801,12 +918,13 @@ describe('H1–H4 native D24 scenario evidence', () => {
         [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
         [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
+        [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(52);
+      expect(writes.size).toBe(56);
       expect(writes).toEqual(expected);
     }),
   );
@@ -815,7 +933,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     Effect.gen(function* localRun() {
       const host = yield* input();
       const questionsProof = yield* questionObservations(host.projectionRevision);
-      const proof = yield* journey().run;
+      const proof = yield* journey().run(host.projectionRevision);
       const gtinProof = yield* journey().packaging(host.projectionRevision);
       const groups = yield* observations(host);
       const check = (

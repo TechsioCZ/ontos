@@ -14,7 +14,7 @@ import {
   discoveryExpectedFacts,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
-import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface Storefront {
   readonly bearer: Redacted.Redacted;
@@ -37,21 +37,28 @@ interface RetailInput extends Storefront {
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly cccBaseUrl: string;
   readonly marketId: string;
+  readonly projectionRevision: string;
   readonly retail: Retail;
   readonly verifyDisclosure: Effect.Effect<void, Error>;
 }
 
 const RetailProofSchema = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRetailProof'));
 export type DiscoveryRetailProof = typeof RetailProofSchema.Type;
-const verifiedCatalogs = new WeakMap<object, WeakRef<RetailInput['catalog']>>();
-
-const proofFor = (catalog: RetailInput['catalog']) =>
-  RetailProofSchema.check(Schema.makeFilter((value) => verifiedCatalogs.get(value)?.deref() === catalog));
+const verified = new WeakMap<object, { catalog: WeakRef<RetailInput['catalog']>; projectionRevision: string }>();
 
 export const isDiscoveryRetailProof = (
   proof: typeof Schema.Unknown.Type,
-  catalog: Parameters<typeof verifyDiscoveryListing>[0],
-) => Schema.is(proofFor(catalog))(proof);
+  catalog: RetailInput['catalog'],
+  projectionRevision: string,
+) => {
+  if (!Schema.is(RetailProofSchema)(proof)) {
+    return false;
+  }
+  const binding = verified.get(proof);
+  return (
+    binding !== undefined && binding.catalog.deref() === catalog && binding.projectionRevision === projectionRevision
+  );
+};
 
 interface Selection {
   readonly marketId: string;
@@ -237,7 +244,10 @@ export const readDiscoveryPackage = (storefront: Storefront) => listing(storefro
 
 /** Reuse the same Portal session after revocation: only the customer's access should have changed. */
 export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {
-  const { catalog, marketId, retail } = input;
+  const { catalog, marketId, projectionRevision, retail } = input;
+  if (!servingRevision(projectionRevision)) {
+    return yield* Effect.fail(new Error('Discovery: invalid Retail serving revision'));
+  }
   for (const question of questions) {
     yield* verifyRefusal(yield* ask(input, question, { marketId, retail }), 401);
   }
@@ -256,6 +266,6 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     yield* verifyDiscoveryListing(catalog, question, guest[question].body);
   }
   const proof = RetailProofSchema.make(Object.freeze({}));
-  verifiedCatalogs.set(proof, new WeakRef(catalog));
+  verified.set(proof, { catalog: new WeakRef(catalog), projectionRevision });
   return proof;
 });

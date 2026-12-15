@@ -8,6 +8,19 @@ import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts
 import type { discoveryEnglish } from './commerce-search-discovery-expected.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
+const validLane = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
+// The serving lane ID and its seal, Core active and Core invalidation revisions. A delivery ID is not a projection.
+export const servingRevision = Schema.is(
+  Schema.String.check(
+    Schema.makeFilter((value) => {
+      const [lane, ...revisions] = value.split(':');
+      return (
+        validLane(lane) && revisions.length === 3 && revisions.every((revision) => /^(?:0|[1-9]\d*)$/u.test(revision))
+      );
+    }),
+  ),
+);
+
 const decodeResponse = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResponseSchema), {
   onExcessProperty: 'error',
 });
