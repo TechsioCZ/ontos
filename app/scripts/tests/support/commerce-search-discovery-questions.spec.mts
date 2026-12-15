@@ -42,7 +42,7 @@ export const dualHit = {
 export const gtinVariantId = randomUUID();
 export const competitor = {
   matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
-  name: 'Kameninová sada zelená',
+  name: 'Kameninová sada zelená - držák',
   productId: groupFixture.limitProductIds[3],
 };
 const yellow = {

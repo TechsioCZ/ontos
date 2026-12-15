@@ -10,9 +10,12 @@ import { AttributeDefinitionRefSchema } from '../../../verticals/catalog/shared/
 import type { AttributeDefinitionRef } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
 import { ActivateStorefrontSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { SaveSearchConfigurationDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { SaveSearchLexiconDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/configuration/lexicon.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import { expectDiscoveryBlockedActivation, runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -33,6 +36,7 @@ const receipts = new WeakMap<
   {
     readonly compositionRevision: string;
     readonly groupsProof: DiscoveryGroupsProof;
+    readonly optionsRevisionId: string;
     readonly revision: string;
     readonly revisionId: string;
     readonly storefrontAppId: string;
@@ -70,7 +74,13 @@ const productsOnly = {
 const publish = 'activate-storefront-search-configuration';
 const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   input: DiscoveryConfigurationAccess,
-  draft: { readonly generation: 0 } | { readonly definitionRef: AttributeDefinitionRef; readonly generation: 1 },
+  draft:
+    | { readonly generation: 0 }
+    | {
+        readonly definitionRef: AttributeDefinitionRef;
+        readonly generation: 1;
+        readonly priorRevisions: readonly string[];
+      },
 ) {
   const { generation } = draft;
   const tenantId = yield* Schema.decodeUnknownEffect(StorefrontRegistryTenantIdSchema)(input.tenantId);
@@ -88,13 +98,14 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       { baseUrl, compositionRevision, idempotencyKey: randomUUID() },
     ] as const;
   });
+  const expectedDraftVersion = generation === 0 ? 0 : 2;
   const save = 'save-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
     SaveSearchConfigurationDraftResultSchema,
     executeSaveSearchConfigurationDraftWithAuthorization(
       {
-        expectedDraftVersion: generation,
+        expectedDraftVersion,
         options: [
           {
             ...target,
@@ -119,10 +130,52 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       ...(yield* credentials(save)),
     ),
   );
-  if (saved.draftVersion !== generation + 1) {
+  if (
+    saved.draftVersion !== expectedDraftVersion + 1 ||
+    (draft.generation === 1 && draft.priorRevisions.includes(saved.revisionId))
+  ) {
     return yield* unexpected(save);
   }
-  const { revisionId } = saved;
+  let { revisionId } = saved;
+  if (generation === 0) {
+    const lexicon = 'save-search-lexicon-draft';
+    const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)([
+      {
+        kind: 'ADD',
+        rule: {
+          from: 'TV',
+          kind: 'ONE_WAY',
+          languageTag: 'cs-CZ',
+          revision: '1',
+          ruleId: 'discovery-cs-screen',
+          to: ['televizor'],
+        },
+      },
+      {
+        kind: 'ADD',
+        rule: {
+          from: 'golden',
+          kind: 'ONE_WAY',
+          languageTag: 'en-US',
+          revision: '1',
+          ruleId: 'discovery-en-gold',
+          to: ['yellow'],
+        },
+      },
+    ]);
+    const edited = yield* runDiscoveryOwnerAction(
+      lexicon,
+      SaveSearchLexiconDraftResultSchema,
+      executeSaveSearchLexiconDraftWithAuthorization(
+        { changes, expectedDraftVersion: saved.draftVersion, target },
+        ...(yield* credentials(lexicon)),
+      ),
+    );
+    if (edited.draftVersion !== 2 || edited.revisionId === saved.revisionId) {
+      return yield* unexpected(lexicon);
+    }
+    ({ revisionId } = edited);
+  }
 
   const validation = yield* runDiscoveryOwnerAction(
     validate,
@@ -145,16 +198,22 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       ...(yield* credentials(publish)),
     );
   });
-  return { compositionRevision, invoke, revisionId, storefrontAppId, tenantId, validation };
+  return {
+    compositionRevision,
+    invoke,
+    optionsRevisionId: saved.revisionId,
+    revisionId,
+    storefrontAppId,
+    tenantId,
+    validation,
+  };
 });
 
 export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProductsOnly')(function* activate(
   input: DiscoveryConfigurationAccess,
 ) {
-  const { compositionRevision, invoke, revisionId, storefrontAppId, tenantId, validation } = yield* prepareDraft(
-    input,
-    { generation: 0 },
-  );
+  const { compositionRevision, invoke, optionsRevisionId, revisionId, storefrontAppId, tenantId, validation } =
+    yield* prepareDraft(input, { generation: 0 });
   if (validation.outcome !== 'READY') {
     return yield* unexpected(validate);
   }
@@ -184,6 +243,7 @@ export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProduc
   receipts.set(proof, {
     compositionRevision,
     groupsProof: input.groupsProof,
+    optionsRevisionId,
     revision,
     revisionId,
     storefrontAppId,
@@ -224,9 +284,12 @@ export const rejectDiscoveryPrivatePolicy = Effect.fn('Discovery.rejectPrivatePo
   ) {
     return yield* unexpected('private policy prerequisites');
   }
-  const { invoke, revisionId, validation } = yield* prepareDraft(input, { definitionRef, generation: 1 });
+  const { invoke, validation } = yield* prepareDraft(input, {
+    definitionRef,
+    generation: 1,
+    priorRevisions: [active.optionsRevisionId, active.revisionId],
+  });
   if (
-    revisionId === active.revisionId ||
     validation.validationId === active.validationId ||
     validation.outcome !== 'BLOCKED' ||
     validation.problems.length !== 2 ||

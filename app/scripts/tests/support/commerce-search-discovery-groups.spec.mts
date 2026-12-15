@@ -52,7 +52,7 @@ export const limitHits = {
     { ...title, name: 'Kameninová sada bílá', productId: limitProductIds[0] },
     { ...title, name: 'Kameninová sada modrá', productId: limitProductIds[1] },
     { ...title, name: 'Kameninová sada černá', productId: limitProductIds[2] },
-    { ...title, name: 'Kameninová sada zelená', productId: limitProductIds[3] },
+    { ...title, name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] },
     { ...title, name: 'Kameninová sada žlutá', productId: limitProductIds[4] },
     { ...title, name: 'Kameninová sada červená', productId: limitProductIds[5] },
   ],

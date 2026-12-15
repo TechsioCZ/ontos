@@ -62,7 +62,7 @@ export const discoveryLimitCorpus = Object.freeze({
     'Kameninová sada bílá',
     'Kameninová sada modrá',
     'Kameninová sada černá',
-    'Kameninová sada zelená',
+    'Kameninová sada zelená - držák',
     'Kameninová sada žlutá',
     'Kameninová sada červená',
   ] as const),
@@ -93,7 +93,7 @@ export const discoveryEnglish = Object.freeze({
     'Stoneware set blue',
     'Stoneware set black',
     'Stoneware set green',
-    'Stoneware set yellow',
+    'Stoneware set yellow - phone',
     'Stoneware set red',
   ] as const),
 });

@@ -704,7 +704,10 @@ describe('Guest Czech result limit', () => {
         expect(calls[start + 2]?.body).toStrictEqual({
           evidenceRefs,
           expectedRevision: 0,
-          facts: index === 3 ? { description: 'GLAZE-RED-671 5901234123457', name } : { name },
+          facts:
+            index === 3
+              ? { description: 'GLAZE-RED-671 5901234123457 stěna židle lampa dětský stůl televizorů Yellow', name }
+              : { name },
           locale: 'cs-CZ',
           productRef: currentRef,
           reason,

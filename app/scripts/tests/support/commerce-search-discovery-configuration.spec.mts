@@ -18,15 +18,17 @@ import { discoveryOwnerActionLayer } from '../../integration/support/commerce-se
 
 export const compositionRevision = 'b'.repeat(64);
 export const storefrontAppId = 'czech-mugs';
+export const optionsRevisionId = randomUUID();
 export const revisionId = randomUUID();
 export const validationId = randomUUID();
 export const privateRevisionId = randomUUID();
 export const privateValidationId = randomUUID();
 const replies = [
-  { draftVersion: 1, revisionId },
+  { draftVersion: 1, revisionId: optionsRevisionId },
+  { draftVersion: 2, revisionId },
   { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
   { activationId: randomUUID(), generation: 1, revisionId },
-  { draftVersion: 2, revisionId: privateRevisionId },
+  { draftVersion: 3, revisionId: privateRevisionId },
   {
     observedGeneration: 1,
     outcome: 'BLOCKED',
@@ -62,9 +64,9 @@ const fixture = (
     const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
     calls.push({ body, headers: request.headers, url: request.url });
     const reply = replies[index];
-    const status = index === 5 ? 409 : 200;
+    const status = index === 6 ? 409 : 200;
     if (override?.at === index) {
-      return Response.json(override.status === 200 ? override.patch : { ...reply, ...override.patch }, {
+      return Response.json(override.status === undefined ? { ...reply, ...override.patch } : override.patch, {
         status: override.status ?? status,
       });
     }

@@ -11,6 +11,7 @@ import {
   compositionRevision,
   exercise,
   exerciseRefusal,
+  optionsRevisionId,
   privateRevisionId,
   privateValidationId,
   revisionId,
@@ -32,6 +33,7 @@ describe('Products-only discovery configuration', () => {
       expect(calls.map(({ url }) => url)).toStrictEqual(
         [
           'save-search-configuration-draft',
+          'save-search-lexicon-draft',
           'validate-search-configuration',
           'activate-storefront-search-configuration',
         ].map((action) => `https://fixture.invalid/commerce-search-api/commerce-search/actions/${action}`),
@@ -52,6 +54,34 @@ describe('Products-only discovery configuration', () => {
           ],
           target,
         },
+        {
+          changes: [
+            {
+              kind: 'ADD',
+              rule: {
+                from: 'TV',
+                kind: 'ONE_WAY',
+                languageTag: 'cs-CZ',
+                revision: '1',
+                ruleId: 'discovery-cs-screen',
+                to: ['televizor'],
+              },
+            },
+            {
+              kind: 'ADD',
+              rule: {
+                from: 'golden',
+                kind: 'ONE_WAY',
+                languageTag: 'en-US',
+                revision: '1',
+                ruleId: 'discovery-en-gold',
+                to: ['yellow'],
+              },
+            },
+          ],
+          expectedDraftVersion: 1,
+          target,
+        },
         { expectedGeneration: 0, revisionId, target },
         { expectedGeneration: 0, operation: { kind: 'ACTIVATE', revisionId, validationId }, storefrontAppId },
       ]);
@@ -63,19 +93,35 @@ describe('Products-only discovery configuration', () => {
   );
   it.effect('rejects invalid targets and stops on stale, blocked or mismatched receipts without retrying', () =>
     Effect.gen(function* reject() {
+      const refused = exercise({
+        at: 1,
+        patch: {
+          _tag: 'SaveSearchLexiconDraftActionConflictProblem',
+          code: 'stale_draft',
+          detail: 'The Action conflicts with current state.',
+          status: 409,
+          title: 'Action conflict',
+          type: 'https://ontos.dev/problems/action-conflict',
+        },
+        status: 409,
+      });
+      yield* Effect.flip(refused.run);
+      expect(refused.calls).toHaveLength(2);
       const invalid = exercise(undefined, 'Bad target');
       yield* Effect.flip(invalid.run);
       expect(invalid.calls).toHaveLength(0);
       for (const [at, patch] of [
         [0, { draftVersion: 2 }],
         [0, { storefrontAppId: 'other' }],
-        [1, { observedGeneration: 1 }],
-        [1, { outcome: 'BLOCKED', problems: ['NO_ACTIVE_SLICE'] }],
-        [1, { revisionId: randomUUID() }],
-        [1, { validationId: null }],
-        [2, { generation: 2 }],
+        [1, { draftVersion: 1 }],
+        [1, { revisionId: optionsRevisionId }],
+        [2, { observedGeneration: 1 }],
+        [2, { outcome: 'BLOCKED', problems: ['NO_ACTIVE_SLICE'] }],
         [2, { revisionId: randomUUID() }],
-        [2, { activationId: null }],
+        [2, { validationId: null }],
+        [3, { generation: 2 }],
+        [3, { revisionId: randomUUID() }],
+        [3, { activationId: null }],
       ] as const) {
         const { calls, run } = exercise({ at, patch });
         yield* Effect.flip(run);
@@ -95,10 +141,12 @@ describe('Private discovery policy refusal', () => {
       expect(Reflect.ownKeys(refusedPolicyProof)).toStrictEqual([]);
       expect(isDiscoveryRefusedPolicyProof({ ...refusedPolicyProof }, configurationProof)).toBe(false);
       expect(isDiscoveryRefusedPolicyProof(refusedPolicyProof, other.configurationProof)).toBe(false);
-      expect(calls.slice(3).map(({ url }) => url)).toStrictEqual(calls.slice(0, 3).map(({ url }) => url));
-      expect(calls.slice(3).map(({ body }) => body)).toStrictEqual([
+      expect(calls.slice(4).map(({ url }) => url)).toStrictEqual(
+        calls.filter((_, index) => index < 4 && index !== 1).map(({ url }) => url),
+      );
+      expect(calls.slice(4).map(({ body }) => body)).toStrictEqual([
         {
-          expectedDraftVersion: 1,
+          expectedDraftVersion: 2,
           options: [
             {
               ...target,
@@ -125,26 +173,26 @@ describe('Private discovery policy refusal', () => {
   it.effect('rejects stale receipts, other decisions, malformed conflicts and successful activation', () =>
     Effect.gen(function* rejectRefusal() {
       for (const override of [
-        { at: 3, patch: { draftVersion: 1 } },
-        { at: 3, patch: { revisionId } },
+        { at: 4, patch: { draftVersion: 2 } },
         { at: 4, patch: { revisionId } },
-        { at: 4, patch: { observedGeneration: 0 } },
-        { at: 4, patch: { validationId } },
-        { at: 4, patch: { outcome: 'READY', problems: [] } },
-        { at: 4, patch: { problems: ['NO_ACTIVE_SLICE'] } },
-        { at: 4, patch: { problems: ['PROFILE_GENERATION_REQUIRED'] } },
-        { at: 4, patch: { problems: ['CATALOG_USE_NOT_GRANTED'] } },
-        { at: 4, patch: { problems: ['CATALOG_USE_NOT_GRANTED', 'NO_ACTIVE_SLICE'] } },
-        { at: 4, patch: { warnings: ['unexpected'] } },
-        { at: 5, patch: { code: 'action_request_hash_conflict' } },
-        { at: 5, patch: { _tag: 'SaveSearchConfigurationDraftActionConflictProblem' } },
-        { at: 5, patch: { excess: true } },
-        { at: 5, patch: {}, status: 422 },
-        { at: 5, patch: { activationId: randomUUID(), generation: 2, revisionId: privateRevisionId }, status: 200 },
+        { at: 5, patch: { revisionId } },
+        { at: 5, patch: { observedGeneration: 0 } },
+        { at: 5, patch: { validationId } },
+        { at: 5, patch: { outcome: 'READY', problems: [] } },
+        { at: 5, patch: { problems: ['NO_ACTIVE_SLICE'] } },
+        { at: 5, patch: { problems: ['PROFILE_GENERATION_REQUIRED'] } },
+        { at: 5, patch: { problems: ['CATALOG_USE_NOT_GRANTED'] } },
+        { at: 5, patch: { problems: ['CATALOG_USE_NOT_GRANTED', 'NO_ACTIVE_SLICE'] } },
+        { at: 5, patch: { warnings: ['unexpected'] } },
+        { at: 6, patch: { code: 'action_request_hash_conflict' } },
+        { at: 6, patch: { _tag: 'SaveSearchConfigurationDraftActionConflictProblem' } },
+        { at: 6, patch: { excess: true } },
+        { at: 6, patch: {}, status: 422 },
+        { at: 6, patch: { activationId: randomUUID(), generation: 2, revisionId: privateRevisionId }, status: 200 },
       ]) {
         const { calls, run } = exerciseRefusal(undefined, undefined, override);
         yield* Effect.flip(run);
-        expect(calls.length).toBeLessThanOrEqual(override.at === 5 ? 6 : 5);
+        expect(calls.length).toBeLessThanOrEqual(override.at === 6 ? 7 : 6);
         expect(calls.length).toBeGreaterThan(override.at);
       }
     }),

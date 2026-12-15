@@ -43,6 +43,7 @@ import {
   ActivateStorefrontSearchConfigurationActionConflictProblemSchema,
 } from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-configuration-draft-action.ts';
+import { SaveSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-lexicon-draft-action.ts';
 import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
@@ -106,6 +107,7 @@ const actionApis = {
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
   'save-search-configuration-draft': actionContract(SaveSearchConfigurationDraftActionApi),
+  'save-search-lexicon-draft': actionContract(SaveSearchLexiconDraftActionApi),
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),

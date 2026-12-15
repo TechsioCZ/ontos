@@ -915,7 +915,10 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     if (index === 0) {
       yield* applyAttribute(act, draft, definitionRef, false);
     }
-    const description = index === 3 ? `${discoveryAxisSku} ${discoveryVariantGtin}` : undefined;
+    const description =
+      index === 3
+        ? `${discoveryAxisSku} ${discoveryVariantGtin} stěna židle lampa dětský stůl televizorů Yellow`
+        : undefined;
     yield* activateMug(act, draft, englishTitle, description);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);

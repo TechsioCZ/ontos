@@ -41,6 +41,7 @@ const capabilityKeys = [
   'commerce.storefront-registry.storefront-client-binding.register',
   'commerce.search.search-configuration-draft.save',
   'commerce.search.search-configuration.validate',
+  'commerce.search.search-lexicon-draft.save',
   'commerce.search.storefront-search-configuration.activate',
   'commerce.cart.population-authority.initialize',
   'commerce.catalog.attribute-definition.create',
