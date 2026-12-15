@@ -97,6 +97,7 @@
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "happy-dom": "21.0.4",
+    "jiti": "2.7.0",
     "pg": "8.22.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
     "typescript": "7.0.2",

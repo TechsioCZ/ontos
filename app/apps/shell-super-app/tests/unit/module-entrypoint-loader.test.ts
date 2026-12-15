@@ -130,6 +130,7 @@ const remoteTarget = (owner: string, expose = 'page') =>
     compositionRevision: 'a'.repeat(64),
     entrypointKey: `${owner}.page.${expose}`,
     federation: {
+      buildMarker: 'release-a',
       expose,
       manifest: { sha256: 'b'.repeat(64), url: `https://${owner}.example/immutable-mf.json` },
       remoteName: owner,

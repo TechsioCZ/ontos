@@ -1,3 +1,5 @@
 import { defineConfig } from '@modern-js/ultramodern-app-tools';
 
-export default defineConfig({});
+import { releasePageTools } from './release-pages.config.ts';
+
+export default defineConfig({ tools: releasePageTools });

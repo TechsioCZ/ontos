@@ -28,6 +28,8 @@ import {
 } from '../../packages/shared-contracts/tooling/modern-config.ts';
 import referenceTopology from '../../topology/reference-topology.json' with { type: 'json' };
 
+import { releasePageTools } from './release-pages.config.ts';
+
 const appId = 'shell-super-app';
 const shellBffPrefix = '/shell-super-app-api';
 // PSP notifications and the Payment reconciliation driver reach Shell at the relay's own path on every deployment.
@@ -122,6 +124,7 @@ export default defineConfig(
       ],
       server: { ...ontos.server, ssr: { mode: 'stream', moduleFederationAppSSR: true } },
       splitChunks: { chunks: 'async' },
+      tools: { ...ontos.tools, ...releasePageTools },
     },
     {
       appId,

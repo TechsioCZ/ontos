@@ -525,6 +525,7 @@ export const ResolvedModuleTargetSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
   entrypointKey: EntrypointKeySchema,
   federation: Schema.Struct({
+    buildMarker: Schema.NonEmptyString,
     expose: Schema.NonEmptyString,
     manifest: Schema.Struct({
       sha256: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),

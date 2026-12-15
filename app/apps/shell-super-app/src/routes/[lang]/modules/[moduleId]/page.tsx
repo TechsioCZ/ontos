@@ -6,6 +6,8 @@ import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 
 import type { ResolvedModuleTarget } from '../../../../../shared/browser-api.ts';
+import { pages } from '../../../../release-pages.js';
+import { useHydrated } from '../../../use-hydrated.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { reportModuleEntrypointFailure } from '../../../../module-diagnostics.ts';
 import {
@@ -46,20 +48,41 @@ const browserFederationRuntime =
     ? Effect.tryPromise(() => import('@module-federation/modern-js-v3/runtime')).pipe(Effect.timeout('5 seconds'))
     : Effect.interrupt;
 
-const ResolvedTarget = ({ model }: { readonly model: Extract<ModuleTargetPageModel, { state: 'resolved' }> }) => {
+type ResolvedModel = Extract<ModuleTargetPageModel, { state: 'resolved' }>;
+
+// A document and its first client render must choose the same release. Later navigations use the
+// admitted native remote, including owners deployed independently of this Shell build.
+const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
+  const hydrated = useHydrated();
   const { t } = useModernI18n();
   const [loadedTarget, setLoadedTarget] = useState<{
     readonly result: RemoteState;
     readonly target: ResolvedModuleTarget;
-  }>({ result: { state: 'loading' }, target: model.target });
+  }>(() => {
+    const { appId, federation } = model.target;
+    const page = hydrated
+      ? undefined
+      : pages.find(
+          (entry) =>
+            entry.appId === appId &&
+            entry.buildMarker === federation.buildMarker &&
+            entry.remoteName === federation.remoteName &&
+            entry.expose === federation.expose,
+        );
+    return {
+      result: page === undefined ? { state: 'loading' } : { Component: page.load(), state: 'ready' },
+      target: model.target,
+    };
+  });
   const remote: RemoteState = loadedTarget.target === model.target ? loadedTarget.result : { state: 'loading' };
 
+  const needsRemote = remote.state === 'loading';
   useEffect(() => {
     let current = true;
     const controller = new AbortController();
     if (import.meta.env.MODERN_TARGET === 'browser') {
       const load = Effect.flatMap(pinBrowserModuleTarget(model.target, document), () => {
-        if (!current || controller.signal.aborted) {
+        if (!needsRemote || !current || controller.signal.aborted) {
           return Effect.interrupt;
         }
         return browserFederationRuntime;
@@ -131,7 +154,7 @@ const ResolvedTarget = ({ model }: { readonly model: Extract<ModuleTargetPageMod
       current = false;
       controller.abort();
     };
-  }, [model.target]);
+  }, [model.target, needsRemote]);
 
   if (remote.state === 'ready') {
     return <remote.Component routeParams={model.routeParams} target={model.target} />;
