@@ -41,6 +41,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
@@ -53,6 +54,7 @@ interface DiscoveryPolicyInput {
   readonly limitProductIds: readonly string[];
   readonly ownerBaseUrl: (appId: PolicyOwner) => string | URL;
   readonly permittedProductId: string;
+  readonly rankingProductIds: readonly string[];
   readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
   readonly storefrontAppId: string;
   readonly storefrontRegistrationId: string;
@@ -64,15 +66,16 @@ const { languageTag } = discoveryExpectedFacts['guest-czech-mug'][1].intent;
 
 export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
   const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
-  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds];
+  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds, ...input.rankingProductIds];
   if (
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
     new Set(productIds).size !== productIds.length ||
     ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
     return yield* Effect.fail(
       new Error(
-        `Discovery fixture needs ${discoveryLimitCorpus.products.length + 2} distinct Products and a Storefront registration`,
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2} distinct Products and a Storefront registration`,
       ),
     );
   }
@@ -239,6 +242,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
   yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
+  yield* Effect.all(input.rankingProductIds.map((id) => bindVisibility(id, 'ALLOW')));
   const revokeVisibility = yield* Effect.cached(
     Effect.gen(function* revokeVisibility() {
       const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({

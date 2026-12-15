@@ -45,6 +45,7 @@ import {
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
+  rankingScenarioKey,
   relevanceScenarioKey,
   retailScenarioKey,
   retryScenarioKey,
@@ -56,6 +57,7 @@ import { axis, runCompatibility } from './support/commerce-search-discovery-comp
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
+import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
@@ -184,6 +186,8 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     lexicalProof: yield* runLexical({ ...host, ...groups, ...controls }),
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
+    rankingProductIds,
+    rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
   };
 });
 
@@ -966,6 +970,60 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('admits H5-R02 only for the activated ranking rule and six products on the Czech projection', () =>
+    Effect.gen(function* ranking() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)) };
+      const request = { ...host, artifactRef: 'h5-r02.jsonl', scenario: 'ranking' as const };
+      const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: cursorArtifactRef, scenario: 'cursor' });
+      const { configRevision } = cursor.row;
+      expect(configRevision).not.toBe(host.composition.revision);
+      const { manifest, row } = yield* produceDiscoveryEvidence(request);
+      const result = yield* admit(manifest, JSON.stringify(row), rankingScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION',
+      ]);
+      const fixtureRecordRefs = [
+        'rankProduct1',
+        'rankProduct2',
+        'rankProduct3',
+        'rankProduct4',
+        'rankProduct5',
+        'rankProduct6',
+        'rankingRule',
+      ].map((label) => `fixture:guest-czech-mug:1:${label}`);
+      expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+      expect(manifest.basis).toMatchObject({ configRevision, projectionRevision: host.projectionRevision });
+      expect(row).toMatchObject({
+        caseCount: 6,
+        configRevision,
+        fixtureId: structuredCorrectness,
+        projectionRevision: host.projectionRevision,
+        scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
+      });
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs, httpStatus: 200, total: 6 });
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), relevanceScenarioKey));
+      const other = yield* observations(basis);
+      for (const patch of [
+        { rankingProof: { ...host.rankingProof } },
+        { rankingProof: other.rankingProof },
+        { configurationProof: other.configurationProof },
+        { projectionRevision: `${randomUUID()}:2:4:0` },
+        { rankingProductIds: rankingProductIds.toReversed() },
+        ...rankingProductIds.map((_, index) => ({
+          rankingProductIds: rankingProductIds.map((id, position) => (position === index ? randomUUID() : id)),
+        })),
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [...rankingProductIds, 'rankingProof']) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
   it.effect(
     'pins both H5 membership rows to the same corpus and actual activation without swapping their policies',
     () =>
@@ -1132,7 +1190,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 70 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 72 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1210,6 +1268,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+        [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
         [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
         [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
@@ -1220,7 +1279,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(70);
+      expect(writes.size).toBe(72);
       expect(writes).toEqual(expected);
     }),
   );

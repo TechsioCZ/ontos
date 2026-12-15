@@ -16,7 +16,7 @@ import {
   AssortmentVisibilityRequestSchema,
   CatalogProductRefSchema,
 } from '../../../verticals/assortment/shared/domain/decision-contracts.ts';
-import { discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import { discoveryLimitCorpus, discoveryRankingCorpus } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface RetailDisclosureInput {
@@ -30,6 +30,7 @@ interface RetailDisclosureInput {
   readonly partyId: string;
   readonly principalId: string;
   readonly profileId: string;
+  readonly rankingProductIds: readonly string[];
   readonly storefrontAppId: string;
   readonly tenantId: string;
 }
@@ -43,7 +44,7 @@ const Disclosure = Schema.Struct({
   registration: uuid,
   request: AssortmentVisibilityRequestSchema,
 });
-const productCount = discoveryLimitCorpus.products.length + 2;
+const productCount = discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2;
 const rowCount = 2 * 2 * productCount;
 const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
   onExcessProperty: 'error',
@@ -151,11 +152,13 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   const expected = new Map([
     [input.catalog.permitted, 'ELIGIBLE'],
     ...input.limitProductIds.map((id) => [id, 'ELIGIBLE'] as const),
+    ...input.rankingProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     [input.catalog.hidden, 'INELIGIBLE'],
   ]);
   if (
     decisions === undefined ||
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
     expected.size !== productCount
   ) {
     return false;

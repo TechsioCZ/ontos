@@ -77,6 +77,8 @@ import {
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import { isDiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
 import type { DiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
+import { isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
+import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 
@@ -110,6 +112,7 @@ export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITI
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
 export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
+export const rankingScenarioKey = 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION';
 export const czechLexicalScenarioKey = 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION';
 export const englishLexicalScenarioKey = 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION';
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
@@ -147,6 +150,7 @@ const scenarios = {
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
   publication: { ...correctness, key: publicationScenarioKey },
+  ranking: { ...correctness, key: rankingScenarioKey },
   relevance: { ...correctness, key: relevanceScenarioKey },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
@@ -215,6 +219,10 @@ interface BrowseObservation {
   readonly browseCategory: string;
   readonly browseChild: string;
 }
+interface RankingObservation {
+  readonly rankingProductIds: readonly string[];
+  readonly rankingProof: DiscoveryRankingProof;
+}
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
   LossObservation &
@@ -222,6 +230,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
   RelevanceObservation &
   CompatibilityObservation &
   BrowseObservation &
+  RankingObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
@@ -316,6 +325,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
               | { readonly scenario: 'czechLexical' }
               | { readonly scenario: 'englishLexical' }
             ))
+          | (RankingObservation & { readonly scenario: 'ranking' })
           | { readonly scenario: 'configuredMembership' }
           | { readonly scenario: 'defaultMembership' }
         ))
@@ -339,6 +349,10 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
   ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
+  [
+    'ranking',
+    ['rankProduct1', 'rankProduct2', 'rankProduct3', 'rankProduct4', 'rankProduct5', 'rankProduct6', 'rankingRule'],
+  ],
   ['relevance', ['setProduct4', 'setProduct5', 'setProduct6', 'redVariant', 'redSku', 'gtinVariant', 'variantGtin']],
   ['staffRefusal', ['permitted', 'operator', 'absentOperator']],
 ]);
@@ -404,6 +418,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     return activated !== null && input.scenario === 'defaultMembership' ? input.composition.revision : activated;
   }
   return input.scenario === 'productsOnly' ||
+    input.scenario === 'ranking' ||
     input.scenario === 'czechLexical' ||
     input.scenario === 'englishLexical' ||
     input.scenario === 'unavailable' ||
@@ -605,9 +620,27 @@ const verifyLocaleAnswers = Effect.fnUntraced(function* verifyLocaleAnswers(
   return { caseCount: 4, observations: {} };
 });
 
-const verifyLexicalAnswers = Effect.fnUntraced(function* verifyLexicalAnswers(
-  input: Extract<DiscoveryAnswers, { readonly lexicalProof: DiscoveryLexicalProof }>,
+const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswers(
+  input: Extract<
+    DiscoveryAnswers,
+    {
+      readonly scenario: 'configuredMembership' | 'defaultMembership' | 'ranking' | keyof typeof discoveryLexicalCounts;
+    }
+  >,
 ) {
+  if (input.scenario === 'ranking') {
+    if (!isDiscoveryRankingProof(input.rankingProof, input)) {
+      return yield* rejected();
+    }
+    return { caseCount: 6, observations: { httpStatus: 200, total: 6 } };
+  }
+  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
+    if (!isDiscoveryMembershipProof(input)) {
+      return yield* rejected();
+    }
+    // Three paired Full/Suggest questions in this policy; the other policy is the ordering control.
+    return { caseCount: 6, observations: { httpStatus: 200, total: discoveryLimitCorpus.products.length } };
+  }
   if (!servingRevision(input.englishProjectionRevision) || !isDiscoveryLexicalProof(input.lexicalProof, input)) {
     return yield* rejected();
   }
@@ -620,15 +653,14 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
-  if (input.scenario === 'czechLexical' || input.scenario === 'englishLexical') {
-    return yield* verifyLexicalAnswers(input);
-  }
-  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
-    if (!isDiscoveryMembershipProof(input)) {
-      return yield* rejected();
-    }
-    // Three paired Full/Suggest questions in this policy; the other policy is the ordering control.
-    return { caseCount: 6, observations: { httpStatus: 200, total: discoveryLimitCorpus.products.length } };
+  if (
+    input.scenario === 'ranking' ||
+    input.scenario === 'czechLexical' ||
+    input.scenario === 'englishLexical' ||
+    input.scenario === 'defaultMembership' ||
+    input.scenario === 'configuredMembership'
+  ) {
+    return yield* verifyRelevanceAnswers(input);
   }
   if (input.scenario === 'compatibility' || input.scenario === 'retry') {
     if (
@@ -851,6 +883,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
     [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+    [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
     [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
     [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],

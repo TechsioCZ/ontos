@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'effect-rstest';
 import { ASSORTMENT_CANONICAL_REFERENCES as refs } from '../../verticals/assortment/shared/domain/canonical-references.ts';
-import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
 import { hasDiscoveryRetailDisclosure } from '../integration/support/commerce-search-discovery-retail-evidence.mts';
 
 const fixture = {
@@ -14,11 +13,12 @@ const fixture = {
     permittedVariant: randomUUID(),
   },
   legalEntityId: randomUUID(),
-  limitProductIds: discoveryLimitCorpus.products.map(() => randomUUID()),
+  limitProductIds: Array.from({ length: 6 }, () => randomUUID()),
   marketId: randomUUID(),
   partyId: randomUUID(),
   principalId: randomUUID(),
   profileId: randomUUID(),
+  rankingProductIds: Array.from({ length: 6 }, () => randomUUID()),
   storefrontAppId: 'shop',
   tenantId: randomUUID(),
 };
@@ -56,7 +56,7 @@ const proof = {
 const binding = { factRef: customerRef('retail-portal-profile-binding', fixture.bindingId), proof, state: 'CURRENT' };
 const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ['match', 'release'].flatMap((observation) =>
-    [catalog.permitted, catalog.hidden, ...fixture.limitProductIds].map((resourceId) => {
+    [catalog.permitted, catalog.hidden, ...fixture.limitProductIds, ...fixture.rankingProductIds].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
       const outcome = resourceId === catalog.hidden ? 'INELIGIBLE' : 'ELIGIBLE';
       const request = {
@@ -79,8 +79,8 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all eight products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(32);
+it('requires all fourteen products at matching and release for each identified search', () => {
+  expect(rows).toHaveLength(56);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -100,18 +100,39 @@ it('requires all eight products at matching and release for each identified sear
   ).toBe(false);
 });
 
-it('requires exactly six distinct controls, including the last control at release', () => {
-  const { limitProductIds } = fixture;
-  const shorter = limitProductIds.slice(0, -1);
-  for (const ids of [shorter, [...shorter, catalog.permitted], [...limitProductIds, catalog.permitted]]) {
-    expect(hasDiscoveryRetailDisclosure({ ...fixture, limitProductIds: ids }, rows)).toBe(false);
+it('requires six distinct limit controls and six separate ranking products', () => {
+  for (const key of ['limitProductIds', 'rankingProductIds'] as const) {
+    const products = fixture[key];
+    const shorter = products.slice(0, -1);
+    for (const ids of [
+      shorter,
+      [...shorter, catalog.permitted],
+      [...shorter, ...products.slice(0, 1)],
+      [...products, randomUUID()],
+    ]) {
+      expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: ids }, rows)).toBe(false);
+    }
   }
-  expect(hasDiscoveryRetailDisclosure(fixture, rows.slice(0, -1))).toBe(false);
+  const { limitProductIds, rankingProductIds } = fixture;
+  expect(hasDiscoveryRetailDisclosure({ ...fixture, rankingProductIds: limitProductIds }, rows)).toBe(false);
+  expect(
+    hasDiscoveryRetailDisclosure(
+      {
+        ...fixture,
+        limitProductIds: limitProductIds.slice(1),
+        rankingProductIds: [...rankingProductIds, ...limitProductIds.slice(0, 1)],
+      },
+      rows,
+    ),
+  ).toBe(false);
 });
 
 it('rejects missing, duplicated, substituted or denied eligible products in any observation', () => {
   for (const row of rows) {
-    if (!fixture.limitProductIds.some((id) => id === row.request.productRef.resourceId)) {
+    if (
+      row.request.productRef.resourceId === catalog.hidden ||
+      row.request.productRef.resourceId === catalog.permitted
+    ) {
       continue;
     }
     const rest = rows.filter((other) => other !== row);

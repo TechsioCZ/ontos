@@ -32,6 +32,7 @@ import {
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
+  seedDiscoveryRankingProducts,
 } from './commerce-search-discovery-catalog.mts';
 import {
   activateDiscoveryProductsOnly,
@@ -65,6 +66,7 @@ import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
+import { verifyDiscoveryRanking } from './commerce-search-discovery-ranking.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
@@ -296,6 +298,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     definitionRef,
     population.generation,
   );
+  const rankingProductIds = yield* seedDiscoveryRankingProducts(access);
   const packaging = yield* seedDiscoveryPackage(access, permittedSources);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
@@ -304,6 +307,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     legalEntityId,
     limitProductIds,
     permittedProductId: catalog.permitted,
+    rankingProductIds,
     storefrontAppId,
     storefrontRegistrationId,
     tenantId,
@@ -443,6 +447,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       partyId,
       principalId,
       profileId,
+      rankingProductIds,
       storefrontAppId,
       tenantId,
     }),
@@ -456,6 +461,13 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
   const lexicalProof = yield* finishLexical({ configurationProof, productsOnlyProof });
+  const rankingProof = yield* verifyDiscoveryRanking({
+    ...groups,
+    configurationProof,
+    groupsProof,
+    productsOnlyProof,
+    rankingProductIds,
+  });
   const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision);
   const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
     ...configuration,
@@ -524,6 +536,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     projectionRevision,
     publicationProof,
     questionsProof,
+    rankingProductIds,
+    rankingProof,
     retailProof,
     revocationProof,
     staffRefusalProof,

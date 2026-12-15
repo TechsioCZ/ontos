@@ -1370,6 +1370,7 @@ jobs:
           verify_discovery 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION' order-manifest.json h4-09.jsonl
           verify_discovery 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION' retry-manifest.json h4-13.jsonl
           verify_discovery 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION' relevance-manifest.json h5-r01.jsonl
+          verify_discovery 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION' ranking-manifest.json h5-r02.jsonl
           verify_discovery 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION' czech-lexical-manifest.json h5-r03.jsonl
           verify_discovery 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION' english-lexical-manifest.json h5-r04.jsonl
           verify_discovery 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION' default-membership-manifest.json h5-r08-default-groups.jsonl
@@ -1442,6 +1443,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h4-13.jsonl
             ${{ runner.temp }}/commerce-search-evidence/relevance-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h5-r01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/ranking-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r02.jsonl
             ${{ runner.temp }}/commerce-search-evidence/czech-lexical-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h5-r03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/english-lexical-manifest.json
