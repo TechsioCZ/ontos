@@ -1008,7 +1008,7 @@ const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHistory')(fu
 /** Holds one publication at a time, and refuses a successor of a release that is no longer current. */
 const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentRelease')(function* requireCurrentEffect(
   transaction: CoreTransaction,
-  expected: CatalogSnapshotId,
+  expected: CatalogSnapshotId | undefined,
   successor: CatalogSnapshotId,
 ) {
   yield* transaction.execute(
@@ -1024,7 +1024,7 @@ const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentReleas
     ? yield* Effect.void
     : yield* storeConflict(
         'access_changes_catalog_conflict',
-        `release ${current?.catalogSnapshotId ?? 'none'} is current, not the ${expected} this publication succeeds`,
+        `release ${current?.catalogSnapshotId ?? 'none'} is current, not the ${expected ?? 'empty catalog'} this publication succeeds`,
       );
 });
 
@@ -1247,11 +1247,9 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     function* publishCatalogEffect({ expectedCurrentId, snapshot }: PublishCatalogInput) {
       return yield* durable(
         database.executor.transaction((transaction) =>
-          expectedCurrentId === undefined
-            ? publishRelease(transaction, snapshot)
-            : requireCurrentRelease(transaction, expectedCurrentId, snapshot.id).pipe(
-                Effect.andThen(publishRelease(transaction, snapshot)),
-              ),
+          requireCurrentRelease(transaction, expectedCurrentId, snapshot.id).pipe(
+            Effect.andThen(publishRelease(transaction, snapshot)),
+          ),
         ),
       );
     },

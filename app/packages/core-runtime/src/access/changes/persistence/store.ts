@@ -39,7 +39,8 @@ export interface CatalogPublication {
 
 export interface PublishCatalogInput {
   /**
-   * The release this one succeeds. Under the publication lock the store refuses the write when another
+   * The release this one succeeds. Omission requires an empty catalog (bootstrap) or an exact replay.
+   * Under the publication lock the store refuses the write when another
    * release became current meanwhile, so two promotions never fork the catalog's history.
    */
   readonly expectedCurrentId?: CatalogSnapshotId;

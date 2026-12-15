@@ -394,12 +394,12 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         );
         const waiterPid = yield* Deferred.await(secondStarted);
         // Scheduling two fibers is not overlap evidence: PostgreSQL must report this exact
-        // second backend blocked on the snapshot INSERT by the parked first backend.
+        // second backend blocked on the publication lock by the parked first backend.
         yield* admin
           .unsafe<{ readonly blocked: boolean }>(
             `select $1::integer = any(pg_blocking_pids(pid)) and query like $3 as blocked
              from pg_stat_activity where pid = $2::integer`,
-            [holderPid, waiterPid, '%insert into "core"."access_catalog_snapshots"%'],
+            [holderPid, waiterPid, '%pg_advisory_xact_lock%'],
           )
           .pipe(
             Effect.repeat({ until: (rows) => rows[0]?.blocked === true }),
@@ -475,11 +475,21 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         LATEST,
         (yield* catalogOf([...releaseTwoDeclarations, routineRead(tagKey)])).entries,
       );
-      expect((yield* store.publishCatalog({ snapshot: secondRelease })).inserted).toBe(true);
-      expect((yield* store.publishCatalog({ snapshot: thirdRelease })).inserted).toBe(true);
+      // A late bootstrap with different declarations cannot become an unreviewed successor.
+      const competing = yield* failureOf(store.publishCatalog({ snapshot: secondRelease }));
+      expect(competing?.code).toBe('access_changes_catalog_conflict');
+      expect(
+        (yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })).inserted,
+      ).toBe(true);
+      expect(
+        (yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: thirdRelease })).inserted,
+      ).toBe(true);
       // A second snapshot under a digest that already names a release is a different release claim.
       const foreignClaim = yield* failureOf(
-        store.publishCatalog({ snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) } }),
+        store.publishCatalog({
+          expectedCurrentId: thirdRelease.id,
+          snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) },
+        }),
       );
       expect(foreignClaim?.code).toBe('access_changes_catalog_conflict');
       expect(Option.getOrUndefined(yield* store.loadPublishedCatalog())?.entries.map(({ key }) => key)).toEqual([
@@ -827,7 +837,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       const firstRelease = release(snapshot1, NOW, []);
       const secondRelease = release(snapshot2, LATER, (yield* catalogOf([routineRead(noteKey)])).entries);
       yield* store.publishCatalog({ snapshot: firstRelease });
-      yield* store.publishCatalog({ snapshot: secondRelease });
+      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
       yield* store.recordRole({
         revision: revisionOf({
           catalogSnapshotId: snapshot1,
@@ -959,7 +969,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         LATER,
         (yield* catalogOf([routineRead(noteKey), routineRead(tagKey)])).entries,
       );
-      yield* store.publishCatalog({ snapshot: secondRelease });
+      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
       yield* store.recordRole({
         revision: revisionOf({
           catalogSnapshotId: snapshot1,
@@ -1121,7 +1131,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         FINAL,
         (yield* catalogOf([routineRead(noteKey), routineRead(tagKey), routineRead(labelKey)])).entries,
       );
-      yield* store.publishCatalog({ snapshot: labelRelease });
+      yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: labelRelease });
       const adoptedBeforeLabel = yield* store.loadTenantChanges(scopeA);
       yield* store.recordChangeItems({
         plan: yield* attempt(

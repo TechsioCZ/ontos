@@ -724,7 +724,11 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             publishedAt: nextReleaseAt,
           }),
         ).pipe(Effect.orDie);
-        expect((yield* tenant.changes.publishCatalog({ snapshot: next }).pipe(Effect.orDie)).inserted).toBe(true);
+        const current = Option.getOrThrow(yield* tenant.changes.loadPublishedCatalog().pipe(Effect.orDie));
+        expect(
+          (yield* tenant.changes.publishCatalog({ expectedCurrentId: current.id, snapshot: next }).pipe(Effect.orDie))
+            .inserted,
+        ).toBe(true);
 
         // Both releases carry the capabilities they share, so the newest one is read without the first's entries.
         const newest = Option.getOrThrow(
