@@ -50,6 +50,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
             unitId: owner.deliveryUnit.unitId,
             workspaceRoot: fileURLToPath(new URL('../../../../', import.meta.url)),
           });
+          expect(ultramodernDeliveryUnit.sourceRevision).toBe(sourceIdentity.sourceRevision);
+          expect(ultramodernDeliveryUnit.buildMarker).toBe(sourceIdentity.buildMarker);
           const snapshot = yield* deriveActualCatalogCompositionSnapshot(
             fileURLToPath(new URL('../../../../', import.meta.url)),
           );
