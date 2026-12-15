@@ -7,7 +7,12 @@ import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
-import { OntosSearchResponseSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  AuthenticatedSessionSchema,
+  OntosSearchRequestSchema,
+  OntosSearchResponseSchema,
+  ResourceRefSchema,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
 import type { OntosSearchResponse } from '../../../apps/shell-super-app/shared/browser-api.ts';
 import {
   StorefrontProductSearchResponseSchema,
@@ -26,15 +31,11 @@ import type { CapacityClients, CapacityTarget, StaffSession } from './targets.mt
  * than a synthetic population. seed.mts adds the run-unique worst cases (1,000 Variants, deep Category chains, long
  * multilocale texts) on top; this manifest names them unmeasured until a seeding is merged in.
  *
- * - Staff: the owner and each restricted caller ask a fixed list of probe prefixes; every unit the owner finds is
- *   sampled (seeded, `--per-unit` records), each record asked by its title (full search) and its first word (typeahead).
- *   A restricted caller must find the records of its own units and must never be answered a record of a unit it found
- *   nothing of in any probe.
+ * - Staff: the trusted owner fixture supplies verified terms and explicit record decisions for every actor.
+ *   Search can discover an operator link, never a permission or a query oracle.
  * - Storefront: Products the probes find are asked by name (listing, full search) and by the start of their name
  *   (suggestions), their Categories browsed, and the Categories and Content units Full Search serves asked by name.
- * - Every question is asked once at rest before it is written: its oracle is the answer the deployment gives one caller
- *   alone, and the capacity run requires the same answer at 50 in flight. A question the deployment fails at rest is not
- *   written; the manifest names how many as unmeasured, so a broken unit is visible instead of averaged in.
+ * - Keep failures at rest in the workload: a broken question must fail the run.
  *
  * Secrets: passwords come from the accounts file, the storefront client's key from its file; neither is printed.
  */
@@ -99,6 +100,7 @@ interface LiveOptions {
   readonly products: number;
   readonly restrictedEmails: string;
   readonly seed: number;
+  readonly staffProofPath: string;
   readonly storefrontClientPath: string;
 }
 
@@ -121,7 +123,8 @@ const OPERATOR = 'operator';
 const SUGGESTED = 'suggestions';
 
 const unitOf = ({ moduleId, resourceType }: StaffRef) => `${moduleId}/${resourceType}`;
-const refKey = (ref: StaffRef) => `${unitOf(ref)}/${ref.resourceId}`;
+const refKey = ({ moduleId, resourceId, resourceType }: StaffRef) =>
+  `${String(moduleId.length)}:${moduleId}${String(resourceType.length)}:${resourceType}${resourceId}`;
 const bareRef = ({ moduleId, resourceId, resourceType }: StaffRef): StaffRef => ({
   moduleId,
   resourceId,
@@ -155,21 +158,19 @@ const firstWord = (text: string) => clip(text.split(/\s+/u).find((word) => word.
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const cohortOfText = (text: string) => (text.length > LONG_TITLE ? LONG : ORDINARY);
 
-/** One request's decoded answer, or none on any refusal, transport failure or answer outside the schema. */
+const failure = (reason: string) => new CapacityTargetError({ reason });
 const answerOf = <A, I>(
   client: HttpClient.HttpClient,
   request: HttpClientRequest.HttpClientRequest,
   schema: Schema.Codec<A, I>,
 ) =>
-  client.execute(request).pipe(
-    Effect.flatMap((response) => response.text.pipe(Effect.map((text) => ({ status: response.status, text })))),
-    Effect.option,
-    Effect.flatMap((answered) =>
-      Option.isSome(answered) && answered.value.status === 200
-        ? Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answered.value.text).pipe(Effect.option)
-        : Effect.succeed(Option.none<A>()),
-    ),
-  );
+  Effect.gen(function* readAnswer() {
+    const response = yield* client.execute(request);
+    if (response.status !== 200) {
+      return yield* failure('non-success discovery response');
+    }
+    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(yield* response.text);
+  }).pipe(Effect.mapError(() => failure('discovery failed or returned an invalid answer')));
 
 /** Every hit one caller's full search answers for one query, following `next` up to PROBE_PAGES pages. */
 const staffHits = (target: CapacityTarget, session: StaffSession, query: string) =>
@@ -185,8 +186,11 @@ const staffHits = (target: CapacityTarget, session: StaffSession, query: string)
         ),
       );
       const answer = yield* answerOf(session.client, request, OntosSearchResponseSchema);
-      found.push(...Option.match(answer, { onNone: () => [], onSome: ({ results }) => results }));
-      cursor = answer.pipe(Option.flatMap(({ next }) => Option.fromUndefinedOr(next)));
+      if (answer.partial) {
+        return yield* failure('partial staff discovery');
+      }
+      found.push(...answer.results);
+      cursor = Option.fromUndefinedOr(answer.next);
       page += 1;
     } while (Option.isSome(cursor) && page < PROBE_PAGES);
     return found;
@@ -214,15 +218,13 @@ const keptAtRest = (
   question: CapacityQuestionJson,
 ) =>
   Effect.gen(function* atRest() {
-    const decoded = yield* decodeCapacityQuestion(question).pipe(Effect.option);
-    if (Option.isNone(decoded)) {
-      yield* Ref.update(dropped, (counts) => counts.set('undecodable', (counts.get('undecodable') ?? 0) + 1));
-      return Option.none<CapacityQuestionJson>();
-    }
+    const decoded = yield* decodeCapacityQuestion(question).pipe(
+      Effect.mapError(() => failure('invalid capacity question')),
+    );
     const record = yield* runAttempt(target, clients, {
-      cohort: decoded.value.cohort,
+      cohort: decoded.cohort,
       phase: 'mixed',
-      question: decoded.value,
+      question: decoded,
       sequence: 0,
       window: 0,
     });
@@ -231,93 +233,124 @@ const keptAtRest = (
       yield* Ref.update(dropped, (counts) => counts.set(reason, (counts.get(reason) ?? 0) + 1));
     }
     // Kept either way: a question the deployment already fails at rest fails the capacity run too, never hidden.
-    return Option.some(question);
+    return question;
   });
 
 interface StaffCaller {
   readonly account: StaffAccount;
   readonly session: StaffSession;
-  /** Units this caller found at least one record of in any probe. */
-  readonly units: ReadonlySet<string>;
 }
+
+const termText = OntosSearchRequestSchema.fields.query.check(Schema.isTrimmed(), Schema.isMinLength(1));
+const proofSchema = Schema.Struct({
+  legalEntityId: Schema.String.check(Schema.isUUID(), Schema.isLowercased()).pipe(
+    Schema.brand('CapacityLegalEntityId'),
+  ),
+  records: Schema.NonEmptyArray(
+    Schema.Struct({
+      ref: Schema.Struct({
+        moduleId: ResourceRefSchema.fields.moduleId,
+        resourceId: ResourceRefSchema.fields.resourceId,
+        resourceType: ResourceRefSchema.fields.resourceType,
+      }),
+      terms: Schema.NonEmptyArray(Schema.Struct({ query: termText, typed: Schema.OptionFromNullOr(termText) })),
+      visibility: Schema.Record(Schema.String, Schema.Literals(['allow', 'deny'])),
+    }),
+  ),
+});
+type Proof = typeof proofSchema.Type;
+export const readStaffProof = (text: string, owner: string, restricted: readonly string[]) =>
+  Effect.gen(function* decodeProof() {
+    const proof = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(proofSchema))(text, {
+      onExcessProperty: 'error',
+    }).pipe(Effect.mapError(() => failure('invalid staff fixture receipts')));
+    if (
+      !restricted.length ||
+      new Set(['owner', ...restricted.map(accountKeyOf)]).size !== restricted.length + 1 ||
+      restricted.includes(owner)
+    ) {
+      return yield* failure('missing or ambiguous staff actors');
+    }
+    const seen = new Set<string>();
+    for (const { ref, visibility } of proof.records) {
+      if (
+        seen.has(refKey(ref)) ||
+        visibility[owner] !== 'allow' ||
+        restricted.some((email) => !Object.hasOwn(visibility, email))
+      ) {
+        return yield* failure('duplicate record or missing staff grant evidence');
+      }
+      seen.add(refKey(ref));
+    }
+    return proof;
+  });
+
+export const receiptQuestions = (
+  proof: Proof,
+  records: readonly Proof['records'][number][],
+  owner: StaffAccount,
+  restricted: readonly StaffAccount[],
+) => {
+  const questions: CapacityQuestionJson[] = [];
+  for (const actor of [owner, ...restricted]) {
+    const forbiddenRefs = proof.records.flatMap((record) =>
+      record.visibility[actor.email] === 'deny' ? [record.ref] : [],
+    );
+    for (const [index, { ref, terms, visibility }] of records.entries()) {
+      const requiredRefs = visibility[actor.email] === 'allow' ? [ref] : [];
+      for (const [ordinal, { query, typed }] of terms.entries()) {
+        const parts = [actor.key, String(index), String(ordinal)];
+        questions.push({
+          account: actor.key,
+          class: STAFF_FULL,
+          cohort: actor === owner ? cohortOfText(query) : RESTRICTED,
+          expect: { forbiddenRefs, partial: false, requiredRefs },
+          id: questionIdOf(STAFF_FULL, ...parts),
+          request: { query },
+        });
+        if (Option.isSome(typed)) {
+          questions.push({
+            account: actor.key,
+            class: STAFF_SUGGESTIONS,
+            cohort: actor === owner ? ORDINARY : RESTRICTED,
+            expect: { forbiddenRefs, requiredRefs, returned: { atLeast: requiredRefs.length } },
+            id: questionIdOf(STAFF_SUGGESTIONS, ...parts),
+            request: { query: typed.value },
+          });
+        }
+      }
+    }
+  }
+  return questions;
+};
 
 const staffQuestions = (
   options: LiveOptions,
   target: CapacityTarget,
   owner: StaffCaller,
   restricted: readonly StaffCaller[],
+  proof: Proof,
 ) =>
   Effect.gen(function* staff() {
-    const titled = new Map<string, Hit & { readonly title: string }>();
-    for (const probe of PROBES) {
-      for (const hit of yield* staffHits(target, owner.session, probe)) {
-        if (hit.title !== undefined && hit.title.trim().length >= 3) {
-          titled.set(refKey(hit.ref), { ...hit, title: hit.title });
-        }
-      }
-    }
-    const byUnit = Map.groupBy(titled.values(), ({ ref }) => unitOf(ref));
-    const chosen = [...byUnit.values()].flatMap((hits) =>
-      sample(hits, options.seed, options.perUnit, ({ ref }) => ref.resourceId),
-    );
-    const questions: CapacityQuestionJson[] = [];
     const ownerKey = owner.account.key;
-    for (const [index, hit] of chosen.entries()) {
-      const ref = bareRef(hit.ref);
-      const query = clip(hit.title);
-      const unit = unitOf(ref).replaceAll('/', '-');
-      questions.push(
-        {
-          account: ownerKey,
-          class: STAFF_FULL,
-          cohort: cohortOfText(hit.title),
-          expect: { requiredRefs: [ref] },
-          id: questionIdOf(STAFF_FULL, ownerKey, unit, String(index)),
-          request: { query },
-        },
-        {
-          account: ownerKey,
-          class: STAFF_SUGGESTIONS,
-          cohort: ORDINARY,
-          expect: { returned: { atLeast: 1 } },
-          id: questionIdOf(STAFF_SUGGESTIONS, ownerKey, unit, String(index)),
-          request: { query: firstWord(hit.title) },
-        },
-      );
-      // What the owner is answered for this title and the caller may not see: records of units it never found.
-      const ownerAnswer = yield* staffHits(target, owner.session, query);
-      for (const caller of restricted) {
-        const callerKey = caller.account.key;
-        const forbiddenRefs = ownerAnswer
-          .filter((answered) => !caller.units.has(unitOf(answered.ref)))
-          .slice(0, 24)
-          .map(({ ref: hidden }) => bareRef(hidden));
-        const visible = caller.units.has(unitOf(ref));
-        if (visible || forbiddenRefs.length > 0) {
-          const requiredRefs = visible ? [ref] : [];
-          questions.push(
-            {
-              account: callerKey,
-              class: STAFF_FULL,
-              cohort: RESTRICTED,
-              expect: { forbiddenRefs, requiredRefs },
-              id: questionIdOf(STAFF_FULL, callerKey, unit, String(index)),
-              request: { query },
-            },
-            {
-              account: callerKey,
-              class: STAFF_SUGGESTIONS,
-              cohort: RESTRICTED,
-              expect: { forbiddenRefs, returned: { atLeast: requiredRefs.length } },
-              id: questionIdOf(STAFF_SUGGESTIONS, callerKey, unit, String(index)),
-              request: { query: firstWord(hit.title) },
-            },
-          );
-        }
+    const byUnit = Map.groupBy(proof.records, ({ ref }) => unitOf(ref));
+    const chosen = [...byUnit.values()].flatMap((records) =>
+      sample(records, options.seed, options.perUnit, ({ ref }) => refKey(ref)),
+    );
+    const questions = receiptQuestions(
+      proof,
+      chosen,
+      owner.account,
+      restricted.map(({ account }) => account),
+    );
+    const recordViews: Hit[] = [];
+    for (const record of chosen) {
+      const hits = yield* staffHits(target, owner.session, record.terms[0].query);
+      const match = hits.find((hit) => refKey(hit.ref) === refKey(record.ref));
+      if (match?.opens?.kind === 'record-view') {
+        recordViews.push(match);
       }
     }
-    // Only a record whose owner opens it in the Shell's record view has a Shell resource read to open.
-    const recordViews = [...titled.values()].filter(({ opens }) => opens?.kind === 'record-view');
     const opened = sample(recordViews, options.seed + 1, 6, ({ ref }) => ref.resourceId).map(
       (hit, index): CapacityQuestionJson => ({
         account: ownerKey,
@@ -348,18 +381,6 @@ const staffQuestions = (
       staffUnits: byUnit.size,
       units: [...byUnit.keys()].toSorted(),
     };
-  });
-
-/** The units a caller finds anything of over every probe. */
-const probedUnits = (target: CapacityTarget, session: StaffSession) =>
-  Effect.gen(function* units() {
-    const seen = new Set<string>();
-    for (const probe of PROBES) {
-      for (const hit of yield* staffHits(target, session, probe)) {
-        seen.add(unitOf(hit.ref));
-      }
-    }
-    return seen;
   });
 
 /** A probe question of the storefront: a locale and a query text. */
@@ -412,21 +433,25 @@ const storefrontQuestions = (
         { locale, query: probe },
         StorefrontProductSearchResponseSchema,
       );
-      if (Option.isSome(listing) && listing.value.state === RESULTS) {
-        for (const item of listing.value.items) {
-          products.set(item.productId, item.name);
-        }
+      if (listing.state !== RESULTS) {
+        return yield* failure('listing discovery returned no result page');
+      }
+      for (const item of listing.items) {
+        products.set(item.productId, item.name);
       }
       const full = yield* askStorefront(asker, 'searches', { locale, query: probe }, StorefrontSearchResponseSchema);
-      if (Option.isSome(full) && full.value.state === RESULTS) {
-        const { categories: categoryGroup, content: contentGroup } = full.value;
-        for (const item of categoryGroup.state === 'ready' ? categoryGroup.items : []) {
-          categories.set(item.categoryId, item.name);
-        }
-        for (const item of contentGroup.state === 'ready' ? contentGroup.items : []) {
-          contents.set(item.contentId, item.name);
-        }
+      if (full.state !== RESULTS || full.categories.state !== 'ready' || full.content.state !== 'ready') {
+        return yield* failure('incomplete storefront discovery');
       }
+      for (const item of full.categories.items) {
+        categories.set(item.categoryId, item.name);
+      }
+      for (const item of full.content.items) {
+        contents.set(item.contentId, item.name);
+      }
+    }
+    if (!products.size) {
+      return yield* failure('no products discovered for configured locale');
     }
     const chosen = sample([...products], options.seed, options.products, ([productId]) => productId);
     const questions: CapacityQuestionJson[] = chosen.flatMap(([productId, name], index): CapacityQuestionJson[] => {
@@ -508,7 +533,39 @@ const storefrontQuestions = (
     };
   });
 
+export const verifyStaffSession = (
+  http: HttpClient.HttpClient,
+  origin: URL,
+  email: string,
+  legalEntityId: string,
+  tenantId: string,
+) =>
+  Effect.gen(function* verifySession() {
+    const { identity } = yield* answerOf(
+      http,
+      HttpClientRequest.get(new URL(`${SHELL_API}/auth/session`, origin).toString()),
+      AuthenticatedSessionSchema,
+    );
+    if (
+      identity.email !== email ||
+      String(identity.legalEntityId) !== legalEntityId ||
+      String(identity.tenantId) !== tenantId ||
+      identity.impersonating
+    ) {
+      return yield* failure('staff identity or company does not match fixture');
+    }
+    return yield* Effect.void;
+  });
+
 const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* buildLiveManifest(options: LiveOptions) {
+  if (
+    !options.locale.trim() ||
+    options.locale !== options.locale.trim() ||
+    options.perUnit < 1 ||
+    options.products < 1
+  ) {
+    return yield* failure('expected exact locale and positive sample sizes');
+  }
   const fs = yield* FileSystem.FileSystem;
   const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.seconds(30) };
   const passwords = yield* readPasswords(options.accountsPath);
@@ -516,37 +573,36 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontClientFileSchema))),
     Effect.mapError(() => new CapacityTargetError({ reason: 'the storefront client file is not readable' })),
   );
-  const signIn = (account: StaffAccount) => {
-    const password = passwords.get(account.email);
-    return password === undefined
-      ? Effect.fail(new CapacityTargetError({ reason: `the accounts file has no password for ${account.key}` }))
-      : signInStaff(target, account, password);
-  };
-  const ownerAccount: StaffAccount = {
+  const emails = options.restrictedEmails
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+  const proof = yield* readStaffProof(yield* fs.readFileString(options.staffProofPath), options.ownerEmail, emails);
+  const signIn = (account: StaffAccount) =>
+    Effect.gen(function* signInAccount() {
+      const password = passwords.get(account.email);
+      if (password === undefined) {
+        return yield* failure(`missing password for ${account.key}`);
+      }
+      const session = yield* signInStaff(target, account, password);
+      yield* verifyStaffSession(session.client, target.origin, account.email, proof.legalEntityId, client.tenantId);
+      return { account, session };
+    });
+  const owner = yield* signIn({
     email: options.ownerEmail,
     key: 'owner',
-    purpose: 'owner: every unit of the tenant',
-  };
-  const ownerSession = yield* signIn(ownerAccount);
-  const restricted = yield* Effect.forEach(
-    options.restrictedEmails
-      .split(',')
-      .map((email) => email.trim().toLowerCase())
-      .filter((email) => email.length > 0),
-    (email) =>
-      Effect.gen(function* restrictedCaller() {
-        const session = yield* signIn({ email, key: accountKeyOf(email), purpose: `restricted: ${email}'s own role` });
-        const units = yield* probedUnits(target, session);
-        const account: StaffAccount = {
-          email,
-          key: accountKeyOf(email),
-          purpose: `restricted: the role of ${accountKeyOf(email)}, ${String(units.size)} units`,
-        };
-        return { account, session: { ...session, account }, units } satisfies StaffCaller;
-      }),
-  );
-  const owner: StaffCaller = { account: ownerAccount, session: ownerSession, units: new Set() };
-  const staff = yield* staffQuestions(options, target, owner, restricted);
+    legalEntityId: proof.legalEntityId,
+    purpose: 'fixture owner',
+  });
+  const restricted = yield* Effect.forEach((email: string) =>
+    signIn({
+      email,
+      key: accountKeyOf(email),
+      legalEntityId: proof.legalEntityId,
+      purpose: `restricted: ${accountKeyOf(email)}`,
+    }),
+  )(emails);
+  const staff = yield* staffQuestions(options, target, owner, restricted, proof);
   const credentials = { clientId: client.clientId, legalEntityId: client.legalEntityId, secret: client.secret };
   const token = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const http = yield* HttpClient.HttpClient;
@@ -560,7 +616,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
   const candidates = [...storefront.questions, ...staff.questions];
   const kept: CapacityQuestionJson[] = [];
   for (const question of candidates) {
-    kept.push(...Option.toArray(yield* keptAtRest(target, clients, dropped, question)));
+    kept.push(yield* keptAtRest(target, clients, dropped, question));
   }
   const droppedCounts = [...(yield* Ref.get(dropped))].toSorted(([left], [right]) => left.localeCompare(right));
   const population = {
@@ -589,11 +645,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       reason: 'One caller alone already gets this answer; the questions stay in the run and fail it until fixed.',
     })),
   ];
-  const accounts = [ownerAccount, ...restricted.map(({ account }) => account)].map((account) => ({
-    email: account.email,
-    key: account.key,
-    purpose: account.purpose,
-  }));
+  const accounts = [owner, ...restricted].map(({ account }) => account);
   const storefrontPins = {
     legalEntityId: client.legalEntityId,
     storefrontAppId: client.storefrontAppId,
@@ -619,16 +671,16 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
   yield* fs.writeFileString(options.manifestPath, text);
   const byClass = Map.groupBy(kept, ({ class: asked }) => asked);
   const classCounts = [...byClass].map(([asked, list]) => [asked, String(list.length)].join(' '));
-  const restrictedUnits = restricted.map(({ account, units }) => [account.key, String(units.size)].join(' '));
   yield* Console.log(
     [
       `manifest ${manifest.fixtureId}: ${String(kept.length)} of ${String(candidates.length)} questions written`,
       `classes: ${classCounts.join(', ')}`,
-      `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')}); restricted ${restrictedUnits.join(', ')}`,
+      `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')})`,
       `storefront: ${String(storefront.products)} Products, ${String(storefront.categories)} Categories, ${String(storefront.contents)} Content units seen`,
       ...droppedCounts.map(([reason, count]) => `fails at rest: ${reason} ×${String(count)}`),
     ].join('\n'),
   );
+  return yield* Effect.void;
 });
 
 const cli = Command.make(
@@ -636,7 +688,7 @@ const cli = Command.make(
   {
     accountsPath: Flag.String('accounts').pipe(Flag.withDescription('The DEV account file; read, never printed')),
     categories: Flag.Int('categories').pipe(Flag.withDefault(6)),
-    locale: Flag.String('locale').pipe(Flag.withDefault('cs-CZ')),
+    locale: Flag.String('locale').pipe(Flag.withDescription('Exact locale configured for this storefront')),
     manifestPath: Flag.String('out').pipe(Flag.withDescription('Where the manifest is written')),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
     ownerEmail: Flag.String('owner-email').pipe(Flag.withDefault('demo-owner@ontos.web-revolution.cz')),
@@ -649,12 +701,15 @@ const cli = Command.make(
       Flag.withDescription('Comma-separated staff callers of the same Tenant with restricted roles'),
     ),
     seed: Flag.Int('seed').pipe(Flag.withDefault(1599)),
+    staffProofPath: Flag.String('staff-proof').pipe(
+      Flag.withDescription('Independent owner fixture receipts, terms and per-actor visibility'),
+    ),
     storefrontClientPath: Flag.String('storefront-client').pipe(
       Flag.withDescription('JSON file {clientId, secret, legalEntityId, storefrontAppId, tenantId}; never printed'),
     ),
   },
   (options) =>
-    buildLiveManifest(options).pipe(Effect.tapError((failure) => Console.error(`Live manifest: ${failure.message}`))),
+    buildLiveManifest(options).pipe(Effect.tapError((cause) => Console.error(`Live manifest: ${cause.message}`))),
 );
 
 if (import.meta.main) {
