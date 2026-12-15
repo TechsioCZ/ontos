@@ -55,6 +55,7 @@ it.effect('builds the Shell alone and every released module in exactly one other
 );
 
 const NEW_MODULE = 'new-module';
+const isMeasured = (unit: string) => MODULE_BUILD_SECONDS.has(unit);
 const shardSeconds = (units: readonly string[]) => units.reduce((total, unit) => total + moduleSeconds(unit), 0);
 
 it.effect('balances the module shards by measured build seconds, not by count', () =>
@@ -70,7 +71,7 @@ it.effect('balances the module shards by measured build seconds, not by count', 
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('measures only released modules, and a new module moves no other', () =>
+it.effect('keeps measured release units stable on insertion and all units stable on append', () =>
   Effect.gen(function* stableShards() {
     const modules = yield* readReleaseModules;
     const shards = (yield* readBuildJob).job.env.SHARDS;
@@ -78,11 +79,16 @@ it.effect('measures only released modules, and a new module moves no other', () 
       expect(modules, measured).toContain(measured);
     }
     const before = buildShardUnits(modules, shards);
-    const after = buildShardUnits([...modules.slice(0, 3), NEW_MODULE, ...modules.slice(3)], shards);
+    // Unmeasured modules are dealt in intent order, after all measured modules.
+    const inserted = buildShardUnits([NEW_MODULE, ...modules], shards);
+    const appended = buildShardUnits([...modules, NEW_MODULE], shards);
     for (const [shard, units] of before.entries()) {
-      expect(after[shard]?.filter((unit) => unit !== NEW_MODULE)).toEqual(units);
+      expect(inserted[shard]?.filter(isMeasured)).toEqual(units.filter(isMeasured));
+      expect(appended[shard]?.filter((unit) => unit !== NEW_MODULE)).toEqual(units);
     }
-    expect(after.flat()).toContain(NEW_MODULE);
+    const expected = [SHELL_ID, ...modules, NEW_MODULE].toSorted();
+    expect(inserted.flat().toSorted()).toEqual(expected);
+    expect(appended.flat().toSorted()).toEqual(expected);
     expect(buildShardUnits(modules, shards)).toEqual(before);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

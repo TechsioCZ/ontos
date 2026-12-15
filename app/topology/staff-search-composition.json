@@ -775,6 +775,141 @@
       ]
     },
     {
+      "moduleId": "commerce.content",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "language"
+          },
+          "unit": {
+            "moduleId": "commerce.content",
+            "resourceType": "commerce.content.content-variant",
+            "writerModuleKey": "commerce.content"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "editorial-note"
+            ],
+            "title": "document-title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.content.revision.preview",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "revision",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "document-title",
+                "gates": []
+              },
+              {
+                "field": "editorial-note",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.content.api.content-revision-preview"
+          },
+          "unit": {
+            "moduleId": "commerce.content",
+            "resourceType": "commerce.content.content-revision",
+            "writerModuleKey": "commerce.content"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "forbidden",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "content-id"
+            ],
+            "secondary": [
+              "kind"
+            ],
+            "title": "internal-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.content.content.list",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "content",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "content-id",
+                "gates": []
+              },
+              {
+                "field": "internal-name",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.content.api.content-management-list"
+          },
+          "unit": {
+            "moduleId": "commerce.content",
+            "resourceType": "commerce.content.content",
+            "writerModuleKey": "commerce.content"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.customer-context",
       "staffSearch": [
         {
