@@ -22,6 +22,7 @@ const reason = 'D24 Guest Czech Mug discovery';
 const evidenceRefs = ['fixture:guest-czech-mug:1'];
 const unexpectedReceipt = 'unexpected owner receipt';
 const createProductAction = 'create-product';
+const assignSkuAction = 'assign-sku';
 const authorityAction = 'govern-discovery-authority';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
@@ -108,7 +109,7 @@ const receipts = [
   [createProductAction, hidden.created],
   ...activation(permitted),
   ...activation(hidden),
-  ['assign-sku', { revision: 1 }],
+  [assignSkuAction, { revision: 1 }],
   ['rename-sku', { revision: 1 }],
   [authorityAction, { changes }],
 ] as const;
@@ -150,6 +151,37 @@ const exerciseSeed = <A,>(
 };
 
 const exercise = (override?: Override) => exerciseSeed(seedDiscoveryCatalog, receipts, override);
+
+const skuGrants = (variantId: string, effectiveFrom: string) => {
+  const grant = (field: string, use: string) => ({
+    decision: {
+      effectiveFrom,
+      revision: 1,
+      state: 'GRANTED',
+      target: {
+        field,
+        memberVariantId: variantId,
+        resourceId: variantId,
+        resourceType: permitted.variantRef.resourceType,
+        scope: 'B2C_GUEST_DISCOVERY',
+        tenantId,
+      },
+      use,
+    },
+    evidenceRefs,
+    expectedRevision: 0,
+    kind: 'FIELD_GRANT',
+  });
+  return {
+    changes: [
+      grant('SKU', 'LOOKUP'),
+      grant('SKU', 'MATCH'),
+      grant('SKU', 'DISPLAY'),
+      grant('VARIANT_IDENTITY', 'DISPLAY'),
+    ],
+    reason,
+  };
+};
 
 describe('Guest Czech mug Catalog setup', () => {
   it.effect(
@@ -238,32 +270,7 @@ describe('Guest Czech mug Catalog setup', () => {
         reason,
         target,
       });
-      const grant = (field: string, use: string) => ({
-        decision: {
-          effectiveFrom,
-          revision: 1,
-          state: 'GRANTED',
-          target: {
-            field,
-            memberVariantId: permittedVariant,
-            resourceId: permittedVariant,
-            resourceType: permitted.variantRef.resourceType,
-            scope: 'B2C_GUEST_DISCOVERY',
-            tenantId,
-          },
-          use,
-        },
-        expectedRevision: 0,
-        kind: 'FIELD_GRANT',
-      });
-      expect(calls.at(-1)?.body).toMatchObject({
-        changes: [
-          grant('SKU', 'LOOKUP'),
-          grant('SKU', 'MATCH'),
-          grant('SKU', 'DISPLAY'),
-          grant('VARIANT_IDENTITY', 'DISPLAY'),
-        ],
-      });
+      expect(calls.at(-1)?.body).toStrictEqual(skuGrants(permittedVariant, effectiveFrom));
     }),
   );
 
@@ -373,67 +380,81 @@ describe('Guest Czech result limit', () => {
       .flatMap((item) =>
         activation({ ...item, active: { changed: true, product: { ...item.active.product, revision: 3 } } }),
       ),
-    ['assign-sku', { revision: 1 }] as const,
-    ...products.slice(1).flatMap(activation),
+    [assignSkuAction, { revision: 1 }] as const,
+    ...products.slice(1, 2).flatMap(activation),
+    [assignSkuAction, { revision: 1 }] as const,
+    [authorityAction, { changes }] as const,
+    ...products.slice(2).flatMap(activation),
   ];
 
-  it.effect(
-    'returns six ordered Product IDs and assigns only the first Variant a SKU without granting disclosure',
-    () =>
-      Effect.gen(function* seedLimit() {
-        const { calls, seed } = exerciseSeed(seedLimits, replies);
-        expect(products).toHaveLength(6);
-        expect(yield* seed).toStrictEqual(products.map((item) => item.productRef.resourceId));
-        expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
-        const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
-        expect(calls.slice(6, 10).map(({ body }) => body)).toStrictEqual([
-          { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
-          {
-            expectedProductRevision: 1,
-            impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
-            nextProductTypeRef: productTypeRef,
-            productRef,
-            reason,
-          },
-          { ...basis, productLevel: true, variantLevel: false },
-          {
-            ...basis,
-            classification: { evidenceRefs, kind: 'EVIDENCED_CORRECTION', reason },
-            values: [{ kind: 'TEXT', text: 'Privátníobklad' }],
-          },
-        ]);
-        expect(calls[15]?.body).toStrictEqual({
-          code: 'ARCHIVEX92741',
+  it.effect('keeps the first SKU private and grants only the second Variant for title and SKU discovery', () =>
+    Effect.gen(function* seedLimit() {
+      const { calls, seed } = exerciseSeed(seedLimits, replies);
+      expect(products).toHaveLength(6);
+      const dualVariantId = fixtureId(3);
+      expect(products[1]?.name).toBe('Kameninová sada modrá');
+      expect(yield* seed).toStrictEqual({
+        dualVariantId,
+        limitProductIds: products.map((item) => item.productRef.resourceId),
+      });
+      expect(calls[21]?.body).toStrictEqual({
+        code: 'MODRÁ',
+        evidenceRefs,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'VARIANT', tenantId, variantId: dualVariantId },
+      });
+      expect(calls[22]?.body).toStrictEqual(skuGrants(dualVariantId, DateTime.formatIso(yield* DateTime.now)));
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
+      const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
+      expect(calls.slice(6, 10).map(({ body }) => body)).toStrictEqual([
+        { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
+        {
+          expectedProductRevision: 1,
+          impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
+          nextProductTypeRef: productTypeRef,
+          productRef,
+          reason,
+        },
+        { ...basis, productLevel: true, variantLevel: false },
+        {
+          ...basis,
+          classification: { evidenceRefs, kind: 'EVIDENCED_CORRECTION', reason },
+          values: [{ kind: 'TEXT', text: 'Privátníobklad' }],
+        },
+      ]);
+      expect(calls[15]?.body).toStrictEqual({
+        code: 'ARCHIVEX92741',
+        evidenceRefs,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
+      });
+      expect(calls[15]?.headers.get('authorization')).toBe('Bearer catalog-tenant-16');
+      for (const [index, { name, productRef: currentRef }] of products.entries()) {
+        expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
+        const start = products.length + 4 + index * 5 + Number(index > 0) + 2 * Number(index > 1);
+        expect(calls[start + 2]?.body).toMatchObject({
+          expectedRevision: 0,
+          facts: { name },
+          locale: 'cs-CZ',
+          productRef: currentRef,
+        });
+        expect(calls[start + 3]?.body).toStrictEqual({
           evidenceRefs,
           expectedRevision: 0,
+          facts: { name: discoveryEnglish.products[index] },
+          locale: 'en-US',
+          productRef: currentRef,
           reason,
-          target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
         });
-        expect(calls[15]?.headers.get('authorization')).toBe('Bearer catalog-tenant-16');
-        for (const [index, { name, productRef: currentRef }] of products.entries()) {
-          expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-          const start = products.length + 4 + index * 5 + (index === 0 ? 0 : 1);
-          expect(calls[start + 2]?.body).toMatchObject({
-            expectedRevision: 0,
-            facts: { name },
-            locale: 'cs-CZ',
-            productRef: currentRef,
-          });
-          expect(calls[start + 3]?.body).toStrictEqual({
-            evidenceRefs,
-            expectedRevision: 0,
-            facts: { name: discoveryEnglish.products[index] },
-            locale: 'en-US',
-            productRef: currentRef,
-            reason,
-          });
-          expect(calls[start + 4]?.body).toMatchObject({
-            expectedRevision: index === 0 ? 2 : 1,
-            productRef: currentRef,
-            targetLifecycle: 'ACTIVE',
-          });
-        }
-      }),
+        expect(calls[start + 4]?.body).toMatchObject({
+          expectedRevision: index === 0 ? 2 : 1,
+          productRef: currentRef,
+          targetLifecycle: 'ACTIVE',
+        });
+      }
+    }),
   );
 
   for (const [label, at, body] of [
@@ -456,16 +477,20 @@ describe('Guest Czech result limit', () => {
     );
   }
 
-  it.effect('stops before activating the next control on a noninitial SKU receipt', () =>
-    Effect.gen(function* rejectControlSku() {
-      const { calls, seed } = exerciseSeed(seedLimits, replies, {
-        at: 15,
-        reply: Response.json({ revision: 2 }),
-      });
-      expect((yield* Effect.flip(seed)).message).toBe('Discovery fixture assign-sku: unexpected owner receipt');
-      expect(calls).toHaveLength(16);
-    }),
-  );
+  for (const [label, at, action, body] of [
+    ['private SKU revision', 15, assignSkuAction, { revision: 2 }],
+    ['dual SKU revision', 21, assignSkuAction, { revision: 2 }],
+    ['partial dual grants', 22, authorityAction, { changes: changes.slice(1) }],
+    ['duplicate dual grants', 22, authorityAction, { changes: changes.map(() => changes[0]) }],
+  ] as const) {
+    it.effect(`stops before activating the next control on ${label}`, () =>
+      Effect.gen(function* rejectControlSku() {
+        const { calls, seed } = exerciseSeed(seedLimits, replies, { at, reply: Response.json(body) });
+        expect((yield* Effect.flip(seed)).message).toBe(`Discovery fixture ${action}: unexpected owner receipt`);
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
 
   for (const [label, productId, variantId] of [
     ['repeated Product', fixtureId(0), fixtureId(11)],

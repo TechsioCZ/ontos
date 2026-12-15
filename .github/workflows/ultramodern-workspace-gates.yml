@@ -1357,6 +1357,7 @@ jobs:
           verify_discovery 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION' normalized-sku-manifest.json h3-01.jsonl
           verify_discovery 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION' attributed-gtin-manifest.json h3-02.jsonl
           verify_discovery 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION' historical-sku-manifest.json h3-03.jsonl
+          verify_discovery 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION' dual-match-manifest.json h3-04.jsonl
           verify_discovery 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION' subtree-manifest.json h3-06.jsonl
           verify_discovery 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION' blank-manifest.json h4-01.jsonl
           verify_discovery 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION' invalid-manifest.json h4-02.jsonl
@@ -1403,6 +1404,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h3-02.jsonl
             ${{ runner.temp }}/commerce-search-evidence/historical-sku-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/dual-match-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-04.jsonl
             ${{ runner.temp }}/commerce-search-evidence/subtree-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/blank-manifest.json

@@ -276,7 +276,11 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   const { catalog, permittedSources } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const limitProductIds = yield* seedDiscoveryLimitProducts(access, definitionRef, population.generation);
+  const { dualVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
+    access,
+    definitionRef,
+    population.generation,
+  );
   const packaging = yield* seedDiscoveryPackage(access, permittedSources);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
@@ -345,6 +349,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const questionsProof = yield* runDiscoveryQuestions({
     ...groups,
     admin,
+    dualVariantId,
     legalEntityId,
     marketId,
     storefrontAppId,
@@ -414,10 +419,12 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     configurationProof,
     cursorProof,
     detailProof,
+    dualVariantId,
     englishProjectionRevision,
     groupsProof,
     gtinProof,
     guestProof,
+    limitProductIds,
     localeProof,
     orderProof,
     policyIsolationProof,

@@ -5,12 +5,16 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   discoveryQuestionCounts,
+  isDiscoveryDualMatchProof,
   isDiscoveryQuestionsProof,
   isDiscoverySubtreeProof,
 } from '../integration/support/commerce-search-discovery-questions.mts';
 import {
   browseCategory,
   browseChild,
+  dualHit,
+  dualText,
+  dualVariantId,
   formerSku,
   gtin,
   invalid,
@@ -39,6 +43,7 @@ describe('D24 Guest discovery questions', () => {
       expect(discoveryQuestionCounts).toStrictEqual({
         attributedGtin: 9,
         blank: 4,
+        dualMatch: 6,
         empty: 3,
         historicalSku: 3,
         invalid: 3,
@@ -49,6 +54,61 @@ describe('D24 Guest discovery questions', () => {
       expect(isDiscoveryQuestionsProof({ ...proof }, catalog, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, { ...catalog }, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, catalog, `${revision}:1`)).toBe(false);
+    }),
+  );
+  it.effect('binds dual evidence to the observed product and variant in this catalog revision', () =>
+    Effect.gen(function* dualBinding() {
+      const proof = yield* questionObservations(revision);
+      const { productId } = dualText;
+      expect(isDiscoveryDualMatchProof(proof, catalog, revision, productId, dualVariantId)).toBe(true);
+      expect(isDiscoveryDualMatchProof({ ...proof }, catalog, revision, productId, dualVariantId)).toBe(false);
+      expect(isDiscoveryDualMatchProof(proof, { ...catalog }, revision, productId, dualVariantId)).toBe(false);
+      expect(isDiscoveryDualMatchProof(proof, catalog, `${revision}:1`, productId, dualVariantId)).toBe(false);
+      expect(isDiscoveryDualMatchProof(proof, catalog, revision, catalog.permitted, dualVariantId)).toBe(false);
+      expect(isDiscoveryDualMatchProof(proof, catalog, revision, productId, catalog.permittedVariant)).toBe(false);
+    }),
+  );
+  it.effect('requires one ordered title and current SKU hit but only title evidence without the accent', () =>
+    Effect.gen(function* dualEvidence() {
+      for (const item of [
+        dualText,
+        { ...dualHit, matches: exactSku.matches },
+        { ...dualHit, matches: [...exactSku.matches, ...title.matches] },
+        { ...dualHit, matches: [...title.matches, { code: 'SKU', historical: true, kind: 'code' }] },
+        { ...dualText, matches: dualHit.matches },
+        { ...dualHit, exactTarget: exactSku.exactTarget },
+        { ...dualHit, productId: catalog.permitted },
+      ]) {
+        yield* reject(routes[0], 'MODRÁ', (reply) => ({ ...reply, body: { ...reply.body, items: [item] } }));
+      }
+      for (const [query, hit] of [
+        ['MODRÁ', dualHit],
+        ['MODRA', dualText],
+      ] as const) {
+        yield* reject(routes[0], query, (reply) => ({ ...reply, body: { ...reply.body, total: 2 } }));
+        yield* reject('searches', query, (reply) => ({
+          ...reply,
+          body: { ...reply.body, products: { items: [hit] } },
+        }));
+        yield* reject(routes[2], query, (reply) => ({
+          ...reply,
+          body: {
+            ...reply.body,
+            groups: [
+              { group: 'PRODUCTS', items: [hit, hit] },
+              { group: 'CATEGORIES', items: [] },
+              { group: 'CONTENT', items: [] },
+            ],
+          },
+        }));
+      }
+      for (const item of [
+        dualHit,
+        { ...dualText, exactTarget: dualHit.exactTarget },
+        { ...dualText, matches: dualHit.matches },
+      ]) {
+        yield* reject(routes[0], 'MODRA', (reply) => ({ ...reply, body: { ...reply.body, items: [item] } }));
+      }
     }),
   );
   it.effect('binds distinct parent and child controls to the original receipt, catalog and revision', () =>
@@ -164,7 +224,7 @@ describe('D24 Guest discovery questions', () => {
         ...reply,
         body: { ...reply.body, categories: { state: 'disabled' } },
       }));
-      yield* reject('search-suggestions', 'zzqvnotfound', (reply) => ({
+      yield* reject(routes[2], 'zzqvnotfound', (reply) => ({
         ...reply,
         body: { ...reply.body, groups: [] },
       }));
@@ -217,7 +277,7 @@ describe('D24 Guest discovery questions', () => {
           return reply;
         }),
       );
-      yield* reject('search-suggestions', gtin, (reply) => ({
+      yield* reject(routes[2], gtin, (reply) => ({
         ...reply,
         body: { ...reply.body, debug: catalog.hidden },
       }));

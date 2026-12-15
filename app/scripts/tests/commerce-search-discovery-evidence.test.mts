@@ -17,6 +17,7 @@ import {
   emptyScenarioKey,
   invalidScenarioKey,
   historicalSkuScenarioKey,
+  dualMatchScenarioKey,
   normalizedSkuScenarioKey,
   orderScenarioKey,
   subtreeScenarioKey,
@@ -45,6 +46,7 @@ import { groupFixture } from './support/commerce-search-discovery-groups.spec.mt
 import {
   browseCategory,
   browseChild,
+  dualVariantId,
   questionObservations,
 } from './support/commerce-search-discovery-questions.spec.mts';
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
@@ -102,7 +104,9 @@ const input = Effect.fnUntraced(function* nativeFixture(
     buildSha,
     catalog,
     composition,
+    dualVariantId,
     guestProof: yield* journey().machineGuest(projectionRevision),
+    limitProductIds: groupFixture.limitProductIds,
     projectionRevision,
     runId: randomUUID(),
     scenario: 'sku' as const,
@@ -590,6 +594,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['normalizedSku', normalizedSkuScenarioKey, 12, 200, undefined],
         ['attributedGtin', attributedGtinScenarioKey, 9, 200, undefined],
         ['historicalSku', historicalSkuScenarioKey, 3, 200, undefined],
+        ['dualMatch', dualMatchScenarioKey, 6, 200, undefined],
         ['subtree', subtreeScenarioKey, 3, 200, undefined],
         ['blank', blankScenarioKey, 4, 200, 'EMPTY_QUERY'],
         ['invalid', invalidScenarioKey, 3, 400, 'INVALID'],
@@ -616,6 +621,10 @@ describe('H1–H4 native D24 scenario evidence', () => {
           facts.packageGtin.query,
           browseCategory,
           browseChild,
+          dualVariantId,
+          ...groupFixture.limitProductIds,
+          'MODRÁ',
+          'MODRA',
           'LEGACY-CUP-7149',
           'zzqvnotfound',
           'questionsProof',
@@ -628,6 +637,14 @@ describe('H1–H4 native D24 scenario evidence', () => {
         yield* Effect.flip(produceDiscoveryEvidence({ ...request, guestProof: { ...host.guestProof } }));
         yield* Effect.flip(produceDiscoveryEvidence({ ...request, projectionRevision: `${randomUUID()}:2:4:0` }));
       }
+      yield* Effect.flip(produceDiscoveryEvidence({ ...host, dualVariantId: randomUUID(), scenario: 'dualMatch' }));
+      yield* Effect.flip(
+        produceDiscoveryEvidence({
+          ...host,
+          limitProductIds: groupFixture.limitProductIds.toReversed(),
+          scenario: 'dualMatch',
+        }),
+      );
       yield* Effect.flip(produceDiscoveryEvidence({ ...host, browseChild: randomUUID(), scenario: 'subtree' }));
       yield* Effect.flip(produceDiscoveryEvidence({ ...host, browseCategory: browseChild, scenario: 'subtree' }));
       yield* Effect.flip(
@@ -636,7 +653,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 44 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 46 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -701,6 +718,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
         ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
         ['historicalSku', 'historical-sku-manifest.json', 'h3-03.jsonl'],
+        ['dualMatch', 'dual-match-manifest.json', 'h3-04.jsonl'],
         ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
         ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
         ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],

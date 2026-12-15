@@ -58,6 +58,7 @@ import type {
 } from './commerce-search-discovery-cursor.mts';
 import {
   discoveryQuestionCounts,
+  isDiscoveryDualMatchProof,
   isDiscoveryQuestionsProof,
   isDiscoverySubtreeProof,
 } from './commerce-search-discovery-questions.mts';
@@ -82,6 +83,7 @@ export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPO
 export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION';
 export const attributedGtinScenarioKey = 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION';
 export const historicalSkuScenarioKey = 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION';
+export const dualMatchScenarioKey = 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION';
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
@@ -97,6 +99,7 @@ const scenarios = {
   cursor: { ...isolation, key: cursorScenarioKey },
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
+  dualMatch: { ...correctness, key: dualMatchScenarioKey },
   empty: { ...outcomes, key: emptyScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
@@ -163,12 +166,17 @@ interface LocaleObservation {
   readonly englishProjectionRevision: string;
   readonly localeProof: DiscoveryLocaleProof;
 }
+interface DualMatchObservation {
+  readonly dualVariantId: string;
+  readonly limitProductIds: readonly string[];
+}
 interface BrowseObservation {
   readonly browseCategory: string;
   readonly browseChild: string;
 }
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
+  DualMatchObservation &
   BrowseObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
@@ -219,6 +227,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
       } & (
         | { readonly scenario: 'normalizedSku' }
         | { readonly scenario: 'historicalSku' }
+        | (DualMatchObservation & { readonly scenario: 'dualMatch' })
         | (BrowseObservation & { readonly scenario: 'subtree' })
         | { readonly scenario: 'blank' }
         | { readonly scenario: 'empty' }
@@ -254,6 +263,9 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
       'permitted',
       ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
     ];
+  }
+  if (scenario === 'dualMatch') {
+    return ['setProduct2', 'setVariant2', 'dualSku'];
   }
   if (scenario === 'subtree') {
     return [
@@ -362,6 +374,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
 const questionOutcomes = {
   attributedGtin: { httpStatus: 200 },
   blank: { httpStatus: 200, outcomeCode: 'EMPTY_QUERY' },
+  dualMatch: { httpStatus: 200 },
   empty: { httpStatus: 200, outcomeCode: 'HEALTHY_EMPTY' },
   historicalSku: { httpStatus: 200 },
   invalid: { httpStatus: 400, outcomeCode: 'INVALID' },
@@ -377,6 +390,15 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
     !isDiscoveryGuestProof(input.guestProof, catalog, projectionRevision) ||
     !isDiscoveryGroupsProof(input.groupsProof, catalog, projectionRevision) ||
     !isDiscoveryQuestionsProof(input.questionsProof, catalog, projectionRevision) ||
+    (input.scenario === 'dualMatch' &&
+      (input.limitProductIds[1] === undefined ||
+        !isDiscoveryDualMatchProof(
+          input.questionsProof,
+          catalog,
+          projectionRevision,
+          input.limitProductIds[1],
+          input.dualVariantId,
+        ))) ||
     (input.scenario === 'subtree' &&
       !isDiscoverySubtreeProof(
         input.questionsProof,
@@ -506,6 +528,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     return { caseCount: questions.length * 4, observations: { total } };
   }
   if (
+    input.scenario === 'dualMatch' ||
     input.scenario === 'subtree' ||
     input.scenario === 'historicalSku' ||
     input.scenario === 'normalizedSku' ||
@@ -581,6 +604,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
     ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
     ['historicalSku', 'historical-sku-manifest.json', 'h3-03.jsonl'],
+    ['dualMatch', 'dual-match-manifest.json', 'h3-04.jsonl'],
     ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
     ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
     ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],

@@ -1,6 +1,7 @@
 const fixtureId = 'guest-czech-mug';
 const revision = 1;
 const permittedSku = 'NATIVE-MUG-CS-001';
+export const discoveryDualSku = 'MODRÁ';
 export const discoveryFormerSku = 'LEGACY-CUP-7149';
 const visibleProducts = Object.freeze(['permitted'] as const);
 

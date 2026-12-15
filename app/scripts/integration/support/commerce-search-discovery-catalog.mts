@@ -55,6 +55,7 @@ import {
   DiscoveryTenantIdSchema,
 } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
 import {
+  discoveryDualSku,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryFormerSku,
@@ -504,6 +505,11 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs distinct Catalog identities'));
     }
   }
+  const [, dual] = products;
+  if (dual === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture needs a second limit Product'));
+  }
+  const dualVariantId = dual.variantRef.resourceId;
   for (const [index, product] of products.entries()) {
     const draft = index === 0 ? yield* setPrivateAttribute(act, product, definitionRef, generation) : product;
     const englishTitle = discoveryEnglish.products[index];
@@ -513,9 +519,12 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     yield* activateMug(act, draft, englishTitle);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
+    } else if (product === dual) {
+      yield* assignCurrentSku(act, dual.variantRef, discoveryDualSku);
+      yield* grantCode(act, dual.variantRef, dualVariantId);
     }
   }
-  return products.map(({ productRef }) => productRef.resourceId);
+  return { dualVariantId, limitProductIds: products.map(({ productRef }) => productRef.resourceId) };
 });
 
 export const discoveryPackageGtin = '4006381333931';

@@ -31,12 +31,20 @@ const queries = [
 export const browseCategory = randomUUID();
 export const browseChild = randomUUID();
 export const syntheticQuery = 'Kameninová sada';
+export const dualVariantId = randomUUID();
+export const dualText = { ...title, name: 'Kameninová sada modrá', productId: groupFixture.limitProductIds[1] };
+export const dualHit = {
+  ...dualText,
+  exactTarget: { kind: 'variant', variantId: dualVariantId },
+  matches: [...title.matches, ...exactSku.matches],
+};
 const locale = 'cs-CZ';
 const matrix = (child: string): { category?: string; query?: string; route: string }[] => [
   ...queries.flatMap((query) => routes.map((route) => ({ query, route }))),
   { category: browseCategory, route: routes[0] },
   { category: child, route: routes[0] },
   { category: browseCategory, query: syntheticQuery, route: routes[0] },
+  ...['MODRÁ', 'MODRA'].flatMap((query) => routes.map((route) => ({ query, route }))),
 ];
 const attributed = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 const ready = { items: [], state: 'ready' };
@@ -56,6 +64,9 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
   }
   if (query === gtin) {
     items.push(attributed);
+  }
+  if (query === 'MODRÁ' || query === 'MODRA') {
+    items.push(query === 'MODRÁ' ? dualHit : dualText);
   }
   const products = { items, total: items.length };
   if (route === routes[0]) {
@@ -114,6 +125,10 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       if (question === undefined) {
         return yield* Effect.die('Unexpected or repeated D24 question');
       }
+      if (seen.size > 36 || question.query === 'MODRÁ' || question.query === 'MODRA') {
+        expect(seen.size).toBeGreaterThan(36);
+        expect(index).toBe(0);
+      }
       remaining.splice(index, 1);
       const { category, query, route } = question;
       const expected = category === undefined ? { locale } : { filters: { categoryIds: [category] }, locale };
@@ -153,6 +168,7 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
     admin,
     browseCategory,
     browseChild: child,
+    dualVariantId,
     legalEntityId: randomUUID(),
     marketId: randomUUID(),
     projectionRevision,
@@ -161,7 +177,7 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
   };
   const proof = yield* runDiscoveryQuestions(input).pipe(Effect.provideService(HttpClient.HttpClient, client));
   expect(remaining).toStrictEqual([]);
-  expect(checks).toStrictEqual([0, 36]);
+  expect(checks).toStrictEqual([0, 42]);
   return proof;
 });
 
