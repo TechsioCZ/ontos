@@ -17,7 +17,7 @@ import { recordsRead } from './src/api/records.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
-import { activityListRead } from './src/search/activity-list.read.ts';
+import { activityListRead } from './src/services/activity-list-read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
