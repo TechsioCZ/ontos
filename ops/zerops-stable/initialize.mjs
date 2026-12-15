@@ -171,7 +171,7 @@ export const classifyDatabase = (inspection, { admin, explicitRoles, marker }) =
 
 /**
  * Runs in the app workspace (its node_modules), importing the repository's own role manifest and login-role writer.
- * stdin: `{ mode: 'roles' | 'inspect' | 'apply', adminUrl?, marker?, passwords? }`; stdout: one JSON line without
+ * stdin: `{ mode: 'roles' | 'inspect' | 'apply' | 'create-missing' | 'verify', adminUrl?, database?, marker?, passwords? }`; stdout: one JSON line without
  * secrets. Driver errors are replaced by a fixed message: they may echo password-bearing SQL.
  */
 export const DATABASE_LAUNCHER = `
@@ -184,7 +184,7 @@ if (input.mode === 'roles') {
   process.stdout.write(JSON.stringify({ explicitRoles }) + '\\n');
   process.exit(0);
 }
-const { ensureDatabaseLoginRole } = await import('./scripts/postgres/database-login-roles.mts');
+const { ensureDatabaseLoginRole, quoteIdentifier } = await import('./scripts/postgres/database-login-roles.mts');
 const { PgClient } = await import('@effect/sql-pg');
 const { Cause, Effect, Exit, Redacted } = await import('effect');
 const { Reactivity } = await import('effect/reactivity');
@@ -207,27 +207,46 @@ const program = Effect.gen(function* () {
   const client = yield* PgClient.makeClient({ url: Redacted.make(input.adminUrl) });
   const before = yield* inspect(client);
   if (input.mode === 'inspect') return before;
-  const fresh = before.marker === null && before.schemas.length === 0;
-  if (before.marker !== input.marker && !fresh) return yield* refuse('the database is neither fresh nor this project');
-  for (const role of explicitRoles) {
-    if (typeof input.passwords?.[role] !== 'string') return yield* refuse('a password is missing for ' + role);
+  const extend = input.mode === 'create-missing';
+  const verify = input.mode === 'verify';
+  if (extend || verify) {
+    if (input.database !== before.database) return yield* refuse('unexpected database');
+  } else {
+    if (input.mode !== 'apply') return yield* refuse('unknown database operation');
+    const fresh = before.marker === null && before.schemas.length === 0;
+    if (before.marker !== input.marker && !fresh) return yield* refuse('the database is neither fresh nor this project');
   }
-  yield* Effect.gen(function* () {
-    if (before.marker === null) {
-      const literal = "'" + input.marker.replaceAll("'", "''") + "'";
-      const database = '"' + before.database.replaceAll('"', '""') + '"';
-      yield* client.unsafe('comment on database ' + database + ' is ' + literal);
-    }
-    for (const role of explicitRoles) {
-      yield* ensureDatabaseLoginRole(client, {
-        credentials: { kind: 'password', password: Redacted.make(input.passwords[role]) },
-        database: before.database,
-        role,
-      });
-    }
-  }).pipe(client.withTransaction);
+  const targets = extend || verify ? Object.keys(input.passwords) : explicitRoles;
+  if (verify && (targets.length !== before.roles.length || targets.some((role) => !before.roles.includes(role)))) {
+    return yield* refuse('the installed logins changed before verification');
+  }
+  if (extend && (!before.schemas.includes('core') || (before.marker !== null && before.marker !== input.marker))) {
+    return yield* refuse('not the installed project database');
+  }
+  for (const role of targets) {
+    if (!explicitRoles.includes(role) || (extend && before.roles.includes(role))) return yield* refuse('not a missing release login');
+    if (!input.passwords?.[role] || typeof input.passwords[role] !== 'string') return yield* refuse('a password is missing for ' + role);
+  }
+  if (!verify) {
+    yield* Effect.gen(function* () {
+      if (!extend && before.marker === null) {
+        const literal = "'" + input.marker.replaceAll("'", "''") + "'";
+        yield* client.unsafe('comment on database ' + quoteIdentifier(before.database) + ' is ' + literal);
+      }
+      for (const role of targets) {
+        // Claim the name in this transaction. A concurrent CREATE must fail, never rotate an existing login.
+        if (extend) yield* client.unsafe('create role ' + quoteIdentifier(role) + ' nologin');
+        yield* ensureDatabaseLoginRole(client, {
+          credentials: { kind: 'password', password: Redacted.make(input.passwords[role]) },
+          database: before.database,
+          role,
+        });
+      }
+    }).pipe(client.withTransaction);
+    if (extend) return yield* inspect(client);
+  }
   // Each login must authenticate as itself, as the app's migrator preflight will on its first start.
-  for (const role of explicitRoles) {
+  for (const role of targets) {
     const url = new URL(input.adminUrl);
     url.username = encodeURIComponent(role);
     url.password = encodeURIComponent(input.passwords[role]);

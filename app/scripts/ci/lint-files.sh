@@ -86,6 +86,7 @@ while IFS=$'\t' read -r command_length templates; do
 done <"$work/jobs"
 : >"$work/batch"
 bytes=0
+previous_workspace=''
 while IFS= read -r -d '' file; do
   quotes="${file//[^\']/}"
   # Replacer.escapeFiles (internal/run/controller/command/replacer/replacer.go) uses
@@ -97,13 +98,21 @@ while IFS= read -r -d '' file; do
     failed=1
     continue
   fi
-  if ((bytes + cost > budget)); then
+  # Once 90% full, prefer a workspace boundary to loading the next type
+  # program twice for a handful of files. This is only a packing hint:
+  # every path still reaches Lefthook in order, under the same hard cap.
+  workspace=''
+  if [[ "$file" =~ ^app/((apps|packages|verticals)/)?[^/]+ ]]; then
+    workspace="${BASH_REMATCH[0]}"
+  fi
+  if ((bytes + cost > budget)) || { ((bytes * 10 >= budget * 9)) && [[ "$workspace" != "$previous_workspace" ]]; }; then
     run_batch
     batch=$((batch + 1))
     : >"$work/batch"
     bytes=0
   fi
   printf '%s\0' "$file" >>"$work/batch"
+  previous_workspace="$workspace"
   bytes=$((bytes + cost))
 done <"$work/files"
 if [[ -n "$file" ]]; then

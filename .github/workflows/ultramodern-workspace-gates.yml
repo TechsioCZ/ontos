@@ -826,14 +826,10 @@ jobs:
   # those files touch, once, under whichever program reaches it first: a vertical test importing a script checked the
   # script under the vertical's options, and a script importing vertical source checked that source under the script
   # options, so the result depended on which files a run listed. Interleaved shards would each load nearly every program,
-  # so each shard takes one contiguous slice of the tracked files that starts at a package root: a slice loads only the
-  # programs of the packages in it, and CI's lint-files.sh cuts each slice into bounded hook batches (one run
-  # over all verticals did not). The slices are cut by measured lint seconds, not file counts: a scripts file costs about
-  # 0.13 s, a Shell or Core Runtime file 0.07 s and a vertical file 0.04 to 0.08 s (the 24 lint command lines of runs
-  # 44523282275, 44508998551 and 44498704633). Shard 1 holds the Shell, Core Runtime and the contracts packages and runs
-  # the lint rule tests and the repository policy (37 to 56 s); shard 2 the scripts, the lint rules and the verticals up
-  # to Finance Billing; shard 3 Inventory and the verticals after it. Replayed, the slowest shard of those runs falls from
-  # 359, 410 and 287 s to 357, 358 and 302 s: the whole programs of the scripts and of the large verticals are the limit. The
+  # so lint-shard-files.sh assigns contiguous slices. Shard 1 also carries the rule tests and repository policy;
+  # the tail of its last batch now takes early scripts. Shard 3 starts at Finance Billing so the second shard
+  # no longer opens a type program just for the final small batch. Within each slice lint-files.sh prefers a
+  # package boundary near the command-size limit. A single run over all verticals exhausted the runner. The
   # separate Typecheck gate keeps the authoritative tsrs check of the whole workspace,
   # and runs the Effect diagnostics, which the lint backend's type check does not emit, for the test and tooling tsconfigs
   # outside its project graph (`pnpm lint:effect-diagnostics`).
