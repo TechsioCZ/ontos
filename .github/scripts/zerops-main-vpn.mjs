@@ -148,6 +148,7 @@ export async function migrationEnv({ migrator, spice }, address, refresh, get = 
   return {
     ...connection,
     ASSORTMENT_DATABASE_URL: url('assortment_runtime', role('ASSORTMENT_DB_PASSWORD')),
+    ASSORTMENT_WORKER_DATABASE_URL: url('assortment_worker', role('ASSORTMENT_WORKER_DB_PASSWORD')),
     PARTY_REGISTRY_DATABASE_URL: url('party_registry_runtime', role('PARTY_REGISTRY_DB_PASSWORD')),
     PARTY_REGISTRY_WORKER_DATABASE_URL: url('party_registry_worker', role('PARTY_REGISTRY_WORKER_DB_PASSWORD')),
     SHELL_GATEWAY_ISSUER_DATABASE_URL: url('shell_gateway_issuer', role('SHELL_GATEWAY_ISSUER_DB_PASSWORD')),

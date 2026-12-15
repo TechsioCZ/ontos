@@ -233,6 +233,7 @@ function fixture() {
   const vault = {
     [list[1].id]: {
       ASSORTMENT_DB_PASSWORD: 'a',
+      ASSORTMENT_WORKER_DB_PASSWORD: 'worker@/',
       PARTY_REGISTRY_DB_PASSWORD: 'b',
       PARTY_REGISTRY_WORKER_DB_PASSWORD: 'c',
       SHELL_GATEWAY_ISSUER_DB_PASSWORD: 'd',
@@ -373,6 +374,7 @@ test('refresh reads generated db18 credentials only; migration adds the exact ru
   assert.deepEqual(settings, {
     ...pair,
     ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:a@10.0.0.2:5432/db%2Ftest',
+    ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:worker%40%2F@10.0.0.2:5432/db%2Ftest',
     PARTY_REGISTRY_DATABASE_URL: 'postgresql://party_registry_runtime:b@10.0.0.2:5432/db%2Ftest',
     PARTY_REGISTRY_WORKER_DATABASE_URL: 'postgresql://party_registry_worker:c@10.0.0.2:5432/db%2Ftest',
     SHELL_GATEWAY_ISSUER_DATABASE_URL: 'postgresql://shell_gateway_issuer:d@10.0.0.2:5432/db%2Ftest',
@@ -408,6 +410,9 @@ test('foreign, public, ambiguous, pooled or masked inputs cannot reach the child
     },
     (f) => {
       delete f.pg.password;
+    },
+    (f) => {
+      delete f.vault[f.list[1].id].ASSORTMENT_WORKER_DB_PASSWORD;
     },
     (f) => {
       f.vault[f.list[2].id].SPICEDB_DATABASE_PASSWORD = '*****';
