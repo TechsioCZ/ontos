@@ -62,6 +62,8 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
   const hidden = policyReceipt();
   const permitted = policyReceipt();
   const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt() }));
+  const first = policyReceipt();
+  const second = policyReceipt();
   const lastLimit = limits.at(-1);
   if (!lastLimit) {
     throw new Error('Missing limit control');
@@ -112,7 +114,9 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
     if (path !== createRule && path !== createBinding) {
       return new Response(null, { status: 404 });
     }
-    const receipt = [hidden, permitted, ...limits][requests.filter((call) => call.path === path).length - 1];
+    const receipt = [hidden, permitted, ...limits, first, second][
+      requests.filter((call) => call.path === path).length - 1
+    ];
     if (!receipt) {
       throw new Error('unexpected policy request');
     }
@@ -131,6 +135,7 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
   }).pipe(provideOwner);
   return {
     definitionRevisionRef,
+    first,
     hidden,
     lastLimit,
     limits,
@@ -139,6 +144,7 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
     replacement,
     requests,
     revision,
+    second,
     seed,
   };
 };
@@ -260,6 +266,64 @@ describe('Guest Czech Mug owner policy', () => {
         proposedRuleRevisionRef: revision.ruleRevisionRef,
       });
     }),
+  );
+
+  it.effect('adds one independent opposing rule per selected limit without replacing either ALLOW', () =>
+    Effect.gen(function* conflict() {
+      const { first, provideOwner, requests, second, seed } = exercise();
+      const { conflictFirst, conflictSecond, marketId, revokeVisibility } = yield* seed;
+      yield* provideOwner(revokeVisibility);
+      expect(requests).toHaveLength(seedRequestCount + 2);
+      for (const [index, action, receipt] of [
+        [0, conflictFirst, first],
+        [2, conflictSecond, second],
+      ] as const) {
+        const start = requests.length;
+        yield* provideOwner(action);
+        yield* provideOwner(action);
+        expect(requests.slice(start).map(({ path }) => path)).toEqual([createRule, createBinding]);
+        const original = 6 + index * 2;
+        const payload = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+        const productId = fixture.limitProductIds[index];
+        expect(requests[original]?.body).toMatchObject({ effect: 'ALLOW', stableCode: `d24-${marketId}-${productId}` });
+        expect(requests[start]?.body).toEqual({
+          ...payload(requests[original]?.body),
+          effect: 'DENY',
+          stableCode: `d26-conflict-${marketId}-${productId}`,
+        });
+        expect(requests[start + 1]?.body).toEqual({
+          ...payload(requests[original + 1]?.body),
+          ruleRevisionRef: receipt.rule.initialRuleRevisionRef,
+        });
+      }
+    }),
+  );
+
+  it.effect(
+    'rejects conflict receipts aliasing seed, replacement or prior conflict identities, or wrong tenants and revisions',
+    () =>
+      Effect.gen(function* rejectConflict() {
+        const rule = exercise();
+        rule.second.rule.stableRuleRef = rule.first.rule.stableRuleRef;
+        const revision = exercise();
+        revision.second.rule.initialRuleRevisionRef.sourceRef = revision.revision.ruleRevisionRef.sourceRef;
+        const binding = exercise();
+        binding.second.binding.applicabilityBindingRef = binding.replacement.createdBindingRef;
+        const seedAlias = exercise();
+        seedAlias.second.binding = seedAlias.lastLimit.binding;
+        const foreign = exercise();
+        foreign.second.rule.initialRuleRevisionRef.sourceRef.tenantId = randomUUID();
+        const stale = exercise();
+        stale.second.rule.initialRuleRevisionRef.revision = '2';
+        for (const { provideOwner, seed } of [rule, revision, binding, seedAlias, foreign, stale]) {
+          const { conflictFirst, conflictSecond, revokeVisibility } = yield* seed;
+          yield* provideOwner(revokeVisibility);
+          yield* provideOwner(conflictFirst);
+          expect((yield* Effect.flip(provideOwner(conflictSecond))).message).toMatch(
+            /duplicate policy receipts|missing committed DENY Rule/u,
+          );
+        }
+      }),
   );
 
   it.effect('rejects a stale revision before replacement and checks which binding ended', () =>

@@ -281,6 +281,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
       ONTOS_SHELL_GATEWAY_BASE_URL: shellApi,
     },
+    executor,
     legalEntityId,
     portalEnvironment: {
       ...portalEnvironment,

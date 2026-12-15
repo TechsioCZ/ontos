@@ -47,12 +47,14 @@ import type { DiscoveryStaffRefusalProof } from './commerce-search-discovery-sta
 import {
   isDiscoveryCursorProof,
   isDiscoveryLocaleProof,
+  isDiscoveryOmissionProof,
   isDiscoveryOrderProof,
   isDiscoveryRevocationProof,
 } from './commerce-search-discovery-cursor.mts';
 import type {
   DiscoveryCursorProof,
   DiscoveryLocaleProof,
+  DiscoveryOmissionProof,
   DiscoveryOrderProof,
   DiscoveryRevocationProof,
 } from './commerce-search-discovery-cursor.mts';
@@ -88,6 +90,8 @@ export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
+export const partialOmissionScenarioKey = 'commerce/#1707/H4-04/d24/NATIVE_COMPOSITION';
+export const allOmittedScenarioKey = 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITION';
 export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
@@ -95,6 +99,7 @@ const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
 const correctness = { fixtureId: 'structured-correctness', subject: 'guest' };
 const outcomes = { fixtureId: 'truthful-outcomes', subject: 'guest' };
 const scenarios = {
+  allOmitted: { ...outcomes, key: allOmittedScenarioKey },
   attributedGtin: { ...correctness, key: attributedGtinScenarioKey },
   blank: { ...outcomes, key: blankScenarioKey },
   cursor: { ...isolation, key: cursorScenarioKey },
@@ -110,6 +115,7 @@ const scenarios = {
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
   order: { ...outcomes, key: orderScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
+  partialOmission: { ...outcomes, key: partialOmissionScenarioKey },
   policyIsolation: { ...isolation, key: policyIsolationScenarioKey },
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
@@ -185,6 +191,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
     readonly detailProof: DiscoveryDetailProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly omissionProof: DiscoveryOmissionProof;
     readonly orderProof: DiscoveryOrderProof;
     readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
@@ -221,7 +228,15 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly cursorProof: DiscoveryCursorProof;
         readonly detailProof: DiscoveryDetailProof;
         readonly revocationProof: DiscoveryRevocationProof;
-      } & ({ readonly scenario: 'revoked' } | { readonly orderProof: DiscoveryOrderProof; readonly scenario: 'order' }))
+      } & (
+          | { readonly scenario: 'revoked' }
+          | { readonly orderProof: DiscoveryOrderProof; readonly scenario: 'order' }
+          | {
+              readonly omissionProof: DiscoveryOmissionProof;
+              readonly orderProof: DiscoveryOrderProof;
+              readonly scenario: 'partialOmission' | 'allOmitted';
+            }
+        ))
     | ({
         readonly groupsProof: DiscoveryGroupsProof;
         readonly guestProof: DiscoveryGuestProof;
@@ -283,7 +298,7 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
       ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
     ];
   }
-  if (scenario === 'cursor' || scenario === 'order') {
+  if (['cursor', 'order', 'partialOmission', 'allOmitted'].includes(scenario)) {
     return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
   }
   const labels: string[] = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
@@ -321,6 +336,8 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
   input.scenario === 'cursor' ||
   input.scenario === 'revoked' ||
   input.scenario === 'order' ||
+  input.scenario === 'partialOmission' ||
+  input.scenario === 'allOmitted' ||
   input.scenario === 'localeChanged'
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
     : input.composition.revision;
@@ -423,6 +440,39 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
   return { caseCount: discoveryQuestionCounts[scenario], observations: questionOutcomes[scenario] };
 });
 
+const verifyDetailAnswers = Effect.fnUntraced(function* verifyDetailAnswers(
+  input: Extract<DiscoveryAnswers, { readonly detailProof: DiscoveryDetailProof }>,
+) {
+  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'detail') {
+    // The same Product opens once, then refuses after Assortment replaces its allow decision.
+    return { caseCount: 2, observations: { total: facts.exactSku.visibleProducts.length } };
+  }
+  if (
+    !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
+    !isDiscoveryRevocationProof(input.revocationProof, input.cursorProof, input.detailProof)
+  ) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'revoked') {
+    return { caseCount: 3, observations: {} };
+  }
+  if (!isDiscoveryOrderProof(input.orderProof, input.cursorProof, input.revocationProof)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'order') {
+    // All three globally ordered pages, replay refused, then the fresh page with no partial aggregates.
+    return { caseCount: 5, observations: { httpStatus: 409, outcomeCode: 'RESTART_REQUIRED' } };
+  }
+  if (!isDiscoveryOmissionProof(input.omissionProof, input.orderProof)) {
+    return yield* rejected();
+  }
+  // The baseline and one or both live policy conflicts. Never publish which Products were omitted.
+  return { caseCount: input.scenario === 'partialOmission' ? 2 : 3, observations: { httpStatus: 200 } };
+});
+
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
   input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
 ) {
@@ -461,27 +511,7 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
     // Three questions on two surfaces, before and after the activation.
     return { caseCount: 12, observations: {} };
   }
-  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  if (input.scenario === 'revoked' || input.scenario === 'order') {
-    if (
-      !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
-      !isDiscoveryRevocationProof(input.revocationProof, input.cursorProof, input.detailProof)
-    ) {
-      return yield* rejected();
-    }
-    if (input.scenario === 'order') {
-      if (!isDiscoveryOrderProof(input.orderProof, input.cursorProof, input.revocationProof)) {
-        return yield* rejected();
-      }
-      // All three globally ordered pages, replay refused, then the fresh page with no partial aggregates.
-      return { caseCount: 5, observations: { httpStatus: 409, outcomeCode: 'RESTART_REQUIRED' } };
-    }
-    return { caseCount: 3, observations: {} };
-  }
-  // The same Product opens once, then refuses after Assortment replaces its allow decision.
-  return { caseCount: 2, observations: { total: facts.exactSku.visibleProducts.length } };
+  return yield* verifyDetailAnswers(input);
 });
 
 const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
@@ -606,30 +636,32 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
 ) {
   const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
   const files = [
-    ['guest', 'guest-manifest.json', 'h1-01.jsonl'],
-    ['retail', 'retail-manifest.json', 'h1-02-retail.jsonl'],
-    ['sku', 'manifest.json', 'h1-03.jsonl'],
-    ['packaging', 'gtin-manifest.json', 'h1-04.jsonl'],
-    ['groups', 'groups-manifest.json', 'h1-05.jsonl'],
-    ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
-    ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
-    ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
-    ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
-    ['localeChanged', 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
-    ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
-    ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
-    ['policyIsolation', 'policy-isolation-manifest.json', 'h2-08.jsonl'],
-    ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
-    ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
-    ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
-    ['historicalSku', 'historical-sku-manifest.json', 'h3-03.jsonl'],
-    ['dualMatch', 'dual-match-manifest.json', 'h3-04.jsonl'],
-    ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
-    ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
-    ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
-    ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
-    ['unavailable', 'unavailable-manifest.json', 'h4-06.jsonl'],
-    ['order', 'order-manifest.json', 'h4-09.jsonl'],
+    [{ scenario: 'guest' }, 'guest-manifest.json', 'h1-01.jsonl'],
+    [{ scenario: 'retail' }, 'retail-manifest.json', 'h1-02-retail.jsonl'],
+    [{ scenario: 'sku' }, 'manifest.json', 'h1-03.jsonl'],
+    [{ scenario: 'packaging' }, 'gtin-manifest.json', 'h1-04.jsonl'],
+    [{ scenario: 'groups' }, 'groups-manifest.json', 'h1-05.jsonl'],
+    [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
+    [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
+    [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+    [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
+    [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
+    [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
+    [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
+    [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
+    [{ scenario: 'cursor' }, 'cursor-manifest.json', 'h2-10.jsonl'],
+    [{ scenario: 'normalizedSku' }, 'normalized-sku-manifest.json', 'h3-01.jsonl'],
+    [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+    [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
+    [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
+    [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
+    [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
+    [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
+    [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
+    [{ scenario: 'partialOmission' }, 'partial-omission-manifest.json', 'h4-04.jsonl'],
+    [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
+    [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
+    [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (
@@ -639,7 +671,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
       return yield* rejected();
     }
     for (const [scenario] of files) {
-      yield* verifyAnswers({ ...journey, scenario });
+      yield* verifyAnswers({ ...journey, ...scenario });
     }
     return yield* Effect.void;
   }
@@ -650,7 +682,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
   const results = yield* Effect.forEach(
     files,
     ([scenario, file, artifactRef]) =>
-      produceDiscoveryEvidence({ ...basis, artifactRef, scenario }).pipe(
+      produceDiscoveryEvidence({ ...basis, artifactRef, ...scenario }).pipe(
         Effect.map(({ manifest, row }) => ({ file, manifest, row })),
       ),
     { concurrency: 1 },

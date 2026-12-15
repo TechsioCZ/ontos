@@ -8,6 +8,8 @@ import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-co
 import {
   isDiscoveryCursorProof,
   isDiscoveryOrderProof,
+  isDiscoveryOmissionProof,
+  verifyDiscoveryOmissions,
   startDiscoveryOrder,
   isDiscoveryLocaleProof,
   verifyDiscoveryLocaleChange,
@@ -73,6 +75,7 @@ const orderedRequests = [
   ...requests.slice(6),
   orderedContinuation,
   orderedQuestion,
+  ...Array.from({ length: 3 }, () => ({ ...question, sort: 'TITLE_ASC' })),
 ];
 const orderedHits = limitHits.products.toSorted((left, right) => left.name.localeCompare(right.name, 'cs-CZ'));
 const orderedPage = (offset: number) => ({
@@ -85,6 +88,9 @@ const orderedResponses = new Map<number, Schema.JsonObject>([
   [6, { ...orderedPage(0), ...ready, nextCursor: firstToken }],
   [7, { ...orderedPage(2), ...ready, nextCursor: secondToken }],
   [8, { ...orderedPage(4), ...ready }],
+  [14, orderedPage(0)],
+  [15, { ...orderedPage(0), items: orderedHits.slice(1, 2) }],
+  [16, { ...orderedPage(0), items: [] }],
   [13, { ...orderedPage(0), facets: { state: 'unavailable' } }],
 ]);
 const journey = (
@@ -149,6 +155,118 @@ const journey = (
     return { configurationProof, count: () => calls, locale, proof, provide, revoke };
   });
 };
+
+const omissionJourney = Effect.fnUntraced(function* omissionJourney(
+  change?: Parameters<typeof journey>[0],
+  unavailableAt?: number,
+) {
+  const { count, proof, provide, revoke } = yield* journey(change, unavailableAt, 'order');
+  const finish = yield* startDiscoveryOrder(proof).pipe(provide);
+  const order = yield* finish(yield* revoke(yield* detailJourney(input.projectionRevision).run)).pipe(provide);
+  const events: string[] = [];
+  const generations = [randomUUID(), randomUUID(), randomUUID()];
+  const record = (label: string) =>
+    Effect.sync(() => {
+      events.push(`${label}:${count()}`);
+    });
+  const controls = {
+    conflictFirst: record('first'),
+    conflictSecond: record('second'),
+    observe: (omitted: 0 | 1 | 2) => record(String(omitted)).pipe(Effect.as(generations[omitted] ?? '')),
+  };
+  return { controls, count, events, order, provide, run: verifyDiscoveryOmissions(order, controls).pipe(provide) };
+});
+
+describe('Guest discovery omissions', () => {
+  it.effect('brackets each fresh read, binds the receipt and refuses replay', () =>
+    Effect.gen(function* verify() {
+      const { controls, count, events, order, provide, run } = yield* omissionJourney();
+      yield* Effect.flip(verifyDiscoveryOmissions({ ...order }, controls).pipe(provide));
+      expect(count()).toBe(14);
+      const receipt = yield* run;
+      expect(Reflect.ownKeys(receipt)).toStrictEqual([]);
+      expect(isDiscoveryOmissionProof(receipt, order)).toBe(true);
+      expect(isDiscoveryOmissionProof({ ...receipt }, order)).toBe(false);
+      expect(isDiscoveryOmissionProof(receipt, (yield* omissionJourney()).order)).toBe(false);
+      yield* Effect.flip(run);
+      expect(count()).toBe(17);
+      expect(events).toStrictEqual(['0:14', '0:15', 'first:15', '1:15', '1:16', 'second:16', '2:16', '2:17']);
+    }),
+  );
+  it.effect.each([14, 15, 16])('rejects failed read %i', (step) =>
+    Effect.gen(function* verify() {
+      const { count, run } = yield* omissionJourney(undefined, step);
+      yield* Effect.flip(run);
+      expect(count()).toBe(step + 1);
+    }),
+  );
+  it.effect.each([
+    { patch: { items: orderedPage(0).items.toReversed() }, step: 14 },
+    { patch: { facets: ready.facets }, step: 14 },
+    { patch: { items: orderedPage(0).items }, step: 15 },
+    { patch: { nextCursor: firstToken }, step: 15 },
+    { patch: { total: 0 }, step: 16 },
+    { patch: { items: orderedHits.slice(2, 3) }, step: 16 },
+    { patch: { extra: true }, step: 16 },
+  ] as const)('rejects wrong omission body %#', ({ patch, step }) =>
+    Effect.gen(function* verify() {
+      const { run } = yield* omissionJourney((index, _, body) => (index === step ? { ...body, ...patch } : body));
+      expect((yield* Effect.flip(run)).message).toBe(`D24 Guest: invalid omission stage ${step - 14}`);
+    }),
+  );
+  it.effect.each([
+    { step: 15, value: orderedHits[0]?.name },
+    { step: 15, value: orderedHits[0]?.productId },
+    { step: 16, value: orderedHits[1]?.productId },
+  ])('rejects omitted header data %#', ({ step, value }) =>
+    Effect.gen(function* verify() {
+      const { run } = yield* omissionJourney((index, headers, body) => {
+        if (index === step) {
+          headers.set('x-debug', value ?? '');
+        }
+        return body;
+      });
+      yield* Effect.flip(run);
+    }),
+  );
+  it.effect.each(['decimal', 'uppercase', 'stale', 'reused', 'drift', 'first', 'second', 'observe'])(
+    'rejects %s without leaking control data',
+    (fault) =>
+      Effect.gen(function* verify() {
+        const { controls, count, order, provide } = yield* omissionJourney();
+        const secret = Effect.fail(new Error('sensitive'));
+        const first = randomUUID();
+        const second = randomUUID();
+        const third = randomUUID();
+        const run = verifyDiscoveryOmissions(order, {
+          conflictFirst: fault === 'first' ? secret : controls.conflictFirst,
+          conflictSecond: fault === 'second' ? secret : controls.conflictSecond,
+          observe: (omitted) => {
+            if (fault === 'observe') {
+              return secret;
+            }
+            if (fault === 'decimal') {
+              return Effect.succeed('1');
+            }
+            if (fault === 'uppercase') {
+              return Effect.succeed('AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA');
+            }
+            if (fault === 'drift' && count() === 16) {
+              return Effect.succeed(third);
+            }
+            if (omitted === 0 || (fault === 'stale' && omitted === 1) || (fault === 'reused' && omitted === 2)) {
+              return Effect.succeed(first);
+            }
+            return Effect.succeed(omitted === 1 ? second : third);
+          },
+        }).pipe(provide);
+        expect((yield* Effect.flip(run)).message).toMatch(/^D24 Guest: invalid omission stage [012]$/u);
+        const stopped = count();
+        yield* Effect.flip(run);
+        expect(count()).toBe(stopped);
+      }),
+  );
+});
 
 describe('Guest discovery cursor', () => {
   it.effect('binds three title pages and the post-denial replay to the same activated cursor', () =>

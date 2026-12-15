@@ -17,6 +17,7 @@ import {
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
+type Omitted = 0 | 1 | 2;
 interface Input {
   readonly bearer: Redacted.Redacted;
   readonly catalog: Catalog;
@@ -31,6 +32,7 @@ const verified = new WeakMap<
   {
     readonly catalog: WeakRef<Catalog>;
     readonly checkLocale: (revision: string) => Effect.Effect<void, Error, HttpClient.HttpClient>;
+    readonly checkOmission: (omitted: Omitted) => Effect.Effect<void, Error, HttpClient.HttpClient>;
     readonly checkRevocation: Effect.Effect<void, Error, HttpClient.HttpClient>;
     readonly configuration: DiscoveryConfigurationProof;
     readonly revision: string;
@@ -81,6 +83,57 @@ export const isDiscoveryOrderProof = (
   const receipt = Schema.is(OrderProof)(proof) ? orders.get(proof) : undefined;
   return receipt?.cursor === cursor && receipt.revocation === revocation;
 };
+
+const isGeneration = Schema.is(Schema.String.check(Schema.isUUID()));
+const OmissionProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryOmissionProof'));
+export type DiscoveryOmissionProof = typeof OmissionProof.Type;
+const omissions = new WeakMap<object, DiscoveryOrderProof>();
+const attempted = new WeakSet<DiscoveryCursorProof>();
+export const isDiscoveryOmissionProof = (proof: typeof Schema.Unknown.Type, order: DiscoveryOrderProof) =>
+  Schema.is(OmissionProof)(proof) && omissions.has(proof) && omissions.get(proof) === order;
+
+interface OmissionControls {
+  readonly conflictFirst: Effect.Effect<void, Error>;
+  readonly conflictSecond: Effect.Effect<void, Error>;
+  readonly observe: (omitted: Omitted) => Effect.Effect<string, Error>;
+}
+export const verifyDiscoveryOmissions = Effect.fnUntraced(function* verifyDiscoveryOmissions(
+  order: DiscoveryOrderProof,
+  controls: OmissionControls,
+) {
+  const binding = orders.get(order);
+  if (binding === undefined || revocations.get(binding.revocation)?.cursor !== binding.cursor) {
+    return yield* Effect.fail(failure());
+  }
+  const receipt = verified.get(binding.cursor);
+  if (receipt === undefined || attempted.has(binding.cursor)) {
+    return yield* Effect.fail(failure());
+  }
+  attempted.add(binding.cursor);
+  const generations = new Set<string>();
+  for (const omitted of [0, 1, 2] as const) {
+    const stage = Effect.gen(function* stage() {
+      if (omitted === 1) {
+        yield* controls.conflictFirst;
+      } else if (omitted === 2) {
+        yield* controls.conflictSecond;
+      }
+      const before = yield* controls.observe(omitted);
+      if (!isGeneration(before) || before !== before.toLowerCase() || generations.has(before)) {
+        yield* Effect.fail(failure());
+      }
+      yield* receipt.checkOmission(omitted);
+      if ((yield* controls.observe(omitted)) !== before) {
+        yield* Effect.fail(failure());
+      }
+      generations.add(before);
+    });
+    yield* stage.pipe(Effect.catchCause(() => Effect.fail(new Error(`D24 Guest: invalid omission stage ${omitted}`))));
+  }
+  const proof = OmissionProof.make(Object.freeze({}));
+  omissions.set(proof, order);
+  return proof;
+});
 
 export const startDiscoveryOrder = Effect.fnUntraced(function* startDiscoveryOrder(cursor: DiscoveryCursorProof) {
   const receipt = verified.get(cursor);
@@ -250,18 +303,33 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     }
     return body;
   });
+  const hits = [0, 2, 5, 1, 3, 4].map((index) => ({
+    matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+    name: products[index],
+    productId: limitProductIds[index],
+  }));
+  const listing = (offset: number) => ({
+    items: hits.slice(offset, offset + 2),
+    sort: 'TITLE_ASC',
+    state: 'results',
+  });
+  const checkOmission = Effect.fnUntraced(function* checkOmission(omitted: Omitted) {
+    const baseline = listing(0);
+    for (const hit of baseline.items.slice(0, omitted)) {
+      if (hit.productId === undefined || hit.name === undefined) {
+        yield* Effect.fail(failure());
+      } else {
+        privateValues.add(hit.productId);
+        privateValues.add(hit.name);
+      }
+    }
+    const body = yield* ask(query, 200, undefined, { ...paginationLimit, sort: 'TITLE_ASC' });
+    if (!isDeepStrictEqual(body, { ...baseline, items: baseline.items.slice(omitted) })) {
+      yield* Effect.fail(failure());
+    }
+  });
+  const ready = (offset: number) => ({ ...listing(offset), facets: { items: [], state: 'ready' }, total: 6 });
   const startOrder = Effect.gen(function* startOrder() {
-    const hits = [0, 2, 5, 1, 3, 4].map((index) => ({
-      matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
-      name: products[index],
-      productId: limitProductIds[index],
-    }));
-    const listing = (offset: number) => ({
-      items: hits.slice(offset, offset + 2),
-      sort: 'TITLE_ASC',
-      state: 'results',
-    });
-    const ready = (offset: number) => ({ ...listing(offset), facets: { items: [], state: 'ready' }, total: 6 });
     const advance = Effect.fnUntraced(function* advance(offset: number, cursor?: string) {
       const body = yield* ask(query, 200, cursor, ordered);
       const next = body['nextCursor'];
@@ -370,6 +438,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     verified.set(proof, {
       catalog: new WeakRef(catalog),
       checkLocale,
+      checkOmission,
       checkRevocation,
       configuration,
       revision: projectionRevision,

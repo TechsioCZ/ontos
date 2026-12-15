@@ -163,14 +163,34 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
       kind: 'PRODUCT',
       productRef: { ...ASSORTMENT_CANONICAL_REFERENCES.product, resourceId: productId, tenantId },
     }) as const;
-  const bindVisibility = Effect.fnUntraced(function* bindVisibility(productId: string, effect: 'ALLOW' | 'DENY') {
+  const identities = new Set<string>([
+    ...productIds,
+    storefrontRegistrationId,
+    tenantId,
+    input.legalEntityId,
+    marketId,
+    associationId,
+    market.definitionRevisionRef.resourceId,
+  ]);
+  const claimIdentity = (id: string) => {
+    if (identities.has(id)) {
+      return false;
+    }
+    identities.add(id);
+    return true;
+  };
+  const bindVisibility = Effect.fnUntraced(function* bindVisibility(
+    productId: string,
+    effect: 'ALLOW' | 'DENY',
+    stableCode?: string,
+  ) {
     const rulePayload = yield* Schema.decodeEffect(CreateRulePayloadSchema)({
       effect,
       provenanceRef,
       purpose: 'VISIBILITY',
       reason,
       selector: productSelector(productId),
-      stableCode: `d24-${marketId}-${productId}`,
+      stableCode: stableCode ?? `d24-${marketId}-${productId}`,
     });
     const rule = yield* runDiscoveryOwnerAction(
       'create-rule',
@@ -184,6 +204,12 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
       rule.initialRuleRevisionRef.sourceRef.tenantId !== tenantId
     ) {
       return yield* Effect.fail(new Error(`Discovery fixture create-rule: missing committed ${effect} Rule receipt`));
+    }
+    if (
+      !claimIdentity(rule.stableRuleRef.resourceId) ||
+      !claimIdentity(rule.initialRuleRevisionRef.sourceRef.resourceId)
+    ) {
+      return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
     }
     const bindingPayload = yield* Schema.decodeEffect(CreateApplicabilityBindingPayloadSchema)({
       audience: { kind: 'SHARED' },
@@ -203,20 +229,16 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         new Error(`Discovery fixture create-applicability-binding: missing committed ${effect} Binding receipt`),
       );
     }
+    if (!claimIdentity(binding.applicabilityBindingRef.resourceId)) {
+      return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
+    }
     return { binding, rule };
   });
 
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
-  const limits = yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
-  const policies = [hidden, permitted, ...limits];
-  const ruleIds = new Set(policies.map(({ rule }) => rule.stableRuleRef.resourceId));
-  const revisionIds = new Set(policies.map(({ rule }) => rule.initialRuleRevisionRef.sourceRef.resourceId));
-  const bindingIds = new Set(policies.map(({ binding }) => binding.applicabilityBindingRef.resourceId));
-  if ([ruleIds, revisionIds, bindingIds].some((ids) => ids.size !== policies.length)) {
-    return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
-  }
+  yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
   const revokeVisibility = yield* Effect.cached(
     Effect.gen(function* revokeVisibility() {
       const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({
@@ -239,7 +261,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         revision.revisionNumber !== 2 ||
         ruleRevisionRef.revision !== '2' ||
         ruleRevisionRef.sourceRef.tenantId !== tenantId ||
-        revisionIds.has(ruleRevisionRef.sourceRef.resourceId)
+        !claimIdentity(ruleRevisionRef.sourceRef.resourceId)
       ) {
         return yield* Effect.fail(
           new Error('Discovery fixture create-rule-revision: unexpected DENY Revision receipt'),
@@ -282,7 +304,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         endedBindingRef.tenantId !== tenantId ||
         endedBindingRef.resourceId !== existingBindingRef.resourceId ||
         createdBindingRef.tenantId !== tenantId ||
-        bindingIds.has(createdBindingRef.resourceId)
+        !claimIdentity(createdBindingRef.resourceId)
       ) {
         return yield* Effect.fail(
           new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),
@@ -291,5 +313,24 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
       return { replacement, revision };
     }),
   );
-  return { association, hidden, market, marketId: market.marketRef.resourceId, permitted, revokeVisibility };
+  // Keep the original ALLOW active: a second stable rule at equal specificity conflicts with it.
+  const conflict = (productId: string): Effect.Effect<void, Error> =>
+    Effect.asVoid(bindVisibility(productId, 'DENY', `d26-conflict-${marketId}-${productId}`));
+  const [first, , second] = input.limitProductIds;
+  if (first === undefined || second === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture missing conflict Products'));
+  }
+  const conflictFirst = yield* Effect.cached(conflict(first));
+  const conflictSecond = yield* Effect.cached(conflict(second));
+  return {
+    association,
+    commercialScope,
+    conflictFirst,
+    conflictSecond,
+    hidden,
+    market,
+    marketId: market.marketRef.resourceId,
+    permitted,
+    revokeVisibility,
+  };
 });

@@ -9,6 +9,7 @@ import {
   startDiscoveryCursor,
   startDiscoveryOrder,
   verifyDiscoveryLocaleChange,
+  verifyDiscoveryOmissions,
   verifyDiscoveryRevocation,
 } from '../../integration/support/commerce-search-discovery-cursor.mts';
 import { runDiscoveryPrivateFacts } from '../../integration/support/commerce-search-discovery-private-facts.mts';
@@ -91,6 +92,9 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     denied,
     restart,
     { ...orderPage(0), facets: { state: 'unavailable' } },
+    orderPage(0),
+    { ...orderPage(0), items: orderPage(0).items.slice(1) },
+    { ...orderPage(0), items: [] },
   ] as const;
   let index = 0;
   const cursorClient = replies(() => {
@@ -109,6 +113,18 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   const detailProof = yield* detailJourney(projectionRevision).run;
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof).pipe(cursorClient);
   const orderProof = yield* finishOrder(revocationProof).pipe(cursorClient);
+  const epochs = [randomUUID(), randomUUID(), randomUUID()] as const;
+  let stage = 0;
+  const omissionProof = yield* verifyDiscoveryOmissions(orderProof, {
+    conflictFirst: Effect.sync(() => {
+      stage = 1;
+    }),
+    conflictSecond: Effect.sync(() => {
+      stage = 2;
+    }),
+    observe: (omitted) =>
+      omitted === stage ? Effect.succeed(epochs[omitted]) : Effect.fail(new Error('Unexpected omission stage')),
+  }).pipe(cursorClient);
   if (index !== pages.length) {
     throw new Error('Unused cursor replies');
   }
@@ -117,6 +133,7 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     detailProof,
     englishProjectionRevision,
     localeProof,
+    omissionProof,
     orderProof,
     privateFactsProof,
     revocationProof,

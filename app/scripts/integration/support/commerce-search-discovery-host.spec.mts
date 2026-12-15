@@ -42,6 +42,7 @@ import {
   startDiscoveryCursor,
   startDiscoveryOrder,
   verifyDiscoveryLocaleChange,
+  verifyDiscoveryOmissions,
   verifyDiscoveryRevocation,
 } from './commerce-search-discovery-cursor.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
@@ -56,6 +57,7 @@ import { startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
+import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
@@ -284,14 +286,18 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const packaging = yield* seedDiscoveryPackage(access, permittedSources);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
-  const { marketId, revokeVisibility } = yield* seedDiscoveryPolicy({
-    ...access,
+  const policy = {
     hiddenProductId: catalog.hidden,
     legalEntityId,
     limitProductIds,
     permittedProductId: catalog.permitted,
     storefrontAppId,
     storefrontRegistrationId,
+    tenantId,
+  };
+  const { commercialScope, conflictFirst, conflictSecond, marketId, revokeVisibility } = yield* seedDiscoveryPolicy({
+    ...access,
+    ...policy,
   });
   // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
   const finishGuest = yield* startDiscoveryGuest({
@@ -421,6 +427,19 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
   const orderProof = yield* finishOrder(revocationProof);
+  const omissionProof = yield* verifyDiscoveryOmissions(orderProof, {
+    conflictFirst,
+    conflictSecond,
+    observe: observeDiscoveryOmissions({
+      ...policy,
+      ...slice,
+      admin,
+      commercialScope,
+      executor: host.executor,
+      principalId: host.staffPrincipalId,
+      projectionRevision,
+    }),
+  });
   return {
     browseCategory: categories.browseCategory,
     browseChild: categories.browseChild,
@@ -436,6 +455,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     guestProof,
     limitProductIds,
     localeProof,
+    omissionProof,
     orderProof,
     policyIsolationProof,
     privateFactsProof,

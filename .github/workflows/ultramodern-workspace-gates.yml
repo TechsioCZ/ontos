@@ -1362,6 +1362,8 @@ jobs:
           verify_discovery 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION' blank-manifest.json h4-01.jsonl
           verify_discovery 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION' invalid-manifest.json h4-02.jsonl
           verify_discovery 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION' empty-manifest.json h4-03.jsonl
+          verify_discovery 'commerce/#1707/H4-04/d24/NATIVE_COMPOSITION' partial-omission-manifest.json h4-04.jsonl
+          verify_discovery 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITION' all-omitted-manifest.json h4-05.jsonl
           verify_discovery 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION' unavailable-manifest.json h4-06.jsonl
           verify_discovery 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION' order-manifest.json h4-09.jsonl
 
@@ -1415,6 +1417,10 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h4-02.jsonl
             ${{ runner.temp }}/commerce-search-evidence/empty-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/partial-omission-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/all-omitted-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-05.jsonl
             ${{ runner.temp }}/commerce-search-evidence/unavailable-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/order-manifest.json
