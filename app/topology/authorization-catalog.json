@@ -7999,6 +7999,38 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.assortment-retail-profile-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-profiles",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.assortment-retail-profile-current",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.billing-address.clear-default",
             "kind": "action",
             "modes": [

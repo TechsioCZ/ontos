@@ -140,7 +140,9 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
@@ -471,6 +473,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'apply-customer-group-membership-source-action': ApplyCustomerGroupMembershipSourceActionApi,
       'assign-counterparty-price-group-action': AssignCounterpartyPriceGroupActionApi,
       'assign-customer-price-group-action': AssignCustomerPriceGroupActionApi,
+      'assortment-retail-profile-current': AssortmentRetailProfileCurrentApi,
       'change-customer-profile-ico-action': ChangeCustomerProfileIcoActionApi,
       'change-organization-customer-profile-ico-action': ChangeOrganizationCustomerProfileIcoActionApi,
       'commerce-quantity-policy-current': CommerceQuantityPolicyCurrentApi,
@@ -720,6 +723,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'ensure-retail-customer-profile-action',
         operationKey: 'ensureRetailCustomerProfileAction.execute',
         registration: ensureRetailCustomerProfileAction,
+      },
+      {
+        apiKey: 'assortment-retail-profile-current',
+        operationKey: 'assortmentRetailProfileCurrent.execute',
+        registration: assortmentRetailProfileCurrentRead,
       },
       {
         apiKey: 'guest-discovery-slice-basis',

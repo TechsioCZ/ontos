@@ -5,6 +5,8 @@
   "description": "Commerce Customer Context-owned consumer views of the operations a channel consumer calls, and their clients.",
   "type": "module",
   "exports": {
+    "./assortment-retail-profile-current": "./src/apis/assortment-retail-profile-current.ts",
+    "./assortment-retail-profile-current/client": "./src/api/assortment-retail-profile-current-client.ts",
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-access-invitation-acceptance": "./src/counterparty-access-invitation-acceptance.ts",
     "./counterparty-access-invitations": "./src/counterparty-access-invitations.ts",
@@ -61,6 +63,7 @@
   "ontosContractOwner": {
     "appId": "commerce-customer-context",
     "moduleApis": [
+      "assortment-retail-profile-current",
       "guest-discovery-slice-basis",
       "guest-storefront-discovery-context",
       "issue-storefront-discovery-proof",

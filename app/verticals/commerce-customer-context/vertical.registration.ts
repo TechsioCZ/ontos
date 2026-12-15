@@ -84,6 +84,7 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
@@ -273,6 +274,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'assortment-retail-profile-current': () =>
+        import('@app/commerce-customer-context-contracts/assortment-retail-profile-current/client'),
       'commerce-quantity-policy-current': () => import('./src/api/commerce-quantity-policy-current-client.ts'),
       'commerce-quantity-resolution': () => import('./src/api/commerce-quantity-resolution-client.ts'),
       'counterparty-access-invitation-read': () => import('./src/api/counterparty-access-invitation-read-client.ts'),
@@ -464,6 +467,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerSourceRouteRead,
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
+    assortmentRetailProfileCurrentRead,
     guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,

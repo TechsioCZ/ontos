@@ -1,3 +1,4 @@
+import type { AssortmentBindingAudience } from '@app/assortment-contracts/policy-event-fields';
 import type { AssortmentCatalogSelector, AssortmentCommercialScope } from './decision-contracts.ts';
 
 /** Lower-case hyphenated UUID, the only spelling an owner identity is compared in. */
@@ -16,6 +17,10 @@ export const ASSORTMENT_CANONICAL_REFERENCES = {
   channel: { moduleId: 'commerce.channel', resourceType: 'commerce.channel.channel' },
   market: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
   product: { moduleId: catalogModule, resourceType: 'commerce.catalog.product' },
+  retailProfile: {
+    moduleId: 'commerce.customer-context',
+    resourceType: 'commerce.customer-context.retail-customer-profile',
+  },
   storefront: {
     moduleId: 'commerce.storefront-registry',
     resourceType: 'commerce.storefront-registry.storefront-application',
@@ -60,4 +65,15 @@ export const hasCanonicalAssortmentSelectorReference = (selector: AssortmentCata
     return isRefOf(selector.categoryRef, 'category');
   }
   return selector.kind !== 'VARIANT' || isRefOf(selector.variantRef, 'variant');
+};
+
+export const canonicalRetailBindingProfileId = (
+  audience: AssortmentBindingAudience,
+  tenantId: string,
+): string | undefined => {
+  if (audience.kind !== 'SUBJECT' || audience.subject.kind !== 'RETAIL_CUSTOMER_PROFILE') {
+    return undefined;
+  }
+  const { profileRef } = audience.subject;
+  return profileRef.tenantId === tenantId && isRefOf(profileRef, 'retailProfile') ? profileRef.resourceId : undefined;
 };

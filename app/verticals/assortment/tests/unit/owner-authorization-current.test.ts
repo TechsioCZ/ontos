@@ -695,6 +695,7 @@ const proposedProduct = {
   resourceType: 'commerce.catalog.product',
   tenantId,
 };
+const currentProfileId = '50000000-0000-4000-8000-000000000003';
 const proposedOwner = Layer.provide(
   assortmentOwnerAuthorizationOverlayLive,
   Layer.merge(
@@ -704,7 +705,10 @@ const proposedOwner = Layer.provide(
     Layer.succeed(AssortmentProposedOwnerCurrentness, {
       bindingScope: (_, __, binding) =>
         Effect.succeed(
-          binding.audience.kind === 'SHARED' &&
+          (binding.audience.kind === 'SHARED' ||
+            (binding.audience.kind === 'SUBJECT' &&
+              binding.audience.subject.kind === 'RETAIL_CUSTOMER_PROFILE' &&
+              binding.audience.subject.profileRef.resourceId === currentProfileId)) &&
             binding.commercialScope.commerceMarketRef !== undefined &&
             binding.commercialScope.storefrontRef !== undefined,
         ),
@@ -1006,6 +1010,58 @@ const oldProductRevision = {
   selectorTargetResourceType: proposedProduct.resourceType,
   stableRuleId: stableRule.stableRuleId,
 };
+const retailBindingRequest = (profileId: string, channel = 'B2C') => {
+  const proposal = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    audience: {
+      kind: 'SUBJECT',
+      subject: {
+        kind: 'RETAIL_CUSTOMER_PROFILE',
+        profileRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: profileId,
+          resourceType: 'commerce.customer-context.retail-customer-profile',
+          tenantId,
+        },
+      },
+    },
+    commercialScope: { ...retailScope, channelRef: { ...retailScope.channelRef, resourceId: channel } },
+    effectiveFrom: '2021-01-01T00:00:00.000Z',
+    provenanceRef: 'source',
+    reason: 'hide product',
+    ruleRevisionRef: {
+      ownerModuleId: 'commerce.assortment',
+      revision: '1',
+      sourceRef: { ...revisionRef, tenantId },
+    },
+  });
+  return ownerInput(createBindingCurrentnessTarget(proposal, scope), {
+    operationKey: 'commerce.assortment.create-applicability-binding',
+  });
+};
+
+it.effect('authorizes a retail profile only for a Current B2C visibility DENY on one active Product', () =>
+  Effect.gen(function* retailProfileDeny() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const deny = { ...oldProductRevision, effect: 'DENY' };
+    const current = retailBindingRequest(currentProfileId);
+    expect(yield* overlay.authorize(transaction([[deny], []]), current)).toBe('allowed');
+    for (const row of [
+      oldProductRevision,
+      { ...deny, purpose: 'PURCHASE' },
+      { ...deny, selectorKind: 'ALL' },
+      { ...deny, selectorTargetResourceId: '50000000-0000-4000-8000-000000000002' },
+    ]) {
+      expect(yield* overlay.authorize(transaction([[row], []]), current)).toBe('unavailable');
+    }
+    for (const other of [
+      retailBindingRequest('50000000-0000-4000-8000-000000000004'),
+      retailBindingRequest(currentProfileId, 'B2B'),
+    ]) {
+      expect(yield* overlay.authorize(transaction([[deny], []]), other)).not.toBe('allowed');
+    }
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
 const newProductRevision = {
   ...oldProductRevision,
   recordedAt: new Date('2026-09-27T00:00:00Z'),

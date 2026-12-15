@@ -15,7 +15,10 @@ import type {
 } from '../../shared/actions/policy-administration.ts';
 import { ruleRetirementFacts, ruleRevisions } from '../database/schema.ts';
 import { and, eq } from 'drizzle-orm';
-import { hasCanonicalAssortmentSelectorReference } from '../../shared/domain/canonical-references.ts';
+import {
+  canonicalRetailBindingProfileId,
+  hasCanonicalAssortmentSelectorReference,
+} from '../../shared/domain/canonical-references.ts';
 import { AssortmentCommercialScopeSchema, CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
 import type {
@@ -314,6 +317,7 @@ const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(fu
   scope: OperationalScope,
   at: DateTime.Utc,
   { ownerModuleId, revision, sourceRef }: CreateApplicabilityBindingPayload['ruleRevisionRef'],
+  requiredEffect?: 'DENY',
 ) {
   if (sourceRef.tenantId !== scope.tenantId || ownerModuleId !== 'commerce.assortment') {
     return Option.none();
@@ -329,6 +333,7 @@ const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(fu
     String(row.revisionNumber) !== revision ||
     row.recordedAt.getTime() > DateTime.toEpochMillis(at) ||
     row.purpose !== 'VISIBILITY' ||
+    (requiredEffect !== undefined && row.effect !== requiredEffect) ||
     row.selectorKind !== 'PRODUCT'
   ) {
     return Option.none();
@@ -574,6 +579,48 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       return productDecision(yield* product(scope, operationAt, next.value));
     }).pipe(Effect.orElseSucceed((): OwnerAuthorizationDecision => 'unavailable'));
 
+  const bindingDecision: ProposedCurrentnessCheck = (transaction, input, target) => {
+    const { operationAt, operationKey, scope } = input;
+    if (
+      target.kind !== 'assortment_binding' ||
+      target.mode !== 'create' ||
+      operationKey !== 'commerce.assortment.create-applicability-binding' ||
+      target.proposal === undefined
+    ) {
+      return null;
+    }
+    const binding = target.proposal;
+    const { channelRef, commerceMarketRef, storefrontRef } = binding.commercialScope;
+    const retail = canonicalRetailBindingProfileId(binding.audience, scope.tenantId) !== undefined;
+    if (
+      (binding.audience.kind !== 'SHARED' && !retail) ||
+      channelRef.resourceId !== 'B2C' ||
+      commerceMarketRef === undefined ||
+      storefrontRef === undefined
+    ) {
+      return null;
+    }
+    return Effect.gen(function* proveProposedBinding() {
+      const selected = yield* proposedBindingProduct(
+        transaction,
+        scope,
+        operationAt,
+        binding.ruleRevisionRef,
+        retail ? 'DENY' : undefined,
+      );
+      if (Option.isNone(selected)) {
+        if (retail) {
+          return 'unavailable' as const;
+        }
+        return yield* ordinaryOwnerDecision(transaction, input, target);
+      }
+      if (!(yield* bindingScope(scope, operationAt, binding))) {
+        return 'unavailable' as const;
+      }
+      return productDecision(yield* product(scope, operationAt, selected.value));
+    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationDecision => 'unavailable'));
+  };
+
   const check: ProposedCurrentnessCheck = (transaction, input, target) => {
     const { operation, operationAt, operationKey, scope } = input;
     if (operation !== 'action') {
@@ -606,37 +653,7 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
     if (boundary !== undefined) {
       return boundaryDecision(input, boundary);
     }
-    if (
-      target.kind !== 'assortment_binding' ||
-      target.mode !== 'create' ||
-      operationKey !== 'commerce.assortment.create-applicability-binding' ||
-      target.proposal === undefined
-    ) {
-      return null;
-    }
-    const binding = target.proposal;
-    const { channelRef, commerceMarketRef, storefrontRef } = binding.commercialScope;
-    // Only a SHARED B2C Binding of one Market and storefront needs the owners' proof; every other Binding keeps the
-    // ordinary assessment.
-    if (
-      binding.audience.kind !== 'SHARED' ||
-      channelRef.resourceId !== 'B2C' ||
-      commerceMarketRef === undefined ||
-      storefrontRef === undefined
-    ) {
-      return null;
-    }
-    return Effect.gen(function* proveProposedBinding() {
-      const selected = yield* proposedBindingProduct(transaction, scope, operationAt, binding.ruleRevisionRef);
-      if (Option.isNone(selected)) {
-        // Not a Current VISIBILITY PRODUCT revision: the ordinary assessment decides.
-        return yield* ordinaryOwnerDecision(transaction, input, target);
-      }
-      if (!(yield* bindingScope(scope, operationAt, binding))) {
-        return 'unavailable' as const;
-      }
-      return productDecision(yield* product(scope, operationAt, selected.value));
-    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationDecision => 'unavailable'));
+    return bindingDecision(transaction, input, target);
   };
   return check;
 });

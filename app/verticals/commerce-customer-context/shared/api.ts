@@ -93,6 +93,7 @@ import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-a
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
 import { GrantRetailPortalPermissionActionApi } from './apis/grant-retail-portal-permission-action.ts';
 import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
@@ -309,6 +310,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GrantRetailPortalPermissionActionApi
   | typeof GuestAttributionStatusApi
+  | typeof AssortmentRetailProfileCurrentApi
   | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
   | typeof GuestStorefrontDiscoveryContextApi
@@ -488,6 +490,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
   .addHttpApi(GrantRetailPortalPermissionActionApi)
   .addHttpApi(GuestAttributionStatusApi)
+  .addHttpApi(AssortmentRetailProfileCurrentApi)
   .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)

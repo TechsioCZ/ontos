@@ -4,6 +4,11 @@ import {
   assortmentProductCurrentOperation,
 } from '@app/catalog-selection-contracts/assortment-product-current';
 import {
+  AssortmentRetailProfileCurrentApi,
+  AssortmentRetailProfileCurrentRequestSchema,
+  assortmentRetailProfileCurrentOperation,
+} from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
+import {
   CurrentMarketCatalogApi,
   currentMarketCatalogOperation,
 } from '@app/commerce-market-catalog/api/current-market-catalog';
@@ -25,6 +30,7 @@ import type { SecureRandom } from 'effect/crypto';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
+import { canonicalRetailBindingProfileId } from '../../shared/domain/canonical-references.ts';
 import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import type { ProposedCounterpartyCurrentness } from '../services/assortment-proposed-owner-currentness.ts';
 
@@ -56,6 +62,13 @@ const ownerRequirements = [
   { action: 'commerce.assortment.create-rule', ...productOwner, name: 'rule-product' },
   { action: 'commerce.assortment.create-rule-revision', ...productOwner, name: 'rule-revision-product' },
   ...bindingRequirements('commerce.assortment.create-applicability-binding', 'binding'),
+  {
+    action: 'commerce.assortment.create-applicability-binding',
+    capability: 'commerce.customer-context.assortment-retail-profile-current.read',
+    name: 'binding-retail-profile',
+    provider: assortmentRetailProfileCurrentOperation.provider,
+    scope: 'subject',
+  },
   ...bindingRequirements('commerce.assortment.replace-applicability-binding', 'binding-replacement'),
   {
     action: boundaryAction,
@@ -201,10 +214,9 @@ interface Period {
 const includesAt = (period: Period, at: DateTime.Utc): boolean =>
   DateTime.Order(period.startsAt, at) <= 0 && (period.endsAt === undefined || DateTime.Order(at, period.endsAt) < 0);
 
-const matchesSharedB2CScope = (binding: CreateApplicabilityBindingPayload, scope: OperationalScope): boolean => {
+const matchesB2CScope = (binding: CreateApplicabilityBindingPayload, scope: OperationalScope): boolean => {
   const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
   return (
-    binding.audience.kind === 'SHARED' &&
     scope.legalEntityId !== undefined &&
     sellingLegalEntityRef.resourceId === scope.legalEntityId &&
     ((sellingLegalEntityRef.moduleId === 'core.identity' &&
@@ -231,11 +243,13 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
   }) {
     const { at, binding, crypto, scope } = input;
     const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
+    const profileId = canonicalRetailBindingProfileId(binding.audience, scope.tenantId);
     if (
+      (binding.audience.kind !== 'SHARED' && profileId === undefined) ||
       commerceMarketRef === undefined ||
       storefrontRef === undefined ||
       scope.legalEntityId === undefined ||
-      !matchesSharedB2CScope(binding, scope)
+      !matchesB2CScope(binding, scope)
     ) {
       return false;
     }
@@ -305,7 +319,30 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
       }),
       { concurrency: 1 },
     );
-    return proved.filter(Boolean).length === 1;
+    if (proved.filter(Boolean).length !== 1) {
+      return false;
+    }
+    if (profileId === undefined) {
+      return true;
+    }
+    const payload = yield* Schema.decodeUnknownEffect(AssortmentRetailProfileCurrentRequestSchema)({
+      profileId,
+      sellingLegalEntityId: scope.legalEntityId,
+      tenantId: scope.tenantId,
+    });
+    const client = yield* ownerClient(
+      AssortmentRetailProfileCurrentApi,
+      { appId: 'commerce-customer-context', legalEntityScope: 'subject', scope },
+      crypto,
+    );
+    const answer = yield* client.assortmentRetailProfileCurrent.execute({ payload });
+    return (
+      answer.status === 'CURRENT' &&
+      answer.tenantId === payload.tenantId &&
+      answer.sellingLegalEntityId === payload.sellingLegalEntityId &&
+      answer.profileId === payload.profileId &&
+      DateTime.Order(answer.observedAt, at) >= 0
+    );
   },
   Effect.orElseSucceed(() => false),
 );
