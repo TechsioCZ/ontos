@@ -23,6 +23,7 @@ import {
   CursorSealUnavailable,
   MAX_DISCOVERY_CURSOR_AGE_MS,
   RestartRequired,
+  authenticateDiscoveryCursor,
   openDiscoveryCursor,
   sealDiscoveryCursor,
 } from '../../src/query/cursor.ts';
@@ -104,6 +105,19 @@ it.effect('round trips the Core keyset with canonical object ordering and a fres
     expect(reorderedFilters.map(Object.keys).join(',') === filters.map(Object.keys).join(',')).toBe(false);
     const opened = yield* openDiscoveryCursor({ binding: sameMeaning, token: first });
     expect(coreSearchStableJson(opened) === coreSearchStableJson(cursor)).toBe(true);
+  }).pipe(Effect.provide(keyring)),
+);
+
+it.effect('requires the authenticated compiled plan and rechecks expiry after filter lookup', () =>
+  Effect.gen(function* compiledPlan() {
+    const requestDigest = 'b'.repeat(64);
+    const token = yield* sealDiscoveryCursor({ binding, cursor: cursorInput, requestDigest });
+    yield* expectRestart(token);
+    const open = yield* authenticateDiscoveryCursor({ binding, token });
+    yield* expectTagOnlyFailure(open(cursorInput.fingerprint), Schema.is(RestartRequired));
+    expect(yield* open(requestDigest)).toEqual(cursorInput);
+    yield* TestClock.adjust(MAX_DISCOVERY_CURSOR_AGE_MS);
+    yield* expectTagOnlyFailure(open(requestDigest), Schema.is(RestartRequired));
   }).pipe(Effect.provide(keyring)),
 );
 

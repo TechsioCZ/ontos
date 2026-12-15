@@ -83,6 +83,7 @@ import { storefrontSearchOperation } from '@app/commerce-search-contracts/storef
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { facetOptionsOf } from '../../src/projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import {
@@ -1016,7 +1017,17 @@ const pipelineVariants = (productRef: ReturnType<typeof catalogRef<'product'>>, 
       },
     ],
     codes: [],
-    effectiveValues: [],
+    effectiveValues: [
+      {
+        definitionRef: colorAxis,
+        definitionRevision: 1,
+        scope: 'B2C_GUEST_DISCOVERY',
+        sourceLevel: 'VARIANT',
+        sourceRevision: 1,
+        uses: ['FACET'],
+        value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: red.text },
+      },
+    ],
     identityUses: ['DISPLAY'],
     lifecycle: 'ACTIVE',
     packages: [],
@@ -1120,12 +1131,23 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     storefrontId: pipelineStorefront,
     tenantId: pipelineTenant,
   });
+  const optionsSection =
+    patch === undefined
+      ? pipelineSection
+      : ({ layers: [{ kind: 'TENANT', options: patch }], schemaVersion: 1 } as const);
+  const { options } = yield* resolveEffectivePolicy({
+    businessDefaults: discoveryDefaultsV1,
+    revisionId: 'options',
+    scope: { languageTag: pipelineLanguage, storefrontAppId: pipelineStorefront, tenantId: pipelineTenant },
+    section: optionsSection,
+  });
+  const facetOptions = yield* facetOptionsOf(options);
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',
     language: pipelineLanguage,
     metrics: [],
-    options: discoveryDefaultsV1.options,
+    options,
   });
   const unit = yield* discoveryProjectionUnit({ laneId: pipelineLane, tenantId: pipelineTenant });
   const {
@@ -1139,9 +1161,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     {
       projectionKey,
       sources: [{ moduleId, resourceType }],
-      structured: legacy
-        ? laneProfile
-        : { ...laneProfile, facetDictionaryBinding: facetMappingBinding(pipelineFacetOptions) },
+      structured: legacy ? laneProfile : { ...laneProfile, facetDictionaryBinding: facetMappingBinding(facetOptions) },
       validateCoverage: () => Effect.void,
       workers: [{ producerModuleKey: moduleId, topic, workerKey }],
       writerModuleKey,
@@ -1196,7 +1216,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             }),
             step: 'PAGE',
           },
-          facetOptions: pipelineFacetOptions,
+          facetOptions,
           languageTag: pipelineLanguage,
           lexicalAttributeRefs: [],
           projectionVersion: '1',
@@ -1325,10 +1345,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             Effect.succeed({
               lexicon: pipelineSection,
               merchandising: pipelineSection,
-              options:
-                patch === undefined
-                  ? pipelineSection
-                  : { layers: [{ kind: 'TENANT', options: patch }], schemaVersion: 1 },
+              options: optionsSection,
             }),
         },
         directory: {
@@ -1507,6 +1524,40 @@ describe('storefront reads on the discovery pipeline', () => {
     Effect.gen(function* hiddenBrandFilter() {
       const pipeline = yield* storefrontPipeline(listingKey);
       const filters = { brands: [catalogRef('brand', '9')] };
+      const failure = yield* Effect.flip(
+        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, filters }, pipeline.context)),
+      );
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
+  it.effect('keeps Products but refuses ambiguous facets and filters when an axis is also descriptive', () =>
+    Effect.gen(function* ambiguousFacetRoles() {
+      const pipeline = yield* storefrontPipeline(listingKey, {
+        patch: {
+          facetSelections: [
+            { enabled: true, key: { definitionRef: colorAxis, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
+          ],
+        },
+        withAxes: true,
+      });
+      const listing = { ...tableQuery, facets: 'include' } as const;
+      const { result } = yield* pipeline.provide(runStorefrontProductSearch(listing, pipeline.context));
+      expect(result).toMatchObject({
+        facets: { state: 'unavailable' },
+        products: { hits: [expect.anything(), expect.anything()], total: { value: 2 } },
+        state: 'results',
+      });
+      expect(result).not.toHaveProperty('facets.groups');
+      // The second Product has only red in both roles. Equal counts still cannot identify the role.
+      const selected = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...listing, filters: { categories: pipelineCategories.slice(1) } },
+          pipeline.context,
+        ),
+      );
+      expect(selected.result).toMatchObject({ facets: { state: 'unavailable' }, products: { total: { value: 1 } } });
+      const filters = { attributes: [{ definitionRef: colorAxis, values: [red] }] };
       const failure = yield* Effect.flip(
         pipeline.provide(runStorefrontProductSearch({ ...tableQuery, filters }, pipeline.context)),
       );
