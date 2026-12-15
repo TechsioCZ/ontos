@@ -28,39 +28,35 @@ import type { CreateApplicabilityBindingPayload } from '../../shared/actions/pol
 import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import type { ProposedCounterpartyCurrentness } from '../services/assortment-proposed-owner-currentness.ts';
 
-const ruleAction = 'commerce.assortment.create-rule';
-const bindingAction = 'commerce.assortment.create-applicability-binding';
+const productOwner = {
+  capability: 'commerce.catalog.assortment-product-current.read',
+  provider: assortmentProductCurrentOperation.provider,
+  scope: 'tenant',
+} as const;
+const bindingRequirements = <Action extends string>(action: Action, prefix: string) =>
+  [
+    { action, ...productOwner, name: `${prefix}-product` },
+    {
+      action,
+      capability: 'commerce.market-catalog.market-catalog.read',
+      name: `${prefix}-market`,
+      provider: currentMarketCatalogOperation.provider,
+      scope: 'subject',
+    },
+    {
+      action,
+      capability: 'commerce.storefront-registry.storefront-application.read-current',
+      name: `${prefix}-storefront`,
+      provider: currentStorefrontApplicationOperation.provider,
+      scope: 'subject',
+    },
+  ] as const;
 const boundaryAction = 'commerce.assortment.create-closed-assortment-boundary';
-const productCurrentCapability = 'commerce.catalog.assortment-product-current.read';
 const ownerRequirements = [
-  {
-    action: ruleAction,
-    capability: productCurrentCapability,
-    name: 'rule-product',
-    provider: assortmentProductCurrentOperation.provider,
-    scope: 'tenant',
-  },
-  {
-    action: bindingAction,
-    capability: productCurrentCapability,
-    name: 'binding-product',
-    provider: assortmentProductCurrentOperation.provider,
-    scope: 'tenant',
-  },
-  {
-    action: bindingAction,
-    capability: 'commerce.market-catalog.market-catalog.read',
-    name: 'binding-market',
-    provider: currentMarketCatalogOperation.provider,
-    scope: 'subject',
-  },
-  {
-    action: bindingAction,
-    capability: 'commerce.storefront-registry.storefront-application.read-current',
-    name: 'binding-storefront',
-    provider: currentStorefrontApplicationOperation.provider,
-    scope: 'subject',
-  },
+  { action: 'commerce.assortment.create-rule', ...productOwner, name: 'rule-product' },
+  { action: 'commerce.assortment.create-rule-revision', ...productOwner, name: 'rule-revision-product' },
+  ...bindingRequirements('commerce.assortment.create-applicability-binding', 'binding'),
+  ...bindingRequirements('commerce.assortment.replace-applicability-binding', 'binding-replacement'),
   {
     action: boundaryAction,
     capability: 'party.registry.counterparty-current.read',
@@ -68,13 +64,7 @@ const ownerRequirements = [
     provider: counterpartyCurrentOperation.provider,
     scope: 'subject',
   },
-  {
-    action: boundaryAction,
-    capability: productCurrentCapability,
-    name: 'boundary-product',
-    provider: assortmentProductCurrentOperation.provider,
-    scope: 'tenant',
-  },
+  { action: boundaryAction, ...productOwner, name: 'boundary-product' },
 ] as const;
 export const assortmentProposedOwnerRequirements = ownerRequirements.map(
   ({ action, capability, name, provider, scope }) => ({

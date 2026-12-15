@@ -24,10 +24,14 @@ import { historicalOwnerTarget } from '../../../../packages/core-runtime/tests/s
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
+  CreateRuleRevisionPayloadSchema,
+  ReplaceApplicabilityBindingPayloadSchema,
 } from '../../shared/actions/policy-administration.ts';
 import {
   createBindingCurrentnessTarget,
   createRuleCurrentnessTarget,
+  createRuleRevisionCurrentnessTarget,
+  replaceBindingCurrentnessTarget,
 } from '../../src/actions/policy-administration-support.ts';
 import { AssortmentProposedOwnerCurrentness } from '../../src/services/assortment-proposed-owner-currentness.ts';
 import type { ProposedCounterpartyCurrentness } from '../../src/services/assortment-proposed-owner-currentness.ts';
@@ -785,37 +789,39 @@ it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, never a
   }).pipe(Effect.provide(notActiveOwner)),
 );
 
+const retailScope = {
+  channelRef: {
+    moduleId: 'commerce.channel',
+    resourceId: 'B2C',
+    resourceType: 'commerce.channel.channel',
+    tenantId,
+  },
+  commerceMarketRef: {
+    moduleId: 'commerce.market-catalog',
+    resourceId: '50000000-0000-4000-8000-000000000001',
+    resourceType: 'commerce.market-catalog.market',
+    tenantId,
+  },
+  sellingLegalEntityRef: {
+    moduleId: 'core.identity',
+    resourceId: legalEntityId,
+    resourceType: 'core.identity.legal-entity',
+    tenantId,
+  },
+  storefrontRef: {
+    moduleId: 'commerce.storefront-registry',
+    resourceId: '70000000-0000-4000-8000-000000000001',
+    resourceType: 'commerce.storefront-registry.storefront-application',
+    tenantId,
+  },
+};
+
 it.effect('requires the exact unretired local revision and its stored Current Product before binding', () =>
   Effect.gen(function* exactBindingProposal() {
     const overlay = yield* OwnerAuthorizationOverlay;
     const proposal = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       audience: { kind: 'SHARED' },
-      commercialScope: {
-        channelRef: {
-          moduleId: 'commerce.channel',
-          resourceId: 'B2C',
-          resourceType: 'commerce.channel.channel',
-          tenantId,
-        },
-        commerceMarketRef: {
-          moduleId: 'commerce.market-catalog',
-          resourceId: '50000000-0000-4000-8000-000000000001',
-          resourceType: 'commerce.market-catalog.market',
-          tenantId,
-        },
-        sellingLegalEntityRef: {
-          moduleId: 'core.identity',
-          resourceId: legalEntityId,
-          resourceType: 'core.identity.legal-entity',
-          tenantId,
-        },
-        storefrontRef: {
-          moduleId: 'commerce.storefront-registry',
-          resourceId: '70000000-0000-4000-8000-000000000001',
-          resourceType: 'commerce.storefront-registry.storefront-application',
-          tenantId,
-        },
-      },
+      commercialScope: retailScope,
       effectiveFrom: '2021-01-01T00:00:00.000Z',
       provenanceRef: 'source',
       reason: 'publish',
@@ -967,4 +973,216 @@ it.effect('keeps a Boundary unavailable while an owner cannot answer or publishe
     };
     expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest({ subject: retail }))).toBe('denied');
   }).pipe(Effect.provide(boundaryOwner({ status: 'current' }))),
+);
+
+const { legalEntityId: _seller, ...revisionScope } = scope;
+const productRevisionRequest = ownerInput(
+  createRuleRevisionCurrentnessTarget(
+    Schema.decodeUnknownSync(CreateRuleRevisionPayloadSchema)({
+      effect: 'ALLOW',
+      expectedLatestRevision: 1,
+      provenanceRef: 'catalog:publication',
+      purpose: 'VISIBILITY',
+      reason: 'Publish revised Product visibility',
+      selector: { kind: 'PRODUCT', productRef: proposedProduct },
+      stableRuleRef: stableRuleTarget,
+    }),
+    revisionScope,
+  ),
+  { operationKey: 'commerce.assortment.create-rule-revision', scope: revisionScope },
+);
+const revisionTransaction = (rows: Parameters<typeof transaction>[0] = [[stableRule], []]) => ({
+  ...transaction(rows),
+  scope: revisionScope,
+});
+const oldProductRevision = {
+  ...allRevision,
+  purpose: 'VISIBILITY',
+  recordedAt: new Date('2026-01-01T00:00:00Z'),
+  selectorKind: 'PRODUCT',
+  selectorTargetOwnerModuleId: proposedProduct.moduleId,
+  selectorTargetResourceId: proposedProduct.resourceId,
+  selectorTargetResourceType: proposedProduct.resourceType,
+  stableRuleId: stableRule.stableRuleId,
+};
+const newProductRevision = {
+  ...oldProductRevision,
+  recordedAt: new Date('2026-09-27T00:00:00Z'),
+  revisionNumber: 2,
+  ruleRevisionId: 'rule-revision-2',
+  semanticFingerprint: 'b'.repeat(64),
+};
+const retailBinding = {
+  actionInvocationId: 'published-binding',
+  applicabilityBindingId: bindingRef.resourceId,
+  bindingKind: 'SHARED',
+  channelResourceId: retailScope.channelRef.resourceId,
+  customerGroupResourceId: null,
+  effectiveFrom: new Date('2026-02-01T00:00:00Z'),
+  fixtureScopeVersion: null,
+  legalEntityId,
+  marketResourceId: retailScope.commerceMarketRef.resourceId,
+  ruleRevisionId: oldProductRevision.ruleRevisionId,
+  storefrontResourceId: retailScope.storefrontRef.resourceId,
+  subjectKind: null,
+  subjectResourceId: null,
+  tenantId,
+};
+const replacementRequest = ownerInput(
+  replaceBindingCurrentnessTarget(
+    Schema.decodeUnknownSync(ReplaceApplicabilityBindingPayloadSchema)({
+      effectiveAt: at.toISOString(),
+      existingBindingRef: { ...bindingRef, tenantId },
+      expectedExistingBasisFingerprint: 'c'.repeat(64),
+      proposedAudience: { kind: 'SHARED' },
+      proposedCommercialScope: retailScope,
+      proposedEffectiveFrom: at.toISOString(),
+      proposedRuleRevisionRef: {
+        ownerModuleId: 'commerce.assortment',
+        revision: '2',
+        sourceRef: { ...revisionRef, resourceId: newProductRevision.ruleRevisionId, tenantId },
+      },
+      provenanceRef: 'catalog:publication',
+      reason: 'Apply the revised visibility rule',
+    }),
+    scope,
+  ),
+  { operationKey: 'commerce.assortment.replace-applicability-binding' },
+);
+const replacementTransaction = ({
+  binding = retailBinding,
+  ends = [] as { effectiveTo: Date }[],
+  newRetirements = [] as { effectiveAt: Date }[],
+  next = newProductRevision,
+  old = oldProductRevision,
+  oldRetirements = [] as { effectiveAt: Date }[],
+} = {}) => transaction([[binding], [old], ends, [old], oldRetirements, [next], newRetirements]);
+
+const publicationOwner = (
+  calls: string[],
+  status: 'current' | 'not_active' | 'unavailable' = 'current',
+  eligible = true,
+) =>
+  Layer.provide(
+    assortmentOwnerAuthorizationOverlayLive,
+    Layer.merge(
+      Layer.succeed(AssortmentFixtureOwnerCurrentness, {
+        check: () => Effect.die('ordinary publication used fixture proof'),
+      }),
+      Layer.succeed(AssortmentProposedOwnerCurrentness, {
+        bindingScope: (bound, instant, binding) => {
+          calls.push('scope');
+          expect(bound).toEqual(scope);
+          expect(DateTime.Order(instant, operationAt)).toBe(0);
+          expect(binding.audience).toEqual({ kind: 'SHARED' });
+          expect(binding.commercialScope).toEqual(retailScope);
+          return Effect.succeed(eligible);
+        },
+        counterparty: () => Effect.die('SHARED publication asked Party Registry'),
+        product: (bound, instant, product) => {
+          calls.push('product');
+          expect(bound.tenantId).toBe(tenantId);
+          expect(DateTime.Order(instant, operationAt)).toBe(0);
+          expect(product).toEqual(proposedProduct);
+          return Effect.succeed(status);
+        },
+      }),
+    ),
+  );
+
+it.effect('proves a tenant Product revision with one Catalog lookup', () =>
+  Effect.gen(function* publicationProofs() {
+    const calls: string[] = [];
+    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner(calls)));
+    expect(yield* overlay.authorize(revisionTransaction(), productRevisionRequest)).toBe('allowed');
+    expect(calls).toEqual(['product']);
+  }),
+);
+
+it.effect('reuses one scope and Product proof for both sides of a seller Binding replacement', () =>
+  Effect.gen(function* replacementProofs() {
+    const calls: string[] = [];
+    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner(calls)));
+    expect(yield* overlay.authorize(replacementTransaction(), replacementRequest)).toBe('allowed');
+    expect(calls.toSorted()).toEqual(['product', 'scope']);
+  }),
+);
+
+it.effect('cannot detach a publication proposal from its fingerprint, stable Rule, Binding or proposed Revision', () =>
+  Effect.gen(function* publicationIdentity() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    for (const [request, tx] of [
+      [productRevisionRequest, revisionTransaction],
+      [replacementRequest, replacementTransaction],
+    ] as const) {
+      const { 'assortment.currentness.proposedFingerprint': fingerprint, ...withoutFingerprint } =
+        request.ownerFacts ?? {};
+      expect(fingerprint).toBeDefined();
+      for (const ownerFacts of [
+        {},
+        withoutFingerprint,
+        { ...request.ownerFacts, 'assortment.currentness.mode': 'retire' },
+        { ...request.ownerFacts, 'assortment.currentness.proposedFingerprint': '0'.repeat(64) },
+        { ...request.ownerFacts, 'assortment.currentness.recordId': 'other' },
+      ]) {
+        expect(yield* overlay.authorize(tx(), { ...request, ownerFacts })).toBe('unavailable');
+      }
+    }
+    expect(
+      yield* overlay.authorize(replacementTransaction(), {
+        ...replacementRequest,
+        ownerFacts: {
+          ...replacementRequest.ownerFacts,
+          'assortment.currentness.secondaryId': oldProductRevision.ruleRevisionId,
+        },
+      }),
+    ).toBe('unavailable');
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
+it.effect('requires the stable Rule to exist and still be active at the revision operation instant', () =>
+  Effect.gen(function* activeStableRule() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    expect(yield* overlay.authorize(revisionTransaction([[]]), productRevisionRequest)).toBe('unavailable');
+    expect(
+      yield* overlay.authorize(revisionTransaction([[stableRule], [{ retiredAt: at }]]), productRevisionRequest),
+    ).toBe('denied');
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
+it.effect('requires a live Binding in the same scope and unretired revisions selecting the same Product', () =>
+  Effect.gen(function* replacementBasis() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    expect(yield* overlay.authorize(replacementTransaction({ ends: [{ effectiveTo: at }] }), replacementRequest)).toBe(
+      'denied',
+    );
+    for (const tx of [
+      replacementTransaction({
+        binding: { ...retailBinding, marketResourceId: '50000000-0000-4000-8000-000000000002' },
+      }),
+      replacementTransaction({
+        old: { ...oldProductRevision, selectorTargetResourceId: '50000000-0000-4000-8000-000000000002' },
+      }),
+      replacementTransaction({ next: { ...newProductRevision, revisionNumber: 3 } }),
+      replacementTransaction({ oldRetirements: [{ effectiveAt: at }] }),
+      replacementTransaction({ newRetirements: [{ effectiveAt: at }] }),
+    ]) {
+      expect(yield* overlay.authorize(tx, replacementRequest)).toBe('unavailable');
+    }
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
+it.effect('distinguishes inactive Products from unavailable Catalog proof and requires eligible seller scope', () =>
+  Effect.gen(function* publicationOwnerDecisions() {
+    for (const [status, decision] of [
+      ['not_active', 'denied'],
+      ['unavailable', 'unavailable'],
+    ] as const) {
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner([], status)));
+      expect(yield* overlay.authorize(revisionTransaction(), productRevisionRequest)).toBe(decision);
+      expect(yield* overlay.authorize(replacementTransaction(), replacementRequest)).toBe(decision);
+    }
+    const ineligible = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner([], 'current', false)));
+    expect(yield* ineligible.authorize(replacementTransaction(), replacementRequest)).toBe('unavailable');
+  }),
 );
