@@ -1,5 +1,9 @@
 import { Schema } from 'effect';
-import { pricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
+import {
+  isPlainPackageSelection,
+  packagePricingLeaseEnd,
+  pricingLeaseEnd,
+} from '../../shared/domain/catalog-quantity-handoff.ts';
 
 import type {
   CatalogQuantityBasis,
@@ -18,7 +22,7 @@ type NoConversionDecision = Extract<QuantityBasisCompatibilityResponse, { readon
 const sameBasis = Schema.toEquivalence(CatalogQuantityBasisSchema);
 const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
 
-const evidence = (request: QuantityBasisCompatibilityRequest, observed: CatalogQuantityHandoffReady) => {
+const compatibilityEvidence = (request: QuantityBasisCompatibilityRequest, observed: CatalogQuantityHandoffReady) => {
   const { completeness, evidence: observedEvidence, ownerRevision } = observed;
   const currentness: NoConversionDecision['currentness'] = {
     observedAt: observedEvidence.assessedAt,
@@ -91,6 +95,22 @@ const currentMeaningMatches = (requested: CatalogQuantityHandoffReady, current: 
   requested.quantity.resulting === current.quantity.resulting &&
   sameBasis(requested.quantityBasis, current.quantityBasis);
 
+const confirmsPackageLease = (
+  { effectiveAt, handoff }: QuantityBasisCompatibilityRequest,
+  current: CatalogQuantityHandoffReady,
+) => {
+  const originalEnd = packagePricingLeaseEnd(handoff);
+  const currentEnd = packagePricingLeaseEnd(current);
+  return (
+    originalEnd !== undefined &&
+    currentEnd !== undefined &&
+    currentEnd >= originalEnd &&
+    effectiveAt === handoff.evidence.assessedAt &&
+    current.evidence.assessedAt >= effectiveAt &&
+    current.evidence.assessedAt < originalEnd
+  );
+};
+
 const endpoint = (quantity: string, quantityBasis: CatalogQuantityBasis) => ({ quantity, quantityBasis });
 
 /**
@@ -112,9 +132,18 @@ export const assessQuantityBasisCompatibility = (
       reason: current.reason,
     };
   }
+  const { handoff } = request;
+  const packagePricing = handoff.evidence.purpose === 'PRICING' && isPlainPackageSelection(handoff.selection);
+  if (packagePricing && !confirmsPackageLease(request, current)) {
+    return {
+      effectiveAt: request.effectiveAt,
+      outcome: 'UNVERIFIABLE',
+      reason: 'Catalog cannot confirm the original package Pricing lease',
+    };
+  }
   if (!currentMeaningMatches(request.handoff, current)) {
     return {
-      ...evidence(request, current),
+      ...compatibilityEvidence(request, current),
       outcome: 'UNVERIFIABLE',
       reason: 'The supplied Quantity handoff is not the exact Current Catalog meaning',
     };
@@ -124,7 +153,7 @@ export const assessQuantityBasisCompatibility = (
   );
   if (!candidateBases.every((basis) => sameBasis(current.quantityBasis, basis))) {
     return {
-      ...evidence(request, current),
+      ...compatibilityEvidence(request, current),
       outcome: 'UNVERIFIABLE',
       reason: 'Catalog has no authoritative stored conversion for the requested Product Unit bases',
     };
@@ -143,7 +172,7 @@ export const assessQuantityBasisCompatibility = (
   if (
     current.evidence.purpose === 'PRICING' &&
     end !== undefined &&
-    end === pricingLeaseEnd(request.effectiveAt) &&
+    (packagePricing || end === pricingLeaseEnd(request.effectiveAt)) &&
     current.evidence.assessedAt < end &&
     current.evidence.validUntil !== undefined &&
     end < current.evidence.validUntil
@@ -154,7 +183,7 @@ export const assessQuantityBasisCompatibility = (
       evidence: { ...current.evidence, validUntil: end },
     };
   }
-  return { ...evidence(request, confirmed), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
+  return { ...compatibilityEvidence(request, confirmed), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
 };
 
 export const quantityBasisUnavailable = (

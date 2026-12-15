@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CatalogQuantityHandoffSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
@@ -135,6 +135,52 @@ const preparedQuantity = (
 });
 
 describe('Catalog quantity handoff seam', () => {
+  const pricingRequest = { ...request, purpose: 'PRICING' };
+  const pricingCurrent = { ...current, purpose: 'PRICING' };
+  const lease = '2026-09-17T12:04:00.000Z';
+  const scheduled = { nextBoundary: DateTime.makeUnsafe(lease) };
+  for (const [scenario, validUntil, pricingSchedule] of [
+    ['missing Current lease', undefined, scheduled],
+    ['missing second schedule', lease, undefined],
+    ['lease beyond the grid', '2026-09-17T12:10:00.001Z', {}],
+    ['expired lease', current.assessedAt, {}],
+    ['expired second boundary', lease, { nextBoundary: DateTime.makeUnsafe(current.assessedAt) }],
+    ['shortened second boundary', lease, { nextBoundary: DateTime.makeUnsafe('2026-09-17T12:03:00.000Z') }],
+  ] as const) {
+    it.effect(`refuses package Pricing before preparation: ${scenario}`, () =>
+      Effect.gen(function* refusesUnprovenLease() {
+        const result = yield* catalogQuantityHandoffWith(
+          readers({
+            prepareQuantity: () => Effect.die('Unexpected preparation'),
+            readCurrent: () =>
+              Effect.succeed(validUntil === undefined ? pricingCurrent : { ...pricingCurrent, validUntil }),
+            readPackageUnitBasis: () =>
+              Effect.succeed(pricingSchedule === undefined ? basisFacts : { ...basisFacts, pricingSchedule }),
+          }),
+        ).prepare(pricingRequest);
+        expect(result.status).toBe('UNVERIFIABLE');
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+    );
+  }
+
+  it.effect('keeps the original package Pricing lease even when the second schedule allows longer', () =>
+    Effect.gen(function* preservesLease() {
+      for (const pricingSchedule of [
+        scheduled,
+        {},
+        { nextBoundary: DateTime.makeUnsafe('2026-09-17T12:06:00.000Z') },
+      ]) {
+        const result = yield* catalogQuantityHandoffWith(
+          readers({
+            readCurrent: () => Effect.succeed({ ...pricingCurrent, validUntil: lease }),
+            readPackageUnitBasis: () => Effect.succeed({ ...basisFacts, pricingSchedule }),
+          }),
+        ).prepare(pricingRequest);
+        expect(result).toMatchObject({ evidence: { validUntil: lease }, status: 'READY' });
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('provides the same exact revisioned facts for any customer without a commercial verdict', () =>
     Effect.gen(function* providesExactFacts() {
       const result = yield* catalogQuantityHandoffWith(readers()).prepare(request);

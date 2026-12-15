@@ -481,6 +481,25 @@ export const pricingLeaseEnd = (observedAt: string) => {
   return DateTime.formatIso(DateTime.makeUnsafe((step + 2) * pricingLeaseStep));
 };
 
+export const isPlainPackageSelection = (selection: CatalogSelection): boolean =>
+  selection.packageOption !== undefined &&
+  selection.configuration === undefined &&
+  selection.setComposition === undefined;
+
+/** A reread can confirm a package cutoff but cannot turn missing or inconsistent metadata into a lease. */
+export const packagePricingLeaseEnd = ({ completeness, evidence, ownerRevision }: CatalogQuantityHandoffReady) => {
+  const { assessedAt, validUntil } = evidence;
+  return evidence.purpose === 'PRICING' &&
+    validUntil !== undefined &&
+    assessedAt < validUntil &&
+    validUntil <= pricingLeaseEnd(assessedAt) &&
+    completeness.nextApplicabilityBoundary === validUntil &&
+    completeness.observedAt === assessedAt &&
+    completeness.ownerRevision === ownerRevision
+    ? validUntil
+    : undefined;
+};
+
 const pricingQuantityFacts = (current: CatalogSelectionCurrentFacts): CatalogSelectionCurrentFacts =>
   current.status === 'OBSERVED' &&
   current.purpose === 'PRICING' &&

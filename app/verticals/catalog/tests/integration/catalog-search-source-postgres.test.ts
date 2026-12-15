@@ -1,4 +1,5 @@
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
+import { PackageDefinitionRefSchema } from '@app/catalog-selection-contracts/resources/package-definition';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { findPostgresFailure } from '@app/core-runtime';
@@ -354,19 +355,22 @@ const addOption = Effect.fn('CatalogSearchSourcePostgres.addOption')(function* a
   product: string,
   variant: string,
   edge: string,
+  owner?: { readonly currentRevision: number; readonly unitId: string },
 ) {
-  const unit = yield* uuid;
+  const unit = owner?.unitId ?? (yield* uuid);
   const definition = yield* uuid;
-  yield* admin.unsafe(
-    `insert into catalog.product_units
+  if (owner === undefined) {
+    yield* admin.unsafe(
+      `insert into catalog.product_units
     (tenant_id,unit_id,code,label,lifecycle_state,current_rule_revision) values ($1,$2,'box','Box','ACTIVE',1)`,
-    [tenant, unit],
-  );
+      [tenant, unit],
+    );
+  }
   yield* admin.unsafe(
     `insert into catalog.package_definitions
-    (tenant_id,product_id,variant_id,package_definition_id,lifecycle_state,option_state,current_option_revision,created_by_action_invocation_id,created_by_principal_id)
-    values ($1,$2,$3,$4,'ACTIVE','ACTIVE',1,gen_random_uuid(),gen_random_uuid())`,
-    [tenant, product, variant, definition],
+    (tenant_id,product_id,variant_id,package_definition_id,lifecycle_state,option_state,current_option_revision,current_revision,created_by_action_invocation_id,created_by_principal_id)
+    values ($1,$2,$3,$4,'ACTIVE','ACTIVE',1,$5,gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product, variant, definition, owner?.currentRevision ?? 1],
   );
   yield* admin.unsafe(
     `insert into catalog.package_content_revisions
@@ -2000,7 +2004,7 @@ it.live(
 
 // ---------------------------------------------------------------------------------------------
 it.live(
-  'hands off an exact classified Variant for pricing only with its identity display grant',
+  'prices the complete classified Variant and selectable Option roster only with both display grants',
   () =>
     Effect.gen(function* searchPricing() {
       const { admin, principalId, runtime } = yield* setup();
@@ -2092,6 +2096,64 @@ it.live(
         kind: 'verified',
       });
       expect(yield* price('1.5')).toEqual({ kind: 'incomplete' });
+
+      const successor = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 3 }));
+      const definition = yield* addOption(admin, tenant, product, variant, successor, {
+        currentRevision: 2,
+        unitId: unitRef.resourceId,
+      });
+      const optionRef = yield* Schema.decodeUnknownEffect(PackageDefinitionRefSchema)({
+        ...productRef,
+        resourceId: definition,
+        resourceType: packageType,
+      });
+      const contentRevision = { resourceRef: optionRef, revision };
+      yield* inTenant(runtime, scope, (tx) =>
+        Effect.gen(function* prepareOption() {
+          const units = productUnitPersistenceForScope(tx, scope, productUnitTargetBasisForScope(tx, scope));
+          expect(
+            yield* units.setTargetDivisibility({
+              actionInvocationId: yield* uuid,
+              payload: {
+                ...evidence,
+                divisible: false,
+                expectedSources: {
+                  packageDefinition: contentRevision,
+                  product: { resourceRef: productRef, revision },
+                  variant: { resourceRef: variantRef, revision },
+                },
+                target: { targetId: optionRef.resourceId, targetType: packageType, tenantId: tenant, unit: unitRef },
+              },
+              principalId,
+            }),
+          ).toMatchObject({ changed: true, unit: unitRef });
+        }).pipe(Effect.provide(NodeCrypto.layer)),
+      );
+      expect(yield* price('2')).toEqual({ kind: 'incomplete' });
+      yield* addGrant(admin, tenant, {
+        field: 'PACKAGE_ROLE',
+        memberVariantId: variant,
+        resourceId: definition,
+        resourceType: packageType,
+        use: display,
+      });
+      const priced = yield* price('2');
+      if (priced.kind !== 'verified') {
+        expect.unreachable('Expected the complete pricing roster');
+      }
+      const plain = { productRef, variantRef };
+      const option = { ...plain, packageOption: { contentRevision, optionRef } };
+      expect(priced.handoffs.map(({ selection }) => selection)).toEqual([plain, option]);
+      expect(priced.products).toMatchObject([
+        { productRef, selections: [{ selection: plain }, { packageRoleRevision: 1, selection: option }] },
+      ]);
+      expect(priced.handoffs[1]).toMatchObject({
+        completeness: { nextApplicabilityBoundary: successor },
+        evidence: { purpose: 'PRICING', validUntil: successor },
+        quantity: { changed: false, requested: '2', resulting: '2' },
+        status: 'READY',
+        unitRef,
+      });
     }).pipe(Effect.provide(services)),
   heavy,
 );
