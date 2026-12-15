@@ -320,8 +320,7 @@ const customerExportReadPublished = (contract: Contract, operation: RequiredOper
     reads.length === 1 &&
     read !== undefined &&
     isPublishedRead(read) &&
-    read.workloadCarrier?.workloads.length === 1 &&
-    read.workloadCarrier.workloads[0] === workloadKey
+    read.workloadCarrier?.workloads.includes(workloadKey) === true
   );
 };
 const customerExportRequirementsMatch = (consumer: Contract, hop: CustomerExportHop) => {

@@ -907,6 +907,7 @@ describe('Symmy route bindings', () => {
       customerExportCalls('party.registry'),
       customerExportRequirements('party.registry'),
     );
+    const communicationsWorkload = 'privacy.core.communications-source-processing-check';
     const privacy = contract(
       'privacy',
       'privacy.core',
@@ -914,7 +915,7 @@ describe('Symmy route bindings', () => {
         operationContracts: [
           carrier(
             'privacy.core.api.source-processing-eligibility',
-            ['privacy.core.source-processing-check'],
+            [communicationsWorkload, 'privacy.core.source-processing-check'],
             'privacy.core.source-processing-eligibility.read',
             '2',
           ),
@@ -935,6 +936,14 @@ describe('Symmy route bindings', () => {
     );
     const contracts = [symmy, customer, party, privacy];
     const plan = readRoute('adminCustomerExport', contracts);
+    const communicationsOnly = contract('privacy', 'privacy.core', {
+      operationContracts: [
+        carrier(privacyCheck.entrypointKey, [communicationsWorkload], privacyCheck.declarationKey, '2'),
+      ],
+    });
+    expect(readRoute('adminCustomerExport', [symmy, customer, party, communicationsOnly]).refusals).toContainEqual(
+      expect.objectContaining({ code: 'call_not_declared' }),
+    );
     const stalePrivacy = contract('privacy', 'privacy.core', {
       operationContracts: [
         carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey, '1'),

@@ -1643,6 +1643,10 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
   const partyReady = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(readySchema))(
     yield* firstLine(party.child.stdout),
   );
+  const partyOwner = initialSnapshot.composition.modules.find(
+    ({ deployment }) => deployment.appId === partyRegistryApiContract.ownerId,
+  );
+  expect(partyReady.marker).toEqual(partyOwner?.deployment);
   const workload = {
     tenantId: principal.tenantId,
     workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
