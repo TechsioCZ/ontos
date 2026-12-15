@@ -561,6 +561,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     commands,
     fault,
     installPrevious,
+    inventory,
     lane,
     lostReply,
     offered,
@@ -1893,6 +1894,71 @@ it.effect('does not promote an incomplete nonterminal base after the serving fen
   verifyRejectedStage('moved-nonterminal'),
 );
 it.effect('keeps a rejected stage with unchanged fences retryable', () => verifyRejectedStage('unchanged'));
+
+const verifySupersededRun = (lost: 'stage' | 'publication') =>
+  Effect.gen(function* verify() {
+    const { browse, catalogBasis, fault, inventory, lane, pages, ports, projectionStore, run, unit } =
+      yield* setup('positive');
+    const statuses = yield* Ref.make<readonly string[]>([]);
+    const observed: DiscoveryRebuildPorts = {
+      ...ports,
+      state: {
+        ...ports.state,
+        finishRun: (input) =>
+          Ref.update(statuses, (values) => [...values, input.status]).pipe(
+            Effect.andThen(ports.state.finishRun(input)),
+          ),
+      },
+    };
+    if (lost === 'stage') {
+      yield* Ref.set(fault, 'after');
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, observed))).toEqual(crash);
+      yield* Ref.set(fault, 'none');
+    } else {
+      const state = { ...observed.state, sealLane: () => Effect.fail(lostSealReply) };
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, { ...observed, state }))).toEqual(lostSealReply);
+      expect(Option.isSome(yield* ports.readPublication(run))).toBe(true);
+    }
+    const { invalidationRevision } = yield* projectionStore.invalidate({ ...unit, changeKey: 'late-edit' }, context);
+    expect(yield* resumeDiscoveryRun(run, observed)).toBe(abandoned);
+    expect(yield* Ref.get(statuses)).toEqual([abandoned]);
+    expect((yield* Ref.get(lane)).history).toEqual([]);
+    expect((yield* projectionStore.readGenerationForWorker(unit, context)).coveredInvalidationRevision).toBe('0');
+
+    yield* Ref.set(catalogBasis, basisB2);
+    yield* Ref.set(inventory, 'empty');
+    yield* Ref.set(pages, []);
+    expect(yield* resumeDiscoveryRun(newClaim(run), observed)).toBe(active);
+    expect(yield* browse()).toEqual([]);
+    expect((yield* Ref.get(pages))[0]?.cursorAfter.coverage).toMatchObject({
+      basis: basisB2,
+      interval: { _tag: root },
+    });
+    expect((yield* Ref.get(lane)).history).toMatchObject([
+      { seal: { catalogBasis: basisB2, coreInvalidationRevision: invalidationRevision } },
+    ]);
+  });
+
+it.effect('abandons an invalidated terminal stage without a catch-up adapter and rebuilds from ROOT', () =>
+  verifySupersededRun('stage'),
+);
+it.effect('abandons an invalidated publication pin instead of retrying the old seal forever', () =>
+  verifySupersededRun('publication'),
+);
+
+it.effect('rejects a superseded replay without rewriting an already activated claim', () =>
+  Effect.gen(function* verify() {
+    const { ports, projectionStore, run, unit } = yield* setup('positive');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    yield* projectionStore.invalidate({ ...unit, changeKey: 'after-finish' }, context);
+    const replay: DiscoveryRebuildPorts = {
+      ...ports,
+      readClaimStatus: () => Effect.succeed(active),
+      state: { ...ports.state, finishRun: () => Effect.die('Rewrote a terminal claim') },
+    };
+    expect(isProjectionInvalid(yield* Effect.flip(resumeDiscoveryRun(run, replay)))).toBe(true);
+  }),
+);
 
 it.effect('admits only SQL bigint fences when resuming page receipts', () =>
   Effect.gen(function* verify() {

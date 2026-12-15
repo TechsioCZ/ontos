@@ -20,7 +20,7 @@ import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
 import { encodeDiscoveryLaneCoverage } from './activation-proof.ts';
-import { catchUpDiscoveryLane } from './catch-up.ts';
+import { catchUpDiscoveryLane, invalidatedSince } from './catch-up.ts';
 import type { DiscoveryCatchUpPorts, DiscoveryStagingCatchUp } from './catch-up.ts';
 import {
   advanceDiscoveryCheckpoint,
@@ -424,7 +424,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
 });
 
 const canCatchUp = (current: GenerationRead, fence: DiscoveryRunFence, generationKey: string, basePageCount: number) =>
-  BigInt(current.invalidationRevision) > BigInt(fence.invalidationRevision) &&
+  invalidatedSince(current, fence.invalidationRevision) &&
   (current.activeGenerationKey === generationKey ||
     (current.stage?.generationKey === generationKey && current.stage.nextPage === basePageCount));
 
@@ -438,6 +438,10 @@ const readCommittedDiscoveryGeneration = Effect.fn('CommerceSearch.readCommitted
     const { context, generationKey, laneId, rebuildVersion } = run;
     const unit = yield* discoveryProjectionUnit({ laneId, tenantId: context.tenantId });
     const committed = yield* core.readGenerationForWorker(unit, context);
+    // The publication is immutable. A newer invalidation can never be covered by retrying this seal.
+    if (invalidatedSince(committed, invalidationRevision)) {
+      return abandoned;
+    }
     if (
       committed.activeGenerationKey !== generationKey ||
       committed.rebuildVersion !== rebuildVersion ||
@@ -498,12 +502,15 @@ const applyDiscoveryPublication = Effect.fn('CommerceSearch.applyDiscoveryPublic
   if (!published && !(yield* checkOwnerCurrentness(run, ports.owners, payload.catalogBasis, proof))) {
     return abandoned;
   }
-  yield* readCommittedDiscoveryGeneration(
+  const committed = yield* readCommittedDiscoveryGeneration(
     run,
     ports.core,
     payload.coreActiveRevision,
     payload.coreInvalidationRevision,
   );
+  if (committed === abandoned) {
+    return abandoned;
+  }
   if (published) {
     return activated;
   }
@@ -579,6 +586,9 @@ const publishDiscoveryRun = Effect.fn('CommerceSearch.publishDiscoveryRun')(func
     ],
     { concurrency: 1 },
   );
+  if (committed === abandoned) {
+    return abandoned;
+  }
   const deadline = earliestHorizon(horizons);
   const publication = {
     payload: {
@@ -682,7 +692,7 @@ const activateDiscoveryRun = Effect.fn('CommerceSearch.activateDiscoveryRun')(fu
   const baseEvidence = evidence;
   const catchUp = Effect.fn('CommerceSearch.catchUpCompletedDiscoveryRun')(function* catchUp() {
     if (ports.catchUp === undefined) {
-      return yield* unavailable('Discovery catch-up ports are unavailable');
+      return abandoned;
     }
     const resume = yield* ports.readCatchUp(run);
     const input = {
@@ -879,8 +889,12 @@ export const resumeDiscoveryRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')
   const { context, generationKey, laneId, runId, runnerId } = run;
   const unit = yield* discoveryProjectionUnit({ laneId, tenantId: context.tenantId });
   const finish = Effect.fnUntraced(function* finishRun(status: typeof abandoned | typeof activated) {
-    if ((yield* ports.readClaimStatus(run)) === abandoned) {
+    const current = yield* ports.readClaimStatus(run);
+    if (current === abandoned) {
       return abandoned;
+    }
+    if (current === activated && status === abandoned) {
+      return yield* invalidDiscoveryRun('A superseded replay cannot abandon an activated discovery run');
     }
     const result = yield* Effect.result(ports.state.finishRun({ runId, runnerId, status }));
     if (Result.isSuccess(result) && result.success.length === 1 && result.success[0]?.applied === true) {
