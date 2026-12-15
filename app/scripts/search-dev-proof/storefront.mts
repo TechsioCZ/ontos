@@ -40,6 +40,7 @@ import type { OwnerCallContext, StaffSession } from '../search-local/session.mts
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { STOREFRONT_CLIENT_NEED } from './config.mts';
+import { matchesExactCode } from './exact-codes.mts';
 import { SHELL_API, decodeAnswer, exchange, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { check, needOnDev, record } from './report.mts';
@@ -524,26 +525,17 @@ const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, produ
       ['SKU', codes.sku],
       ['GTIN', codes.gtin],
     ] as const) {
-      const answer = yield* exchange(http, edgeRequest(config, 'listing', bearer, questionOf('listing', query)));
-      const matches = Option.exists(decodeAnswer(StorefrontProductSearchResponseSchema, answer), (page) => {
-        if (page.state !== 'results') {
-          return false;
-        }
-        const [first] = page.items;
-        return (
-          first?.productId === product.productId &&
-          first.exactTarget?.kind === 'variant' &&
-          first.exactTarget.variantId === product.variantId &&
-          first.matches.some((match) => match.kind === 'code' && match.code === kind && !match.historical)
+      for (const route of ['listing', 'full', 'suggestions'] as const) {
+        const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
+        const matches = matchesExactCode(route, answer, product, kind);
+        yield* record(
+          check(PHASE, `${route} exact ${kind} opens the assigned Variant`, matches ? 'PASS' : 'FAIL', {
+            expected: 'current code match ranked first, with the exact disclosed Variant',
+            fields: { matches },
+            ...statusField(answer),
+          }),
         );
-      });
-      yield* record(
-        check(PHASE, `exact ${kind} opens the assigned Variant`, matches && answer.status === 200 ? 'PASS' : 'FAIL', {
-          expected: 'current code match ranked first, with the exact disclosed Variant',
-          fields: { matches },
-          ...statusField(answer),
-        }),
-      );
+      }
     }
     return yield* Effect.void;
   });
