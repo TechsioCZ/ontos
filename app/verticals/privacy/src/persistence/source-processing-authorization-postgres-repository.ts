@@ -2,6 +2,11 @@ import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayRouteScope,
+  readVerifiedOriginalAdmissionCustody,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
   readScopedPreparedSourceExecutionFence,
   readScopedSourceExecutionFence,
 } from '@app/core-runtime/access/enforcement';
@@ -79,7 +84,12 @@ const encodeAuthorization = (authorization: SourceProcessingAuthorization) =>
 
 const makeRepository = (
   transaction: ScopedTransaction,
-  scope: Readonly<{ legalEntityId: string; principalId: string | undefined; tenantId: string }>,
+  scope: Readonly<{
+    legalEntityId: string;
+    preparationPrincipalId: string | undefined;
+    principalId: string | undefined;
+    tenantId: string;
+  }>,
 ): SourceProcessingAuthorizationRepositoryService => {
   const inScope = [
     eq(sourceProcessingAuthorizations.tenantId, scope.tenantId),
@@ -388,7 +398,7 @@ const makeRepository = (
     historyForRoute: forRoute(false),
     preparedSubject: Effect.fn('SourceProcessingAuthorizationRepository.preparedSubject')(
       function* preparedSubject(source, preparation) {
-        if (scope.principalId === undefined) {
+        if (scope.preparationPrincipalId === undefined) {
           return Option.none();
         }
         const key = sourceProcessingIdentityKey(source);
@@ -410,10 +420,11 @@ const makeRepository = (
           .where(
             and(
               ...admissionScope,
+              eq(sourceProcessingAdmissions.role, 'CHILD'),
               eq(sourceProcessingAdmissions.sourceIdentityKey, key),
               eq(sourceProcessingAdmissions.symmyInvocationId, preparation.invocationId),
               eq(sourceProcessingAdmissions.symmyPreparationId, preparation.preparationId),
-              eq(sourceProcessingAdmissions.symmyPrincipalId, scope.principalId),
+              eq(sourceProcessingAdmissions.symmyPrincipalId, scope.preparationPrincipalId),
             ),
           )
           .limit(1)
@@ -445,6 +456,18 @@ const makeRepository = (
   });
 };
 
+// The admission Action stores the API principal. Its recheck runs as a native system receiver,
+// not the API principal. Never change the transaction's principal or search under both identities.
+const preparationPrincipal = (scope: OperationalScope) => {
+  const native = readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver;
+  return readVerifiedGatewayActor(scope)?.appId === 'symmy-integration' &&
+    readVerifiedOriginalAdmissionCustody(scope) === 'native_tenant' &&
+    native?.originalWorkloadKey === 'integration.symmy-admit' &&
+    native.workloadKey === 'privacy.core.source-processing-check'
+    ? native.originalPrincipalId
+    : undefined;
+};
+
 export const sourceProcessingAuthorizationRepositoryForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
@@ -459,6 +482,7 @@ export const sourceProcessingAuthorizationRepositoryForScope = (
     : Effect.succeed(
         makeRepository(transaction, {
           legalEntityId: scope.legalEntityId,
+          preparationPrincipalId: preparationPrincipal(scope),
           principalId: scope.principalId,
           tenantId: scope.tenantId,
         }),

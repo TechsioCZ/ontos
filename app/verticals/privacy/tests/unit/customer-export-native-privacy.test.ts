@@ -13,7 +13,7 @@ import {
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   evaluateSourceProcessingEligibility,
@@ -55,7 +55,11 @@ const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchem
   source: null,
   target: { kind: 'PARTY', resourceId: 'synthetic-local-party' },
 });
-const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json): OperationalScope => {
+const nativeScope = (
+  actorAppId = 'party-registry',
+  payload: Schema.Json = request,
+  schemaVersion = '2',
+): OperationalScope => {
   const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authContextRef: 'job:integration.symmy.route-read:run:10000000-0000-4000-8000-000000000005',
     authMethod: 'system',
@@ -72,9 +76,8 @@ const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json): Oper
   };
   const route = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
     legalEntityId,
-    nativeReadReceiver:
-      payload === undefined ? receiver : { ...receiver, requestHash: computeCanonicalValueHash(payload) },
-    operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '1' }],
+    nativeReadReceiver: { ...receiver, requestHash: computeCanonicalValueHash(payload) },
+    operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion }],
     principalId: receiverId,
     routeId: '10000000-0000-4000-8000-000000000006',
     routeKey: 'adminCustomerExport',
@@ -86,10 +89,13 @@ const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json): Oper
   const trusted = trustVerifiedGatewayPrincipalContext(
     principal,
     'a'.repeat(64),
-    undefined,
+    { assertion: Redacted.make('fixture'), audience: 'privacy' },
     { appId: actorAppId, buildMarker: 'synthetic-party-export', principalId: '10000000-0000-4000-8000-000000000009' },
     undefined,
     route,
+    undefined,
+    undefined,
+    'native_company',
   );
   const scope: OperationalScope = {
     ...trusted,
@@ -179,6 +185,8 @@ it.layer(NodeCrypto.layer)('finite native company customer export Privacy', (sui
     const scope = nativeScope();
     expect(nativeCustomerExportPrincipal(scope, request)).toBe(integrationId);
     expect(nativeCustomerExportPrincipal({ ...scope }, request)).toBeNull();
+    expect(nativeCustomerExportPrincipal(nativeScope('party-registry', request, '1'), request)).toBeNull();
+    expect(nativeCustomerExportPrincipal(nativeScope('party-registry', {}), request)).toBeNull();
     expect(nativeCustomerExportPrincipal(nativeScope('commerce-customer-context'), request)).toBeNull();
     for (const changed of [
       { ...request, operation: 'CREATE' },
@@ -589,7 +597,6 @@ it.layer(NodeCrypto.layer)('native name-only organization export authority', (su
           { ...sealedScope },
           directOriginal,
           nativeScope('commerce-customer-context', publication),
-          nativeScope('party-registry'),
           nativeScope('party-registry', request),
         ]) {
           expect(
