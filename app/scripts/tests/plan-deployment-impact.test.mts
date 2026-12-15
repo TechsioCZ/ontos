@@ -780,6 +780,7 @@ for (const [changedPath, owed] of [
   ['app/topology/authorization-catalog.json', true],
   ['topology/access-catalog-retirements.json', true],
   ['app/topology/access-catalog-retirements.json', true],
+  ['topology/staff-search-composition.json', false],
   [PUBLISH_COMMAND_PATH, false],
   [TOPOLOGY_PATH, false],
 ] as const) {
@@ -790,7 +791,9 @@ for (const [changedPath, owed] of [
           const plan = yield* planDeploymentImpact({ changedPaths: [changedPath], rootDirectory: root });
           expect(plan.catalogPublication).toBe(owed);
           // The migrator carries the catalog the publish step reads, so a changed one deploys it.
-          expect(!owed || plan.units.migrator).toBe(true);
+          if (owed || changedPath === 'topology/staff-search-composition.json') {
+            expect(plan.units.migrator).toBe(true);
+          }
         }),
       );
     }),
@@ -803,7 +806,6 @@ for (const changedPath of [
   'scripts/access-catalog-retirements.mts',
   'scripts/release-full-access.mts',
   'scripts/release-staff-search.mts',
-  'topology/staff-search-composition.json',
   'scripts/verify-application-db-schema.mts',
   'scripts/postgres/bootstrap-runtime-role.mts',
   'scripts/postgres/runtime-role-bootstrap.mts',

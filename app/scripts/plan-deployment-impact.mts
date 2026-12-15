@@ -991,7 +991,6 @@ const isMigrationChange = (changedPath: string): boolean =>
   ) ||
   // The publish step and the migrator's reminder read the catalog the migrator artifact carries.
   CATALOG_ARTIFACT_PATH.test(changedPath) ||
-  changedPath === 'topology/staff-search-composition.json' ||
   changedPath === 'packages/core-runtime/src/install/spicedb-database-config.ts' ||
   // The migrator provisions the dedicated database identities and grants from these manifests.
   changedPath === 'packages/core-runtime/src/db/database-identities.ts' ||
