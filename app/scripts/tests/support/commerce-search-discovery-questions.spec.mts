@@ -6,6 +6,7 @@ import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { runDiscoveryQuestions } from '../../integration/support/commerce-search-discovery-questions.mts';
+import { axis, red } from './commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import { attributionReader, catalog, exactSku, title } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
@@ -38,6 +39,22 @@ export const dualHit = {
   exactTarget: { kind: 'variant', variantId: dualVariantId },
   matches: [...title.matches, ...exactSku.matches],
 };
+export const gtinVariantId = randomUUID();
+export const competitor = {
+  matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
+  name: 'Kameninová sada zelená',
+  productId: groupFixture.limitProductIds[3],
+};
+const yellow = {
+  exactTarget: { kind: 'variant', variantId: gtinVariantId },
+  matches: [{ code: 'GTIN', historical: false, kind: 'code' }],
+  name: 'Kameninová sada žlutá',
+  productId: groupFixture.limitProductIds[4],
+};
+export const rankings = [
+  { query: 'GLAZE-RED-671', winner: red },
+  { query: '5901234123457', winner: yellow },
+];
 const locale = 'cs-CZ';
 const matrix = (child: string): { category?: string; query?: string; route: string }[] => [
   ...queries.flatMap((query) => routes.map((route) => ({ query, route }))),
@@ -45,9 +62,27 @@ const matrix = (child: string): { category?: string; query?: string; route: stri
   { category: child, route: routes[0] },
   { category: browseCategory, query: syntheticQuery, route: routes[0] },
   ...['MODRÁ', 'MODRA'].flatMap((query) => routes.map((route) => ({ query, route }))),
+  ...rankings.flatMap(({ query }) => routes.map((route) => ({ query, route }))),
 ];
 const attributed = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 const ready = { items: [], state: 'ready' };
+export const productReply = (route: string, items: Schema.JsonObject[], total?: number): Schema.JsonObject => {
+  const products = total === undefined ? { items } : { items, total };
+  if (route === routes[0]) {
+    return { ...products, sort: 'RELEVANCE', state: 'results' };
+  }
+  if (route === 'searches') {
+    return { categories: ready, content: ready, products, state: 'results' };
+  }
+  return {
+    groups: [
+      { group: 'PRODUCTS', items },
+      { group: 'CATEGORIES', items: [] },
+      { group: 'CONTENT', items: [] },
+    ],
+    state: 'suggestions',
+  };
+};
 const answer = (route: string, query: string | undefined): Schema.JsonObject => {
   if (query === '   ') {
     return { state: 'empty_query' };
@@ -68,21 +103,11 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
   if (query === 'MODRÁ' || query === 'MODRA') {
     items.push(query === 'MODRÁ' ? dualHit : dualText);
   }
-  const products = { items, total: items.length };
-  if (route === routes[0]) {
-    return { ...products, sort: 'RELEVANCE', state: 'results' };
+  const rank = rankings.find((entry) => entry.query === query);
+  if (rank !== undefined) {
+    items.push(rank.winner, competitor);
   }
-  if (route === 'searches') {
-    return { categories: ready, content: ready, products, state: 'results' };
-  }
-  return {
-    groups: [
-      { group: 'PRODUCTS', items },
-      { group: 'CATEGORIES', items: [] },
-      { group: 'CONTENT', items: [] },
-    ],
-    state: 'suggestions',
-  };
+  return productReply(route, items, items.length);
 };
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
@@ -125,7 +150,12 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       if (question === undefined) {
         return yield* Effect.die('Unexpected or repeated D24 question');
       }
-      if (seen.size > 36 || question.query === 'MODRÁ' || question.query === 'MODRA') {
+      if (
+        seen.size > 36 ||
+        rankings.some(({ query }) => query === question.query) ||
+        question.query === 'MODRÁ' ||
+        question.query === 'MODRA'
+      ) {
         expect(seen.size).toBeGreaterThan(36);
         expect(index).toBe(0);
       }
@@ -169,15 +199,17 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
     browseCategory,
     browseChild: child,
     dualVariantId,
+    gtinVariantId,
     legalEntityId: randomUUID(),
     marketId: randomUUID(),
     projectionRevision,
+    redVariantId: axis.redVariantId,
     storefrontAppId: randomUUID(),
     tenantId,
   };
   const proof = yield* runDiscoveryQuestions(input).pipe(Effect.provideService(HttpClient.HttpClient, client));
   expect(remaining).toStrictEqual([]);
-  expect(checks).toStrictEqual([0, 42]);
+  expect(checks).toStrictEqual([0, 48]);
   return proof;
 });
 

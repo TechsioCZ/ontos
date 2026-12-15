@@ -290,7 +290,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const { axis, dualVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
+  const { axis, dualVariantId, gtinVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
     access,
     definitionRef,
     population.generation,
@@ -416,8 +416,10 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ...groups,
     admin,
     dualVariantId,
+    gtinVariantId,
     legalEntityId,
     marketId,
+    redVariantId: axis.redVariantId,
     storefrontAppId,
     tenantId,
   });
@@ -473,10 +475,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     catalog,
     marketId,
     projectionRevision,
-    revokeVisibility: revokeVisibility.pipe(
-      Effect.asVoid,
-      Effect.mapError(() => new Error('D24: visibility replacement unavailable')),
-    ),
+    revokeVisibility: Effect.asVoid(revokeVisibility),
   });
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
   const orderProof = yield* finishOrder(revocationProof);
@@ -507,6 +506,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     englishProjectionRevision,
     groupsProof,
     gtinProof,
+    gtinVariantId,
     guestProof,
     initialProjectionRevision: initial.projectionRevision,
     limitProductIds,

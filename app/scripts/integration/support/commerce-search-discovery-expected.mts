@@ -10,6 +10,7 @@ export interface DiscoveryAxis {
   readonly redVariantId: string;
 }
 export const discoveryAxisSku = 'GLAZE-RED-671';
+export const discoveryVariantGtin = '5901234123457';
 export const discoveryDualSku = 'MODRÁ';
 export const discoveryFormerSku = 'LEGACY-CUP-7149';
 const visibleProducts = Object.freeze(['permitted'] as const);

@@ -68,6 +68,7 @@ import {
   discoveryQuestionCounts,
   isDiscoveryDualMatchProof,
   isDiscoveryQuestionsProof,
+  isDiscoveryRelevanceProof,
   isDiscoverySubtreeProof,
 } from './commerce-search-discovery-questions.mts';
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
@@ -105,6 +106,7 @@ export const allOmittedScenarioKey = 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITIO
 export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
+export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -134,6 +136,7 @@ const scenarios = {
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
   publication: { ...correctness, key: publicationScenarioKey },
+  relevance: { ...correctness, key: relevanceScenarioKey },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
   revoked: { ...isolation, key: revokedScenarioKey },
@@ -188,6 +191,11 @@ interface CompatibilityObservation {
   readonly limitProductIds: readonly string[];
   readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
 }
+interface RelevanceObservation {
+  readonly axis: DiscoveryAxis;
+  readonly gtinVariantId: string;
+  readonly limitProductIds: readonly string[];
+}
 interface DualMatchObservation {
   readonly dualVariantId: string;
   readonly limitProductIds: readonly string[];
@@ -200,6 +208,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
   LocaleObservation &
   LossObservation &
   DualMatchObservation &
+  RelevanceObservation &
   CompatibilityObservation &
   BrowseObservation &
   ProductsOnlyObservation & {
@@ -271,6 +280,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         | { readonly scenario: 'normalizedSku' }
         | { readonly scenario: 'historicalSku' }
         | (DualMatchObservation & { readonly scenario: 'dualMatch' })
+        | (RelevanceObservation & { readonly scenario: 'relevance' })
         | (BrowseObservation & { readonly scenario: 'subtree' })
         | { readonly scenario: 'blank' }
         | { readonly scenario: 'empty' }
@@ -299,46 +309,31 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   );
 type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
 
+const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'blueValue', 'redSku'];
+const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
+const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
+  ['compatibility', ['setProduct6', ...colorControls]],
+  ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
+  ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
+  ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
+  ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
+  ['relevance', ['setProduct4', 'setProduct5', 'setProduct6', 'redVariant', 'redSku', 'gtinVariant', 'variantGtin']],
+  ['staffRefusal', ['permitted', 'operator', 'absentOperator']],
+]);
 const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
-  const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'blueValue', 'redSku'];
-  if (scenario === 'compatibility') {
-    return ['setProduct6', ...colorControls];
-  }
-  if (scenario === 'publication') {
-    return ['currentPage', 'successorDraft', 'withdrawnPage'];
-  }
-  if (scenario === 'privateFacts') {
-    return ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku'];
-  }
-  if (scenario === 'staffRefusal') {
-    return ['permitted', 'operator', 'absentOperator'];
-  }
-  if (scenario === 'policyIsolation') {
-    return [
-      'privateDefinition',
-      'privateAttribute',
-      'permitted',
-      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
-    ];
-  }
-  if (scenario === 'dualMatch') {
-    return ['setProduct2', 'setVariant2', 'dualSku'];
+  const fixed = scenarioLabels.get(scenario);
+  if (fixed !== undefined) {
+    return fixed;
   }
   if (scenario === 'subtree') {
-    return [
-      'browseCategory',
-      'browseChild',
-      'permitted',
-      'hidden',
-      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
-    ];
+    return ['browseCategory', 'browseChild', 'permitted', 'hidden', ...setProducts];
   }
   if (['cursor', 'order', 'partialOmission', 'allOmitted'].includes(scenario)) {
-    return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
+    return setProducts;
   }
   const labels: string[] = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
   if (scenario === 'revoked' || scenario === 'localeChanged') {
-    labels.push(...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`));
+    labels.push(...setProducts);
   }
   if (scenario === 'retry') {
     labels.push(...colorControls);
@@ -361,7 +356,7 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   }
   if (usesGroupLimits) {
     labels.push(
-      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
+      ...setProducts,
       ...discoveryLimitCorpus.categories.map((_, index) => `setCategory${index + 1}`),
       ...discoveryLimitCorpus.content.map((_, index) => `setPublication${index + 1}`),
     );
@@ -455,6 +450,7 @@ const questionOutcomes = {
   historicalSku: { httpStatus: 200 },
   invalid: { httpStatus: 400, outcomeCode: 'INVALID' },
   normalizedSku: { httpStatus: 200 },
+  relevance: { httpStatus: 200, total: 2 },
   subtree: { httpStatus: 200 },
 } as const;
 
@@ -474,6 +470,16 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
           projectionRevision,
           input.limitProductIds[1],
           input.dualVariantId,
+        ))) ||
+    (input.scenario === 'relevance' &&
+      (input.axis.productId !== input.limitProductIds[5] ||
+        !isDiscoveryRelevanceProof(
+          input.questionsProof,
+          catalog,
+          projectionRevision,
+          input.limitProductIds,
+          input.axis.redVariantId,
+          input.gtinVariantId,
         ))) ||
     (input.scenario === 'subtree' &&
       !isDiscoverySubtreeProof(
@@ -687,6 +693,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   }
   if (
     input.scenario === 'dualMatch' ||
+    input.scenario === 'relevance' ||
     input.scenario === 'subtree' ||
     input.scenario === 'historicalSku' ||
     input.scenario === 'normalizedSku' ||
@@ -774,6 +781,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
+    [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {

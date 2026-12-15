@@ -8,10 +8,12 @@ import { storefrontProblemCatalogue } from '../../../packages/commerce-storefron
 import { verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
 import type { DiscoveryCodeSlice } from './commerce-search-discovery-code-evidence.mts';
 import {
+  discoveryAxisSku,
   discoveryDualSku,
   discoveryExpectedFacts,
   discoveryFormerSku,
   discoveryLimitCorpus,
+  discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
@@ -23,17 +25,19 @@ interface Input extends Omit<DiscoveryCodeSlice, 'languageTag'> {
   readonly catalog: Catalog;
   readonly d24BaseUrl: string;
   readonly dualVariantId: string;
+  readonly gtinVariantId: string;
   readonly limitProductIds: readonly string[];
+  readonly redVariantId: string;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryQuestionsProof'));
 export type DiscoveryQuestionsProof = typeof Proof.Type;
-interface DualMatch {
+interface QuestionFixture extends Pick<Input, 'gtinVariantId' | 'limitProductIds' | 'redVariantId'> {
   readonly dualProductId: string;
   readonly dualVariantId: string;
 }
 const verified = new WeakMap<
   object,
-  DualMatch &
+  QuestionFixture &
     Pick<Input, 'browseCategory' | 'browseChild'> & { readonly catalog: WeakRef<Catalog>; readonly revision: string }
 >();
 export const isDiscoveryQuestionsProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) => {
@@ -67,6 +71,23 @@ export const isDiscoveryDualMatchProof = (
     isDiscoveryQuestionsProof(proof, catalog, revision) &&
     receipt?.dualProductId === dualProductId &&
     receipt.dualVariantId === dualVariantId
+  );
+};
+
+export const isDiscoveryRelevanceProof = (
+  proof: DiscoveryQuestionsProof,
+  catalog: Catalog,
+  revision: string,
+  limitProductIds: readonly string[],
+  redVariantId: string,
+  gtinVariantId: string,
+) => {
+  const receipt = verified.get(proof);
+  return (
+    isDiscoveryQuestionsProof(proof, catalog, revision) &&
+    receipt?.redVariantId === redVariantId &&
+    receipt.gtinVariantId === gtinVariantId &&
+    isDeepStrictEqual(receipt.limitProductIds, limitProductIds)
   );
 };
 
@@ -108,6 +129,13 @@ const cases = [
   ...routes.map(
     (route) => ({ answer: 'dualTitle', category: null, group: 'dualMatch', query: 'MODRA', route }) as const,
   ),
+  ...routes.map(
+    (route) => ({ answer: 'redSku', category: null, group: 'relevance', query: discoveryAxisSku, route }) as const,
+  ),
+  ...routes.map(
+    (route) =>
+      ({ answer: 'variantGtin', category: null, group: 'relevance', query: discoveryVariantGtin, route }) as const,
+  ),
 ];
 type Question = (typeof cases)[number];
 const count = (group: Question['group']) => cases.filter((question) => question.group === group).length;
@@ -119,12 +147,13 @@ export const discoveryQuestionCounts = Object.freeze({
   historicalSku: count('historicalSku'),
   invalid: count('invalid'),
   normalizedSku: count('normalizedSku'),
+  relevance: count('relevance'),
   subtree: subtree.length,
 });
 
 const expected = (
   catalog: Catalog,
-  { dualProductId, dualVariantId }: DualMatch,
+  { dualProductId, dualVariantId, gtinVariantId, limitProductIds, redVariantId }: QuestionFixture,
   { answer, category, group, route }: Question,
   correlationId: string,
   includeTotal: boolean,
@@ -149,6 +178,19 @@ const expected = (
   const product = { name: facts.intent.permittedTitle, productId: catalog.permitted };
   const dual = { name: discoveryLimitCorpus.products[1], productId: dualProductId };
   const title = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' };
+  const ranked = (code: 'SKU' | 'GTIN', index: 4 | 5, variantId: string) => [
+    {
+      exactTarget: { kind: 'variant', variantId },
+      matches: [{ code, historical: false, kind: 'code' }],
+      name: discoveryLimitCorpus.products[index],
+      productId: limitProductIds[index],
+    },
+    {
+      matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
+      name: discoveryLimitCorpus.products[3],
+      productId: limitProductIds[3],
+    },
+  ];
   const items = {
     // A filter constrains membership. Search only discloses witnessed text and code matches.
     browse: [{ ...product, matches: [] }],
@@ -170,6 +212,8 @@ const expected = (
     ],
     formerSku: [{ ...product, matches: [{ code: 'SKU', historical: true, kind: 'code' }] }],
     packageGtin: [{ ...product, matches: facts.packageGtin.codeMatches }],
+    redSku: ranked('SKU', 5, redVariantId),
+    variantGtin: ranked('GTIN', 4, gtinVariantId),
   }[answer];
   if (route === 'search-suggestions') {
     return {
@@ -182,7 +226,9 @@ const expected = (
     };
   }
   const products =
-    includeTotal || category !== null || group === 'dualMatch' ? { items, total: items.length } : { items };
+    includeTotal || category !== null || group === 'dualMatch' || group === 'relevance'
+      ? { items, total: items.length }
+      : { items };
   const ready = { items: [], state: 'ready' };
   return route === 'searches'
     ? { categories: ready, content: ready, products, state: 'results' }
@@ -199,22 +245,21 @@ const questionBody = ({ category, query }: Question, input: Input) => {
   const filters = { categoryIds: [input[category]] };
   return query === null ? { filters, locale } : { filters, locale, query };
 };
-const fixtureDualMatch = ({
+const questionFixture = ({
   browseCategory,
   browseChild,
   catalog,
   dualVariantId,
+  gtinVariantId,
   limitProductIds,
-}: Input): DualMatch | undefined => {
+  redVariantId,
+}: Input): QuestionFixture | undefined => {
   const catalogIds = new Set(Object.values(catalog));
   const [, dualProductId] = limitProductIds;
-  const identities = [...limitProductIds, dualVariantId];
+  const identities = [...limitProductIds, dualVariantId, gtinVariantId, redVariantId, browseCategory, browseChild];
   if (
     catalog.permitted === catalog.hidden ||
     catalog.permittedVariant === catalog.hiddenVariant ||
-    !isCanonicalId(browseCategory) ||
-    !isCanonicalId(browseChild) ||
-    browseCategory === browseChild ||
     limitProductIds.length !== discoveryLimitCorpus.products.length ||
     dualProductId === undefined ||
     new Set(identities).size !== identities.length ||
@@ -222,14 +267,14 @@ const fixtureDualMatch = ({
   ) {
     return undefined;
   }
-  return { dualProductId, dualVariantId };
+  return { dualProductId, dualVariantId, gtinVariantId, limitProductIds: [...limitProductIds], redVariantId };
 };
 export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input: Input) {
   const { browseCategory, browseChild, catalog, d24BaseUrl, projectionRevision } = input;
   const bearer = Redacted.value(input.bearer);
   const seen = new Set<string>();
-  const dual = fixtureDualMatch(input);
-  if (dual === undefined) {
+  const fixture = questionFixture(input);
+  if (fixture === undefined) {
     return yield* Effect.fail(new Error('D24 Guest questions: invalid fixture identities'));
   }
   // The Guest wire withholds the original Variant. Prove it at the serving generation around these reads.
@@ -277,8 +322,8 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input
     }
     const payload = yield* response.json.pipe(Effect.mapError(() => invalid('invalid JSON')));
     if (
-      !isDeepStrictEqual(payload, expected(catalog, dual, question, id, false)) &&
-      !isDeepStrictEqual(payload, expected(catalog, dual, question, id, true))
+      !isDeepStrictEqual(payload, expected(catalog, fixture, question, id, false)) &&
+      !isDeepStrictEqual(payload, expected(catalog, fixture, question, id, true))
     ) {
       return yield* Effect.fail(invalid('body mismatch'));
     }
@@ -287,7 +332,7 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input
   yield* history;
   const proof = Proof.make(Object.freeze({}));
   verified.set(proof, {
-    ...dual,
+    ...fixture,
     browseCategory,
     browseChild,
     catalog: new WeakRef(catalog),

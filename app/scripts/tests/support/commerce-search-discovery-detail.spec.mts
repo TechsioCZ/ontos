@@ -27,7 +27,7 @@ export const visible = {
 export const detailJourney = (
   projectionRevision: string,
   change: (stage: string, reply: Reply) => Reply = (_, reply) => reply,
-  failRevoke = false,
+  revokeError?: Error,
 ) => {
   const events: string[] = [];
   const client = HttpClient.make((request, url) =>
@@ -67,7 +67,7 @@ export const detailJourney = (
   );
   const revokeVisibility = Effect.suspend(() => {
     events.push('revoke');
-    return failRevoke ? Effect.fail(new Error(token)) : Effect.void;
+    return revokeError === undefined ? Effect.void : Effect.fail(revokeError);
   });
   const run = runDiscoveryDetail({
     bearer: Redacted.make(token),

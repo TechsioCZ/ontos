@@ -7,19 +7,26 @@ import {
   discoveryQuestionCounts,
   isDiscoveryDualMatchProof,
   isDiscoveryQuestionsProof,
+  isDiscoveryRelevanceProof,
   isDiscoverySubtreeProof,
 } from '../integration/support/commerce-search-discovery-questions.mts';
+import { axis } from './support/commerce-search-discovery-compatibility.spec.mts';
+import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
   browseCategory,
   browseChild,
+  competitor,
   dualHit,
   dualText,
   dualVariantId,
   formerSku,
   gtin,
+  gtinVariantId,
   invalid,
   observeQuestions,
+  productReply,
   questionObservations,
+  rankings,
   routes,
   sku,
   syntheticQuery,
@@ -48,12 +55,69 @@ describe('D24 Guest discovery questions', () => {
         historicalSku: 3,
         invalid: 3,
         normalizedSku: 12,
+        relevance: 6,
         subtree: 3,
       });
       expect(isDiscoveryQuestionsProof(proof, catalog, revision)).toBe(true);
       expect(isDiscoveryQuestionsProof({ ...proof }, catalog, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, { ...catalog }, revision)).toBe(false);
       expect(isDiscoveryQuestionsProof(proof, catalog, `${revision}:1`)).toBe(false);
+    }),
+  );
+  it.effect('binds both exact variants and all three ranked products to this receipt', () =>
+    Effect.gen(function* relevanceBinding() {
+      const proof = yield* questionObservations(revision);
+      const { limitProductIds } = groupFixture;
+      const { redVariantId } = axis;
+      const ids = [limitProductIds, redVariantId, gtinVariantId] as const;
+      expect(isDiscoveryRelevanceProof(proof, catalog, revision, ...ids)).toBe(true);
+      expect(isDiscoveryRelevanceProof({ ...proof }, catalog, revision, ...ids)).toBe(false);
+      expect(isDiscoveryRelevanceProof(proof, { ...catalog }, revision, ...ids)).toBe(false);
+      expect(isDiscoveryRelevanceProof(proof, catalog, `${revision}:1`, ...ids)).toBe(false);
+      for (const index of [3, 4, 5]) {
+        expect(
+          isDiscoveryRelevanceProof(
+            proof,
+            catalog,
+            revision,
+            limitProductIds.with(index, randomUUID()),
+            redVariantId,
+            gtinVariantId,
+          ),
+        ).toBe(false);
+      }
+      expect(isDiscoveryRelevanceProof(proof, catalog, revision, limitProductIds, randomUUID(), gtinVariantId)).toBe(
+        false,
+      );
+      expect(isDiscoveryRelevanceProof(proof, catalog, revision, limitProductIds, redVariantId, randomUUID())).toBe(
+        false,
+      );
+    }),
+  );
+  it.effect('requires a current exact variant ahead of a description-only competitor on every route', () =>
+    Effect.gen(function* relevance() {
+      for (const { query, winner } of rankings) {
+        for (const route of routes) {
+          for (const items of [
+            [competitor, winner],
+            [winner],
+            [winner, { ...competitor, exactTarget: winner.exactTarget }],
+            [winner, { ...competitor, matches: title.matches }],
+            [{ ...winner, matches: competitor.matches }, competitor],
+            [{ ...winner, exactTarget: exactSku.exactTarget }, competitor],
+          ]) {
+            yield* reject(route, query, (reply) => ({ ...reply, body: productReply(route, items, 2) }));
+          }
+          if (route !== routes[2]) {
+            for (const total of [undefined, 1]) {
+              yield* reject(route, query, (reply) => ({
+                ...reply,
+                body: productReply(route, [winner, competitor], total),
+              }));
+            }
+          }
+        }
+      }
     }),
   );
   it.effect('binds dual evidence to the observed product and variant in this catalog revision', () =>

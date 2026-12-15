@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { isDiscoveryDetailProof } from '../integration/support/commerce-search-discovery-detail.mts';
+import { decodeDiscoveryOwnerResponse } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 import { detailJourney, token, visible } from './support/commerce-search-discovery-detail.spec.mts';
 import { catalog, page, title } from './support/commerce-search-discovery-retail.spec.mts';
 
@@ -37,7 +38,7 @@ describe('D24 Guest detail rechecks visibility independently of Search', () => {
         expect(error.message).not.toContain(token);
         expect(events.at(-1)).toBe(stage);
       }
-      const { events, run } = detailJourney('revision', undefined, true);
+      const { events, run } = detailJourney('revision', undefined, new Error(token));
       expect((yield* Effect.flip(run)).message).not.toContain(token);
       expect(events.at(-1)).toBe('revoke');
       for (const field of [
@@ -52,6 +53,34 @@ describe('D24 Guest detail rechecks visibility independently of Search', () => {
           ).run,
         );
       }
+    }),
+  );
+  it.effect('retains only the original owner diagnostic, never a forged or mutated message', () =>
+    Effect.gen(function* ownerDiagnostic() {
+      const body = {
+        _tag: 'CreateRuleActionForbiddenProblem',
+        code: 'action_permission_denied',
+        detail: token,
+        status: 403,
+        title: 'Forbidden',
+        type: 'about:blank',
+      };
+      const expected =
+        'Discovery fixture create-rule: HTTP 403 (CreateRuleActionForbiddenProblem/action_permission_denied)';
+      for (const [problem, message] of [
+        [body, expected],
+        [{ ...body, code: token }, 'Discovery fixture create-rule: HTTP 403 (unknown problem)'],
+      ] as const) {
+        const owner = yield* Effect.flip(
+          decodeDiscoveryOwnerResponse('create-rule', Response.json(problem, { status: 403 }), Schema.Unknown),
+        );
+        owner.message = token;
+        const error = yield* Effect.flip(detailJourney('revision', undefined, owner).run);
+        expect(error.message).toBe(message);
+        expect(error).not.toBe(owner);
+      }
+      const forged = yield* Effect.flip(detailJourney('revision', undefined, new Error(expected)).run);
+      expect(forged.message).toBe('D24 Guest: visibility revocation failed');
     }),
   );
   it.effect('reports only catalogue codes and numeric statuses on the failing GET', () =>
@@ -87,7 +116,7 @@ describe('D24 Guest detail rechecks visibility independently of Search', () => {
         const { run } = detailJourney('revision', (at, reply) => (at === target ? { ...reply, body } : reply));
         expect((yield* Effect.flip(run)).message).toBe(`D24 Guest Product detail ${reason}`);
       }
-      expect((yield* Effect.flip(detailJourney('revision', undefined, true).run)).message).toBe(
+      expect((yield* Effect.flip(detailJourney('revision', undefined, new Error(token)).run)).message).toBe(
         'D24 Guest: visibility revocation failed',
       );
     }),

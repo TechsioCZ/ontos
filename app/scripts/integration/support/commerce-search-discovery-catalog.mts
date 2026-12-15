@@ -43,6 +43,7 @@ import { SetVariantAttributeOverrideResultSchema } from '../../../verticals/cata
 import { ActivatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/activate-package-definition.ts';
 import { AddProductCategoryAssignmentResultSchema } from '../../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import type { ConfirmGtinPayload } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
 import { CreateAttributeDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-attribute-definition.ts';
 import { CreatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-package-definition.ts';
 import { CreateProductUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-product-unit.ts';
@@ -73,6 +74,7 @@ import {
   discoveryFormerSku,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
+  discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -206,14 +208,14 @@ const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localiz
   act: ReturnType<typeof catalogActions>,
   productRef: Mug['productRef'],
   locale: string,
-  name: string,
+  facts: { description?: string; name: string },
 ) {
   const localized = yield* act('set-product-localized-facts', SetProductLocalizedFactsResultSchema, (...args) =>
     executeSetProductLocalizedFactsWithAuthorization(
       {
         evidenceRefs,
         expectedRevision: 0,
-        facts: { name },
+        facts,
         locale,
         productRef,
         reason,
@@ -266,9 +268,15 @@ const publishMug = Effect.fn('Discovery.publishMug')(function* publishMug(
   { name, productRef, revision }: Pick<Mug, 'name' | 'productRef' | 'revision'>,
   englishTitle: string,
   members: readonly Mug['variantRef'][],
+  description?: string,
 ) {
-  yield* localizeProduct(act, productRef, intent.languageTag, name);
-  yield* localizeProduct(act, productRef, discoveryEnglish.languageTag, englishTitle);
+  yield* localizeProduct(
+    act,
+    productRef,
+    intent.languageTag,
+    description === undefined ? { name } : { description, name },
+  );
+  yield* localizeProduct(act, productRef, discoveryEnglish.languageTag, { name: englishTitle });
   const { changed, product } = yield* act('update-product', UpdateProductResultSchema, (...args) =>
     executeUpdateProductWithAuthorization(
       { expectedRevision: revision, productRef, reason, targetLifecycle: 'ACTIVE' },
@@ -302,6 +310,7 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   act: ReturnType<typeof catalogActions>,
   { initialVariantRevision, name, productRef, revision, variantRef }: Mug,
   englishTitle: string,
+  description?: string,
 ) {
   const axes = yield* act(axesAction, GovernVariantAxesResultSchema, (...args) =>
     executeGovernVariantAxesWithAuthorization(
@@ -319,7 +328,7 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
     return yield* unexpected(axesAction);
   }
   const confirmed = yield* confirmMember(act, productRef, variantRef, initialVariantRevision, axes.axisRevision);
-  const product = yield* publishMug(act, { name, productRef, revision }, englishTitle, [variantRef]);
+  const product = yield* publishMug(act, { name, productRef, revision }, englishTitle, [variantRef], description);
   return {
     axisRevision: axes.axisRevision,
     sources: {
@@ -327,6 +336,31 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
       variant: { resourceRef: variantRef, revision: confirmed.variantRevision },
     },
   };
+});
+
+const confirmGtin = Effect.fn('Discovery.confirmGtin')(function* confirmGtin(
+  act: ReturnType<typeof catalogActions>,
+  code: string,
+  target: ConfirmGtinPayload['target'],
+) {
+  const effectiveAt = DateTime.formatIso(yield* DateTime.now);
+  const confirmed = yield* act('confirm-gtin', ConfirmGtinResultSchema, (...args) =>
+    executeConfirmGtinWithAuthorization(
+      {
+        attributionEvidenceRef: evidenceRefs[0],
+        code,
+        effectiveAt,
+        expectedRevision: 0,
+        reason,
+        target,
+      },
+      ...args,
+    ),
+  );
+  if (confirmed.revision !== 1) {
+    return yield* unexpected('confirm-gtin');
+  }
+  return yield* Effect.void;
 });
 
 const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
@@ -341,6 +375,7 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
     tenantId: string;
   },
   variantId: string,
+  codeField: 'SKU' | 'GTIN',
 ) {
   const effectiveFrom = yield* DateTime.now;
   const grant = (field: 'SKU' | 'VARIANT_IDENTITY' | 'GTIN' | 'PACKAGE_ROLE', use: 'DISPLAY' | 'LOOKUP' | 'MATCH') =>
@@ -364,11 +399,10 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
       kind: 'FIELD_GRANT',
     }) as const;
   const isPackage = resourceType === 'commerce.catalog.package-definition';
-  const field = isPackage ? 'GTIN' : 'SKU';
   const changes = [
-    grant(field, 'LOOKUP'),
-    grant(field, 'MATCH'),
-    grant(field, 'DISPLAY'),
+    grant(codeField, 'LOOKUP'),
+    grant(codeField, 'MATCH'),
+    grant(codeField, 'DISPLAY'),
     grant(isPackage ? 'PACKAGE_ROLE' : 'VARIANT_IDENTITY', 'DISPLAY'),
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
@@ -509,7 +543,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   if (renamed.revision !== 1) {
     return yield* unexpected('rename-sku');
   }
-  const lookup = yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
+  const lookup = yield* grantCode(act, permitted.variantRef, ids.permittedVariant, 'SKU');
   const revokeSkuLookup = yield* Effect.cached(
     Effect.gen(function* revokeSkuLookup() {
       yield* reviseLookup(act, lookup, 'REVOKED');
@@ -792,7 +826,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   }
   yield* publishMug(act, typed, englishTitle, [red, blue]);
   yield* assignCurrentSku(act, red, discoveryAxisSku);
-  yield* grantCode(act, red, red.resourceId);
+  yield* grantCode(act, red, red.resourceId, 'SKU');
   const attributeId = attributeDefinitionRef.resourceId;
   const effectiveFrom = yield* DateTime.now;
   const grant = ({ resourceId, resourceType }: Mug['variantRef'], field: 'VARIANT_IDENTITY' | 'VARIANT_AXIS_VALUE') =>
@@ -858,9 +892,14 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     }
   }
   const [, dual] = products;
+  const gtin = products.at(4);
   if (dual === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture needs a second limit Product'));
   }
+  if (gtin === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture needs a fifth limit Product'));
+  }
+  const gtinVariantId = gtin.variantRef.resourceId;
   let axis: DiscoveryAxis | undefined;
   const dualVariantId = dual.variantRef.resourceId;
   for (const [index, product] of products.entries()) {
@@ -876,18 +915,31 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     if (index === 0) {
       yield* applyAttribute(act, draft, definitionRef, false);
     }
-    yield* activateMug(act, draft, englishTitle);
+    const description = index === 3 ? `${discoveryAxisSku} ${discoveryVariantGtin}` : undefined;
+    yield* activateMug(act, draft, englishTitle, description);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
     } else if (product === dual) {
       yield* assignCurrentSku(act, dual.variantRef, discoveryDualSku);
-      yield* grantCode(act, dual.variantRef, dualVariantId);
+      yield* grantCode(act, dual.variantRef, dualVariantId, 'SKU');
+    } else if (product === gtin) {
+      yield* confirmGtin(act, discoveryVariantGtin, {
+        kind: 'VARIANT',
+        tenantId: access.tenantId,
+        variantId: gtinVariantId,
+      });
+      yield* grantCode(act, gtin.variantRef, gtinVariantId, 'GTIN');
     }
   }
   if (!axis) {
     return yield* unexpected('axis Product');
   }
-  return { axis, dualVariantId, limitProductIds: products.map(({ productRef }) => productRef.resourceId) };
+  return {
+    axis,
+    dualVariantId,
+    gtinVariantId,
+    limitProductIds: products.map(({ productRef }) => productRef.resourceId),
+  };
 });
 
 export const discoveryPackageGtin = '4006381333931';
@@ -972,24 +1024,8 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
     return yield* unexpected('activate-package-definition');
   }
   const packageDefinitionId = active.definitionRef.resourceId;
-  const effectiveAt = DateTime.formatIso(yield* DateTime.now);
-  const confirmed = yield* act('confirm-gtin', ConfirmGtinResultSchema, (...args) =>
-    executeConfirmGtinWithAuthorization(
-      {
-        attributionEvidenceRef: evidenceRefs[0],
-        code: discoveryPackageGtin,
-        effectiveAt,
-        expectedRevision: 0,
-        reason,
-        target: { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId },
-      },
-      ...args,
-    ),
-  );
-  if (confirmed.revision !== 1) {
-    return yield* unexpected('confirm-gtin');
-  }
-  yield* grantCode(act, active.definitionRef, form.variantRef.resourceId);
+  yield* confirmGtin(act, discoveryPackageGtin, { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
+  yield* grantCode(act, active.definitionRef, form.variantRef.resourceId, 'GTIN');
   return { contentRevision: active.contentRevision.revision, packageDefinitionId };
 });
 

@@ -41,6 +41,7 @@ import {
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
+  relevanceScenarioKey,
   retailScenarioKey,
   retryScenarioKey,
   verifyDiscoveryJourney,
@@ -56,7 +57,9 @@ import {
   browseCategory,
   browseChild,
   dualVariantId,
+  gtinVariantId,
   questionObservations,
+  rankings,
 } from './support/commerce-search-discovery-questions.spec.mts';
 import {
   runPublication,
@@ -124,6 +127,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
     catalog,
     composition,
     dualVariantId,
+    gtinVariantId,
     guestProof: yield* journey().machineGuest(projectionRevision),
     limitProductIds: groupFixture.limitProductIds,
     projectionRevision,
@@ -896,6 +900,65 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('admits default relevance only for both exact variants and the three observed products', () =>
+    Effect.gen(function* relevance() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h5-r01.jsonl',
+        questionsProof: yield* questionObservations(basis.projectionRevision),
+        scenario: 'relevance' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), relevanceScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 6,
+        configRevision: host.composition.revision,
+        fixtureId: structuredCorrectness,
+        projectionRevision: host.projectionRevision,
+      });
+      expect(row.observedSafeFields).toStrictEqual({
+        fixtureRecordRefs: [
+          'setProduct4',
+          'setProduct5',
+          'setProduct6',
+          'redVariant',
+          'redSku',
+          'gtinVariant',
+          'variantGtin',
+        ].map((label) => `fixture:guest-czech-mug:1:${label}`),
+        httpStatus: 200,
+        total: 2,
+      });
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), dualMatchScenarioKey));
+      for (const patch of [
+        { questionsProof: { ...host.questionsProof } },
+        { questionsProof: yield* questionObservations(`${randomUUID()}:2:4:0`) },
+        { catalog: { ...catalog } },
+        { axis: { ...axis, redVariantId: randomUUID() } },
+        { gtinVariantId: randomUUID() },
+        ...[3, 4, 5].map((index) => ({ limitProductIds: host.limitProductIds.with(index, randomUUID()) })),
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        axis.redVariantId,
+        gtinVariantId,
+        ...host.limitProductIds,
+        ...rankings.map(({ query }) => query),
+        'questionsProof',
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
   it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
     Effect.gen(function* loss() {
       const basis = yield* input();
@@ -957,7 +1020,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 60 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 62 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1034,13 +1097,14 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
+        [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(60);
+      expect(writes.size).toBe(62);
       expect(writes).toEqual(expected);
     }),
   );
@@ -1056,12 +1120,14 @@ describe('H1–H5 native D24 scenario evidence', () => {
         guestProof = host.guestProof,
         retailProof = proof,
         configurationProof = groups.configurationProof,
+        rankedVariantId = host.gtinVariantId,
       ) =>
         verifyDiscoveryJourney({
           ...host,
           ...groups,
           configurationProof,
           gtinProof,
+          gtinVariantId: rankedVariantId,
           guestProof,
           questionsProof,
           retailProof,
@@ -1070,6 +1136,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );
       yield* check();
+      yield* Effect.flip(check(host.guestProof, proof, groups.configurationProof, randomUUID()));
       yield* Effect.flip(check({ ...host.guestProof }));
       yield* Effect.flip(check(host.guestProof, { ...proof }));
       yield* Effect.flip(check(host.guestProof, proof, { ...groups.configurationProof }));

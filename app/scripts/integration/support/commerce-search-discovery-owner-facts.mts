@@ -118,14 +118,24 @@ const actionApis = {
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });
 const decodeProblemFields = Schema.decodeUnknownOption(Schema.fromJsonString(problemFields));
 
+const ownerDiagnostics = new WeakMap<Error, string>();
+export const discoveryOwnerDiagnostic = (error: Error) => ownerDiagnostics.get(error);
+
 export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
   action: keyof typeof actionApis,
   response: Response,
   schema: Schema.Codec<A, I, RD, RE>,
 ) =>
   Effect.gen(function* decodeResponse() {
-    const failure = (category: string) =>
-      new Error(`Discovery fixture ${action}: HTTP ${response.status} (${category})`);
+    const { status } = response;
+    const failure = (category: string) => {
+      const message = `Discovery fixture ${action}: HTTP ${status} (${category})`;
+      const error = new Error(message);
+      if (Object.keys(actionApis).includes(action) && Number.isInteger(status) && status >= 100 && status <= 599) {
+        ownerDiagnostics.set(error, message);
+      }
+      return error;
+    };
     const text = yield* Effect.tryPromise(async () => await response.text()).pipe(
       Effect.mapError(() => failure('unreadable')),
     );
@@ -137,7 +147,7 @@ export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
     let category = 'unknown problem';
     const fields = decodeProblemFields(text);
     if (Option.isSome(fields)) {
-      const recognized = actionApis[action].errorsByStatus.get(response.status)?.some((error) => {
+      const recognized = actionApis[action].errorsByStatus.get(status)?.some((error) => {
         const body = HttpApiSchema.isWithHeaders(error) ? error.schema : error;
         return Option.isSome(
           Schema.decodeUnknownOption(Schema.fromJsonString(Schema.toEncoded(body)), {

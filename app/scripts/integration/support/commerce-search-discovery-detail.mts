@@ -9,6 +9,7 @@ import { StorefrontProductsDetailResponseSchema } from '../../../packages/commer
 import { StorefrontProductSearchResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { discoveryOwnerDiagnostic } from './commerce-search-discovery-owner-facts.mts';
 import { readDiscoveryGuest } from './commerce-search-discovery-retail.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
@@ -115,7 +116,9 @@ export const runDiscoveryDetail = Effect.fn('Discovery.runDetail')(function* run
   }
 
   // A Search hit is a selector, not authority. Replay it even if Search has already caught up.
-  yield* input.revokeVisibility.pipe(Effect.mapError(() => new Error('D24 Guest: visibility revocation failed')));
+  yield* input.revokeVisibility.pipe(
+    Effect.mapError((error) => new Error(discoveryOwnerDiagnostic(error) ?? 'D24 Guest: visibility revocation failed')),
+  );
   const refused = yield* readDetail(input, url, 404);
   const code = 'PRODUCT_NOT_FOUND_OR_VISIBLE';
   const entry = storefrontProblemCatalogue[code];
