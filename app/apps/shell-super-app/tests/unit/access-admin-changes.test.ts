@@ -14,6 +14,7 @@ import {
   accessChangesError,
 } from '@app/core-runtime/access/changes/commands';
 import {
+  AccessChangeBatchIdSchema,
   AccessChangeDecisionIdSchema,
   AccessChangeItemIdSchema,
   AssignmentIncarnationIdSchema,
@@ -737,5 +738,45 @@ it.effect('answers every Novinky read with the published contract, field for fie
     const [item] = answer.items;
     expect(item?.id).toBe(ITEM);
     expect(item?.status).toBe('pending');
+  }),
+);
+
+it.effect('forwards the exact scoped adoption and prior tenant decline to Core', () =>
+  Effect.gen(function* chosenScope() {
+    const commands = scriptedCommands({});
+    const bff = bffOf({ commands: commands.service });
+    const roleChoices = [
+      { itemId: ITEM, modes: ['run'], reconsiderDeclineId: DECISION, roleIds: [ROLE], selector: 'assigned' },
+    ] as const;
+    yield* bff.decide(headers(IDEMPOTENCY_KEY), decidePayload({ roleChoices }));
+    expect(commands.calls.adopt[0]?.roleChoices).toEqual(roleChoices);
+  }),
+);
+
+it.effect('lists actual role effects by historical revision independent of the current role head', () =>
+  Effect.gen(function* listHistory() {
+    const prior = decode(RoleRevisionIdSchema)('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc');
+    const commands = scriptedCommands({
+      read: view({
+        decisions: [
+          {
+            batchId: decode(AccessChangeBatchIdSchema)(DECISION),
+            decidedAt: instant(4, 9),
+            decidedBy: HUMAN,
+            decision: 'adopt',
+            id: DECISION,
+            itemId: ITEM,
+            roleRevisionIds: [prior],
+            tenantId: TENANT,
+          },
+        ],
+        items: [itemView({ status: 'adopted', suggestedRoleIds: [] })],
+        roleIdsByRevision: new Map([[prior, ROLE]]),
+      }),
+    });
+    const answer = yield* bffOf({ commands: commands.service }).list(headers(), listPayload);
+    expect(answer.items[0]?.history).toEqual([
+      { decision: 'adopt', id: DECISION, roles: [{ revisionId: prior, roleId: ROLE }] },
+    ]);
   }),
 );

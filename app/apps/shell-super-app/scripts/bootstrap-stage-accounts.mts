@@ -6,8 +6,8 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '@app/core-runtime/access/compiler/spice-db-compiler';
-import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
-import { AccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
+import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import { makeAccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
 import { AccessMembershipStoreLive } from '@app/core-runtime/access/intent/memberships';
 import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projection-compiler';
 import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
@@ -20,7 +20,7 @@ import type { InstallationRuntime } from '@app/core-runtime/install/stage-contex
 import { ActiveApplicationCompositionConfigLive, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import type { DatabaseConnectionError } from '@app/core-runtime';
-import { Console, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
+import { Console, Effect, Exit, Layer, Path } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
@@ -38,59 +38,15 @@ import { ShellInstalledModuleCatalogLive, installedModuleCatalog } from '../api/
 const readAccountsFile: StageAccountsFileReader = (path) =>
   readStageAccountsFileContents(path).pipe(Effect.provide(NodeServices.layer));
 
-/*
- * The pinned catalog artifact (O69): the repository tooling derives the composition's declaration
- * set once, commits it beside the workspace and the deployment ships it. Core never scans source
- * code, so this process root reads the artifact as data and decodes it through Core's own schema; a
- * stale artifact is caught by the `authorization:catalog:artifact:check` drift check, not here.
- */
-const AUTHORIZATION_CATALOG_ARTIFACT_PATH = 'topology/authorization-catalog.json';
-
-const AccessCatalogArtifactSchema = Schema.Struct({
-  modules: AccessCatalogModulesSchema,
-  schemaVersion: Schema.Number,
-});
-
-/**
- * The composition the stage run serves: the pinned catalog artifact (O69), because a stage tenant's
- * release is compiled from every declaration the deployment's modules carry — Actions, governed reads,
- * shell pages and field groups. A deployment contract carries no read, and a stage owner denied every
- * read is not a bootstrap but a broken tenant.
- */
-const stageAccessModules = Effect.gen(function* loadModules() {
-  const path = yield* Path.Path;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const artifactPath = path.resolve(import.meta.dirname, '../../../', AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-  const source = yield* fileSystem.readFileString(artifactPath).pipe(
-    Effect.mapError(
-      () =>
-        new StageAccountsBootstrapError({
-          code: 'stage_accounts_configuration_invalid',
-          reason: `The access catalog artifact ${AUTHORIZATION_CATALOG_ARTIFACT_PATH} could not be read`,
-        }),
-    ),
-  );
-  // The artifact is data until Core decodes it: an artifact that drifts from the descriptor contract
-  // fails the run instead of publishing a release nobody declared (O69).
-  const artifact = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(source).pipe(
-    Effect.mapError(
-      () =>
-        new StageAccountsBootstrapError({
-          code: 'stage_accounts_configuration_invalid',
-          reason: 'The access catalog artifact does not match the descriptor contract',
-        }),
-    ),
-  );
-  return { modules: artifact.modules };
-});
-
 /**
  * The installation runtime of this command: one privileged pool, one engine transport and the six access
  * writers, composed here because this script is a process root. The development root
  * (`scripts/initialize-local-development.mts`) composes the same layer, and
  * `install/installation-runtime.ts` names the requirement both of them satisfy.
  */
-const stageInstallationRuntime = Effect.gen(function* buildStageInstallationRuntime() {
+const stageInstallationRuntime = Effect.fn('StageAccounts.installationRuntime')(function* buildStageInstallationRuntime(
+  revision: string,
+) {
   const stage = yield* loadStageContextBootstrapConfiguration();
   const databaseConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: stage.databaseAdminUrl }).pipe(
     Effect.mapError(
@@ -123,7 +79,7 @@ const stageInstallationRuntime = Effect.gen(function* buildStageInstallationRunt
     AccessChangesStoreLive,
     memberships,
   ).pipe(Layer.provide(platform));
-  const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
+  const catalog = makeAccessCatalogSnapshotWriterLive(revision).pipe(Layer.provide(stores));
   const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
   const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
@@ -145,7 +101,6 @@ const stageCompositionContracts = installedModuleCatalog.pipe(
       Layer.provide(FetchHttpClient.layer),
     ),
   ),
-  Effect.map(({ contracts }) => contracts),
   Effect.mapError(
     () =>
       new StageAccountsBootstrapError({
@@ -156,11 +111,23 @@ const stageCompositionContracts = installedModuleCatalog.pipe(
 );
 
 const program = Effect.gen(function* bootstrapStageAccountsProgram() {
-  const { modules } = yield* stageAccessModules;
-  const contracts = yield* stageCompositionContracts;
+  const { composition, contracts } = yield* stageCompositionContracts;
+  const path = yield* Path.Path;
+  const modules = yield* readApprovedAccessCatalog(
+    path.resolve(import.meta.dirname, '../../../'),
+    approvedCatalogPins(contracts, composition.shell.accessCatalogSha256),
+  ).pipe(
+    Effect.mapError(
+      ({ reason }) =>
+        new StageAccountsBootstrapError({
+          code: 'stage_accounts_configuration_invalid',
+          reason,
+        }),
+    ),
+  );
   const configuration = yield* loadStageAccountsConfiguration(readAccountsFile);
   // A pool that cannot be opened is this command's failure, reported with the reason it recorded.
-  const runtime = yield* stageInstallationRuntime.pipe(
+  const runtime = yield* stageInstallationRuntime(composition.revision).pipe(
     Effect.mapError(
       (error) =>
         new StageAccountsBootstrapError({

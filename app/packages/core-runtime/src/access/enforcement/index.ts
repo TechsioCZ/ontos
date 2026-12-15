@@ -103,3 +103,7 @@ export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admissio
 export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context-provenance.ts';
 
 export { withAdmissionReads } from './admission-reads.ts';
+
+export { makeReleasedFieldPaths, governedFieldGroups, PENDING_FIELD_GROUP_SUFFIX } from './released-field-paths.ts';
+export type { ReleasedFieldPathsService } from './released-field-paths.ts';
+export { accessDecisionUnavailable } from '../decision/errors.ts';

@@ -9,8 +9,8 @@ import {
   configureAuthorityIssue,
   coveringGrantorAssignments,
   deciderIssue,
+  AccessConfigureBasisSchema,
   GrantorCoverSchema,
-  liveDelegation,
 } from './authority.ts';
 import { withOptional } from '../decision/optional.ts';
 import { compareText, higherRisk } from './compare.ts';
@@ -45,18 +45,21 @@ export const AdoptionSelectionSchema = Schema.Struct({
 export type AdoptionSelection = typeof AdoptionSelectionSchema.Type;
 
 export const AdoptionPlanSchema = Schema.Struct({
+  authority: AccessConfigureBasisSchema,
   /** Present when a delegation authorized the plan: the grantor assignments covering its cells. */
   grantorCover: Schema.optionalKey(GrantorCoverSchema),
-  /** Present when a delegation authorized the plan: the holders its envelope checked, per edited role. */
+  /** The previewed holders, checked again under the write lock for every edited Role. */
   checkedHolders: Schema.optionalKey(CheckedHoldersSchema),
   decisions: Schema.Array(AccessChangeDecisionSchema),
   items: Schema.Array(AccessChangeItemSchema),
   preview: AdoptionPreviewSchema,
+  reconsideredItemIds: Schema.optionalKey(Schema.Array(AccessChangeItemIdSchema)),
   roleEdits: Schema.Array(RoleCellEditSchema),
 });
 export type AdoptionPlan = typeof AdoptionPlanSchema.Type;
 
 export const DeclinePlanSchema = Schema.Struct({
+  authority: AccessConfigureBasisSchema,
   decisions: Schema.Array(AccessChangeDecisionSchema),
   items: Schema.Array(AccessChangeItemSchema),
 });
@@ -82,6 +85,8 @@ export interface AdoptionRequest {
   readonly newRevisionIds: ReadonlyMap<string, string>;
   /** The preview the person actually saw; a different intent makes it stale (D7b). */
   readonly preview: AdoptionPreview;
+  readonly reconsideredItemIds?: readonly AccessChangeItem['id'][];
+  readonly reintroducedKeys?: ReadonlySet<CapabilityKey>;
   readonly roles: readonly RoleWithRevision[];
   readonly selections: readonly AdoptionSelection[];
   readonly tenantId: string;
@@ -155,6 +160,22 @@ const decidedItemIssue = (item: AccessChangeItem): string =>
     ? `item ${item.id} was undone; adopting or declining it again is a new item with lineage to it`
     : `item ${item.id} is already ${item.status}`;
 
+const tenantDecisionIssue = (authority: AccessConfigureBasis): AccessChangesError | null =>
+  Match.value(authority).pipe(
+    Match.tags({
+      DelegatedManager: () => delegationOutOfEnvelope('a delegated Role manager cannot decide for the whole tenant'),
+      Owner: () => null,
+      ScopeAdmin: ({ tenantContext }) =>
+        tenantContext
+          ? null
+          : accessChangesError(
+              'access_changes_authority_missing',
+              'declining a tenant-wide change needs tenant-level administration',
+            ),
+    }),
+    Match.exhaustive,
+  );
+
 const resolveItem = (request: AdoptionRequest, itemId: string): Result.Result<AccessChangeItem, AccessChangesError> => {
   const item = request.items.find(({ id }) => id === itemId);
   if (item === undefined) {
@@ -162,6 +183,10 @@ const resolveItem = (request: AdoptionRequest, itemId: string): Result.Result<Ac
   }
   if (item.tenantId !== request.tenantId) {
     return Result.fail(itemUnavailable(`item ${itemId} belongs to tenant ${item.tenantId}`));
+  }
+  if (item.status === 'declined' && request.reconsideredItemIds?.includes(item.id) === true) {
+    const problem = tenantDecisionIssue(request.authority);
+    return problem === null ? Result.succeed(item) : Result.fail(problem);
   }
   return item.status === 'pending' ? Result.succeed(item) : Result.fail(itemUnavailable(decidedItemIssue(item)));
 };
@@ -244,8 +269,11 @@ export const adoptionEffectLabel = (item: AccessChangeItem, entry: CatalogSnapsh
   entry === undefined ? `${item.capabilityKey} [removed/${item.risk}]` : capabilityEffectLabel(entry);
 
 /** Whether one item takes its own decision. A changed meaning does whatever its risk: a batch would hide it. */
-export const needsIndividualDecision = (risk: AccessRisk, kind: AccessChangeItem['kind']): boolean =>
-  risk !== 'routine' || kind === 'declaration_changed';
+export const needsIndividualDecision = (
+  risk: AccessRisk,
+  kind: AccessChangeItem['kind'],
+  reintroduced = false,
+): boolean => risk !== 'routine' || reintroduced || (kind !== 'new' && kind !== 'removed');
 
 /**
  * Routine releases are adopted as one batch decision; anything sensitive or critical is a single
@@ -255,10 +283,26 @@ export const needsIndividualDecision = (risk: AccessRisk, kind: AccessChangeItem
 const batchIssue = (
   resolved: readonly ResolvedSelection[],
   namedEffects: ReadonlyMap<string, string>,
+  reintroducedKeys?: ReadonlySet<CapabilityKey>,
 ): AccessChangesError | undefined => {
+  if (
+    new Set(resolved.map(({ item }) => item.catalogSnapshotId)).size > 1 ||
+    new Set(resolved.map(({ item }) => item.kind)).size > 1
+  ) {
+    return accessChangesError(
+      'access_changes_sensitive_requires_individual_decision',
+      'a batch must share one release and cannot mix additions with removals',
+    );
+  }
   const individual: string[] = [];
   for (const selection of resolved) {
-    if (needsIndividualDecision(effectiveRisk(selection), selection.item.kind)) {
+    if (
+      needsIndividualDecision(
+        effectiveRisk(selection),
+        selection.item.kind,
+        reintroducedKeys?.has(selection.item.capabilityKey),
+      )
+    ) {
       individual.push(selection.item.capabilityKey);
     }
   }
@@ -375,12 +419,15 @@ const planEdits = (
     }
     const additions = additionsByRole.get(roleId) ?? [];
     const removals = removalsFor(resolved, role, roleId);
-    if (roleCellEditChanges(role, additions, removals)) {
+    const renew = resolved.some(
+      ({ item }) => item.kind === 'declaration_changed' || request.reintroducedKeys?.has(item.capabilityKey) === true,
+    );
+    if (renew || roleCellEditChanges(role, additions, removals)) {
       const targetRevisionId = request.newRevisionIds.get(roleId);
       if (targetRevisionId === undefined) {
         return Result.fail(identityMissing(`no successor revision was provided for role ${roleId}`));
       }
-      const edit = planRoleCellEdit(role, additions, removals, targetRevisionId);
+      const edit = planRoleCellEdit(role, additions, removals, targetRevisionId, renew);
       if (edit !== undefined) {
         edits.push(edit);
       }
@@ -456,12 +503,15 @@ export const planAdoption = (request: AdoptionRequest): Result.Result<AdoptionPl
     }
     resolved.push(selectionResult.success);
   }
+  if (resolved.length > 1 && resolved.some(({ item }) => item.status === 'declined')) {
+    return Result.fail(itemUnavailable('reconsider a declined item individually'));
+  }
   const selectedItemIds = resolved.map(({ item }) => item.id);
   const duplicateItem = selectedItemIds.find((id, index) => selectedItemIds.indexOf(id) !== index);
   if (duplicateItem !== undefined) {
     return Result.fail(accessChangesError('access_changes_target_invalid', `item ${duplicateItem} is selected twice`));
   }
-  const batchProblem = batchIssue(resolved, request.namedEffects);
+  const batchProblem = batchIssue(resolved, request.namedEffects, request.reintroducedKeys);
   if (batchProblem !== undefined) {
     return Result.fail(batchProblem);
   }
@@ -509,22 +559,19 @@ export const planAdoption = (request: AdoptionRequest): Result.Result<AdoptionPl
   return Result.mapError(
     decodeAdoptionPlan(
       withOptional(
-        withOptional(
-          {
-            decisions: decisions.success,
-            items: resolved.map(({ item }) => ({ ...item, status: 'adopted' })),
-            preview,
-            roleEdits: edits.success,
-          },
-          'checkedHolders',
-          Predicate.isTagged(request.authority, 'DelegatedManager')
-            ? checkedHoldersOf(
-                request.assignments,
-                edits.success.map(({ roleId }) => roleId),
-                request.decidedAt,
-              )
-            : undefined,
-        ),
+        {
+          authority: request.authority,
+          checkedHolders: checkedHoldersOf(
+            request.assignments,
+            edits.success.map(({ roleId }) => roleId),
+            request.decidedAt,
+          ),
+          decisions: decisions.success,
+          items: resolved.map(({ item }) => ({ ...item, status: 'adopted' })),
+          preview,
+          reconsideredItemIds: resolved.flatMap(({ item }) => (item.status === 'declined' ? [item.id] : [])),
+          roleEdits: edits.success,
+        },
         'grantorCover',
         Predicate.isTagged(request.authority, 'DelegatedManager')
           ? coveringGrantorAssignments(
@@ -544,32 +591,6 @@ export const planAdoption = (request: AdoptionRequest): Result.Result<AdoptionPl
     (issue) => accessChangesError('access_changes_item_invalid', issue.message),
   );
 };
-
-const declineAuthorityIssue = (request: DeclineRequest, keys: readonly CapabilityKey[]): AccessChangesError | null =>
-  Match.value(request.authority).pipe(
-    Match.tags({
-      DelegatedManager: ({ delegation }) => {
-        const live = liveDelegation(request.authority, request.decidedAt);
-        if (live === null) {
-          return delegationOutOfEnvelope(`delegation ${delegation.id} is not live at the time of the decision`);
-        }
-        const delegated = new Set<CapabilityKey>(live.capabilityKeys);
-        const outside = keys.find((key) => !delegated.has(key));
-        return outside === undefined
-          ? null
-          : delegationOutOfEnvelope(`capability ${outside} is outside delegation ${live.id}`);
-      },
-      Owner: () => null,
-      ScopeAdmin: ({ tenantContext }) =>
-        tenantContext
-          ? null
-          : accessChangesError(
-              'access_changes_authority_missing',
-              'declining a tenant-wide change needs tenant-level administration',
-            ),
-    }),
-    Match.exhaustive,
-  );
 
 /**
  * Declining narrows: it grants nothing and changes no role, so it is never blocked by risk (O35).
@@ -601,10 +622,7 @@ export const planDecline = (request: DeclineRequest): Result.Result<DeclinePlan,
     }
     declined.push(item);
   }
-  const authorityProblem = declineAuthorityIssue(
-    request,
-    declined.map(({ capabilityKey }) => capabilityKey),
-  );
+  const authorityProblem = tenantDecisionIssue(request.authority);
   if (authorityProblem !== null) {
     return Result.fail(authorityProblem);
   }
@@ -626,7 +644,11 @@ export const planDecline = (request: DeclineRequest): Result.Result<DeclinePlan,
     });
   }
   return Result.mapError(
-    decodeDeclinePlan({ decisions, items: declined.map((item) => ({ ...item, status: 'declined' })) }),
+    decodeDeclinePlan({
+      authority: request.authority,
+      decisions,
+      items: declined.map((item) => ({ ...item, status: 'declined' })),
+    }),
     (issue) => accessChangesError('access_changes_item_invalid', issue.message),
   );
 };

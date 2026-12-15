@@ -1,18 +1,29 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import type { AccessReleaseReport } from '@app/core-runtime/access/changes/release-publication';
 import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
-import { Config, Console, Deferred, Effect, Exit, Layer, Option, Path, Redacted, Schema } from 'effect';
+import {
+  ActiveApplicationCompositionConfigLive,
+  ActiveApplicationCompositionService,
+  ActiveApplicationCompositionSnapshotSchema,
+  DatabaseConfig,
+  loadCheckedActiveApplicationComposition,
+  parseDatabaseConfig,
+} from '@app/core-runtime';
+import { Config, Console, Deferred, Effect, Exit, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
 
-import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
+import { FetchHttpClient } from 'effect/http';
+import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 
 /**
  * `authorization:catalog:publish` — the access catalog step of a promotion (#1553).
@@ -33,7 +44,7 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
  * would be published as the next release, which is what the migrator logs as a reminder; an older build that
  * keeps the current release owes nothing. Before publishing, each
  * tenant is planned with the successor as its newest declaration; a tenant the compiler would then refuse
- * stops the publication unless `--accept-frozen-tenants <id,...>` names it.
+ * stops the publication until the incompatible configuration has been repaired.
  *
  * Declarations that equal a superseded release are refused. `--keep-superseded` keeps the current
  * release whenever the build does not declare everything the current release declares (an older build,
@@ -52,16 +63,47 @@ const publishFailure = (reason: string): AccessCatalogPublishError => new Access
 /** A refusal is the reason alone: the entry point prints it once, without a stack trace. */
 const refuse = (reason: string) => Effect.fail(publishFailure(reason));
 
+// The operator may supply the exact promoted snapshot on a migrator without a runtime source.
+// Either path requires a live, validated snapshot and a matching target database authority.
+const approvedComposition = Effect.fn('AccessCatalogPublication.approvedComposition')(
+  function* approvedCompositionEffect(file: Option.Option<string>) {
+    if (Option.isNone(file)) {
+      return yield* ActiveApplicationCompositionService.pipe(
+        Effect.flatMap(loadCheckedActiveApplicationComposition),
+        Effect.mapError(() => publishFailure('Cannot load the approved active Application Composition')),
+      );
+    }
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.readFileString(file.value).pipe(
+      Effect.flatMap(
+        Schema.decodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema), {
+          onExcessProperty: 'error',
+        }),
+      ),
+      Effect.flatMap(checkActiveApplicationCompositionSnapshot),
+      Effect.mapError(() => publishFailure('Invalid, expired or missing approved Application Composition snapshot')),
+    );
+  },
+);
+
 const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   function* runAccessCatalogPublicationEffect(input: {
-    readonly acceptFrozen: readonly string[];
+    readonly approvedSnapshot: Option.Option<string>;
     readonly check: boolean;
     readonly databaseAdminUrl: string;
     readonly root: string;
     readonly superseded: 'keep' | 'publish' | 'refuse';
   }) {
-    const modules = yield* readAccessCatalogArtifact(input.root).pipe(
-      Effect.mapError((error) => publishFailure(error.reason)),
+    const { catalog, snapshot } = yield* approvedComposition(input.approvedSnapshot);
+    const { revision, shell } = snapshot.composition;
+    const modules = yield* readApprovedAccessCatalog(
+      input.root,
+      approvedCatalogPins(catalog.contracts, shell.accessCatalogSha256),
+    ).pipe(Effect.mapError((error) => publishFailure(error.reason)));
+    const random = yield* SecureRandom.SecureRandom;
+    const attempt = yield* random.uuidV4();
+    yield* Console.log(
+      `Access catalog attempt=${attempt} composition=${revision} shell=${shell.deployment.buildMarker}`,
     );
     const configuration = yield* parseDatabaseConfig({ DATABASE_URL: input.databaseAdminUrl }).pipe(
       Effect.mapError((error) => publishFailure(error.reason)),
@@ -79,7 +121,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
     yield* Layer.build(
       Layer.effectDiscard(
         publishAccessCatalogRelease({
-          acceptFrozen: input.acceptFrozen,
+          approvedCompositionRevision: revision,
           check: input.check,
           modules,
           superseded: input.superseded,
@@ -91,7 +133,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
         DatabaseConnectionError: (error) => publishFailure(error.reason),
       }),
     );
-    return yield* Deferred.await(report);
+    return { attempt, result: yield* Deferred.await(report), revision };
   },
   Effect.scoped,
 );
@@ -106,14 +148,14 @@ const supersededChoiceOf = (keep: boolean, republish: boolean): 'keep' | 'publis
 const command = Command.make(
   'authorization-catalog-publish',
   {
-    acceptFrozenTenants: Flag.String('accept-frozen-tenants').pipe(Flag.optional),
     applicationLive: Flag.Boolean('application-live').pipe(Flag.withDefault(false)),
+    approvedSnapshot: Flag.String('approved-snapshot').pipe(Flag.optional),
     check: Flag.Boolean('check').pipe(Flag.withDefault(false)),
     keepSuperseded: Flag.Boolean('keep-superseded').pipe(Flag.withDefault(false)),
     republishSuperseded: Flag.Boolean('republish-superseded').pipe(Flag.withDefault(false)),
     root: Flag.String('root').pipe(Flag.optional),
   },
-  ({ acceptFrozenTenants, applicationLive, check, keepSuperseded, republishSuperseded, root }) =>
+  ({ applicationLive, approvedSnapshot, check, keepSuperseded, republishSuperseded, root }) =>
     Effect.gen(function* accessCatalogPublishCommand() {
       if (!check && !applicationLive) {
         return yield* refuse(
@@ -125,22 +167,28 @@ const command = Command.make(
       }
       const path = yield* Path.Path;
       const databaseAdminUrl = yield* Config.Redacted('DATABASE_ADMIN_URL');
-      const report = yield* runAccessCatalogPublication({
-        acceptFrozen: Option.match(acceptFrozenTenants, {
-          onNone: () => [],
-          onSome: (tenants) => tenants.split(',').flatMap((tenant) => (tenant.trim() === '' ? [] : [tenant.trim()])),
-        }),
+      const {
+        attempt,
+        result: report,
+        revision,
+      } = yield* runAccessCatalogPublication({
+        approvedSnapshot,
         check,
         databaseAdminUrl: Redacted.value(databaseAdminUrl),
         root: Option.getOrElse(root, () => path.join(import.meta.dirname, '..')),
         superseded: supersededChoiceOf(keepSuperseded, republishSuperseded),
       });
       yield* Console.log(
-        `Access catalog publication${check ? ' (check)' : ''}: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} tenants=${report.tenants} newItems=${report.recordedItems}`,
+        `Access catalog publication${check ? ' (check)' : ''}: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} attempt=${attempt} composition=${revision} tenants=${report.tenants} newItems=${report.recordedItems}`,
       );
       for (const { issue, tenantId } of report.frozen) {
         yield* Console.log(
           `Tenant ${tenantId} could not reconcile once the release is the newest declaration: ${issue}`,
+        );
+      }
+      if (report.incompleteTenants.length > 0) {
+        return yield* refuse(
+          `Catalog release verified. Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
         );
       }
       if (report.unpublished.length > 0) {
@@ -169,7 +217,13 @@ if (isMain) {
       Effect.tapError((error) =>
         Console.error(`Access catalog publication failed: ${isPublishFailure(error) ? error.reason : String(error)}`),
       ),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(
+        ActiveApplicationCompositionConfigLive.pipe(
+          Layer.provide(ActiveApplicationCompositionSourceLive),
+          Layer.provide(FetchHttpClient.layer),
+        ),
+      ),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
     ),
   );
   process.exitCode = Exit.match(exit, { onFailure: () => 1, onSuccess: () => 0 });

@@ -139,7 +139,11 @@ const accessPlacementSchema = Schema.Struct({
 const accessModesSchema = Schema.Array(Schema.Literals(ACCESS_MODES)).check(Schema.isMinLength(1), Schema.isUnique());
 const accessSelectorsSchema = Schema.Array(Schema.Literals(ACCESS_SELECTORS)).check(Schema.isUnique());
 
+const meaningVersion = Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u)));
+
 const accessDeclarationFields = Schema.Struct({
+  /** Bump when business meaning changes beyond what the typed access surface expresses. */
+  meaningVersion,
   /**
    * A surface entry of the access-administration UI, never an operation (O88): the declaration of an
    * admin page, which a person who administers access in at least one company may enter before they
@@ -425,6 +429,7 @@ export const declaredAccessDeclaration = (descriptor: {
 export const ACCESS_FIELD_GROUP_KINDS = ['field_read', 'field_write'] as const;
 
 const accessFieldGroupFields = Schema.Struct({
+  meaningVersion,
   /** Required: a group without a class cannot be placed or reviewed (O19). */
   fieldClass: accessFieldClassSchema,
   /** Result or payload paths this group governs; never empty, never repeated. */

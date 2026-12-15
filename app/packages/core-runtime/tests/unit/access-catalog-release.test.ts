@@ -26,7 +26,7 @@ import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoin
 
 /*
  * The release builder is the one place a declaration becomes configurable (O1, O67-Q7). It is pure, so this
- * suite holds it to its three promises: only the installed modules' declarations enter the release, the
+ * suite holds it to its three promises: the whole approved composition enters the release, the
  * release identity is its content, and a declaration Core would refuse never reaches a role editor.
  */
 const publishedAt = DateTime.toDateUtc(DateTime.makeUnsafe('2026-11-03T09:00:00Z'));
@@ -84,7 +84,7 @@ const marginsGroup = (key: string): AccessFieldGroupInput => ({
   selectors: [],
 });
 
-/** One module of the composition: the release only ever sees the declarations of an installed one. */
+/** One module of the composition. */
 const moduleOf = (moduleKey: string, descriptors: readonly AccessCatalogDescriptor[]): AccessCatalogModule => ({
   descriptors,
   moduleId: moduleKey,
@@ -133,21 +133,24 @@ const refusalOf = (input: {
   return Result.isFailure(built) ? built.failure : undefined;
 };
 
-it.effect('publishes every declaration of the installed modules and nothing of the others', () =>
+it.effect('publishes the whole approved composition independently of the first tenant', () =>
   Effect.sync(() => {
     const release = Result.getOrThrow(
       releaseOf({ installedModuleKeys: ['billing.invoices'], modules: [invoicesModule, partiesModule] }),
     );
-    // The two declarations and the field group of the installed module: a group is its own entry (O58).
+    // Field groups have their own entries.
     expect(release.entries.map(({ key }) => key)).toEqual([
       'billing.invoices.invoice.detail',
       'billing.invoices.invoice.detail.margins',
       'billing.invoices.invoice.list',
       'billing.invoices.invoice.void',
+      'party.registry.party.list',
     ]);
     expect(release.publishedAt).toEqual(publishedAt);
-    // A module the tenant does not have is not published at all (O7, O67-Q7).
-    expect(release.entries.some(({ key }) => key.startsWith('party.registry.'))).toBe(false);
+    const opposite = Result.getOrThrow(
+      releaseOf({ installedModuleKeys: ['party.registry'], modules: [partiesModule, invoicesModule] }),
+    );
+    expect(opposite).toEqual(release);
     expect(release.entries.find(({ key }) => key === 'billing.invoices.invoice.void')?.risk).toBe('critical');
     expect(release.entries.find(({ key }) => key === 'billing.invoices.invoice.void')?.modes).toEqual([
       'run',
@@ -245,21 +248,17 @@ it.effect('refuses a release the declarations cannot form, and names the module 
   }),
 );
 
-it.effect('keeps a broken declaration of an uninstalled module out of the release entirely', () =>
+it.effect('refuses an invalid approved declaration even before installation', () =>
   Effect.sync(() => {
-    // The release is published while a neighbour module is still half-written: it must not fail the
-    // tenant whose modules are all valid, and the broken module must not appear (O1).
     const brokenNeighbour = moduleOf('party.registry', [
       declarationOf(
         readEntrypoint('party.registry', 'party.registry.party.list'),
         readDeclaration('billing.invoices.invoice.list'),
       ),
     ]);
-    const release = Result.getOrThrow(
-      releaseOf({ installedModuleKeys: ['billing.invoices'], modules: [invoicesModule, brokenNeighbour] }),
-    );
-    expect(release.entries.every(({ moduleKey }) => moduleKey === 'billing.invoices')).toBe(true);
-    // The same module, installed, is refused instead of being published under a key it does not own.
+    expect(
+      refusalOf({ installedModuleKeys: ['billing.invoices'], modules: [invoicesModule, brokenNeighbour] })?.code,
+    ).toBe('access_catalog_release_declarations_refused');
     expect(
       refusalOf({
         installedModuleKeys: ['billing.invoices', 'party.registry'],

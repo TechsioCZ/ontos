@@ -25,6 +25,8 @@ import type { UndoPlan } from '../../src/access/changes/undo.ts';
 import { planUndo } from '../../src/access/changes/undo.ts';
 import {
   AccessChangeItemIdSchema,
+  AssignmentIncarnationIdSchema,
+  AccessScopeIdSchema,
   CapabilityKeySchema,
   CatalogDigestSchema,
   CatalogSnapshotIdSchema,
@@ -33,7 +35,14 @@ import {
   RoleRevisionIdSchema,
   TenantIdSchema,
 } from '../../src/access/ids.ts';
-import type { AccessChangeItem, CatalogSnapshot, Cell, Role, RoleRevision } from '../../src/access/model.ts';
+import type {
+  AccessChangeItem,
+  Assignment,
+  CatalogSnapshot,
+  Cell,
+  Role,
+  RoleRevision,
+} from '../../src/access/model.ts';
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
@@ -211,9 +220,9 @@ const selectionOf = (itemId: string, ofRole: string): AdoptionSelection => ({
   targets: [runAllTarget(ofRole)],
 });
 
-const previewOf = (itemIds: readonly string[], at: Date) =>
+const previewOf = (itemIds: readonly string[], at: Date, assignments: readonly Assignment[] = []) =>
   previewAdoption({
-    assignments: [],
+    assignments,
     at,
     items: itemIds.map((itemId) => ({ itemId: itemIdOf(itemId), roleIds: [roleIdOf(roleA)] })),
   });
@@ -243,6 +252,7 @@ const ownerOf = (principalId: string) => ({ _tag: 'Principal', principalId: prin
 
 const REQUIRED_IDENTITY_TABLES = [
   'create schema "core"',
+  `create table "core"."tenant_module_states" (tenant_id uuid not null, module_key text not null, state text not null)`,
   `create table "core"."tenants" (tenant_id uuid primary key)`,
   `create table "core"."legal_entities" (
      tenant_id uuid not null,
@@ -294,6 +304,14 @@ interface AccessSchema {
 }
 
 /** A database of this run's own, with the access migration applied and the runtime role granted. */
+const seedOwner = Effect.fn('seedOwner')(function* seedOwnerEffect(admin: AccessSchema['admin']) {
+  yield* admin.unsafe(`insert into "core"."access_scopes" (scope_id, tenant_id, tenant_context_id, legal_entity_id)
+         values ('${uid(200)}', '${tenantA}', '${tenantA}', null)`);
+  yield* admin.unsafe(`insert into "core"."access_memberships" (membership_id, tenant_id, scope_id, principal_id, recorded_by, status, kind, valid_from)
+    values ('${uid(202)}', '${tenantA}', '${uid(200)}', '${principalA}', '${principalA}', 'active', 'member', now()),
+           ('${uid(203)}', '${tenantA}', '${uid(200)}', '${principalA}', '${principalA}', 'active', 'owner', now())`);
+});
+
 const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
   const connections = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
@@ -320,6 +338,13 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
       yield* admin.unsafe(statement);
     }
   }
+  const reconsideration = new URL(
+    '../../drizzle/20261215124622_access-reconsider-decline/migration.sql',
+    import.meta.url,
+  );
+  yield* admin.unsafe(yield* fileSystem.readFileString(reconsideration.pathname));
+  const receipts = new URL('../../drizzle/20261215125531_access-decision-receipts/migration.sql', import.meta.url);
+  yield* admin.unsafe(yield* fileSystem.readFileString(receipts.pathname));
   // The runtime role's Core privileges, exactly what `db:bootstrap-runtime-role` grants after a migrate.
   for (const statement of [
     'grant usage on schema "core" to ontos_runtime',
@@ -382,12 +407,12 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         );
         const waiterPid = yield* Deferred.await(secondStarted);
         // Scheduling two fibers is not overlap evidence: PostgreSQL must report this exact
-        // second backend blocked on the snapshot INSERT by the parked first backend.
+        // second backend blocked on the publication fence by the parked first backend.
         yield* admin
           .unsafe<{ readonly blocked: boolean }>(
             `select $1::integer = any(pg_blocking_pids(pid)) and query like $3 as blocked
              from pg_stat_activity where pid = $2::integer`,
-            [holderPid, waiterPid, '%insert into "core"."access_catalog_snapshots"%'],
+            [holderPid, waiterPid, '%pg_advisory_xact_lock(%core.access_catalog_snapshots%'],
           )
           .pipe(
             Effect.repeat({ until: (rows) => rows[0]?.blocked === true }),
@@ -454,6 +479,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         ('${tenantB}', '${principalB}', 'human')`);
 
       // ---- publication: the release catalog is global, append-only and repaired by retry (D3) --
+      yield* seedOwner(admin);
       const firstRelease = release(snapshot1, NOW, []);
       expect((yield* store.publishCatalog({ snapshot: firstRelease })).inserted).toBe(true);
       expect((yield* store.publishCatalog({ snapshot: firstRelease })).inserted).toBe(false);
@@ -463,21 +489,6 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         LATEST,
         (yield* catalogOf([...releaseTwoDeclarations, routineRead(tagKey)])).entries,
       );
-      expect((yield* store.publishCatalog({ snapshot: secondRelease })).inserted).toBe(true);
-      expect((yield* store.publishCatalog({ snapshot: thirdRelease })).inserted).toBe(true);
-      // A second snapshot under a digest that already names a release is a different release claim.
-      const foreignClaim = yield* failureOf(
-        store.publishCatalog({ snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) } }),
-      );
-      expect(foreignClaim?.code).toBe('access_changes_catalog_conflict');
-      expect(Option.getOrUndefined(yield* store.loadPublishedCatalog())?.entries.map(({ key }) => key)).toEqual([
-        commentKey,
-        voidKey,
-        noteKey,
-        exportKey,
-        tagKey,
-      ]);
-
       // ---- roles: a role exists only together with the revision it holds ----------------------
       yield* store.recordRole({
         revision: revisionOf({
@@ -557,6 +568,25 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         }),
       );
       expect(duplicateRole?.code).toBe('access_changes_record_conflict');
+
+      expect(
+        (yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })).inserted,
+      ).toBe(true);
+      expect(
+        (yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: thirdRelease })).inserted,
+      ).toBe(true);
+      // A second snapshot under a digest that already names a release is a different release claim.
+      const foreignClaim = yield* failureOf(
+        store.publishCatalog({ snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) } }),
+      );
+      expect(foreignClaim?.code).toBe('access_changes_catalog_conflict');
+      expect(Option.getOrUndefined(yield* store.loadPublishedCatalog())?.entries.map(({ key }) => key)).toEqual([
+        commentKey,
+        voidKey,
+        noteKey,
+        exportKey,
+        tagKey,
+      ]);
 
       // ---- Novinky: a release creates one pending item per change -----------------------------
       const releaseTwoBlueprints = yield* attempt(
@@ -640,7 +670,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
             [noteItem, adoptNoteDecision],
             [commentItem, adoptCommentDecision],
           ]),
-          entries: secondRelease.entries,
+          entries: thirdRelease.entries,
           items: pendingA.items,
           membership: { legalEntities: [], members: [], suspended: [] },
           namedEffects: new Map(),
@@ -651,7 +681,12 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           tenantId: tenantA,
         }),
       );
-      yield* store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: adoptionPlan, scope: scopeA });
+      // A stale preview cannot write an old pin even though its historical items still exist.
+      const staleRelease = yield* failureOf(
+        store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: adoptionPlan, scope: scopeA }),
+      );
+      expect(staleRelease?.code).toBe('access_changes_catalog_conflict');
+      yield* store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: adoptionPlan, scope: scopeA });
       const adopted = yield* store.loadTenantChanges(scopeA);
       expect(itemStatus(adopted, noteItem)).toBe('adopted');
       expect(itemStatus(adopted, commentItem)).toBe('adopted');
@@ -672,7 +707,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       );
       // The same batch replayed is a second decision on decided items: refused, never applied twice.
       const replayedAdoption = yield* failureOf(
-        store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: adoptionPlan, scope: scopeA }),
+        store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: adoptionPlan, scope: scopeA }),
       );
       expect(replayedAdoption?.code).toBe('access_changes_item_not_pending');
 
@@ -694,7 +729,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
             [noteItem, undoNoteDecision],
             [commentItem, undoCommentDecision],
           ]),
-          entries: secondRelease.entries,
+          entries: thirdRelease.entries,
           membership: { legalEntities: [], members: [], suspended: [] },
           newRevisionIds: new Map([[roleA, roleARevision3]]),
           preview: routinePreview,
@@ -705,7 +740,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           tenantId: tenantA,
         }),
       );
-      yield* store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: undoPlan, scope: scopeA });
+      yield* store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: undoPlan, scope: scopeA });
       const undone = yield* store.loadTenantChanges(scopeA);
       expect(itemStatus(undone, noteItem)).toBe('undone');
       expect(itemStatus(undone, commentItem)).toBe('undone');
@@ -730,7 +765,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       // O54: an undone item is final. The store refuses the second undo, and the table refuses the
       // state change a hand-written update would try behind its back.
       const replayedUndo = yield* failureOf(
-        store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: undoPlan, scope: scopeA }),
+        store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: undoPlan, scope: scopeA }),
       );
       expect(replayedUndo?.code).toBe('access_changes_item_not_pending');
       const rawReAdoption = yield* Effect.exit(
@@ -751,7 +786,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         batchId: batchExport,
         decidedAt: LATER,
         decisionIds: new Map([[exportItem, adoptExportDecision]]),
-        entries: secondRelease.entries,
+        entries: thirdRelease.entries,
         items: undone.items,
         membership: { legalEntities: [], members: [], suspended: [] },
         newRevisionIds: new Map([[roleA, roleARevision4]]),
@@ -765,7 +800,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       const exportPlan = yield* attempt(
         planAdoption({ ...exportRequest, namedEffects: new Map([[exportItem, capabilityEffectLabel(exportEntry)]]) }),
       );
-      yield* store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: exportPlan, scope: scopeA });
+      yield* store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: exportPlan, scope: scopeA });
       const exported = yield* store.loadTenantChanges(scopeA);
       expect(itemStatus(exported, exportItem)).toBe('adopted');
       expect(currentRevisionOf(exported, roleA)?.revision).toBe(4);
@@ -784,9 +819,20 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           tenantId: tenantA,
         }),
       );
-      yield* store.recordDecline({ plan: declinePlan, scope: scopeA });
+      const decline = { catalogSnapshotId: snapshotIdOf(snapshot3), plan: declinePlan, scope: scopeA };
+      yield* admin.unsafe(
+        `update "core"."access_memberships" set status='suspended' where membership_id='${uid(202)}'`,
+      );
+      expect((yield* Effect.flip(store.recordDecline(decline))).code).toBe('access_changes_revision_stale');
+      yield* admin.unsafe(`update "core"."access_memberships" set status='active' where membership_id='${uid(202)}'`);
+      yield* store.recordDecline(decline);
       const declined = yield* store.loadTenantChanges(scopeA);
       expect(itemStatus(declined, voidItem)).toBe('declined');
+      expect(declined.receipts?.get(batchDecline)).toEqual({
+        catalogSnapshotId: snapshot3,
+        decisionIds: [declineVoidDecision],
+        skipped: [],
+      });
       expect(currentRevisionOf(declined, roleA)?.revision).toBe(4);
       const storedDecline = yield* admin.unsafe<{ readonly role_revision_ids: readonly string[] }>(
         `select role_revision_ids from "core"."access_change_decisions" where decision_id = '${declineVoidDecision}'`,
@@ -807,15 +853,10 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       yield* admin.unsafe(
         `insert into "core"."principals" (tenant_id, principal_id, kind) values ('${tenantA}', '${principalA}', 'human')`,
       );
-      // The binding scope the role's cells are projected in, and the one live holder of the role.
-      yield* admin.unsafe(
-        `insert into "core"."access_scopes" (scope_id, tenant_id, tenant_context_id, legal_entity_id)
-         values ('${scopeTenant}', '${tenantA}', '${tenantA}', null)`,
-      );
+      yield* seedOwner(admin);
       const firstRelease = release(snapshot1, NOW, []);
       const secondRelease = release(snapshot2, LATER, (yield* catalogOf([routineRead(noteKey)])).entries);
       yield* store.publishCatalog({ snapshot: firstRelease });
-      yield* store.publishCatalog({ snapshot: secondRelease });
       yield* store.recordRole({
         revision: revisionOf({
           catalogSnapshotId: snapshot1,
@@ -830,6 +871,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         role: roleOf(roleA, tenantA, principalA, NOW),
         scope: scopeA,
       });
+      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
       yield* admin.unsafe(
         `insert into "core"."access_assignments"
            (incarnation_id, tenant_id, scope_id, role_id, role_revision_id, principal_id, assigned_by, status, valid_from)
@@ -837,6 +879,20 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
                  '${principalA}', '${principalA}', 'active', now())`,
       );
 
+      const holders = (revision: string): readonly Assignment[] => [
+        {
+          assignedAt: NOW,
+          assignedBy: principalOf(principalA),
+          holder: ownerOf(principalA),
+          incarnationId: AssignmentIncarnationIdSchema.make(assignment),
+          roleId: roleIdOf(roleA),
+          roleRevisionId: revisionIdOf(revision),
+          scopeId: AccessScopeIdSchema.make(scopeTenant),
+          status: 'active',
+          tenantId: tenantOf(tenantA),
+          validFrom: NOW,
+        },
+      ];
       const incarnationRows = () =>
         admin.unsafe<{ readonly grant_incarnation_id: string; readonly status: string }>(
           `select grant_incarnation_id, status from "core"."access_grant_incarnations"
@@ -871,7 +927,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       const adoptionPlan = yield* attempt(
         planAdoption({
           actor: ownerOf(principalA),
-          assignments: [],
+          assignments: holders(roleARevision1),
           authority: { _tag: 'Owner' },
           batchId: batchAdopt,
           decidedAt: LATER,
@@ -881,12 +937,21 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           membership: { legalEntities: [], members: [], suspended: [] },
           namedEffects: new Map(),
           newRevisionIds: new Map([[roleA, roleARevision2]]),
-          preview: previewOf([noteItem], LATER),
+          preview: previewOf([noteItem], LATER, holders(roleARevision1)),
           roles: pending.roles,
           selections: [selectionOf(noteItem, roleA)],
           tenantId: tenantA,
         }),
       );
+      const unreviewedHolder = yield* failureOf(
+        store.recordAdoption({
+          catalogSnapshotId: snapshotIdOf(snapshot2),
+          plan: { ...adoptionPlan, checkedHolders: [{ incarnationIds: [], roleId: roleIdOf(roleA) }] },
+          scope: scopeA,
+        }),
+      );
+      expect(unreviewedHolder?.code).toBe('access_changes_revision_stale');
+      expect(itemStatus(yield* store.loadTenantChanges(scopeA), noteItem)).toBe('pending');
       yield* store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: adoptionPlan, scope: scopeA });
 
       // Adoption inserts the incarnation the decision witnesses and re-points the live holder at the
@@ -906,7 +971,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       const undoPlan = yield* attempt(
         planUndo({
           actor: ownerOf(principalA),
-          assignments: [],
+          assignments: holders(roleARevision2),
           authority: { _tag: 'Owner' },
           batchId: batchUndo,
           decidedAt: LATER,
@@ -914,7 +979,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           entries: secondRelease.entries,
           membership: { legalEntities: [], members: [], suspended: [] },
           newRevisionIds: new Map([[roleA, roleARevision3]]),
-          preview: previewOf([noteItem], LATER),
+          preview: previewOf([noteItem], LATER, holders(roleARevision2)),
           revisions: adopted.revisions,
           revocations: [],
           roles: adopted.roles,
@@ -922,7 +987,15 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
           tenantId: tenantA,
         }),
       );
-      yield* store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: undoPlan, scope: scopeA });
+      const undo = { catalogSnapshotId: snapshotIdOf(snapshot2), plan: undoPlan, scope: scopeA };
+      yield* admin.unsafe(
+        `update "core"."access_memberships" set status='suspended' where membership_id='${uid(203)}'`,
+      );
+      expect((yield* Effect.flip(store.recordUndo(undo))).code).toBe('access_changes_revision_stale');
+      expect((yield* revisionOfAssignment()).at(0)?.role_revision_id).toBe(roleARevision2);
+      expect((yield* incarnationRows()).at(0)?.status).toBe('active');
+      yield* admin.unsafe(`update "core"."access_memberships" set status='active' where membership_id='${uid(203)}'`);
+      yield* store.recordUndo(undo);
       const afterUndo = yield* incarnationRows();
       expect(afterUndo).toHaveLength(1);
       expect(afterUndo.at(0)?.status).toBe('retired');
@@ -940,6 +1013,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         `insert into "core"."principals" (tenant_id, principal_id, kind) values ('${tenantA}', '${principalA}', 'human')`,
       );
 
+      yield* seedOwner(admin);
       const firstRelease = release(snapshot1, NOW, []);
       yield* store.publishCatalog({ snapshot: firstRelease });
       const secondRelease = release(
@@ -947,7 +1021,6 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         LATER,
         (yield* catalogOf([routineRead(noteKey), routineRead(tagKey)])).entries,
       );
-      yield* store.publishCatalog({ snapshot: secondRelease });
       yield* store.recordRole({
         revision: revisionOf({
           catalogSnapshotId: snapshot1,
@@ -962,6 +1035,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         role: roleOf(roleA, tenantA, principalA, NOW),
         scope: scopeA,
       });
+      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
       const blueprints = yield* attempt(
         blueprintChangeItems({
           drafts: yield* attempt(diffCatalogSnapshots(firstRelease, secondRelease)),
@@ -1016,7 +1090,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
 
       // The note adoption moves the role; a plan for the tag item that was built before it is stale.
       const notePlan = yield* adopt({
-        batch: batchTag,
+        batch: batchAdopt,
         decisionId: adoptNoteDecision,
         entries: secondRelease.entries,
         from: beforeFirst,
@@ -1032,6 +1106,20 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         itemId: tagItem,
         revisionId: roleARevision3,
       });
+      const conflictingBatch = yield* failureOf(
+        store.recordAdoption({
+          catalogSnapshotId: snapshotIdOf(snapshot2),
+          plan: {
+            ...staleTagPlan,
+            decisions: staleTagPlan.decisions.map((decision) => ({
+              ...decision,
+              batchId: notePlan.decisions[0]?.batchId ?? decision.batchId,
+            })),
+          },
+          scope: scopeA,
+        }),
+      );
+      expect(conflictingBatch?.code).toBe('access_changes_record_conflict');
       const staleWrite = yield* failureOf(
         store.recordAdoption({ catalogSnapshotId: snapshotIdOf(snapshot2), plan: staleTagPlan, scope: scopeA }),
       );
@@ -1109,7 +1197,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         FINAL,
         (yield* catalogOf([routineRead(noteKey), routineRead(tagKey), routineRead(labelKey)])).entries,
       );
-      yield* store.publishCatalog({ snapshot: labelRelease });
+      yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: labelRelease });
       const adoptedBeforeLabel = yield* store.loadTenantChanges(scopeA);
       yield* store.recordChangeItems({
         plan: yield* attempt(

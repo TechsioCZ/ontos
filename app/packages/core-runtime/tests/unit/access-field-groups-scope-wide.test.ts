@@ -20,6 +20,7 @@ import { authorizeDeclaredFieldWrites, writtenFieldPaths } from '../../src/actio
 import { defineSystemModuleEntrypoint, defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { defineRead } from '../../src/reads/definition.ts';
+import { StoredCatalogEntrySchema } from '../../src/access/model.ts';
 import { amount, at, capability, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
 
 /*
@@ -332,6 +333,8 @@ it.effect('carries the record target of a record-scoped Action into its field pa
 const authorizeWithEngine = (input: {
   readonly amount?: AccessAmount;
   readonly cells: readonly ReturnType<typeof cell>[];
+  readonly fields?: readonly string[];
+  readonly payload?: unknown;
 }) => {
   const authority = makeAuthority({ cells: input.cells });
   const check = makeCheck({ authority: { cells: input.cells } });
@@ -353,10 +356,10 @@ const authorizeWithEngine = (input: {
                 }),
         },
         declaration: decodedActionDeclaration([]),
-        groups: writeGroups([writeGroup()]),
+        groups: writeGroups([writeGroup(input.fields === undefined ? {} : { fields: input.fields })]),
         legalEntityScope: 'optional',
         now,
-        payload: { derived: { purchasePrice: { currency: 'CZK', minor: 1200 } } },
+        payload: input.payload ?? { derived: { purchasePrice: { currency: 'CZK', minor: 1200 } } },
         scope,
       },
       'amount',
@@ -364,6 +367,30 @@ const authorizeWithEngine = (input: {
     ),
   );
 };
+
+it.effect('holds field writes to the reviewed paths, including a historical release without path evidence', () =>
+  Effect.gen(function* reviewedWritePaths() {
+    const { fields: _fields, ...group } = writeGroup();
+    const decode = Schema.decodeUnknownEffect(StoredCatalogEntrySchema);
+    const legacy = yield* decode({ ...group, moduleKey: 'test.fields', parentKey: ACTION_KEY });
+    const fields = ['description', 'price'];
+    const current = yield* decode({ ...legacy, fields });
+    const old = yield* decode({ ...legacy, fields: ['description'] });
+    const write = (pinned: typeof current, payload: { readonly description?: string; readonly price?: number }) =>
+      authorizeWithEngine({
+        cells: [
+          cell({ capability: ACTION_KEY }),
+          { ...cell({ capability: WRITE_GROUP_KEY }), meaning: { current, pinned } },
+        ],
+        fields,
+        payload,
+      });
+    expect((yield* write(legacy, { price: 5 })).outcome).toBe('denied');
+    expect((yield* write(old, { description: 'narrow' })).outcome).toBe('allowed');
+    expect((yield* write(old, { description: 'narrow', price: 5 })).outcome).toBe('denied');
+    expect((yield* write(current, { price: 5 })).outcome).toBe('allowed');
+  }),
+);
 
 it.effect('holds an amount-capped Action grant to the Action amount when it writes a governed field', () =>
   Effect.gen(function* holdsCappedParentToActionAmount() {

@@ -1,17 +1,23 @@
+import { makeReleasedFieldPaths } from '@app/core-runtime/access/enforcement';
+import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
+import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
+import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
+import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { accessPortalWritesForTransaction, defineAccessPortalRole } from '@app/core-runtime/access/portal';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
+import { DatabaseConfig, makeTenantModuleStateService, parseDatabaseConfig } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { bindShellSystemReadAccess } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
 import type { AuthenticationServiceContract } from '../../api/auth/service.ts';
@@ -26,7 +32,17 @@ import {
   PreviewAccessChangesResponseSchema,
 } from '../../shared/access-admin-api.ts';
 import { ManagedApiKeyListResponseSchema, shellAuthenticationApiContract } from '../../shared/browser-api.ts';
-import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { ontosSearchRelease } from '../../api/ontos-search/discovery.ts';
+import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+
+import {
+  DECISION_AT,
+  openRuntimeCoreDatabase,
+  templateDatabaseLayer,
+  withAccessAdminCase,
+} from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
 /*
@@ -404,9 +420,182 @@ const revisionsOf = (accessCase: AccessAdminCase) =>
       Effect.orDie,
     );
 
+const PARTY = 'party.registry';
+const PARTY_LIST = 'party.registry.party.search';
+const PARTY_NAME = 'party.registry.party-search-identity.read';
+const unit = { moduleId: PARTY, resourceType: 'party.registry.party', writerModuleKey: PARTY };
+
+const beforePartyTitle = (catalog: AccessAdminCase['catalog']): AccessAdminCase['catalog'] =>
+  catalog.map((module) => ({
+    ...module,
+    descriptors: module.descriptors.map((descriptor) =>
+      descriptor.accessDeclaration?.key === PARTY_LIST
+        ? {
+            ...descriptor,
+            accessFieldGroups: (descriptor.accessFieldGroups ?? []).map((group) =>
+              group.key === PARTY_NAME ? { ...group, fields: ['formerTitle'] } : group,
+            ),
+          }
+        : descriptor,
+    ),
+  }));
+
+// Bind the Party registration to its real published owner declarations from the
+// application artifact. The P14 fixture supplies the actor and the disposable database.
+const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(accessCase: AccessAdminCase) {
+  const descriptor = accessCase.catalog
+    .find(({ moduleId }) => moduleId === PARTY)
+    ?.descriptors.find(({ accessDeclaration }) => accessDeclaration?.key === PARTY_LIST);
+  const registration = yield* Schema.decodeUnknownEffect(OntosStaffSearchRegistrationSchema)({
+    declaration: {
+      dimensions: ['legal-entity', 'record-key'],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'optional',
+      searchable: true,
+    },
+    fields: { body: [], identifiers: [], secondary: [], title: 'title' },
+    listRead: {
+      accessDeclaration: descriptor?.accessDeclaration,
+      accessFieldGroups: descriptor?.accessFieldGroups,
+      fieldGates: [{ field: 'title', gates: [PARTY_NAME] }],
+      readKey: descriptor?.entrypoint.entrypointKey,
+    },
+    unit,
+  });
+  const contract = makeModuleContractFixture({ appId: 'party-registry', moduleId: PARTY });
+  const catalog = makeInstalledModuleCatalogLoader(
+    makeCompositionSnapshot([
+      {
+        ...contract,
+        manifest: {
+          ...contract.manifest,
+          publicSurface: {
+            ...contract.manifest.publicSurface,
+            resourceTypes: [
+              {
+                capabilities: {
+                  graphVisible: false,
+                  linkable: true,
+                  mediaAttachable: false,
+                  searchable: true,
+                  timelineVisible: false,
+                },
+                description: 'Party records',
+                key: unit.resourceType,
+                label: 'Party',
+                owningModuleId: PARTY,
+              },
+            ],
+            staffSearch: [registration],
+          },
+        },
+      },
+    ]),
+  );
+  const owner = yield* accessCase.scopeFor('owner');
+  const { binding, corpus } = yield* ontosSearchCorpusDeployment(accessCase.tenantId);
+  const store = yield* makeInMemoryCoreSearchStaffCorpus({ binding, corpus, units: [registration] });
+  const writer = store.writer(PARTY);
+  const epoch = yield* writer.changeEpoch({ kind: 'begin', unit }, owner);
+  yield* writer.changeEpoch(
+    { expectedEpoch: epoch.servingEpoch, kind: 'flip', nextEpoch: epoch.buildingEpoch ?? '', unit },
+    owner,
+  );
+  const title = 'Orchidea';
+  const resourceId = 'record-2251';
+  yield* writer.write(
+    {
+      columns: { listAccess: { recordKey: resourceId, teamIds: [] }, unit },
+      kind: 'upsert',
+      resourceId,
+      structured: { codes: [], facets: [], fields: [{ role: 'title', text: title }], members: [], metrics: [] },
+      title,
+      version: '1',
+    },
+    owner,
+  );
+  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const { executor } = yield* openRuntimeCoreDatabase(accessCase);
+
+  return Effect.fn('P14.partySearch.discover')(function* discover(persona: Persona) {
+    const scope = yield* accessCase.scopeFor(persona);
+    const now = DateTime.makeUnsafe(DECISION_AT);
+    const admission = yield* executor.transaction((transaction) =>
+      Effect.gen(function* transactionAdmission() {
+        const scoped = yield* installOperationalScope(transaction, scope);
+        const access = yield* Effect.fromNullishOr(
+          bindShellSystemReadAccess(accessCase.boundGate, transaction, scope, now),
+        );
+        return yield* makeOntosSearchAdmission({
+          access,
+          catalog,
+          moduleStates: makeTenantModuleStateService({ executor: scoped }),
+          release: ontosSearchRelease,
+          releasedFieldPaths: makeReleasedFieldPaths({ executor: scoped }),
+        }).prepare({ now: access.now, scope }, { query: title });
+      }),
+    );
+    if (admission.kind === 'answered') {
+      return { answer: admission.response, suggestions: [] };
+    }
+    const answer = yield* pages.page(admission);
+    const { suggestions } = yield* pages.suggest(admission);
+    return { answer, suggestions };
+  });
+});
+
+const chooseTitleFor = (handler: ShellHandler, decision: 'adopt' | 'undo') =>
+  Effect.gen(function* chooseTitle() {
+    const listed = yield* listChanges(handler, 'owner');
+    const preview = yield* previewOf(handler, listed, PARTY_NAME, decision);
+    const result = yield* decide(handler, listed, {
+      capabilityKey: PARTY_NAME,
+      decision,
+      idempotencyKey: `party-title-${decision}`,
+      previewToken: preview.previewToken,
+    });
+    expect({ status: result.status, text: result.status === 200 ? '' : result.text }).toEqual({
+      status: 200,
+      text: '',
+    });
+  });
+
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
   'the Shell serves Novinky writes against the real gate',
   (suite) => {
+    suite.effect(
+      'keeps a moved Party title dark in Search until explicit Adoption and after undo',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyTitleRelease() {
+                const discover = yield* partySearch(accessCase);
+                const hidden = Effect.gen(function* hiddenTitle() {
+                  const { answer, suggestions } = yield* discover('owner');
+                  expect(answer.total).toBe(0);
+                  expect(answer.results).toEqual([]);
+                  expect(suggestions).toEqual([]);
+                });
+                yield* hidden;
+                expect((yield* publishCurrentBuild(accessCase)).outcome).toBe('published');
+                yield* hidden;
+                const handler = yield* shellHandlerFor(accessCase);
+                yield* chooseTitleFor(handler, 'adopt');
+                const shown = yield* discover('owner');
+                expect(shown.answer.total).toBe(1);
+                expect(shown.answer.results[0]?.title).toBe('Orchidea');
+                expect(shown.suggestions).toHaveLength(1);
+                expect((yield* discover('member')).answer.total).toBe(0);
+                yield* chooseTitleFor(handler, 'undo');
+                yield* hidden;
+              }),
+            ),
+          { bootstrapCatalog: beforePartyTitle },
+        ),
+      { timeout: 150_000 },
+    );
     suite.effect(
       'adopts, declines and undoes a later release, and refuses stale, foreign and company writes',
       () =>

@@ -34,7 +34,8 @@ export const changesClientFailure = (error: ClientFailure): ChangesClientFailure
 
 export const changeItemView = (
   item: ListAccessChangesResponse['items'][number],
-  roles: readonly { readonly id: string; readonly name: string }[],
+  roles: readonly { readonly id: string; readonly legalEntityId?: string; readonly name: string }[],
+  currentCatalogSnapshotId?: string | null,
 ): ChangeItemView => ({
   addedCells: item.addedCells,
   affectedHolders: item.holders.flatMap(({ holder }) =>
@@ -47,13 +48,18 @@ export const changeItemView = (
   batchEligible: item.batchEligible,
   capabilityKey: item.capabilityKey,
   catalogSnapshotId: item.catalogSnapshotId,
+  currentCatalogSnapshotId: currentCatalogSnapshotId ?? item.catalogSnapshotId,
   declaration: item.declaration,
+  history: item.history ?? [],
   id: item.id,
   kind: item.kind,
   lineage: item.lineageFrom,
   provenance: null,
   removedCells: item.removedCells,
   risk: item.risk,
+  roleCompanies: Object.fromEntries(
+    roles.flatMap(({ id, legalEntityId }) => (legalEntityId === undefined ? [] : [[id, legalEntityId]])),
+  ),
   roleNames: Object.fromEntries(roles.map((role) => [role.id, role.name])),
   status: item.status,
   suggestedRoleIds: item.suggestedRoleIds,
@@ -64,7 +70,7 @@ export const changeItemView = (
 /** The BFF owns write availability; every list refresh observes the current release gate. */
 export const liveChangesClient: ChangesClient = {
   decide: (preview, idempotencyKey) => {
-    // Until the independent company picker exists, this surface can confirm tenant targets only.
+    // Role scope is distinct from the tenant management context.
     if (preview.legalEntityId !== null) {
       return Effect.fail(new ChangesClientFailure({ reason: 'stalePreview' }));
     }
@@ -80,7 +86,10 @@ export const liveChangesClient: ChangesClient = {
         ? { ...base, previewToken: preview.token, roleChoices: preview.roleChoices }
         : { ...base, previewToken: preview.token };
     const [effect] = preview.effects;
-    const withEffect = effect === undefined ? confirmed : { ...confirmed, namedEffect: effect.description };
+    const withEffect =
+      effect === undefined || preview.decision !== 'adopt'
+        ? confirmed
+        : { ...confirmed, namedEffect: effect.description };
     const payload = preview.decision === 'decline' ? base : withEffect;
     return Schema.decodeUnknownEffect(DecideAccessChangesPayloadSchema)(payload).pipe(
       Effect.flatMap((command) => decideAccessChanges(command, { idempotencyKey })),
@@ -91,20 +100,22 @@ export const liveChangesClient: ChangesClient = {
   list: (cursor, options = {}) =>
     listAccessChanges(cursor === undefined ? { limit: 25 } : { cursor, limit: 25 }, options).pipe(
       Effect.map((response) => ({
-        items: response.items.map((item) => changeItemView(item, response.roles)),
+        items: response.items.map((item) => changeItemView(item, response.roles, response.catalogSnapshotId)),
         nextCursor: response.nextCursor,
         writeAvailability: response.writeAvailability,
       })),
       Effect.mapError(changesClientFailure),
     ),
   preview: (items, decision, roleChoices = []) => {
+    const current = items[0]?.currentCatalogSnapshotId ?? items[0]?.catalogSnapshotId;
+    const companies = Object.fromEntries(items.flatMap((item) => Object.entries(item.roleCompanies ?? {})));
     const roleNames = Object.fromEntries(items.flatMap((item) => Object.entries(item.roleNames)));
     const roleLabels = Object.entries<string>(roleNames).map(([id, name]) => ({ id, name }));
     if (decision === 'decline') {
       // Decline has no server preview token and grants no authority; retain a separate confirmation.
       return Effect.succeed({
         affectedHumanCount: null,
-        catalogSnapshotId: items[0]?.catalogSnapshotId ?? '',
+        catalogSnapshotId: current ?? '',
         decision,
         effects: [],
         items,
@@ -117,7 +128,7 @@ export const liveChangesClient: ChangesClient = {
       });
     }
     const requested = {
-      catalogSnapshotId: items[0]?.catalogSnapshotId,
+      catalogSnapshotId: current,
       decision,
       itemIds: items.map((item) => item.id),
       legalEntityId: null,
@@ -128,16 +139,34 @@ export const liveChangesClient: ChangesClient = {
       Effect.flatMap((payload) => previewAccessChanges(payload)),
       Effect.map((response): ChangePreviewView => ({
         affectedHumanCount: response.affectedHumanCount,
-        catalogSnapshotId: items[0]?.catalogSnapshotId ?? '',
+        catalogSnapshotId: current ?? '',
         decision,
-        effects: response.items.flatMap((item) =>
-          item.namedEffect === undefined ? [] : [{ description: item.namedEffect, itemId: item.id }],
-        ),
-        items: response.items.map((item) => changeItemView(item, roleLabels)),
+        // Undo returns the compensating Role diff and skips, with no adoption item views.
+        // Keep the selected item for confirmation and echo its id alongside Core's token.
+        effects:
+          decision === 'undo' && response.items.length === 0
+            ? items.map((item) => ({ description: item.capabilityKey, itemId: item.id }))
+            : response.items.flatMap((item) =>
+                item.namedEffect === undefined || item.batchEligible
+                  ? []
+                  : [{ description: item.namedEffect, itemId: item.id }],
+              ),
+        items:
+          decision === 'undo' && response.items.length === 0
+            ? items
+            : response.items.map((item) => {
+                const selected = items.find(({ id }) => id === item.id);
+                return {
+                  ...changeItemView(item, roleLabels, current),
+                  history: selected?.history ?? [],
+                  roleCompanies: selected?.roleCompanies ?? {},
+                };
+              }),
         legalEntityId: response.legalEntityId,
         requiresNamedEffect: response.requiresNamedEffect || response.individualItemIds.length > 0,
         roleChanges: response.roleChanges.map((change) => ({
           ...change,
+          legalEntityId: companies[change.roleId],
           roleName: roleLabels.find((role) => role.id === change.roleId)?.name ?? change.roleId,
         })),
         roleChoices,

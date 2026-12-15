@@ -69,11 +69,14 @@ export interface DecisionCapabilityPolicy {
    * inherit the admission.
    */
   readonly admitsAdminSurface?: true;
+  readonly amountInput?: string;
   readonly capabilityKey: CapabilityKey;
   /** `ephemeral` actions cannot wait for approval and are never proposable (O22). */
   readonly ephemeral?: boolean;
   readonly fieldClass?: string;
+  readonly fields?: readonly string[];
   readonly kind: AccessKind;
+  readonly meaningVersion?: string;
   readonly modes: readonly AccessMode[];
   readonly risk: AccessRisk;
   /** Record scopes the owner supports; `[]` means the capability is not record-scoped. */

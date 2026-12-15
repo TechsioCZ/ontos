@@ -56,7 +56,7 @@ import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import { ModuleKeySchema, RecordKeySchema } from '../access/ids.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
-import { governByRelease } from '../access/enforcement/released-field-paths.ts';
+import { governByRelease, individualFieldPaths } from '../access/enforcement/released-field-paths.ts';
 import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
@@ -1554,7 +1554,7 @@ const readRuntimeFromDependencies = <
       }
       // The published release also governs what it named before this deploy (T1-2): a path the code
       // dropped or moved, or a whole group it deleted, stays projected out until a release without it is published.
-      const groups =
+      const governed =
         options.releasedFieldPaths === undefined
           ? declaredGroups
           : yield* options.releasedFieldPaths.governed(parent.key, declaredGroups, ownedTransaction).pipe(
@@ -1568,6 +1568,7 @@ const readRuntimeFromDependencies = <
                 ),
               ),
             );
+      const groups = individualFieldPaths(governed);
       if (groups.length === 0) {
         return NO_FIELD_PATHS;
       }

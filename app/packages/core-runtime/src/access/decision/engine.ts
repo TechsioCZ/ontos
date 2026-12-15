@@ -362,6 +362,39 @@ const selectorSupported = (policy: DecisionCapabilityPolicy, selector: CellSelec
     : recordSelector === 'all' || policy.selectors.includes(recordSelector);
 };
 
+// The served descriptor cannot change the operation behind a still-live grant, even
+// between deployment and publication. A field path needs evidence from both releases.
+const supportsEffect = (policy: DecisionCapabilityPolicy, cell: AuthorityCell): boolean => {
+  if (!selectorSupported(policy, cell.selector)) {
+    return false;
+  }
+  if (cell.meaning === undefined) {
+    return true;
+  }
+  const { current, pinned } = cell.meaning;
+  if (
+    current.key !== policy.capabilityKey ||
+    current.kind !== policy.kind ||
+    current.risk !== policy.risk ||
+    current.fieldClass !== policy.fieldClass ||
+    current.amountInput !== policy.amountInput ||
+    current.meaningVersion !== policy.meaningVersion ||
+    (current.ephemeral === true) !== (policy.ephemeral === true)
+  ) {
+    return false;
+  }
+  if (current.kind !== 'field_read' && current.kind !== 'field_write') {
+    return true;
+  }
+  const currentPaths = new Set(current.fields);
+  const pinnedPaths = new Set(cell.meaning.continuousFields ?? pinned.fields);
+  return (
+    policy.fields !== undefined &&
+    policy.fields.length > 0 &&
+    policy.fields.every((path) => currentPaths.has(path) && pinnedPaths.has(path))
+  );
+};
+
 const ceilingReasonOf = (reason: CeilingCoverage['reason']): DecisionReason => {
   if (reason === 'amount_missing') {
     return decisionReason('deny.amount_required');
@@ -389,7 +422,7 @@ const planOneCell = (params: {
   readonly target?: AccessRecordTarget;
 }): PlannedCellResult => {
   const { cell } = params;
-  if (!selectorSupported(params.policy, cell.selector)) {
+  if (!supportsEffect(params.policy, cell)) {
     return { blocker: INSUFFICIENT_GRANT };
   }
   if (cell.deadline !== undefined && cell.deadline <= params.now) {
@@ -1688,7 +1721,7 @@ const listCellOf = (params: {
   readonly teamIds: readonly AccessTeamId[];
 }): readonly ListAuthorityCell[] => {
   const { cell } = params;
-  if (!selectorSupported(params.policy, cell.selector)) {
+  if (!supportsEffect(params.policy, cell)) {
     return [];
   }
   if (cell.deadline !== undefined && cell.deadline <= params.now) {

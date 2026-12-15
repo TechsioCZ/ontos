@@ -9,7 +9,7 @@ export const AccessCatalogReleaseErrorCodeSchema = Schema.Literals([
   'access_catalog_release_store_refused',
   /** The declarations equal a superseded release, and publishing them again was not asked for. */
   'access_catalog_release_superseded',
-  /** A tenant could no longer reconcile once the release is the newest declaration; naming it accepts that. */
+  /** A tenant could no longer reconcile once the release is the newest declaration; repair its Roles before publishing. */
   'access_catalog_release_tenants_would_freeze',
 ]);
 

@@ -13,7 +13,7 @@ import type {
 const NONE_KEY = 'shell.accessAdmin.common.none';
 const NOT_AVAILABLE_KEY = 'shell.accessAdmin.common.notAvailable';
 
-const scopeKeys = {
+export const scopeKeys = {
   all: 'shell.accessAdmin.role.scopeAll',
   assigned: 'shell.accessAdmin.role.scopeAssigned',
   entrusted: 'shell.accessAdmin.role.scopeEntrusted',
@@ -71,6 +71,8 @@ const declarationRows = (
       label: 'selectors',
       value: (facts) => joined(facts.selectors.map((selector) => t(scopeKeys[selector])).toSorted()),
     },
+    { label: 'fields', value: (facts) => (facts.fields === undefined ? undefined : joined(facts.fields.toSorted())) },
+    { label: 'meaningVersion', value: (facts) => facts.meaningVersion },
     { label: 'fieldClass', value: (facts) => facts.fieldClass },
     { label: 'amountInput', value: (facts) => facts.amountInput },
     { label: 'parentKey', value: (facts) => facts.parentKey },
@@ -139,6 +141,11 @@ export const ChangeRoleDiff = ({ changes }: { readonly changes: readonly RoleCha
       {changes.map((change) => (
         <section className="grid gap-150" key={change.roleId}>
           <h4>{change.roleName}</h4>
+          <p>
+            {change.legalEntityId === undefined
+              ? t('shell.accessAdmin.role.createScopeTenant')
+              : t('shell.accessAdmin.role.companyScope', { id: change.legalEntityId })}
+          </p>
           <dl>
             <dt>{t('shell.accessAdmin.changes.roleRevision')}</dt>
             <dd>{change.expectedRevisionId}</dd>

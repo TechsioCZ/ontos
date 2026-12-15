@@ -61,6 +61,7 @@ export interface CatalogEntryInput {
   readonly key: string;
   readonly kind: string;
   readonly lineage?: { readonly renamedFrom?: readonly string[]; readonly splitFrom?: string };
+  readonly meaningVersion?: string;
   readonly modes: readonly string[];
   readonly moduleKey: string;
   readonly parentKey?: string;
@@ -77,6 +78,7 @@ const projectEntry = (
   fields: readonly string[] | undefined,
 ): CatalogEntryInput => {
   const base = {
+    ...withOptional({}, 'meaningVersion', declaration.meaningVersion),
     key: declaration.key,
     kind: declaration.kind,
     modes: declaration.modes,

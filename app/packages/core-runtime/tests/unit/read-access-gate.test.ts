@@ -825,3 +825,26 @@ it('refuses a record-scoped read that declares field groups without the record t
   // Negative control: a row-scoped read has no single record, and is accepted as declared.
   expect(() => listRead({})).not.toThrow();
 });
+
+it.effect('projects a newly published path out until the holder adopts its meaning, retaining the old path', () =>
+  Effect.gen(function* pinnedFieldChange() {
+    const field = (fields: readonly string[]) => ({
+      ...releasedEntry(SALARY_KEY, PERSON_KEY, fields),
+      fieldClass: 'salaries',
+      moduleKey: RECORD_MODULE,
+      selectors: [],
+    });
+    const holder = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        {
+          ...cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+          meaning: { current: field(['salary', 'bonus']), pinned: field(['salary']) },
+        },
+      ],
+    });
+    const runtime = yield* makeRuntime(holder, evidenceCapture(), scope, releaseNaming('salary', 'bonus'));
+    const read = personRead({ groupFields: ['salary', 'bonus'], withFieldGroup: true });
+    expect(yield* runRead(runtime, read)).toEqual({ name: 'Ada', salary: 120_000 });
+  }),
+);

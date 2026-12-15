@@ -116,12 +116,30 @@ const predecessorEntries = (
 const predecessorSelectors = (entry: CatalogSnapshotEntry): readonly RecordSelector[] =>
   entry.selectors.length === 0 ? ['all'] : entry.selectors;
 
-/** A successor that offers modes or record reaches no predecessor offered is not like-for-like. */
-const widensSurface = (entry: CatalogSnapshotEntry, predecessors: readonly CatalogSnapshotEntry[]): boolean => {
-  const modes = new Set(predecessors.flatMap((before) => before.modes));
-  const selectors = new Set(predecessors.flatMap((before) => predecessorSelectors(before)));
-  return entry.modes.some((mode) => !modes.has(mode)) || entry.selectors.some((selector) => !selectors.has(selector));
+export const sameOperation = (left: CatalogSnapshotEntry, right: CatalogSnapshotEntry): boolean =>
+  left.moduleKey === right.moduleKey &&
+  left.kind === right.kind &&
+  left.amountInput === right.amountInput &&
+  left.fieldClass === right.fieldClass &&
+  left.parentKey === right.parentKey &&
+  left.ephemeral === right.ephemeral &&
+  left.meaningVersion === right.meaningVersion;
+
+const hasAddition = (before: readonly string[], after: readonly string[]): boolean => {
+  const prior = new Set(before);
+  return after.some((value) => !prior.has(value));
 };
+
+/** A rename must not widen the grant of any individual predecessor. */
+export const widensSurface = (entry: CatalogSnapshotEntry, predecessors: readonly CatalogSnapshotEntry[]): boolean =>
+  predecessors.some(
+    (before) =>
+      before.risk !== entry.risk ||
+      !sameOperation(before, entry) ||
+      hasAddition(before.modes, entry.modes) ||
+      hasAddition(predecessorSelectors(before), predecessorSelectors(entry)) ||
+      hasAddition(before.fields ?? [], entry.fields ?? []),
+  );
 
 /**
  * A rename keeps its predecessor's access only when it is like-for-like (R2-M9, §3, D11): the same
@@ -166,6 +184,8 @@ const FIELD_SEPARATOR = '\u001F';
  */
 const declarationFacts = (entry: CatalogSnapshotEntry): string =>
   [
+    entry.moduleKey,
+    entry.meaningVersion ?? '',
     entry.kind,
     [...entry.modes].toSorted(compareText).join(','),
     [...entry.selectors].toSorted(compareText).join(','),
@@ -175,6 +195,9 @@ const declarationFacts = (entry: CatalogSnapshotEntry): string =>
     [...(entry.fields ?? [])].toSorted(compareText).join(','),
     entry.ephemeral === true ? 'ephemeral' : '',
   ].join(FIELD_SEPARATOR);
+
+export const sameCatalogEffect = (left: CatalogSnapshotEntry, right: CatalogSnapshotEntry): boolean =>
+  left.key === right.key && left.risk === right.risk && declarationFacts(left) === declarationFacts(right);
 
 /**
  * A capability both releases declare. A risk change and a change of meaning are separate items, so

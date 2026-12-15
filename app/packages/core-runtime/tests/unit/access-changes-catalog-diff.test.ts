@@ -214,3 +214,21 @@ it('reports the risk of a split parent and of a removed capability', () => {
   // A split waits for review: it never carries the parent's cells.
   expect(drafts.find(({ kind }) => kind === 'split')?.carriesCells).toBe(false);
 });
+
+it('requires individual review when an owner changes meaning without changing the key or risk', () => {
+  const prior = entry({ key: 'test.party.update' });
+  const changed = { ...prior, meaningVersion: 'price-edit' };
+  const drafts = succeeded(diffCatalogSnapshots(snapshot([prior], 40), snapshot([changed], 41)));
+  expect(drafts.map(({ kind }) => kind)).toEqual(['declaration_changed']);
+});
+
+it('refuses to carry a rename that drops record scope or changes the governed amount', () => {
+  const before = snapshot([entry({ amountInput: 'price', key: 'test.party.old', selectors: ['assigned'] })], 42);
+  for (const change of [
+    { amountInput: 'price', selectors: [] },
+    { amountInput: 'total', selectors: ['assigned'] },
+  ]) {
+    const successor = entry({ ...change, key: 'test.party.new', lineage: { renamedFrom: ['test.party.old'] } });
+    expect(succeeded(diffCatalogSnapshots(before, snapshot([successor], 43)))[0]?.carriesCells).toBe(false);
+  }
+});

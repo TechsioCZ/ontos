@@ -325,9 +325,9 @@
         "removedCells": "Cells removed",
         "noRoleChanges": "This decision changes no role revisions.",
         "amountCeiling": "Amount ceiling {{amount}} {{currency}} (minor currency units)",
-        "routineBatch": "Routine items can be adopted together.",
-        "individualOnly": "Sensitive and critical items are decided one by one with a named effect.",
-        "wideningWarning": "This item widens access. Adopt it on its own and name the effect.",
+        "routineBatch": "You can adopt eligible routine changes of the same kind and release together, including new permissions.",
+        "individualOnly": "Confirm each sensitive or critical change and each expansion of an existing permission separately.",
+        "wideningWarning": "This change expands access. Review the exact effect before confirming.",
         "confirmItem": "I confirm the effect: {{effect}}",
         "adopt": "Adopt",
         "adoptBatch": "Adopt the selected routine items",
@@ -354,7 +354,7 @@
         "previewUndo": "Preview the undo",
         "selectItem": "Select item {{item}}",
         "chooseRoles": "Adopt into these roles",
-        "chooseOneRole": "Choose at least one role to adopt into.",
+        "chooseOneRole": "Choose at least one role and complete the record scope and mode selection.",
         "loadMore": "Load more",
         "affectedPeopleCount_one": "{{count}} affected person",
         "affectedPeopleCount_other": "{{count}} affected people",
@@ -373,10 +373,23 @@
           "amountInput": "Amount input",
           "parentKey": "Parent permission",
           "ephemeral": "Short-lived proof",
-          "yes": "Yes"
+          "yes": "Yes",
+          "meaningVersion": "Permission meaning version",
+          "fields": "Protected fields"
         },
         "acknowledgeOnly": "Adopting only records that you reviewed this change. It changes no role; edit what a role permits on the Roles screen.",
-        "noSuggestedRole": "No role is suggested, so this item cannot be adopted. Decline it after review; grant the permission on the Roles screen if you need it."
+        "noSuggestedRole": "No suggested role. Choose a role below or edit permissions on the Roles screen.",
+        "chooseScope": "Select one or more modes and a single record scope when available.",
+        "preserveScope": "Leave modes and record scope blank to keep existing supported permissions. Otherwise choose modes and one record scope when available.",
+        "unconfirmed": "The current state could not be verified. Refresh and check the decision history before trying again. Effective access is unconfirmed.",
+        "tenantDecision": "Adoption resolves this item for the whole tenant. Only the chosen roles are affected. You can edit other roles separately.",
+        "tenantDecline": "Declining closes this item for the entire tenant without granting access. An authorized administrator can reconsider it later.",
+        "reconsider": "Review a new adoption",
+        "history": {
+          "adopt": "Adoption recorded",
+          "decline": "Declined for the whole tenant",
+          "undo": "Adoption reversed"
+        }
       },
       "approvals": {
         "title": "Approvals",

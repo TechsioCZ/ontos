@@ -327,9 +327,9 @@
         "removedCells": "Odebrané buňky",
         "noRoleChanges": "Toto rozhodnutí nemění žádné revize rolí.",
         "amountCeiling": "Limit částky {{amount}} {{currency}} (v minoritních jednotkách měny)",
-        "routineBatch": "Běžné položky můžete přijmout najednou.",
-        "individualOnly": "Citlivé a kritické položky rozhodujete jednotlivě a s pojmenovaným následkem.",
-        "wideningWarning": "Tato položka rozšiřuje oprávnění. Přijměte ji samostatně a pojmenujte následek.",
+        "routineBatch": "Běžné změny stejného typu a vydání můžete přijmout najednou, včetně nových oprávnění.",
+        "individualOnly": "Citlivé a kritické změny i rozšíření stávajících oprávnění potvrďte jednotlivě.",
+        "wideningWarning": "Tato změna rozšiřuje přístup. Před potvrzením zkontrolujte přesný dopad.",
         "confirmItem": "Potvrzuji následek: {{effect}}",
         "adopt": "Přijmout",
         "adoptBatch": "Přijmout vybrané běžné položky",
@@ -356,7 +356,7 @@
         "previewUndo": "Zobrazit náhled vrácení",
         "selectItem": "Vybrat položku {{item}}",
         "chooseRoles": "Přijmout do těchto rolí",
-        "chooseOneRole": "Vyberte alespoň jednu roli, do které se má položka přijmout.",
+        "chooseOneRole": "Vyberte alespoň jednu roli a dokončete výběr rozsahu záznamů a režimů.",
         "loadMore": "Načíst další",
         "affectedPeopleCount_one": "{{count}} dotčený člověk",
         "affectedPeopleCount_few": "{{count}} dotčení lidé",
@@ -377,10 +377,23 @@
           "amountInput": "Vstup částky",
           "parentKey": "Nadřazené oprávnění",
           "ephemeral": "Krátkodobé potvrzení",
-          "yes": "Ano"
+          "yes": "Ano",
+          "meaningVersion": "Verze významu oprávnění",
+          "fields": "Chráněná pole"
         },
         "acknowledgeOnly": "Přijetí jen zaznamená, že jste změnu zkontrolovali. Žádnou roli nezmění; oprávnění rolí upravíte v obrazovce Role.",
-        "noSuggestedRole": "Žádná role se nenabízí, proto položku nelze přijmout. Po kontrole ji odmítněte; oprávnění případně přidělíte v obrazovce Role."
+        "noSuggestedRole": "Žádná doporučená role. Vyberte roli níže nebo upravte oprávnění na stránce Role.",
+        "chooseScope": "Vyberte alespoň jeden režim a jeden rozsah záznamů, pokud je k dispozici.",
+        "preserveScope": "Pro zachování podporovaných oprávnění ponechte režimy a rozsah záznamů bez výběru. Jinak vyberte režimy a jeden rozsah, pokud je k dispozici.",
+        "unconfirmed": "Aktuální stav se nepodařilo ověřit. Před dalším pokusem obnovte seznam a ověřte historii rozhodnutí. Skutečný přístup není potvrzen.",
+        "tenantDecision": "Přijetím vyřídíte položku za celého tenanta. Změna se týká jen vybraných rolí. Ostatní role můžete upravit samostatně.",
+        "tenantDecline": "Odmítnutím uzavřete položku za celého tenanta bez udělení přístupu. Oprávněný správce může rozhodnutí později přehodnotit.",
+        "reconsider": "Znovu posoudit přijetí",
+        "history": {
+          "adopt": "Přijetí zaznamenáno",
+          "decline": "Odmítnuto za celého tenanta",
+          "undo": "Přijetí vráceno"
+        }
       },
       "approvals": {
         "title": "Ke schválení",

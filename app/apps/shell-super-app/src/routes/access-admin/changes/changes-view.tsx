@@ -16,12 +16,18 @@ import { AsyncResult } from 'effect/reactivity';
 
 import { browserAtomRuntime } from '../../../runtime/browser-effect-runtime.ts';
 
-import { ChangeCells, ChangeDeclaration, ChangeRoleDiff, ChangeSkips } from './changes-diff.tsx';
+import { ChangeCells, ChangeDeclaration, ChangeRoleDiff, ChangeSkips, scopeKeys } from './changes-diff.tsx';
 import {
   canConfirmPreview,
   canPreviewDecision,
   hasChosenRole,
   isBatchEligible,
+  modeKey,
+  sameBatch,
+  selectorKey,
+  targetDeclaration,
+  targetRoles,
+  offersRoleChoice,
   roleChoiceKey,
   roleChoicesFor,
 } from './changes-model.ts';
@@ -43,7 +49,7 @@ export interface ChangesViewProps {
   /** Decides the previewed changes with the effects the person confirmed one by one. */
   readonly onConfirm: (confirmedItemIds: readonly string[]) => void;
   readonly onLoadMore: () => void;
-  /** `roleChoices` names the suggested roles one item is adopted into; absent means every suggested role. */
+  /** The exact Role and record scope the administrator wants to preview. */
   readonly onPreview: (
     ids: readonly string[],
     decision: ChangeDecision,
@@ -100,48 +106,65 @@ const ChangeDetails = ({ item }: { readonly item: ChangeItemView }) => {
   return (
     <>
       <ChangeDeclaration declaration={item.declaration} />
-      {item.status === 'pending' && item.addedCells.length === 0 && item.removedCells.length === 0 && (
-        <StatusText status="default">
-          {t(
-            item.suggestedRoles.length === 0
-              ? 'shell.accessAdmin.changes.noSuggestedRole'
-              : 'shell.accessAdmin.changes.acknowledgeOnly',
-          )}
-        </StatusText>
-      )}
+      {item.history?.map((record) => (
+        <div className="grid gap-100" key={record.id}>
+          <h4>{t(`shell.accessAdmin.changes.history.${record.decision}`)}</h4>
+          {record.roles.map(({ revisionId, roleId }) => (
+            <p key={revisionId}>
+              {item.roleNames[roleId] ?? roleId} · {t('shell.accessAdmin.changes.roleRevision')} {revisionId}
+            </p>
+          ))}
+        </div>
+      ))}
+      {item.status === 'pending' &&
+        item.addedCells.length === 0 &&
+        item.removedCells.length === 0 &&
+        targetDeclaration(item) === undefined && (
+          <StatusText status="default">
+            {t(
+              item.suggestedRoles.length === 0
+                ? 'shell.accessAdmin.changes.noSuggestedRole'
+                : 'shell.accessAdmin.changes.acknowledgeOnly',
+            )}
+          </StatusText>
+        )}
       <dl className="grid gap-150 text-sm">
         <dt>{t('shell.accessAdmin.changes.sourceCatalog')}</dt>
         <dd>{item.catalogSnapshotId}</dd>
         <dt>{t('shell.accessAdmin.changes.provenance')}</dt>
         <dd>{item.provenance ?? unavailable}</dd>
-        <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
-        <dd>{item.suggestedRoles.join(', ') || none}</dd>
-        <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
-        <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
         <dt>{t('shell.accessAdmin.changes.lineage')}</dt>
         <dd>{item.lineage.join(', ') || none}</dd>
-        <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
-        <dd>
-          {item.addedCells.length === 0
-            ? none
-            : item.addedCells.map(({ cell, roleId }) => (
-                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                  <ChangeCells cells={[cell]} />
-                </div>
-              ))}
-        </dd>
-        <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
-        <dd>
-          {item.removedCells.length === 0
-            ? none
-            : item.removedCells.map(({ cell, roleId }) => (
-                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                  <ChangeCells cells={[cell]} />
-                </div>
-              ))}
-        </dd>
+        <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
+        <dd>{item.suggestedRoles.join(', ') || none}</dd>
+        {(item.status === 'pending' || item.status === 'declined') && (
+          <>
+            <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
+            <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
+            <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
+            <dd>
+              {item.addedCells.length === 0
+                ? none
+                : item.addedCells.map(({ cell, roleId }) => (
+                    <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                      <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                      <ChangeCells cells={[cell]} />
+                    </div>
+                  ))}
+            </dd>
+            <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
+            <dd>
+              {item.removedCells.length === 0
+                ? none
+                : item.removedCells.map(({ cell, roleId }) => (
+                    <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                      <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                      <ChangeCells cells={[cell]} />
+                    </div>
+                  ))}
+            </dd>
+          </>
+        )}
       </dl>
     </>
   );
@@ -193,6 +216,12 @@ const ChangePreview = ({
         </div>
       ))}
       <ChangeRoleDiff changes={preview.roleChanges} />
+      {preview.decision === 'decline' && (
+        <StatusText status="warning">{t('shell.accessAdmin.changes.tenantDecline')}</StatusText>
+      )}
+      {preview.decision === 'adopt' && (
+        <StatusText status="default">{t('shell.accessAdmin.changes.tenantDecision')}</StatusText>
+      )}
       {preview.decision === 'undo' && (
         <>
           <p>{t('shell.accessAdmin.changes.undoHelp')}</p>
@@ -226,13 +255,25 @@ export const ChangesView = (props: ChangesViewProps) => {
   const selection = Option.getOrElse(useAtomValue(selectedIdsValue), () => noIds);
   const chosenRoleKeys = Option.getOrElse(useAtomValue(chosenRoleKeysValue), () => noIds);
   const selectedIds = new Set(selection);
+  const chosen = new Set(chosenRoleKeys);
   const selected = props.items.filter((item) => selectedIds.has(item.id));
   const disabled = props.busy || props.requiresRefresh;
-  const defaultRoleKeys = props.items.flatMap((item) =>
-    item.status === 'pending' && item.suggestedRoleIds.length > 1
-      ? item.suggestedRoleIds.map((roleId) => roleChoiceKey(item.id, roleId))
-      : [],
-  );
+  const defaultRoleKeys = props.items.flatMap((item) => {
+    if (item.status !== 'pending' && item.status !== 'declined') {
+      return [];
+    }
+    const entry = targetDeclaration(item);
+    const defaults = item.suggestedRoleIds.map((id) => roleChoiceKey(item.id, id));
+    if (item.kind === 'new' && entry !== undefined) {
+      if (entry.modes.length === 1) {
+        defaults.push(modeKey(item.id, entry.modes[0]));
+      }
+      if (entry.selectors.length === 1 && entry.selectors[0] !== undefined) {
+        defaults.push(selectorKey(item.id, entry.selectors[0]));
+      }
+    }
+    return defaults;
+  });
   // The field also notifies when a submit records its state; only a different selection is a change.
   useAtomSubscribe(
     selectedIdsValue,
@@ -273,6 +314,9 @@ export const ChangesView = (props: ChangesViewProps) => {
           {t(`shell.accessAdmin.common.${props.notice}`)}
         </StatusText>
       )}
+      {props.notice === 'unavailable' && (
+        <StatusText status="warning">{t('shell.accessAdmin.changes.unconfirmed')}</StatusText>
+      )}
       <FormRoot
         className="grid gap-300"
         defaultValues={{ chosenRoleKeys: defaultRoleKeys, selectedIds: [] }}
@@ -294,82 +338,143 @@ export const ChangesView = (props: ChangesViewProps) => {
             {t('shell.accessAdmin.changes.previewBatch')}
           </SubmitButton>
         </div>
-        {props.items.length === 0 ? (
+        {props.items.length === 0 && (props.notice === null || props.notice === 'saved') && (
           <StatusText status="default">{t('shell.accessAdmin.changes.empty')}</StatusText>
-        ) : (
+        )}
+        {props.items.length > 0 && (
           <ul aria-label={t('shell.accessAdmin.accessible.changeList')} className="grid gap-300">
-            {props.items.map((item) => (
-              <li className="grid gap-150" key={item.id}>
-                <h3 className="text-xl">{item.capabilityKey}</h3>
-                <div className="flex flex-wrap gap-150">
-                  <Badge appearance="outline" severity="neutral">
-                    {t(`shell.accessAdmin.changes.kind.${item.kind}`)}
-                  </Badge>
-                  <Badge appearance="outline" severity="neutral">
-                    {t(`shell.accessAdmin.changes.status.${item.status}`)}
-                  </Badge>
-                  <Badge severity={item.risk === 'routine' ? 'info' : 'warning'}>
-                    {t(`shell.accessAdmin.risk.${item.risk}`)}
-                  </Badge>
-                </div>
-                <ChangeDetails item={item} />
-                {item.widening === true && (
-                  <StatusText status="warning">{t('shell.accessAdmin.changes.wideningWarning')}</StatusText>
-                )}
-                {isBatchEligible(item) && (
-                  <changeSelectionForm.selectedIds
-                    disabled={disabled}
-                    id={`change-select-${item.id}`}
-                    label={t('shell.accessAdmin.changes.selectItem', { item: item.capabilityKey })}
-                    member={item.id}
-                  />
-                )}
-                {item.status === 'pending' && item.suggestedRoleIds.length > 1 && (
-                  <fieldset className="grid gap-100">
-                    <legend>{t('shell.accessAdmin.changes.chooseRoles')}</legend>
-                    {item.suggestedRoleIds.map((roleId) => (
-                      <changeSelectionForm.chosenRoleKeys
-                        disabled={disabled}
-                        id={`change-role-${item.id}-${roleId}`}
-                        key={roleId}
-                        label={item.roleNames[roleId] ?? roleId}
-                        member={roleChoiceKey(item.id, roleId)}
-                      />
-                    ))}
-                    {!hasChosenRole(item, chosenRoleKeys) && (
-                      <StatusText status="error">{t('shell.accessAdmin.changes.chooseOneRole')}</StatusText>
-                    )}
-                  </fieldset>
-                )}
-                {item.status === 'pending' && (
+            {props.items.map((item) => {
+              const entry = targetDeclaration(item);
+              const canAdopt = canPreviewDecision([item], 'adopt');
+              return (
+                <li className="grid gap-150" key={item.id}>
+                  <h3 className="text-xl">{item.capabilityKey}</h3>
                   <div className="flex flex-wrap gap-150">
-                    <Button
-                      disabled={disabled || !hasChosenRole(item, chosenRoleKeys)}
-                      onClick={() => props.onPreview([item.id], 'adopt', roleChoicesFor([item], chosenRoleKeys))}
-                      type="button"
-                    >
-                      {t('shell.accessAdmin.changes.previewAdopt')}
-                    </Button>
-                    <Button
-                      disabled={disabled}
-                      onClick={() => props.onPreview([item.id], 'decline')}
-                      severity="secondary"
-                      type="button"
-                    >
-                      {t('shell.accessAdmin.changes.previewDecline')}
-                    </Button>
+                    <Badge appearance="outline" severity="neutral">
+                      {t(`shell.accessAdmin.changes.kind.${item.kind}`)}
+                    </Badge>
+                    <Badge appearance="outline" severity="neutral">
+                      {t(`shell.accessAdmin.changes.status.${item.status}`)}
+                    </Badge>
+                    <Badge severity={item.risk === 'routine' ? 'info' : 'warning'}>
+                      {t(`shell.accessAdmin.risk.${item.risk}`)}
+                    </Badge>
                   </div>
-                )}
-                {item.status === 'adopted' && (
-                  <Button disabled={disabled} onClick={() => props.onPreview([item.id], 'undo')} type="button">
-                    {t('shell.accessAdmin.changes.previewUndo')}
-                  </Button>
-                )}
-                {item.status === 'undone' && (
-                  <StatusText status="default">{t('shell.accessAdmin.changes.undoneTerminal')}</StatusText>
-                )}
-              </li>
-            ))}
+                  <ChangeDetails item={item} />
+                  {canAdopt && item.widening === true && !isBatchEligible(item) && (
+                    <StatusText status="warning">{t('shell.accessAdmin.changes.wideningWarning')}</StatusText>
+                  )}
+                  {isBatchEligible(item) && (
+                    <changeSelectionForm.selectedIds
+                      disabled={disabled || !sameBatch(item, selected[0])}
+                      id={`change-select-${item.id}`}
+                      label={t('shell.accessAdmin.changes.selectItem', { item: item.capabilityKey })}
+                      member={item.id}
+                    />
+                  )}
+                  {canAdopt && offersRoleChoice(item) && (
+                    <fieldset className="grid gap-100">
+                      <legend>{t('shell.accessAdmin.changes.chooseRoles')}</legend>
+                      {item.suggestedRoleIds.length === 0 && (
+                        <StatusText status="default">{t('shell.accessAdmin.changes.noSuggestedRole')}</StatusText>
+                      )}
+                      {targetRoles(item).map((roleId) => (
+                        <changeSelectionForm.chosenRoleKeys
+                          disabled={disabled}
+                          helpText={
+                            item.roleCompanies?.[roleId] === undefined
+                              ? t('shell.accessAdmin.role.createScopeTenant')
+                              : t('shell.accessAdmin.role.companyScope', { id: item.roleCompanies[roleId] })
+                          }
+                          id={`change-role-${item.id}-${roleId}`}
+                          key={roleId}
+                          label={item.roleNames[roleId] ?? roleId}
+                          member={roleChoiceKey(item.id, roleId)}
+                        />
+                      ))}
+                      {entry !== undefined && (
+                        <>
+                          <p>
+                            {t(
+                              item.kind === 'declaration_changed'
+                                ? 'shell.accessAdmin.changes.preserveScope'
+                                : 'shell.accessAdmin.changes.chooseScope',
+                            )}
+                          </p>
+                          <fieldset className="grid gap-100">
+                            <legend>{t('shell.accessAdmin.changes.declaration.modes')}</legend>
+                            {entry.modes.map((mode) => (
+                              <changeSelectionForm.chosenRoleKeys
+                                disabled={disabled}
+                                id={`change-mode-${item.id}-${mode}`}
+                                key={mode}
+                                label={t(`shell.accessAdmin.mode.${mode}`)}
+                                member={modeKey(item.id, mode)}
+                              />
+                            ))}
+                          </fieldset>
+                          {entry.selectors.length > 0 && (
+                            <fieldset className="grid gap-100">
+                              <legend>{t('shell.accessAdmin.changes.declaration.selectors')}</legend>
+                              {entry.selectors.map((scope) => (
+                                <changeSelectionForm.chosenRoleKeys
+                                  disabled={
+                                    disabled ||
+                                    entry.selectors.some(
+                                      (other) => other !== scope && chosen.has(selectorKey(item.id, other)),
+                                    )
+                                  }
+                                  id={`change-selector-${item.id}-${scope}`}
+                                  key={scope}
+                                  label={t(scopeKeys[scope])}
+                                  member={selectorKey(item.id, scope)}
+                                />
+                              ))}
+                            </fieldset>
+                          )}
+                        </>
+                      )}
+                      {!hasChosenRole(item, chosenRoleKeys) && (
+                        <StatusText status="error">{t('shell.accessAdmin.changes.chooseOneRole')}</StatusText>
+                      )}
+                    </fieldset>
+                  )}
+                  {canAdopt && (
+                    <div className="flex flex-wrap gap-150">
+                      <Button
+                        disabled={disabled || !hasChosenRole(item, chosenRoleKeys)}
+                        onClick={() => props.onPreview([item.id], 'adopt', roleChoicesFor([item], chosenRoleKeys))}
+                        type="button"
+                      >
+                        {t(
+                          item.status === 'declined'
+                            ? 'shell.accessAdmin.changes.reconsider'
+                            : 'shell.accessAdmin.changes.previewAdopt',
+                        )}
+                      </Button>
+                      {item.status === 'pending' && (
+                        <Button
+                          disabled={disabled}
+                          onClick={() => props.onPreview([item.id], 'decline')}
+                          severity="secondary"
+                          type="button"
+                        >
+                          {t('shell.accessAdmin.changes.previewDecline')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {item.status === 'adopted' && (
+                    <Button disabled={disabled} onClick={() => props.onPreview([item.id], 'undo')} type="button">
+                      {t('shell.accessAdmin.changes.previewUndo')}
+                    </Button>
+                  )}
+                  {item.status === 'undone' && (
+                    <StatusText status="default">{t('shell.accessAdmin.changes.undoneTerminal')}</StatusText>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         {props.hasMore && (
