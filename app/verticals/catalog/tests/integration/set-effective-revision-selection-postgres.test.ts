@@ -73,7 +73,8 @@ import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
-import { eq, sql } from 'drizzle-orm';
+import { eq, getTableName, sql } from 'drizzle-orm';
+import { SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS } from '../../../../scripts/postgres/runtime-role-grants.mts';
 import {
   Array as EffectArray,
   Order,
@@ -700,26 +701,35 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   // No global roles, passwords, default privileges, RLS settings or source database are changed.
   yield* catalogAdmin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
   const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+  // Migrations already grant the narrower rights on inventory, search fences and discovery decisions.
+  const crud = 'select,insert,update,delete';
+  const expectedPrivileges = Object.fromEntries(
+    tenantTables.map((table) => {
+      const name = getTableName(table);
+      const grant = SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS.find((entry) => entry.table === `catalog.${name}`);
+      return [name, grant === undefined ? crud : grant.privileges.join(',')];
+    }),
+  );
   yield* Effect.forEach(
-    tenantTables,
+    tenantTables.filter((table) => expectedPrivileges[getTableName(table)] === crud),
     (table) =>
       catalogAdmin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
     { concurrency: 1, discard: true },
   );
-  yield* catalogAdmin.execute(sql`grant usage,select on all sequences in schema catalog to ${runtimeRole}`, 'objects');
   const [acl] = yield* adminClient<{
     can_create: boolean;
     can_use: boolean;
-    complete: number;
     forced: number;
+    privileges: Record<string, string>;
     tables: number;
   }>`select count(*)::integer as tables,
     count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-    count(*) filter (where c.relname <> 'gateway_assertion_redemptions'
-      and has_table_privilege(${runtime.user},c.oid,'SELECT')
-      and has_table_privilege(${runtime.user},c.oid,'INSERT')
-      and has_table_privilege(${runtime.user},c.oid,'UPDATE')
-      and has_table_privilege(${runtime.user},c.oid,'DELETE'))::integer as complete,
+    json_object_agg(c.relname, concat_ws(',',
+      case when has_table_privilege(${runtime.user},c.oid,'SELECT') then 'select' end,
+      case when has_table_privilege(${runtime.user},c.oid,'INSERT') then 'insert' end,
+      case when has_table_privilege(${runtime.user},c.oid,'UPDATE') then 'update' end,
+      case when has_table_privilege(${runtime.user},c.oid,'DELETE') then 'delete' end
+    )) filter (where c.relname <> 'gateway_assertion_redemptions') as privileges,
     has_schema_privilege(${runtime.user},'catalog','USAGE') as can_use,
     has_schema_privilege(${runtime.user},'catalog','CREATE') as can_create
     from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='catalog' and c.relkind='r'`;
@@ -727,8 +737,8 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   expect(acl).toEqual({
     can_create: false,
     can_use: true,
-    complete: tenantTables.length,
     forced: tenantTables.length,
+    privileges: expectedPrivileges,
     tables: CATALOG_TABLES.length,
   });
   const [replay] = yield* adminClient<{ valid: boolean }>`select
@@ -748,12 +758,12 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='catalog' and c.relname='gateway_assertion_redemptions' and c.relkind='r'`;
   expect(replay?.valid).toBe(true);
-  const [sequences] = yield* adminClient<{ missing: number }>`select count(*)::integer as missing
+  // Only the discovery fence may allocate impact IDs, never the runtime login.
+  const sequences = yield* adminClient<{ accessible: boolean; name: string }>`select c.relname as name,
+    has_sequence_privilege(${runtime.user},c.oid,'USAGE,SELECT,UPDATE') as accessible
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
-    where n.nspname='catalog' and c.relkind='S'
-      and not (has_sequence_privilege(${runtime.user},c.oid,'USAGE')
-        and has_sequence_privilege(${runtime.user},c.oid,'SELECT'))`;
-  expect(sequences?.missing).toBe(0);
+    where n.nspname='catalog' and c.relkind='S'`;
+  expect(sequences).toEqual([{ accessible: false, name: 'search_source_impacts_impact_seq_seq' }]);
   yield* guardOwned();
   yield* runOwnerBootstrap('verify');
   yield* isolated.publishInitialComposition(composition);

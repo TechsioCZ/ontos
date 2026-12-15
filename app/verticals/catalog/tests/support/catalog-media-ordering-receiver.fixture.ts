@@ -46,6 +46,7 @@ import {
   ActiveApplicationCompositionSnapshotSchema,
   makeActiveApplicationCompositionLayer,
 } from '@app/core-runtime/modules/active-application-composition';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { ActionRepository, makeActionRuntime } from '@app/core-runtime/testing/actions';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -82,6 +83,8 @@ import { reorderCatalogMediaRecoveryReadApiLive } from '../../api/reorder-catalo
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { CATALOG_TABLES, catalogRelations, gatewayAssertionRedemptions } from '../../src/database/schema.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
+import { catalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
@@ -499,6 +502,12 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     catalogMediaCurrentReadApiLive,
     reorderCatalogMediaRecoveryReadApiLive,
   ).pipe(
+    Layer.provide(
+      CoreSearchStaffWritersLive({
+        registrations: catalogStaffSearchDeployment,
+        writerModuleKey: productStaffIndexUnit.writerModuleKey,
+      }),
+    ),
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(composition))),
     Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
     Layer.provide(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),

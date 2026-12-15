@@ -383,20 +383,35 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
  * A child's module key travels the way the host hands it to an owners process: once, on the private channel (file
  * descriptor 3), and never in the environment. A child given no key holds none, so its delegated calls fail closed.
  */
-const moduleCredentialChannel = Effect.fn('SymmyC14ProductFixture.moduleCredentialChannel')(function* channel(
+const productChildOptions = Effect.fn('SymmyC14ProductFixture.childOptions')(function* childOptions(
   appId: string,
+  environment: Readonly<Record<string, string>>,
   moduleKey: Redacted.Redacted | undefined,
 ) {
+  // With extendEnv, an explicit undefined removes the lane's baseline login from every other child.
+  let assortmentDatabaseUrl: string | undefined;
+  if (appId === 'assortment') {
+    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
+    const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment['DATABASE_URL']);
+    assortment.hostname = clone.hostname;
+    assortment.port = clone.port;
+    assortment.pathname = clone.pathname;
+    assortmentDatabaseUrl = assortment.href;
+  }
   const additionalFds: Record<`fd${number}`, ChildProcess.AdditionalFdConfig> = {};
-  const environment: Record<string, string> = {};
+  const handover: Record<string, string> = {};
   if (moduleKey !== undefined) {
     additionalFds['fd3'] = {
       stream: Stream.make(yield* encodeModuleCredentialHandover({ [appId]: moduleKey }, [appId])),
       type: 'input',
     };
-    environment[MODULE_CREDENTIAL_HANDOVER_VARIABLE] = 'fd3';
+    handover[MODULE_CREDENTIAL_HANDOVER_VARIABLE] = 'fd3';
   }
-  return { additionalFds, environment };
+  return {
+    additionalFds,
+    env: { ...environment, ...handover, ASSORTMENT_DATABASE_URL: assortmentDatabaseUrl },
+    extendEnv: true,
+  };
 });
 
 const readySchema = Schema.Struct({
@@ -448,25 +463,15 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     process.execPath,
     input.artifacts.receiverArtifact,
   ];
-  const credentialChannel = yield* moduleCredentialChannel(input.contract.deployment.appId, input.moduleKey);
-  const ownerEnvironment = { ...input.environment };
-  if (input.contract.deployment.appId === 'assortment') {
-    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
-    const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
-    assortment.pathname = clone.pathname;
-    ownerEnvironment['ASSORTMENT_DATABASE_URL'] = assortment.href;
-  }
+  const ownerEnvironment = {
+    ...input.environment,
+    ONTOS_C14_OWNER_ARTIFACT: input.artifacts.ownerArtifact,
+    ONTOS_C14_OWNER_PORT: String(input.port),
+    ONTOS_C14_OWNER_PREFIX: input.prefix,
+  };
   const child = yield* ChildProcess.make('env', args, {
-    additionalFds: credentialChannel.additionalFds,
+    ...(yield* productChildOptions(input.contract.deployment.appId, ownerEnvironment, input.moduleKey)),
     cwd: `${c14AppRoot}/verticals/${input.contract.deployment.appId}`,
-    env: {
-      ...input.environment,
-      ...credentialChannel.environment,
-      ONTOS_C14_OWNER_ARTIFACT: input.artifacts.ownerArtifact,
-      ONTOS_C14_OWNER_PORT: String(input.port),
-      ONTOS_C14_OWNER_PREFIX: input.prefix,
-    },
-    extendEnv: true,
     stderr: 'pipe',
     stdout: 'pipe',
   });
@@ -597,12 +602,9 @@ export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker'
   environment: Readonly<Record<string, string>>,
   moduleKey?: Redacted.Redacted,
 ) {
-  const credentialChannel = yield* moduleCredentialChannel('symmy-integration', moduleKey);
   const child = yield* ChildProcess.make(process.execPath, [artifact], {
-    additionalFds: credentialChannel.additionalFds,
+    ...(yield* productChildOptions('symmy-integration', environment, moduleKey)),
     cwd: `${c14AppRoot}/verticals/symmy-integration`,
-    env: { ...environment, ...credentialChannel.environment },
-    extendEnv: true,
     stderr: 'pipe',
     stdout: 'pipe',
   });
