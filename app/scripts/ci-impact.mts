@@ -382,9 +382,13 @@ export const planCiChecks = (input: {
     }
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     const tasks = (entry.tasks ?? []).filter((task) => {
-      // The fixture starts D24 from its published bundle rather than importing its server into the root package.
+      // The fixture starts D24 and Content from their published bundles, not root workspace dependencies.
       if (task === 'root:scripts/integration/commerce-search-discovery.test.mts') {
-        return rootAffected || affectedDirectories.has('verticals/commerce-storefront-api');
+        return (
+          rootAffected ||
+          affectedDirectories.has('verticals/commerce-storefront-api') ||
+          affectedDirectories.has('verticals/content')
+        );
       }
       if (
         task.startsWith('root:') ||

@@ -1329,11 +1329,15 @@ jobs:
         # Same commands as `pnpm test:integration`, with separate Rstest shards for the root and large packages.
         run: bash scripts/ci/run-integration-suites.sh
 
-      - name: Verify the native Guest, Retail and packaging discovery evidence against this checkout
+      - name: Verify the native discovery and revoked-detail evidence against this checkout
         id: discovery-proof
         if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-discovery.test.mts') }}
         working-directory: app
         run: |
+          mise exec -- pnpm search:acceptance --native --proof \
+            --scenario 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION' \
+            --manifest "$RUNNER_TEMP/commerce-search-evidence/guest-manifest.json" \
+            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-01.jsonl" > /dev/null
           mise exec -- pnpm search:acceptance --native --proof \
             --scenario 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION' \
             --manifest "$RUNNER_TEMP/commerce-search-evidence/manifest.json" \
@@ -1346,19 +1350,27 @@ jobs:
             --scenario 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION' \
             --manifest "$RUNNER_TEMP/commerce-search-evidence/gtin-manifest.json" \
             --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-04.jsonl" > /dev/null
+          mise exec -- pnpm search:acceptance --native --proof \
+            --scenario 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' \
+            --manifest "$RUNNER_TEMP/commerce-search-evidence/detail-manifest.json" \
+            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-07.jsonl" > /dev/null
 
-      - name: Upload the verified native Guest, Retail and packaging discovery evidence
+      - name: Upload the verified native discovery and revoked-detail evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: commerce-search-evidence-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/commerce-search-evidence/guest-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-01.jsonl
             ${{ runner.temp }}/commerce-search-evidence/manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/retail-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-02-retail.jsonl
             ${{ runner.temp }}/commerce-search-evidence/gtin-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/detail-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-07.jsonl
           if-no-files-found: error
           retention-days: 90
 

@@ -19,10 +19,17 @@ import { AssignSkuActionApi } from '../../../verticals/catalog/shared/apis/assig
 import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/shared/apis/govern-discovery-authority-action.ts';
 import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/create-rule-action.ts';
 import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
+import { CreateRuleRevisionActionApi } from '../../../verticals/assortment/shared/apis/create-rule-revision-action.ts';
+import { ReplaceApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/replace-applicability-binding-action.ts';
 import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
+import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
+import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
+import { CreateVariantActionApi } from '../../../verticals/content/shared/apis/create-variant-action.ts';
+import { PublishRevisionActionApi } from '../../../verticals/content/shared/apis/publish-revision-action.ts';
+import { SaveRevisionActionApi } from '../../../verticals/content/shared/apis/save-revision-action.ts';
 import { RegisterStorefrontApplicationActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-application-action.ts';
 import { RegisterStorefrontClientBindingActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-client-binding-action.ts';
 
@@ -46,21 +53,28 @@ const actionApis = {
   'activate-package-definition': actionContract(ActivatePackageDefinitionActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
+  'change-selection': actionContract(ChangeSelectionActionApi),
   'confirm-gtin': actionContract(ConfirmGtinActionApi),
   'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
   'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
+  'create-content': actionContract(CreateContentActionApi),
   'create-market': actionContract(CreateMarketActionApi),
   'create-package-definition': actionContract(CreatePackageDefinitionActionApi),
   'create-product': actionContract(CreateProductActionApi),
   'create-product-category': actionContract(CreateProductCategoryActionApi),
   'create-product-unit': actionContract(CreateProductUnitActionApi),
   'create-rule': actionContract(CreateRuleActionApi),
+  'create-rule-revision': actionContract(CreateRuleRevisionActionApi),
+  'create-variant': actionContract(CreateVariantActionApi),
   'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
   'initialize-population-authority': actionContract(InitializePopulationAuthorityActionApi),
+  'publish-revision': actionContract(PublishRevisionActionApi),
   'register-storefront-application': actionContract(RegisterStorefrontApplicationActionApi),
   'register-storefront-client-binding': actionContract(RegisterStorefrontClientBindingActionApi),
+  'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
+  'save-revision': actionContract(SaveRevisionActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'update-product': actionContract(UpdateProductActionApi),
 };

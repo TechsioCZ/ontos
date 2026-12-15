@@ -56,10 +56,19 @@ const capabilityKeys = [
   'commerce.market-catalog.market.create',
   'commerce.market-catalog.storefront-association.create',
   'commerce.market-catalog.market-catalog.read',
+  'commerce.content.content.create',
+  'commerce.content.variant.create',
+  'commerce.content.revision.save',
+  'commerce.content.publication.publish',
+  'commerce.content.selection.change',
   'commerce.assortment.rule.create',
+  'commerce.assortment.rule-revision.create',
   'commerce.assortment.applicability-binding.create',
   'commerce.assortment.applicability-binding.customer-subject',
   'commerce.assortment.applicability-binding.policy-detail',
+  'commerce.assortment.applicability-binding.replace',
+  'commerce.assortment.applicability-binding-replacement.customer-subject',
+  'commerce.assortment.applicability-binding-replacement.policy-detail',
 ];
 
 const customerContext = 'commerce-customer-context';
@@ -112,6 +121,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     additionalRelaySources: [
       { sourceAppId: 'commerce-market-catalog' },
       { sourceAppId: 'catalog' },
+      { sourceAppId: 'content' },
       { sourceAppId: 'assortment' },
       { sourceAppId: 'commerce-search' },
       { sourceAppId: 'commerce-storefront-api' },

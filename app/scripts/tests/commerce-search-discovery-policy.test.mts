@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
+import { CreateApplicabilityBindingPayloadSchema } from '../../verticals/assortment/shared/actions/create-applicability-binding.ts';
+import { assortmentMeaningFingerprint } from '../../verticals/assortment/shared/domain/policy-fingerprint.ts';
 import {
   AssociateStorefrontPayloadSchema,
   CreateMarketPayloadSchema,
@@ -35,6 +37,9 @@ const associate = '/commerce-market-catalog-api/commerce-market-catalog/actions/
 const createRule = '/assortment-api/assortment/actions/create-rule';
 const createBinding = '/assortment-api/assortment/actions/create-applicability-binding';
 
+const createRevision = `${createRule}-revision`;
+const replaceBinding = '/assortment-api/assortment/actions/replace-applicability-binding';
+
 const policyReceipt = () => ({
   binding: { applicabilityBindingRef: ref(assortment, 'applicability-binding', randomUUID()), created: true },
   rule: {
@@ -53,6 +58,16 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
   const requests: { body: Schema.Json; headers: Headers; path: string }[] = [];
   const hidden = policyReceipt();
   const permitted = policyReceipt();
+  const revision = {
+    created: true,
+    revisionNumber: 2,
+    ruleRevisionRef: { ...policyReceipt().rule.initialRuleRevisionRef, revision: '2' },
+  };
+  const replacement = {
+    createdBindingRef: policyReceipt().binding.applicabilityBindingRef,
+    endedBindingRef: permitted.binding.applicabilityBindingRef,
+    replaced: true,
+  };
   const definitionRevisionRef = ref(market, 'market-definition-revision', randomUUID());
   const transport: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -80,6 +95,12 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
         revision: 1,
       });
     }
+    if (path === createRevision) {
+      return Response.json(revision);
+    }
+    if (path === replaceBinding) {
+      return Response.json(replacement);
+    }
     if (path !== createRule && path !== createBinding) {
       return new Response(null, { status: 404 });
     }
@@ -87,6 +108,8 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
     return Response.json(path === createRule ? receipt.rule : receipt.binding);
   };
   let assertions = 0;
+  const provideOwner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, transport));
   const seed = seedDiscoveryPolicy({
     ...fixture,
     signBuyer: (audience, legalEntity) =>
@@ -94,8 +117,8 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
         assertions += 1;
         return Redacted.make(`Bearer ${audience}-${legalEntity ? 'seller' : 'tenant'}-${assertions}`);
       }),
-  }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, transport));
-  return { definitionRevisionRef, hidden, permitted, requests, seed };
+  }).pipe(provideOwner);
+  return { definitionRevisionRef, hidden, permitted, provideOwner, replacement, requests, revision, seed };
 };
 
 describe('Guest Czech Mug owner policy', () => {
@@ -168,6 +191,68 @@ describe('Guest Czech Mug owner policy', () => {
           ruleRevisionRef: receipt.rule.initialRuleRevisionRef,
         });
       }
+    }),
+  );
+
+  it.effect('lazily replaces the shared ALLOW once with DENY at the same seller scope', () =>
+    Effect.gen(function* revoke() {
+      const { permitted, provideOwner, replacement, requests, revision, seed } = exercise();
+      const { marketId, revokeVisibility } = yield* seed;
+      expect(requests).toHaveLength(6);
+      const original = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)(requests[5]?.body);
+      const result = yield* provideOwner(revokeVisibility);
+      expect(result).toEqual({ replacement, revision });
+      expect(yield* provideOwner(revokeVisibility)).toEqual(result);
+      expect(requests.slice(6).map(({ headers, path }) => [path, headers.get('authorization')])).toEqual([
+        [createRevision, 'Bearer assortment-tenant-7'],
+        [replaceBinding, 'Bearer assortment-seller-8'],
+      ]);
+      expect(requests[6]?.body).toMatchObject({
+        effect: 'DENY',
+        expectedLatestRevision: 1,
+        purpose: 'VISIBILITY',
+        selector: { kind: 'PRODUCT', productRef: ref('commerce.catalog', 'product', fixture.permittedProductId) },
+        stableRuleRef: permitted.rule.stableRuleRef,
+      });
+      const { effectiveAt } = Schema.decodeUnknownSync(Schema.Struct({ effectiveAt: Schema.DateTimeUtcFromString }))(
+        requests[7]?.body,
+      );
+      expect(requests[7]?.body).toMatchObject({
+        existingBindingRef: permitted.binding.applicabilityBindingRef,
+        expectedExistingBasisFingerprint: assortmentMeaningFingerprint({
+          bindingKind: 'SHARED',
+          channelResourceId: 'B2C',
+          customerGroupResourceId: null,
+          effectiveFrom: DateTime.formatIso(original.effectiveFrom),
+          marketResourceId: marketId,
+          ruleRevisionId: permitted.rule.initialRuleRevisionRef.sourceRef.resourceId,
+          storefrontResourceId: fixture.storefrontRegistrationId,
+          subjectKind: null,
+          subjectResourceId: null,
+        }),
+        proposedAudience: original.audience,
+        proposedCommercialScope: original.commercialScope,
+        proposedEffectiveFrom: DateTime.formatIso(effectiveAt),
+        proposedRuleRevisionRef: revision.ruleRevisionRef,
+      });
+    }),
+  );
+
+  it.effect('rejects a stale revision before replacement and checks which binding ended', () =>
+    Effect.gen(function* rejectRevocation() {
+      const stale = exercise();
+      stale.revision.revisionNumber = 1;
+      const first = yield* stale.seed;
+      expect((yield* Effect.flip(stale.provideOwner(first.revokeVisibility))).message).toContain(
+        'unexpected DENY Revision',
+      );
+      expect(stale.requests).toHaveLength(7);
+      const wrong = exercise();
+      wrong.replacement.endedBindingRef = wrong.hidden.binding.applicabilityBindingRef;
+      const second = yield* wrong.seed;
+      expect((yield* Effect.flip(wrong.provideOwner(second.revokeVisibility))).message).toContain(
+        'unexpected replacement',
+      );
     }),
   );
 

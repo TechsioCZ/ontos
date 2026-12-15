@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -14,6 +14,7 @@ import {
   runDiscoveryOwnerAction,
 } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
+const problemType = 'about:blank';
 const projectionAction = 'request-search-projection-work';
 const projection = () =>
   executeRequestSearchProjectionWorkWithAuthorization(
@@ -30,6 +31,36 @@ const observe = (effect = projection()) =>
   runDiscoveryOwnerAction(projectionAction, RequestSearchProjectionWorkResultSchema, effect);
 
 describe('Discovery fixture governed Action receipts', () => {
+  it.effect('recognizes Content and Assortment conflicts without exposing owner details', () =>
+    Effect.gen(function* conflicts() {
+      for (const [action, tag] of [
+        ['create-rule-revision', 'CreateRuleRevisionActionConflictProblem'],
+        ['replace-applicability-binding', 'ReplaceApplicabilityBindingActionConflictProblem'],
+        ['change-selection', 'ChangeSelectionActionConflictProblem'],
+        ['create-content', 'CreateContentActionConflictProblem'],
+        ['create-variant', 'CreateVariantActionConflictProblem'],
+        ['publish-revision', 'PublishRevisionActionConflictProblem'],
+        ['save-revision', 'SaveRevisionActionConflictProblem'],
+      ] as const) {
+        const refusal = yield* decodeDiscoveryOwnerResponse(
+          action,
+          Response.json(
+            {
+              _tag: tag,
+              code: 'action_request_hash_conflict',
+              detail: 'private owner details',
+              status: 409,
+              title: 'Conflict',
+              type: problemType,
+            },
+            { status: 409 },
+          ),
+          Schema.Never,
+        ).pipe(Effect.flip);
+        expect(refusal.message).toBe(`Discovery fixture ${action}: HTTP 409 (${tag}/action_request_hash_conflict)`);
+      }
+    }),
+  );
   it.effect('isolates concurrent invocations of the same Action and requires an actual reply', () =>
     Effect.gen(function* isolate() {
       const receipts = [{ requestId: randomUUID() }, { requestId: randomUUID() }];
@@ -77,7 +108,7 @@ describe('Discovery fixture governed Action receipts', () => {
           detail: 'private attribution evidence',
           status: 409,
           title: 'Conflict',
-          type: 'about:blank',
+          type: problemType,
         },
         { status: 409 },
       );
@@ -119,7 +150,7 @@ describe('Discovery fixture governed Action receipts', () => {
             detail: 'private workload information',
             status: 422,
             title: 'Ineligible',
-            type: 'about:blank',
+            type: problemType,
           },
           { status: 422 },
         ),

@@ -13,20 +13,28 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
+import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
-import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
+import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
+import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 
+export const guestScenarioKey = 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION';
 export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION';
 export const retailScenarioKey = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
 export const gtinScenarioKey = 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION';
+export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
 const scenarios = {
-  guest: { key: discoveryScenarioKey, subject: 'guest' },
+  detail: { key: detailScenarioKey, subject: 'guest' },
+  guest: { key: guestScenarioKey, subject: 'guest' },
   packaging: { key: gtinScenarioKey, subject: 'guest' },
   retail: { key: retailScenarioKey, subject: 'retail' },
+  sku: { key: discoveryScenarioKey, subject: 'guest' },
 } as const;
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
@@ -36,12 +44,12 @@ const owners = new Map([
   ['commerce-market-catalog', 'commerce.market-catalog'],
   ['commerce-search', 'commerce.search'],
   ['commerce-storefront-api', 'commerce.storefront-api'],
+  ['content', 'commerce.content'],
   ['storefront-registry', 'commerce.storefront-registry'],
 ]);
 const oracle = { id: 'guest-czech-mug', revision: 1 } as const;
 const facts = discoveryExpectedFacts[oracle.id][oracle.revision];
 const questions = ['exactSku', 'title'] as const;
-const validAnswer = Schema.is(Schema.Struct({ body: Schema.String, status: Schema.Literal(200) }));
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const validCatalog = Schema.is(
   Schema.Struct({ hidden: uuid, hiddenVariant: uuid, permitted: uuid, permittedVariant: uuid }),
@@ -67,15 +75,16 @@ interface DiscoveryBasis extends Omit<SearchEvidenceBasis, 'configRevision'> {
   readonly composition: ApplicationComposition;
 }
 
-type GuestAnswers = Record<(typeof questions)[number], { readonly body: string; readonly status: number }>;
-type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
-  GuestAnswers & {
-    readonly gtinProof: DiscoveryGtinProof;
-    readonly retailProof: DiscoveryRetailProof;
-  };
+type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> & {
+  readonly detailProof: DiscoveryDetailProof;
+  readonly gtinProof: DiscoveryGtinProof;
+  readonly guestProof: DiscoveryGuestProof;
+  readonly retailProof: DiscoveryRetailProof;
+};
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
-    | ({ readonly scenario: 'guest' } & GuestAnswers)
+    | { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' }
+    | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' | 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
     | { readonly retailProof: DiscoveryRetailProof; readonly scenario: 'retail' }
   );
@@ -133,6 +142,13 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
     return yield* rejected();
   }
+  if (input.scenario === 'detail') {
+    if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+      return yield* rejected();
+    }
+    // The same Product opens once, then refuses after Assortment replaces its allow decision.
+    return { caseCount: 2, observations: {} };
+  }
   if (input.scenario === 'packaging') {
     if (!isDiscoveryGtinProof(input.gtinProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
@@ -146,14 +162,10 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     // Both questions with no session, signed in, after revocation, and as unaffected Guest.
     return { caseCount: questions.length * 4, observations: {} };
   }
-  for (const question of questions) {
-    const answer = input[question];
-    if (!validAnswer(answer)) {
-      return yield* rejected();
-    }
-    yield* verifyDiscoveryListing(input.catalog, question, answer.body);
+  if (!isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
   }
-  return { caseCount: questions.length, observations: { httpStatus: input.exactSku.status } };
+  return { caseCount: questions.length, observations: { httpStatus: 200 } };
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
@@ -196,24 +208,28 @@ const decodeBuild = Schema.decodeUnknownEffect(
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const ciNumber = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 
-/** Every native run checks all three journeys. Only a pinned CI run can publish an acceptance artifact. */
+/** Every native run checks the complete journey. Only a pinned CI run can publish an acceptance artifact. */
 export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(function* verifyJourney(
   journey: DiscoveryJourney,
 ) {
   const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
   if (Option.isNone(directory)) {
     yield* verifyAnswers({ ...journey, scenario: 'guest' });
+    yield* verifyAnswers({ ...journey, scenario: 'sku' });
     yield* verifyAnswers({ ...journey, scenario: 'retail' });
     yield* verifyAnswers({ ...journey, scenario: 'packaging' });
+    yield* verifyAnswers({ ...journey, scenario: 'detail' });
     return yield* Effect.void;
   }
   const buildSha = yield* Config.String('GITHUB_SHA');
   const run = yield* Config.schema(ciNumber, 'GITHUB_RUN_ID');
   const attempt = yield* Config.schema(ciNumber, 'GITHUB_RUN_ATTEMPT');
   const basis = { ...journey, buildSha, runId: `${run}:${attempt}` };
-  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', scenario: 'guest' });
+  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-01.jsonl', scenario: 'guest' });
+  const sku = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', scenario: 'sku' });
   const retail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-02-retail.jsonl', scenario: 'retail' });
   const packaging = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-04.jsonl', scenario: 'packaging' });
+  const detail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-07.jsonl', scenario: 'detail' });
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
@@ -230,9 +246,11 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
   }
   yield* fs.makeDirectory(directory.value);
   for (const [file, { manifest, row }] of [
-    ['manifest.json', guest],
+    ['guest-manifest.json', guest],
+    ['manifest.json', sku],
     ['retail-manifest.json', retail],
     ['gtin-manifest.json', packaging],
+    ['detail-manifest.json', detail],
   ] as const) {
     yield* fs.writeFileString(path.join(directory.value, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
     yield* fs.writeFileString(path.join(directory.value, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });

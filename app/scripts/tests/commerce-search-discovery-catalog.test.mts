@@ -4,12 +4,14 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   seedDiscoveryCatalog,
+  seedDiscoveryCategories,
   seedDiscoveryPackage,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
+const authorityAction = 'govern-discovery-authority';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
 const ownerBaseUrl = (appId: string) => `https://fixture.invalid/${appId}-api`;
@@ -89,11 +91,19 @@ const receipts = [
   ...activation(permitted),
   ...activation(hidden),
   ['assign-sku', { revision: 1 }],
-  ['govern-discovery-authority', { changes }],
+  [authorityAction, { changes }],
 ] as const;
 
 /** Drive the real authorized clients offline. Only the Fetch transport supplies scripted owner replies. */
-const exercise = (override?: { readonly at: number; readonly reply: Response }) => {
+interface Override {
+  readonly at: number;
+  readonly reply: Response;
+}
+const exerciseSeed = <A,>(
+  run: (access: Parameters<typeof seedDiscoveryCatalog>[0]) => Effect.Effect<A, Error>,
+  replies: readonly (readonly [string, unknown])[],
+  override?: Override,
+) => {
   const calls: { body: Schema.Json; headers: Headers; method: string; url: string }[] = [];
   const send: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -103,11 +113,11 @@ const exercise = (override?: { readonly at: number; readonly reply: Response }) 
     if (override?.at === index) {
       return override.reply;
     }
-    const receipt = receipts[index];
+    const receipt = replies[index];
     return receipt === undefined ? new Response(null, { status: 404 }) : Response.json(receipt[1]);
   };
   let signatures = 0;
-  const seed = seedDiscoveryCatalog({
+  const seed = run({
     compositionRevision,
     ownerBaseUrl,
     signBuyer: (audience: string, legalEntity: boolean) =>
@@ -119,6 +129,8 @@ const exercise = (override?: { readonly at: number; readonly reply: Response }) 
   }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
   return { calls, seed };
 };
+
+const exercise = (override?: Override) => exerciseSeed(seedDiscoveryCatalog, receipts, override);
 
 describe('Guest Czech mug Catalog setup', () => {
   it.effect('uses fresh tenant authorizations and activates both independently issued Products with Czech names', () =>
@@ -343,7 +355,7 @@ describe('Guest package GTIN', () => {
         createDefinition,
         'activate-package-definition',
         'confirm-gtin',
-        'govern-discovery-authority',
+        authorityAction,
       ]);
       const definitionRef = ref('package-definition', packageDefinitionId);
       expect(calls[1]?.body).toMatchObject({
@@ -398,6 +410,105 @@ describe('Guest package GTIN', () => {
         const { calls, seed } = exercisePackage(fault);
         expect((yield* Effect.flip(seed)).message).toContain('unexpected owner receipt');
         expect(calls).toHaveLength(count);
+      }),
+    );
+  }
+});
+
+const categoryType = 'product-category';
+const createAction = 'create-product-category';
+const guestName = 'Porcelánové hrnky';
+const hiddenName = 'Porcelánové šálky';
+const categoryReceipt = (name: string, resourceId: string, hierarchyRevision: number) => ({
+  category: { ...category.category, categoryRef: ref(categoryType, resourceId), name },
+  changed: true,
+  hierarchyRevision,
+});
+const permittedCategory = '66666666-6666-4666-8666-666666666666';
+const hiddenCategory = '77777777-7777-4777-8777-777777777777';
+const guestRoot = categoryReceipt(guestName, permittedCategory, 2);
+const hiddenRoot = categoryReceipt(hiddenName, hiddenCategory, 3);
+const authority = [
+  ...['88888888-8888-4888-8888-888888888888', '99999999-9999-4999-8999-999999999999'].map((id) => ({
+    id,
+    kind: 'LOCALIZED_LABEL',
+    revision: 1,
+  })),
+  ...changes.slice(0, 3),
+];
+const exerciseCategories = (override?: Override) =>
+  exerciseSeed(
+    seedDiscoveryCategories,
+    [
+      [createAction, guestRoot],
+      [createAction, hiddenRoot],
+      [authorityAction, { changes: authority }],
+    ],
+    override,
+  );
+
+describe('Guest Czech categories', () => {
+  it.effect('approves both matching roots but discloses only the permitted identity and Czech label', () =>
+    Effect.gen(function* seedRoots() {
+      const { calls, seed } = exerciseCategories();
+      const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
+      expect(yield* seed).toStrictEqual({ hiddenCategory, permittedCategory });
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual([createAction, createAction, authorityAction]);
+      const reason = 'D24 Guest Czech Mug discovery';
+      const resourceType = 'commerce.catalog.product-category';
+      const locale = 'cs-CZ';
+      const approve = (resourceId: string, label: string) => ({
+        decision: { label, locale, resourceId, resourceType, revision: 1, state: 'APPROVED', tenantId },
+        expectedRevision: 0,
+        kind: 'LOCALIZED_LABEL',
+      });
+      const grant = (target: { field: string; language?: string }, use: string) => ({
+        decision: {
+          effectiveFrom,
+          revision: 1,
+          state: 'GRANTED',
+          target: { ...target, resourceId: permittedCategory, resourceType, scope: 'B2C_GUEST_DISCOVERY', tenantId },
+          use,
+        },
+        evidenceRefs: ['fixture:guest-czech-mug:1'],
+        expectedRevision: 0,
+        kind: 'FIELD_GRANT',
+      });
+      expect(calls.map(({ body }) => body)).toStrictEqual([
+        { name: guestName, reason },
+        { name: hiddenName, reason },
+        {
+          changes: [
+            approve(permittedCategory, guestName),
+            approve(hiddenCategory, hiddenName),
+            grant({ field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
+            grant({ field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
+            grant({ field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+          ],
+          reason,
+        },
+      ]);
+    }),
+  );
+  for (const [label, at, body] of [
+    ['duplicate root', 1, categoryReceipt(hiddenRoot.category.name, permittedCategory, 3)],
+    ['retired control', 1, { ...hiddenRoot, category: { ...hiddenRoot.category, lifecycle: 'RETIRED' } }],
+    [
+      'wrong tenant',
+      0,
+      {
+        ...guestRoot,
+        category: { ...guestRoot.category, categoryRef: ref(categoryType, permittedCategory, hiddenCategory) },
+      },
+    ],
+    ['missing grant', 2, { changes: authority.slice(0, 4) }],
+    ['misordered decisions', 2, { changes: authority.toReversed() }],
+  ] as const) {
+    it.effect(`rejects ${label}`, () =>
+      Effect.gen(function* rejectRoot() {
+        const { calls, seed } = exerciseCategories({ at, reply: Response.json(body) });
+        expect((yield* Effect.flip(seed)).message).toContain('unexpected owner receipt');
+        expect(calls).toHaveLength(at + 1);
       }),
     );
   }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Match, Redacted, Schema, Stream } from 'effect';
+import { Base64 } from 'effect/encoding';
 import { Statement } from 'effect/sql';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
@@ -10,6 +11,7 @@ import { expect } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-gtin-evidence.mts';
+import { runDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
 import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
@@ -20,6 +22,8 @@ export const catalog = {
   permittedVariant: randomUUID(),
 };
 const storefront = { bearer: Redacted.make('offline-storefront'), d24BaseUrl: 'https://edge.invalid/edge-api' };
+const machine = { principalId: randomUUID(), secret: Redacted.make('offline-machine-key') };
+const shellBaseUrl = 'https://shell.invalid/shell-super-app-api';
 const cccBaseUrl = 'https://context.invalid/context-api';
 export const offlinePassword = 'offline-password';
 export const retail = {
@@ -47,11 +51,10 @@ export const exactSku = {
 };
 const packageGtin = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 export const page = (item: Schema.JsonObject) => ({ items: [item], sort: 'RELEVANCE', state: 'results' });
-const questionOf = (request: HttpClientRequest.HttpClientRequest) =>
+const requestText = (request: HttpClientRequest.HttpClientRequest) =>
   Match.value(request.body).pipe(
     Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
     Match.orElse(() => ''),
-    Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject)),
   );
 
 const problem = Effect.fnUntraced(function* problem(code: 'CUSTOMER_SESSION_REQUIRED' | 'PROFILE_ACCESS_DENIED') {
@@ -90,9 +93,7 @@ export const journey = (
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const { headers } = request;
-      const payload = questionOf(request);
       expect(request.method).toBe('POST');
-      expect(headers['content-type']).toBe('application/json');
       expect(headers['cookie']).toBeUndefined();
       const send = (stage: string, answer: Reply) => {
         events.push(stage);
@@ -106,6 +107,20 @@ export const journey = (
         }
         return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(reply.body, reply)));
       };
+      if (url.href === `${shellBaseUrl}/auth/oauth2/token`) {
+        expect(headers['content-type']).toBe('application/x-www-form-urlencoded');
+        const credentials = Base64.encode(`${machine.principalId}:offline-machine-key`);
+        expect(headers['authorization']).toBe(`Basic ${credentials}`);
+        expect(headers['ontos-customer-session']).toBeUndefined();
+        expect(requestText(request)).toBe('grant_type=client_credentials');
+        return yield* send('oauth', {
+          body: { access_token: 'offline-storefront', expires_in: 300, token_type: 'Bearer' },
+          headers: new Headers({ 'cache-control': 'no-store' }),
+          status: 200,
+        });
+      }
+      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(requestText(request));
+      expect(headers['content-type']).toBe('application/json');
       if (url.href === `${cccBaseUrl}/api/portal-auth/sign-in/email`) {
         expect(headers['origin']).toBe(retail.trustedOrigin);
         expect(headers['authorization']).toBeUndefined();
@@ -195,6 +210,17 @@ export const journey = (
   return {
     events,
     guest: readDiscoveryGuest(storefront).pipe(Effect.provideService(HttpClient.HttpClient, client)),
+    machineGuest: (projectionRevision: string) =>
+      runDiscoveryGuest({
+        catalog,
+        d24BaseUrl: storefront.d24BaseUrl,
+        projectionRevision,
+        shellBaseUrl,
+        storefront: machine,
+      }).pipe(
+        Effect.map(({ guestProof }) => guestProof),
+        Effect.provideService(HttpClient.HttpClient, client),
+      ),
     packaging,
     run: runDiscoveryRetail(input).pipe(Effect.provideService(HttpClient.HttpClient, client)),
   };

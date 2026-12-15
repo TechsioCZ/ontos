@@ -42,6 +42,8 @@ interface DiscoveryCatalogAccess {
   readonly tenantId: string;
 }
 
+const authorityAction = 'govern-discovery-authority';
+const createAction = 'create-product-category';
 const {
   1: { intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
@@ -240,7 +242,7 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
     grant(field, 'DISPLAY'),
     grant(isPackage ? 'PACKAGE_ROLE' : 'VARIANT_IDENTITY', 'DISPLAY'),
   ] as const;
-  const granted = yield* act('govern-discovery-authority', GovernDiscoveryAuthorityResultSchema, (...args) =>
+  const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
     executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
   );
   if (
@@ -248,7 +250,7 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
     new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
     granted.changes.some(({ kind, revision }) => kind !== 'FIELD_GRANT' || revision !== 1)
   ) {
-    return yield* unexpected('govern-discovery-authority');
+    return yield* unexpected(authorityAction);
   }
   return granted;
 });
@@ -280,7 +282,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
 ) {
   const act = catalogActions(access);
   // The classification reader requires the Tenant's hierarchy fence even for uncategorized Products.
-  const category = yield* act('create-product-category', CreateProductCategoryResultSchema, (...args) =>
+  const category = yield* act(createAction, CreateProductCategoryResultSchema, (...args) =>
     executeCreateProductCategoryWithAuthorization({ name: 'Hrnky', reason }, ...args),
   );
   if (
@@ -288,7 +290,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
     category.category.categoryRef.tenantId !== access.tenantId ||
     category.hierarchyRevision < 1
   ) {
-    return yield* unexpected('create-product-category');
+    return yield* unexpected(createAction);
   }
   const permitted = yield* createMug(access, intent.permittedTitle);
   const hidden = yield* createMug(access, intent.hiddenTitle);
@@ -386,4 +388,88 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
   }
   yield* grantCode(act, active.definitionRef, catalog.permittedVariant);
   return { contentRevision: active.contentRevision.revision, packageDefinitionId };
+});
+
+export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(function* seedCategories(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  const { tenantId } = access;
+  const resourceType = 'commerce.catalog.product-category';
+  const locale = intent.languageTag;
+  const create = (name: string) =>
+    Effect.gen(function* createCategory() {
+      const { category, changed, hierarchyRevision } = yield* act(
+        createAction,
+        CreateProductCategoryResultSchema,
+        (...args) => executeCreateProductCategoryWithAuthorization({ name, reason }, ...args),
+      );
+      const { resourceId } = category.categoryRef;
+      if (
+        !changed ||
+        hierarchyRevision < 1 ||
+        category.categoryRef.tenantId !== tenantId ||
+        !isResourceId(resourceId) ||
+        category.lifecycle !== 'ACTIVE' ||
+        category.revision !== 1 ||
+        category.parentRef !== undefined ||
+        category.name !== name
+      ) {
+        return yield* unexpected(createAction);
+      }
+      return {
+        decision: { label: name, locale, resourceId, resourceType, revision: 1, state: 'APPROVED', tenantId },
+        expectedRevision: 0,
+        kind: 'LOCALIZED_LABEL',
+      } as const;
+    });
+  // Both approved labels match the query; only guest disclosure distinguishes the two roots.
+  const permitted = yield* create('Porcelánové hrnky');
+  const hidden = yield* create('Porcelánové šálky');
+  const permittedCategory = permitted.decision.resourceId;
+  const hiddenCategory = hidden.decision.resourceId;
+  if (permittedCategory === hiddenCategory) {
+    return yield* unexpected(createAction);
+  }
+  const effectiveFrom = yield* DateTime.now;
+  const grant = (
+    dimensions: { field: 'CATEGORY_IDENTITY' } | { field: 'CATEGORY_LABEL'; language: typeof locale },
+    use: 'DISPLAY' | 'MATCH',
+  ) =>
+    ({
+      decision: {
+        effectiveFrom,
+        revision: 1,
+        state: 'GRANTED',
+        target: {
+          ...dimensions,
+          resourceId: permittedCategory,
+          resourceType,
+          scope: 'B2C_GUEST_DISCOVERY',
+          tenantId,
+        },
+        use,
+      },
+      evidenceRefs,
+      expectedRevision: 0,
+      kind: 'FIELD_GRANT',
+    }) as const;
+  const changes = [
+    permitted,
+    hidden,
+    grant({ field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
+    grant({ field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
+    grant({ field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+  ] as const;
+  const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
+    executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
+  );
+  if (
+    granted.changes.length !== changes.length ||
+    new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
+    granted.changes.some(({ kind, revision }, index) => kind !== changes[index]?.kind || revision !== 1)
+  ) {
+    return yield* unexpected(authorityAction);
+  }
+  return { hiddenCategory, permittedCategory };
 });

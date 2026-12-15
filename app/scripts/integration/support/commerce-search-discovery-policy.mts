@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import {
   executeCreateApplicabilityBindingWithAuthorization,
+  executeCreateRuleRevisionWithAuthorization,
   executeCreateRuleWithAuthorization,
+  executeReplaceApplicabilityBindingWithAuthorization,
 } from '@app/assortment/api/client';
 import {
   executeAssociateStorefrontWithAuthorization,
@@ -18,6 +20,15 @@ import {
   CreateRulePayloadSchema,
   CreateRuleResultSchema,
 } from '../../../verticals/assortment/shared/actions/create-rule.ts';
+import {
+  CreateRuleRevisionPayloadSchema,
+  CreateRuleRevisionResultSchema,
+} from '../../../verticals/assortment/shared/actions/create-rule-revision.ts';
+import {
+  ReplaceApplicabilityBindingPayloadSchema,
+  ReplaceApplicabilityBindingResultSchema,
+} from '../../../verticals/assortment/shared/actions/replace-applicability-binding.ts';
+import { assortmentMeaningFingerprint } from '../../../verticals/assortment/shared/domain/policy-fingerprint.ts';
 import {
   ASSORTMENT_CANONICAL_REFERENCES,
   isCanonicalAssortmentOwnerId,
@@ -55,7 +66,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     return yield* Effect.fail(new Error('Discovery fixture needs two distinct Products and a Storefront registration'));
   }
 
-  // Each Action consumes a new assertion. Only Rule creation runs without a selected Legal Entity.
+  // Each Action consumes a new assertion. Only Rule and Revision creation runs without a selected Legal Entity.
   const invocation = Effect.fnUntraced(function* authorize(owner: PolicyOwner, legalEntity: boolean) {
     const authorization = yield* input
       .signBuyer(owner, legalEntity)
@@ -136,16 +147,18 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     sellingLegalEntityRef,
     storefrontRef: { ...ASSORTMENT_CANONICAL_REFERENCES.storefront, resourceId: storefrontRegistrationId, tenantId },
   };
+  const productSelector = (productId: string) =>
+    ({
+      kind: 'PRODUCT',
+      productRef: { ...ASSORTMENT_CANONICAL_REFERENCES.product, resourceId: productId, tenantId },
+    }) as const;
   const bindVisibility = Effect.fnUntraced(function* bindVisibility(productId: string, effect: 'ALLOW' | 'DENY') {
     const rulePayload = yield* Schema.decodeEffect(CreateRulePayloadSchema)({
       effect,
       provenanceRef,
       purpose: 'VISIBILITY',
       reason,
-      selector: {
-        kind: 'PRODUCT',
-        productRef: { ...ASSORTMENT_CANONICAL_REFERENCES.product, resourceId: productId, tenantId },
-      },
+      selector: productSelector(productId),
       stableCode: `d24-${marketId}-${productId}`,
     });
     const rule = yield* runDiscoveryOwnerAction(
@@ -193,5 +206,83 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   ) {
     return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
   }
-  return { association, hidden, market, marketId: market.marketRef.resourceId, permitted };
+  const revokeVisibility = yield* Effect.cached(
+    Effect.gen(function* revokeVisibility() {
+      const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({
+        effect: 'DENY',
+        expectedLatestRevision: 1,
+        provenanceRef,
+        purpose: 'VISIBILITY',
+        reason,
+        selector: productSelector(permittedProductId),
+        stableRuleRef: permitted.rule.stableRuleRef,
+      });
+      const revision = yield* runDiscoveryOwnerAction(
+        'create-rule-revision',
+        CreateRuleRevisionResultSchema,
+        executeCreateRuleRevisionWithAuthorization(revisionPayload, ...(yield* invocation(assortment, false))),
+      );
+      const { ruleRevisionRef } = revision;
+      if (
+        !revision.created ||
+        revision.revisionNumber !== 2 ||
+        ruleRevisionRef.revision !== '2' ||
+        ruleRevisionRef.sourceRef.tenantId !== tenantId ||
+        [hidden, permitted].some(
+          ({ rule }) => rule.initialRuleRevisionRef.sourceRef.resourceId === ruleRevisionRef.sourceRef.resourceId,
+        )
+      ) {
+        return yield* Effect.fail(
+          new Error('Discovery fixture create-rule-revision: unexpected DENY Revision receipt'),
+        );
+      }
+      const effectiveAt = DateTime.formatIso(yield* DateTime.now);
+      const existingBindingRef = permitted.binding.applicabilityBindingRef;
+      const replacementPayload = yield* Schema.decodeEffect(ReplaceApplicabilityBindingPayloadSchema)({
+        effectiveAt,
+        existingBindingRef,
+        expectedExistingBasisFingerprint: assortmentMeaningFingerprint({
+          bindingKind: 'SHARED',
+          channelResourceId: commercialScope.channelRef.resourceId,
+          customerGroupResourceId: null,
+          effectiveFrom: DateTime.formatIso(startsAt),
+          marketResourceId: commercialScope.commerceMarketRef.resourceId,
+          ruleRevisionId: permitted.rule.initialRuleRevisionRef.sourceRef.resourceId,
+          storefrontResourceId: storefrontRegistrationId,
+          subjectKind: null,
+          subjectResourceId: null,
+        }),
+        proposedAudience: { kind: 'SHARED' },
+        proposedCommercialScope: commercialScope,
+        proposedEffectiveFrom: effectiveAt,
+        proposedRuleRevisionRef: ruleRevisionRef,
+        provenanceRef,
+        reason,
+      });
+      const replacement = yield* runDiscoveryOwnerAction(
+        'replace-applicability-binding',
+        ReplaceApplicabilityBindingResultSchema,
+        executeReplaceApplicabilityBindingWithAuthorization(
+          replacementPayload,
+          ...(yield* invocation(assortment, true)),
+        ),
+      );
+      const { createdBindingRef, endedBindingRef } = replacement;
+      if (
+        !replacement.replaced ||
+        endedBindingRef.tenantId !== tenantId ||
+        endedBindingRef.resourceId !== existingBindingRef.resourceId ||
+        createdBindingRef.tenantId !== tenantId ||
+        [hidden, permitted].some(
+          ({ binding }) => binding.applicabilityBindingRef.resourceId === createdBindingRef.resourceId,
+        )
+      ) {
+        return yield* Effect.fail(
+          new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),
+        );
+      }
+      return { replacement, revision };
+    }),
+  );
+  return { association, hidden, market, marketId: market.marketRef.resourceId, permitted, revokeVisibility };
 });

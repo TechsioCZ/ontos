@@ -4,12 +4,8 @@ import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-cont
 import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { HttpClient, HttpClientRequest } from 'effect/http';
-import { HttpApiClient } from 'effect/http-api';
 
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { StorefrontClientTokenApi } from '../../../packages/shared-contracts/src/storefront-client-token.ts';
 import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
@@ -32,16 +28,21 @@ import { localStorefrontValues } from '../../local-environment-values.mts';
 import {
   discoveryPackageGtin,
   seedDiscoveryCatalog,
+  seedDiscoveryCategories,
   seedDiscoveryPackage,
 } from './commerce-search-discovery-catalog.mts';
+import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
+import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
+import { runDiscoveryGroups } from './commerce-search-discovery-groups.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from './commerce-search-discovery-gtin-evidence.mts';
+import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
-import { readDiscoveryGuest, runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
+import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
@@ -60,6 +61,7 @@ const owners = [
   registry,
   cart,
   'catalog',
+  'content',
   'commerce-market-catalog',
   customerContext,
   'assortment',
@@ -198,22 +200,6 @@ const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
     }),
   );
 
-const issueStorefrontBearer = Effect.fn('Discovery.issueStorefrontBearer')(function* issueStorefrontBearer(host: Host) {
-  const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
-    baseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
-    transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader('x-forwarded-for', '203.0.113.7')),
-  });
-  const { principalId, secret } = host.storefront;
-  const basic = Base64.encode(`${principalId}:${Redacted.value(secret)}`);
-  const token = yield* storefrontClientToken
-    .issueStorefrontClientToken({
-      headers: { authorization: Redacted.make(`Basic ${basic}`) },
-      payload: { grant_type: 'client_credentials' },
-    })
-    .pipe(Effect.mapError(() => new Error('D24: Storefront Client token unavailable')));
-  return Redacted.make(token.access_token);
-});
-
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const host = yield* startDiscoveryHost();
   const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId, worker } = host;
@@ -239,7 +225,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   const catalog = yield* seedDiscoveryCatalog(access);
   const packaging = yield* seedDiscoveryPackage(access, catalog);
-  const { marketId } = yield* seedDiscoveryPolicy({
+  const categories = yield* seedDiscoveryCategories(access);
+  const content = yield* seedDiscoveryContent(access);
+  const { marketId, revokeVisibility } = yield* seedDiscoveryPolicy({
     ...access,
     hiddenProductId: catalog.hidden,
     legalEntityId,
@@ -269,8 +257,14 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     requestId,
     tenantId,
   });
-  const client = { bearer: yield* issueStorefrontBearer(host), d24BaseUrl: ownerBaseUrl(edge) };
-  const guest = yield* readDiscoveryGuest(client);
+  const { client, guestProof } = yield* runDiscoveryGuest({
+    catalog,
+    d24BaseUrl: ownerBaseUrl(edge),
+    projectionRevision,
+    shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
+    storefront: host.storefront,
+  });
+  yield* runDiscoveryGroups({ ...client, ...categories, catalog, content });
   const gtinProof = yield* runDiscoveryPackage({
     ...client,
     ...packaging,
@@ -303,5 +297,24 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
-  return { catalog, composition: host.composition, gtinProof, projectionRevision, retailProof, ...guest };
+  // Replacing the Allow invalidates the search population. Do it only after every positive Search read.
+  const detailProof = yield* runDiscoveryDetail({
+    ...client,
+    catalog,
+    marketId,
+    projectionRevision,
+    revokeVisibility: revokeVisibility.pipe(
+      Effect.asVoid,
+      Effect.mapError(() => new Error('D24: visibility replacement unavailable')),
+    ),
+  });
+  return {
+    catalog,
+    composition: host.composition,
+    detailProof,
+    gtinProof,
+    guestProof,
+    projectionRevision,
+    retailProof,
+  };
 });

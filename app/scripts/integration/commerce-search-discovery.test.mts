@@ -16,7 +16,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 
 it.live(
-  'H1-02/03/04: D24 honors Retail revocation, selects a Current SKU and retains Guest GTIN packaging without preselection',
+  'H1: Guest and Retail discovery, exact SKU, GTIN packaging, Category and Content groups, revoked Product detail',
   () =>
     Effect.scoped(runDiscoveryHost).pipe(
       Effect.flatMap(verifyDiscoveryJourney),
