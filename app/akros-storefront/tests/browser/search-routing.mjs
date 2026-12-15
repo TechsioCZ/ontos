@@ -86,7 +86,9 @@ try {
       errors.push(message.text());
     }
   });
-  const search = page.getByRole("combobox", { name: "Vyhledat v katalogu" });
+  const search = page
+    .locator("form[data-sf-hydrated]")
+    .getByRole("combobox", { name: "Vyhledat v katalogu" });
   /** @param {readonly string[]} ids The exact expected variant rows. */
   const assertRows = async (ids) => {
     const rows = page.locator("[data-variant-detail-link]");
@@ -126,7 +128,7 @@ try {
     assert.ok(variant !== undefined, `Missing catalog variant: ${fixture.ids[0]}`);
     const expectedPrice =
       fixture.ids.length === 1 ? price(variant.priceMinor) : "Cena dle varianty";
-    await page.goto(`${base}${market}`, { waitUntil: "networkidle" });
+    await page.goto(`${base}${market}`, { waitUntil: "domcontentloaded" });
     await search.fill(fixture.sku);
     const option = page
       .getByRole("group", { exact: true, name: "Produkty" })
@@ -155,7 +157,8 @@ try {
     }
     await page.waitForURL((url) => `${url.pathname}${url.search}${url.hash}` === href);
     await assertRows(fixture.ids);
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     await assertRows(fixture.ids);
     await page.locator(`[data-variant-detail-link="${variant.id}"]`).click();
     const dialog = page.locator(".sf-variant-detail");
@@ -166,7 +169,7 @@ try {
     await dialog.waitFor({ state: "hidden" });
     await assertRows(fixture.ids);
 
-    await page.goto(`${base}${market}`, { waitUntil: "networkidle" });
+    await page.goto(`${base}${market}`, { waitUntil: "domcontentloaded" });
     await search.fill(fixture.sku);
     await page.getByRole("link", { name: /Zobrazit všechny produkty/u }).click();
     await page.waitForURL(
