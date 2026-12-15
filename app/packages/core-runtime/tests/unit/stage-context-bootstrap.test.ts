@@ -144,7 +144,7 @@ it.effect('only the opted-in tenant installs Projects from the running compositi
     const options = { authenticationNamespaceId: 'staff', composition: { contracts }, modules };
     for (const enabled of [false, true]) {
       const source = enabled
-        ? JSON.stringify({
+        ? yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
             ...operatorFile,
             tenants: operatorFile.tenants.map((tenant) => ({ ...tenant, installDeployedModules: true })),
           })
