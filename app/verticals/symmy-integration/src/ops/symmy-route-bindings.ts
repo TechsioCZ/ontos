@@ -335,7 +335,7 @@ const customerExportRequirementsMatch = (consumer: Contract, hop: CustomerExport
     requirement !== undefined &&
     requirement.provider.moduleId === hop.destination &&
     requirement.provider.entrypointKey === hop.operation &&
-    requirement.provider.schemaVersion === '1'
+    requirement.provider.schemaVersion === hop.schemaVersion
   );
 };
 const customerExportCallMatches = (call: Call, hop: CustomerExportHop): boolean =>
@@ -344,7 +344,7 @@ const customerExportCallMatches = (call: Call, hop: CustomerExportHop): boolean 
   call.declarationKey === hop.declaration &&
   call.workloadKey === hop.workload &&
   call.sourceWorkloadKey === hop.sourceWorkload &&
-  call.schemaVersion === '1' &&
+  call.schemaVersion === hop.schemaVersion &&
   call.legalEntityScope === 'required' &&
   call.jobKey === SYMMY_JOB_KEY &&
   call.workerKey === undefined &&
@@ -383,7 +383,11 @@ const customerExportInstalledCall = (contracts: readonly Contract[], hop: Custom
       { entrypointKey: hop.sourceOperation, schemaVersion: '1' },
       hop.sourceWorkload,
     ) ||
-    !customerExportReadPublished(destination, { entrypointKey: hop.operation, schemaVersion: '1' }, hop.workload) ||
+    !customerExportReadPublished(
+      destination,
+      { entrypointKey: hop.operation, schemaVersion: hop.schemaVersion },
+      hop.workload,
+    ) ||
     registeredWorkloadCallReceiverIssue(call, destination) !== undefined
   ) {
     return Option.none();

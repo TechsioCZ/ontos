@@ -240,6 +240,7 @@ const onwardRequirementTerms = (audience: string) =>
         evidence: ['privacy.core.evidence.current-organization-business-facts'],
       };
 
+const readVersion = (key: string) => (key === 'privacy.core.api.source-processing-eligibility' ? '2' : '1');
 const publicRead = (key: string, owner: string) => ({
   apiKey: `${owner}.api.source`,
   entrypoint: defineTenantModuleEntrypoint({
@@ -250,7 +251,7 @@ const publicRead = (key: string, owner: string) => ({
     role: 'api',
   }),
   operationKey: 'source.execute',
-  schemaVersion: '1',
+  schemaVersion: readVersion(key),
 });
 
 /** The Symmy workloads the native eligibility read accepts: a write admits, a business read admits or polls. */
@@ -923,6 +924,7 @@ it.effect(
             audience === 'party-registry'
               ? 'privacy.core.api.source-processing-eligibility'
               : 'integration.symmy.api.symmy-source-organization-facts';
+          const onwardVersion = readVersion(onwardRead);
           const onwardRules = [
             {
               audience: onwardAudience,
@@ -933,18 +935,19 @@ it.effect(
               entrypointKey: onwardRead,
               jobKey: 'integration.symmy.execute-symmy-job',
               legalEntityScope: 'required',
-              schemaVersion: '1',
+              schemaVersion: onwardVersion,
               sourceWorkloadKey: workloadKey,
               workloadKey: onwardWorkload,
             },
           ];
+          const targetVersion = readVersion(entrypointKey);
           const sourceRule = {
             audience,
             declarationKey: `${moduleId}.${entrypointKey.slice(moduleId.length + '.api.'.length)}.read`,
             entrypointKey,
             jobKey: 'integration.symmy.execute-symmy-job',
             legalEntityScope: audience === 'party-registry' ? origin.partyScope : 'required',
-            schemaVersion: '1',
+            schemaVersion: targetVersion,
             sourceWorkloadKey,
             workloadKey,
           };
@@ -962,7 +965,7 @@ it.effect(
                   ...onwardRequirementTerms(audience),
                   entrypointKey,
                   key: onwardRequirement,
-                  provider: { entrypointKey: onwardRead, moduleId: onwardModule, schemaVersion: '1' },
+                  provider: { entrypointKey: onwardRead, moduleId: onwardModule, schemaVersion: onwardVersion },
                 },
               ],
               schemaVersion: '1' as const,
@@ -987,7 +990,7 @@ it.effect(
                       entrypointKey: sourcePage,
                       evidence: ['commerce.customer-context.evidence.exact-source-profile-authority'],
                       key: requirementKey,
-                      provider: { entrypointKey, moduleId, schemaVersion: '1' },
+                      provider: { entrypointKey, moduleId, schemaVersion: targetVersion },
                     },
                   ],
                   schemaVersion: '1',
@@ -1122,7 +1125,7 @@ it.effect(
                   requestHash: 'b'.repeat(64),
                   workloadKey,
                 },
-                operations: [{ entrypointKey, schemaVersion: '1' }],
+                operations: [{ entrypointKey, schemaVersion: targetVersion }],
                 routeKey,
               });
               if (hasOnwardRead) {
@@ -1203,7 +1206,7 @@ it.effect(
                     requestHash: 'c'.repeat(64),
                     workloadKey: onwardWorkload,
                   },
-                  operations: [{ entrypointKey: onwardRead, schemaVersion: '1' }],
+                  operations: [{ entrypointKey: onwardRead, schemaVersion: onwardVersion }],
                 });
                 // A valid native signature never substitutes for a current installed requirement/receiver edge.
                 expect(

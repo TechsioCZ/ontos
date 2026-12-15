@@ -711,7 +711,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: 'privacy.core',
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {

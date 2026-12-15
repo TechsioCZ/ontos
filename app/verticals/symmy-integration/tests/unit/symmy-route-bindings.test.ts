@@ -88,7 +88,7 @@ const customerExportCalls = (consumer: string): Calls =>
       entrypointKey: hop.operation,
       jobKey: SYMMY_JOB_KEY,
       legalEntityScope: 'required',
-      schemaVersion: '1',
+      schemaVersion: hop.schemaVersion,
       sourceWorkloadKey: hop.sourceWorkload,
       workloadKey: hop.workload,
     }));
@@ -98,7 +98,7 @@ const customerExportRequirements = (consumer: string): Requirement[] =>
     .map((hop) => ({
       entrypointKey: hop.sourceOperation,
       key: hop.requirement,
-      provider: { entrypointKey: hop.operation, moduleId: hop.destination, schemaVersion: '1' },
+      provider: { entrypointKey: hop.operation, moduleId: hop.destination, schemaVersion: hop.schemaVersion },
     }));
 
 /**
@@ -916,6 +916,7 @@ describe('Symmy route bindings', () => {
             'privacy.core.api.source-processing-eligibility',
             ['privacy.core.source-processing-check'],
             'privacy.core.source-processing-eligibility.read',
+            '2',
           ),
         ],
       },
@@ -934,6 +935,14 @@ describe('Symmy route bindings', () => {
     );
     const contracts = [symmy, customer, party, privacy];
     const plan = readRoute('adminCustomerExport', contracts);
+    const stalePrivacy = contract('privacy', 'privacy.core', {
+      operationContracts: [
+        carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey, '1'),
+      ],
+    });
+    expect(readRoute('adminCustomerExport', [symmy, customer, party, stalePrivacy]).refusals).toContainEqual(
+      expect.objectContaining({ code: 'call_not_declared' }),
+    );
     expect(plan.refusals).toEqual([]);
     expect(symmyBindingWorkloads(plan.bindings)).toEqual(['integration.symmy-customer-export']);
     expect(plan.bindings.every(({ companyScoped, identity }) => companyScoped && identity === 'integration')).toBe(

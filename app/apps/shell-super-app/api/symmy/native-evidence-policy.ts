@@ -259,7 +259,7 @@ const customerExportOnwardMatches = (
       rule.entrypointKey === hop.operation &&
       rule.declarationKey === hop.declaration &&
       rule.legalEntityScope === 'required' &&
-      rule.schemaVersion === '1' &&
+      rule.schemaVersion === hop.schemaVersion &&
       rule.workloadKey === hop.workload,
   );
 
