@@ -4,6 +4,8 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import topology from '../topology/reference-topology.json' with { type: 'json' };
 import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-deployment.mjs';
+import { stageNodeOutput } from './materialize-node-output.mjs';
+import { normalizeAndSealNodeRuntime } from './materialize-node-runtime-envelope.mts';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
 
 class DemoBuildError extends Schema.TaggedError<DemoBuildError>()('DemoBuildError', { message: Schema.String }) {}
@@ -67,21 +69,29 @@ const buildDemo = Effect.gen(function* buildDemo() {
   const fs = yield* FileSystem.FileSystem;
   const revision = (yield* fs.readFileString('../.revision')).trim();
   const plan = yield* demoBuildPlan(yield* Config.String('ONTOS_PUBLIC_ORIGIN'), revision);
-  for (const { env, unit } of plan) {
-    yield* pnpm(['--filter', unit.package, 'run', 'build'], env);
-    yield* pnpm(
-      ['run', 'zerops:materialize', '--app', unit.id, '--package', unit.package, '--package-dir', unit.path],
-      env,
-    );
-    const runtime = `.zerops/runtime/${unit.id}`;
-    yield* fs.copyFile('topology/reference-topology.json', `${runtime}/topology.json`);
-    yield* fs.copyFile('topology/local-overlays/development.json', `${runtime}/local-overlay.json`);
-    const contract = unit.kind === 'shell' ? 'ontos-shell-runtime' : 'ontos-module-manifest';
-    yield* fs.access(`${runtime}/public/.well-known/${contract}.json`);
-    if (unit.moduleFederation !== undefined) {
-      yield* verifyDemoManifest(runtime, env.MODERN_ASSET_PREFIX);
-    }
-  }
+  yield* Effect.forEach(
+    plan,
+    ({ env, unit }) =>
+      Effect.gen(function* buildUnit() {
+        yield* pnpm(['--filter', unit.package, 'run', 'build'], env);
+        const options = {
+          appId: unit.id,
+          packageDir: unit.path,
+          packageName: unit.package,
+          workspaceRoot: process.cwd(),
+        };
+        const runtime = yield* stageNodeOutput(options);
+        yield* normalizeAndSealNodeRuntime({ ...options, runtimeDir: runtime, sourceRevision: revision });
+        yield* fs.copyFile('topology/reference-topology.json', `${runtime}/topology.json`);
+        yield* fs.copyFile('topology/local-overlays/development.json', `${runtime}/local-overlay.json`);
+        const contract = unit.kind === 'shell' ? 'ontos-shell-runtime' : 'ontos-module-manifest';
+        yield* fs.access(`${runtime}/public/.well-known/${contract}.json`);
+        if (unit.moduleFederation !== undefined) {
+          yield* verifyDemoManifest(runtime, env.MODERN_ASSET_PREFIX);
+        }
+      }),
+    { concurrency: 2, discard: true },
+  );
   yield* pnpm(
     ['run', 'zerops:materialize', '--app', OUTBOX_WORKER_HOST.id, '--package', 'app', '--package-dir', '.', '--worker'],
     { ULTRAMODERN_SOURCE_REVISION: revision },
