@@ -5105,6 +5105,19 @@
     },
     {
       "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "public"
+      ],
+      "using": "session_user = 'assortment_runtime' and current_user <> session_user and current_user = (select pg_catalog.pg_get_userbyid(relowner) from pg_catalog.pg_class where oid = 'assortment.assortment_collection_revisions'::regclass) and \"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_collection_revisions_scope_lifecycle_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
         "assortment_runtime"

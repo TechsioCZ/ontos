@@ -256,6 +256,17 @@ it.live(
           [c.boundaryId, cInput],
           [result.createdBoundaryId, next],
         ]);
+        const revisions = yield* runScoped(fixture, (tx) =>
+          tx.select().from(collectionRevisions).where(eq(collectionRevisions.tenantId, fixture.scope.tenantId)),
+        );
+        expect(revisions).toHaveLength(meanings.size);
+        for (const [aggregateId, meaning] of meanings) {
+          expect(revisions.find((revision) => revision.aggregateId === aggregateId)).toMatchObject({
+            completeness: 'COMPLETE',
+            memberCount: meaning.admissionSet.entries.length,
+            purpose: meaning.decisionPurpose,
+          });
+        }
         const persisted = rows.map((row) => {
           const meaning = meanings.get(row.closedBoundaryId) ?? next;
           const endFact = endFacts.find((fact) => fact.closedBoundaryId === row.closedBoundaryId);

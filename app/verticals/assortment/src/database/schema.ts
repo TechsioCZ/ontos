@@ -155,7 +155,11 @@ const lifecyclePolicies = (
   const target = sql.raw(`'assortment.${relation}'::regclass`);
   const predicate = sql`session_user = 'assortment_runtime' and current_user <> session_user and current_user = (select pg_catalog.pg_get_userbyid(relowner) from pg_catalog.pg_class where oid = ${target}) and ${scope}`;
   const insert = pgPolicy(`${prefix}_lifecycle_insert`, { for: 'insert', to: 'public', withCheck: predicate });
-  if (relation !== 'assortment_admission_sets' && relation !== 'assortment_admission_set_entries') {
+  if (
+    relation !== 'assortment_admission_sets' &&
+    relation !== 'assortment_admission_set_entries' &&
+    relation !== 'assortment_collection_revisions'
+  ) {
     return [insert];
   }
   return [insert, pgPolicy(`${prefix}_lifecycle_select`, { for: 'select', to: 'public', using: predicate })];

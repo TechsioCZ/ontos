@@ -74,8 +74,8 @@ const staffSearchBuildRoutines = assortmentRoutines([
  * Guest browse contexts, which are reached only through owner routines; the stable Rules add one lock policy.
  */
 const routineOnlyTables = 2;
-// Seven owner inserts and two admission trigger reads.
-const lifecyclePolicyCount = 7 + 2;
+// Seven owner inserts and three admission trigger reads.
+const lifecyclePolicyCount = 7 + 3;
 const expectedPolicyCount =
   ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 1 + lifecyclePolicyCount;
 
