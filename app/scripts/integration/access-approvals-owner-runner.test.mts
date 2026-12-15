@@ -565,15 +565,15 @@ const proposeAndApprove = Effect.fn('OwnerRunnerFixture.proposeAndApprove')(func
   return { approved, proposed };
 });
 
-/** A propose of the run-only Core admin capability, with the artificial propose cell seeded above. */
-const proposeRunOnlyCoreAction = (live: LiveApprovalServices, scope: OperationalScope) =>
+/** A propose of the run-only Core admin capability under the specified requester witness. */
+const proposeRunOnlyCoreAction = (live: LiveApprovalServices, scope: OperationalScope, witness: BoundWitness) =>
   approvalsFor(live, scope).propose({
     actionKey: CORE_ACTION_KEY,
     actor: { _tag: 'Principal', principalId: JANA },
     capabilityKey: CORE_CAPABILITY,
     command: CORE_COMMAND,
     commandDigest: CORE_COMMAND_DIGEST,
-    requesterAuthority: [coreRequesterWitness],
+    requesterAuthority: [witness],
     requesterKind: 'human',
     scopeId: TENANT_SCOPE,
     tenantId: TENANT,
@@ -1047,9 +1047,16 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         const jana = yield* scopeFor(JANA);
         const eva = yield* scopeFor(EVA);
 
-        // The published catalog refuses the run-only admin capability even though a propose cell was
-        // seeded for it: a grant never widens a declaration (O43/O44).
-        expect(yield* refusalOf(proposeRunOnlyCoreAction(live, jana))).toBe('capability_not_proposable');
+        // The live witness reader excludes the artificial propose cell before proposal preparation.
+        expect(yield* refusalOf(proposeRunOnlyCoreAction(live, jana, coreRequesterWitness))).toBe(
+          'requester_authority_missing',
+        );
+        // A genuine live propose witness for Brand reaches the declaration check. It cannot turn
+        // the run-only Core admin Action into a proposable one (O43/O44).
+        expect(yield* refusalOf(proposeRunOnlyCoreAction(live, jana, requesterWitness))).toBe(
+          'capability_not_proposable',
+        );
+        expect(yield* proposalCount(admin)).toBe(0);
 
         const { proposed } = yield* proposeAndApprove(live, jana, eva);
         const mandateId = yield* mandateIdOf(admin, proposed.id);
