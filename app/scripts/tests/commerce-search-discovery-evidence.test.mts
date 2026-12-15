@@ -413,7 +413,7 @@ describe('H1 and H2 native D24 scenario evidence', () => {
           key,
         ]);
         expect(row).toMatchObject({
-          caseCount: 6,
+          caseCount: scenario === 'staffRefusal' ? 24 : 6,
           fixtureId: 'disclosure-isolation',
           scopedFixtureRefs: { subjectClass: 'guest' },
         });

@@ -8,6 +8,7 @@ import { PrincipalIdSchema } from '../../packages/core-runtime/src/access/ids.ts
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import {
+  discoveryStaffRefusalCaseCount,
   isDiscoveryStaffRefusalProof,
   runDiscoveryStaffRefusal,
 } from '../integration/support/commerce-search-discovery-staff-refusal.mts';
@@ -15,15 +16,14 @@ import { catalog } from './support/commerce-search-discovery-retail.spec.mts';
 
 const correlationHeader = 'x-correlation-id';
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
-const decode = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ locale: Schema.String, principalId: PrincipalIdSchema, query: Schema.String })),
-  { onExcessProperty: 'error' },
-);
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)), {
+  onExcessProperty: 'error',
+});
 const journey = (
   staffPrincipalId: string,
   change?: (headers: Headers, sent: string, previous: string) => Response | null,
 ) => {
-  const ids: string[] = [];
+  const bodies: ReturnType<typeof decode>[] = [];
   const paths: string[] = [];
   let previous = '';
   const client = HttpClient.make((request, url) =>
@@ -39,9 +39,9 @@ const journey = (
           Match.orElse(() => ''),
         ),
       );
-      expect(payload.locale).toBe(facts.intent.languageTag);
-      expect(payload.query).toBe(facts.title.query);
-      ids.push(payload.principalId);
+      expect(payload['locale']).toBe(facts.intent.languageTag);
+      expect(payload['query']).toBe(facts.title.query);
+      bodies.push(payload);
       paths.push(url.pathname);
       const headers = new Headers({
         'cache-control': 'no-store',
@@ -49,14 +49,14 @@ const journey = (
         [correlationHeader]: randomUUID(),
       });
       const changed =
-        ids.length === 6 ? change?.(headers, request.headers[correlationHeader] ?? '', previous) : undefined;
+        bodies.length === 24 ? change?.(headers, request.headers[correlationHeader] ?? '', previous) : undefined;
       previous = headers.get(correlationHeader) ?? '';
       const body = yield* makeStorefrontProblem({ code: 'REQUEST_INVALID' }, headers.get(correlationHeader) ?? '');
       return HttpClientResponse.fromWeb(request, changed ?? Response.json(body, { headers, status: 400 }));
     }),
   );
   return {
-    ids,
+    bodies,
     paths,
     run: runDiscoveryStaffRefusal({
       bearer: Redacted.make('offline-storefront'),
@@ -72,15 +72,27 @@ describe('Guest staff selector refusal', () => {
   it.effect('changes only the selector on each route and binds proof to the catalog and revision', () =>
     Effect.gen(function* success() {
       const staff = randomUUID();
-      const { ids, paths, run } = journey(staff);
+      const { bodies, paths, run } = journey(staff);
       const proof = yield* run;
-      const absent = ids[1] ?? '';
+      const absent = Schema.decodeUnknownSync(PrincipalIdSchema)(bodies[1]?.['principalId']);
       expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(absent)).toBe(true);
       expect(absent).not.toBe(staff);
-      expect(ids).toEqual([staff, absent, staff, absent, staff, absent]);
+      const base = { locale: facts.intent.languageTag, query: facts.title.query };
+      const perRoute = [
+        { ...base, principalId: staff },
+        { ...base, principalId: absent },
+        { ...base, moduleId: 'commerce.catalog' },
+        { ...base, moduleId: 'commerce.missing' },
+        { ...base, resourceType: 'commerce.catalog.product' },
+        { ...base, resourceType: 'commerce.catalog.missing' },
+        { ...base, index: 'core_search_structured_codes_prefix_idx' },
+        { ...base, index: 'core_search_structured_codes_absent_idx' },
+      ];
+      expect(discoveryStaffRefusalCaseCount).toBe(24);
+      expect(bodies).toEqual([...perRoute, ...perRoute, ...perRoute]);
       expect(paths).toEqual(
         ['product-searches', 'searches', 'search-suggestions'].flatMap((route) =>
-          Array.from({ length: 2 }, () => `/storefront/v1/${route}`),
+          Array.from({ length: perRoute.length }, () => `/storefront/v1/${route}`),
         ),
       );
       expect(isDiscoveryStaffRefusalProof(proof, catalog, 'r1')).toBe(true);
@@ -89,8 +101,8 @@ describe('Guest staff selector refusal', () => {
       expect(isDiscoveryStaffRefusalProof(proof, catalog, 'r2')).toBe(false);
       const swapped = journey(absent);
       yield* swapped.run;
-      expect(swapped.ids[0]).toBe(absent);
-      expect(swapped.ids[1]).not.toBe(staff);
+      expect(swapped.bodies[0]?.['principalId']).toBe(absent);
+      expect(swapped.bodies[1]?.['principalId']).not.toBe(staff);
     }),
   );
   it.effect('rejects a divergent final answer without exposing private data', () =>
@@ -102,6 +114,10 @@ describe('Guest staff selector refusal', () => {
         ['cache-control', 'public'],
         ['content-type', 'application/json'],
         ['x-selector', staff],
+        ['x-module', 'commerce.catalog'],
+        ['x-resource', 'commerce.catalog.missing'],
+        ['x-scope', 'core_search_structured_codes_absent_idx'],
+        ['x-field', 'index'],
         ['x-private', 'offline-storefront'],
         [correlationHeader, ''],
       ] as const) {

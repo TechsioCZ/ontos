@@ -28,7 +28,17 @@ const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const invalid = () => new Error('D24: expected indistinguishable Guest staff selector refusals');
 const entry = storefrontProblemCatalogue.REQUEST_INVALID;
-// One exact wire object for both identities on every route, including the absence of optional extensions.
+const routes = ['product-searches', 'searches', 'search-suggestions'];
+const selectors = (staff: string, absent: string) =>
+  [
+    ['principalId', staff, absent],
+    ['moduleId', 'commerce.catalog', 'commerce.missing'],
+    ['resourceType', 'commerce.catalog.product', 'commerce.catalog.missing'],
+    ['index', 'core_search_structured_codes_prefix_idx', 'core_search_structured_codes_absent_idx'],
+  ] as const;
+export const discoveryStaffRefusalCaseCount =
+  routes.length * selectors('', '').flatMap(([, ...values]) => values).length;
+// One exact wire object across selectors and routes, with no optional extensions.
 const expected = (correlationId: string) => ({
   _tag: 'StorefrontInvalidRequestProblem',
   code: 'REQUEST_INVALID',
@@ -51,35 +61,42 @@ export const runDiscoveryStaffRefusal = Effect.fnUntraced(
       return yield* Effect.fail(invalid());
     }
     const bearer = Redacted.value(input.bearer);
-    const privateValues = [staffPrincipalId, absent, bearer, 'principalId', catalog.hidden, catalog.hiddenVariant];
+    const probes = selectors(staffPrincipalId, absent);
+    const privateValues = [...probes.flat(), bearer, catalog.hidden, catalog.hiddenVariant];
     const seen = new Set<string>();
-    for (const route of ['product-searches', 'searches', 'search-suggestions']) {
-      for (const principalId of [staffPrincipalId, absent]) {
-        const sent = randomUUID();
-        seen.add(sent);
-        const body = yield* HttpBody.json({ locale: facts.intent.languageTag, principalId, query: facts.title.query });
-        const response = yield* HttpClient.post(`${input.d24BaseUrl}/storefront/v1/${route}`, {
-          body,
-          headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
-        });
-        const problem = yield* response.json;
-        const { headers, status } = response;
-        const id = headers['x-correlation-id'];
-        const fields = Object.entries(headers).flat();
-        if (
-          status !== 400 ||
-          headers['content-type']?.split(';')[0] !== 'application/problem+json' ||
-          headers['cache-control'] !== 'no-store' ||
-          headers['set-cookie'] !== undefined ||
-          headers['www-authenticate'] !== undefined ||
-          !isCorrelation(id) ||
-          seen.has(id.toLowerCase()) ||
-          !isDeepStrictEqual(problem, expected(id)) ||
-          privateValues.some((value) => fields.some((field) => field.toLowerCase().includes(value.toLowerCase())))
-        ) {
-          return yield* Effect.fail(invalid());
+    for (const route of routes) {
+      for (const [key, ...values] of probes) {
+        for (const selector of values) {
+          const sent = randomUUID();
+          seen.add(sent);
+          const body = yield* HttpBody.json({
+            [key]: selector,
+            locale: facts.intent.languageTag,
+            query: facts.title.query,
+          });
+          const response = yield* HttpClient.post(`${input.d24BaseUrl}/storefront/v1/${route}`, {
+            body,
+            headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
+          });
+          const problem = yield* response.json;
+          const { headers, status } = response;
+          const id = headers['x-correlation-id'];
+          const fields = Object.entries(headers).flat();
+          if (
+            status !== 400 ||
+            headers['content-type']?.split(';')[0] !== 'application/problem+json' ||
+            headers['cache-control'] !== 'no-store' ||
+            headers['set-cookie'] !== undefined ||
+            headers['www-authenticate'] !== undefined ||
+            !isCorrelation(id) ||
+            seen.has(id.toLowerCase()) ||
+            !isDeepStrictEqual(problem, expected(id)) ||
+            privateValues.some((value) => fields.some((field) => field.toLowerCase().includes(value.toLowerCase())))
+          ) {
+            return yield* Effect.fail(invalid());
+          }
+          seen.add(id.toLowerCase());
         }
-        seen.add(id.toLowerCase());
       }
     }
     const proof = Proof.make(Object.freeze({}));

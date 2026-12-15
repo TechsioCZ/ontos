@@ -27,7 +27,10 @@ import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts'
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
-import { isDiscoveryStaffRefusalProof } from './commerce-search-discovery-staff-refusal.mts';
+import {
+  discoveryStaffRefusalCaseCount,
+  isDiscoveryStaffRefusalProof,
+} from './commerce-search-discovery-staff-refusal.mts';
 import type { DiscoveryStaffRefusalProof } from './commerce-search-discovery-staff-refusal.mts';
 import { isDiscoveryCursorProof } from './commerce-search-discovery-cursor.mts';
 import type { DiscoveryCursorProof } from './commerce-search-discovery-cursor.mts';
@@ -244,7 +247,7 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
     ) {
       return yield* rejected();
     }
-    return { caseCount: 6, observations: { httpStatus: 400 } };
+    return { caseCount: discoveryStaffRefusalCaseCount, observations: { httpStatus: 400 } };
   }
   if (input.scenario === 'cursor') {
     if (!isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof)) {
