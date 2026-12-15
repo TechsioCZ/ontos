@@ -1,4 +1,4 @@
-import { Option, Schema } from 'effect';
+import { Array as Arr, Equivalence, Option, Schema } from 'effect';
 
 import {
   StorefrontProductSearchResponseSchema,
@@ -17,18 +17,20 @@ const suggestions = Schema.decodeUnknownOption(
   strict,
 );
 
-const firstProduct = (route: StorefrontRoute, body: string): StorefrontSearchProduct | undefined => {
+const products = (route: StorefrontRoute, body: string): readonly StorefrontSearchProduct[] | undefined => {
   if (route === 'listing') {
     const page = Option.getOrUndefined(listing(body));
-    return page?.state === 'results' ? page.items[0] : undefined;
+    return page?.state === 'results' ? page.items : undefined;
   }
   if (route === 'full') {
     const page = Option.getOrUndefined(full(body));
-    return page?.state === 'results' ? page.products.items[0] : undefined;
+    return page?.state === 'results' ? page.products.items : undefined;
   }
   const page = Option.getOrUndefined(suggestions(body));
-  return page?.state === 'suggestions' ? page.groups.find((entry) => entry.group === 'PRODUCTS')?.items[0] : undefined;
+  return page?.state === 'suggestions' ? page.groups.find((entry) => entry.group === 'PRODUCTS')?.items : undefined;
 };
+
+const byProduct = Equivalence.mapInput(Equivalence.String, (item: StorefrontSearchProduct) => item.productId);
 
 export const matchesExactCode = (
   route: StorefrontRoute,
@@ -36,11 +38,18 @@ export const matchesExactCode = (
   product: { readonly productId: string; readonly variantId: string },
   kind: 'SKU' | 'GTIN',
 ): boolean => {
-  const first = answer.status === 200 ? firstProduct(route, answer.body) : undefined;
+  const items = answer.status === 200 ? products(route, answer.body) : undefined;
+  if (items === undefined || Arr.dedupeWith(items, byProduct).length !== items.length) {
+    return false;
+  }
+  const [first] = items;
+  const current = first?.matches.filter((match) => match.kind === 'code' && !match.historical);
   return (
     first?.productId === product.productId &&
     first.exactTarget?.kind === 'variant' &&
     first.exactTarget.variantId === product.variantId &&
-    first.matches.some((match) => match.kind === 'code' && match.code === kind && !match.historical)
+    current?.length === 1 &&
+    current[0]?.kind === 'code' &&
+    current[0].code === kind
   );
 };

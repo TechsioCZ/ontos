@@ -532,7 +532,7 @@ const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, produ
         const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
         const matches = matchesExactCode(route, answer, product, kind);
         yield* record(
-          check(PHASE, `${route} exact ${kind} opens the assigned Variant`, matches ? 'PASS' : 'FAIL', {
+          check(PHASE, `${route} exact ${kind} discloses the assigned Variant`, matches ? 'PASS' : 'FAIL', {
             expected: 'current code match ranked first, with the exact disclosed Variant',
             fields: { matches },
             ...statusField(answer),

@@ -37,6 +37,9 @@ for (const route of ['listing', 'full', 'suggestions'] as const) {
           code,
         );
       expect(passes([hit])).toBe(true);
+      expect(passes([hit, hit])).toBe(false);
+      expect(passes([hit, { ...hit, productId: other }, { ...hit, productId: other }])).toBe(false);
+      expect(passes([{ ...hit, matches: [match, { ...match, code: code === 'SKU' ? 'GTIN' : 'SKU' }] }])).toBe(false);
       expect(passes([{ ...hit, productId: other }, hit])).toBe(false);
       expect(passes([{ ...hit, matches: [{ ...match, historical: true }] }])).toBe(false);
       expect(passes([{ ...hit, matches: [] }])).toBe(false);
