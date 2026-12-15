@@ -318,6 +318,17 @@ export const comparePricingExactDecimals = (left: PricingExactDecimal, right: Pr
   return alignedLeft > alignedRight ? 1 : 0;
 };
 
+/** Whether canonical decimals add up to exactly the expected one, at any size: the sum is never formatted. */
+export const decimalSumEquals = (expected: string, values: readonly string[]): boolean => {
+  const expectedParts = partsFromCanonical(expected);
+  const valueParts = values.map(partsFromCanonical);
+  const scale = Math.max(expectedParts.scale, ...valueParts.map((parts) => parts.scale));
+  return (
+    alignedCoefficient(expectedParts, scale) ===
+    valueParts.reduce((sum, parts) => sum + alignedCoefficient(parts, scale), 0n)
+  );
+};
+
 export const ensurePricingDecimalSign = (
   value: PricingExactDecimal,
   requiredSign: 'NON_NEGATIVE' | 'POSITIVE' | 'NON_POSITIVE',

@@ -77,6 +77,7 @@ import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
 import {
   ApplicationCompositionPublicationCandidateSchema,
+  prepareCandidate,
   serviceIdVariable,
 } from '../publish-active-application-composition.mts';
 import { ZeropsPublicApiLive } from '../zerops-public-api.mts';
@@ -124,6 +125,9 @@ const DETAILS_JS_PATH = 'details.js';
 const DETAILS_CSS_PATH = 'details.css';
 const SHARED_JS_PATH = 'shared.js';
 const SHARED_CSS_PATH = 'shared.css';
+const UI_KIT_PACKAGE = '@techsio/ui-kit';
+const UI_KIT_CHUNK_PATH = 'ui-kit-button.js';
+const SHARED_VERSION = '1.0.0';
 const ASSETS_VERSION_ID = '018c4a3c-a8de-4b15-948c-b45e83adb551';
 const BACKEND_VERSION_ID = '023e105f-2a42-4f8b-a1c1-73f6a2a30c0f';
 const COMPATIBILITY_DATE = '2026-09-24';
@@ -293,7 +297,10 @@ const approvedShellSnapshot = Effect.gen(function* approvedShellSnapshotEffect()
   });
 });
 
-const receiptInventory = (plan: Parameters<typeof artifactInventory>[0]) => {
+const sharedVersionOf = (packageName: string, uiKitVersion: string) =>
+  packageName === UI_KIT_PACKAGE ? uiKitVersion : SHARED_VERSION;
+
+const receiptInventory = (plan: Parameters<typeof artifactInventory>[0], uiKitVersion = SHARED_VERSION) => {
   const inventory = artifactInventory(plan);
   return {
     ...inventory,
@@ -309,7 +316,7 @@ const receiptInventory = (plan: Parameters<typeof artifactInventory>[0]) => {
               shared: governedSharedSingletonPackages.map((name) => ({
                 assets: { css: { async: [], sync: [] }, js: { async: [], sync: [] } },
                 name,
-                requiredVersion: '1.0.0',
+                requiredVersion: sharedVersionOf(name, uiKitVersion),
                 singleton: true,
               })),
             }),
@@ -325,13 +332,14 @@ const receiptFor = (
     readonly buildMarker?: string;
     readonly compositionReady?: boolean;
     readonly sourceRevision?: string;
+    readonly uiKitVersion?: string;
   } = {},
 ) =>
   Effect.gen(function* retainedReleaseReceipt() {
     const plan = yield* planFor(appId, identity);
     const artifacts = yield* validateImmutableApplicationReleaseArtifacts(
       plan,
-      identity.compositionReady === true ? receiptInventory(plan) : artifactInventory(plan),
+      identity.compositionReady === true ? receiptInventory(plan, identity.uiKitVersion) : artifactInventory(plan),
     );
     return { artifacts, assetsVersionId: ASSETS_VERSION_ID, backend: backendFor(plan), plan };
   });
@@ -370,7 +378,11 @@ const selectionFor = (
     baseline,
   );
 
-const shellPublicFiles = (plan: Pick<ImmutableNodeReleasePlan, 'assetsOrigin' | 'buildMarker'>) => [
+/** A rebuilt kit: one more shared subpath, shipped by the Shell as its own fallback chunk. */
+const shellPublicFiles = (
+  plan: Pick<ImmutableNodeReleasePlan, 'assetsOrigin' | 'buildMarker'>,
+  rebuiltUiKitVersion?: string,
+) => [
   file(SHELL_RUNTIME_FILE, json(createShellRuntimeContract(plan.buildMarker))),
   file(
     FEDERATION_MANIFEST_PATH,
@@ -379,14 +391,27 @@ const shellPublicFiles = (plan: Pick<ImmutableNodeReleasePlan, 'assetsOrigin' | 
       metaData: { publicPath: plan.assetsOrigin, remoteEntry: { name: '', path: '', type: 'global' } },
       name: 'shellSuperApp',
       remotes: [],
-      shared: governedSharedSingletonPackages.map((name) => ({
-        assets: { css: { async: [], sync: [] }, js: { async: [], sync: [] } },
-        name,
-        requiredVersion: '1.0.0',
-        singleton: true,
-      })),
+      shared: [
+        ...governedSharedSingletonPackages.map((name) => ({
+          assets: { css: { async: [], sync: [] }, js: { async: [], sync: [] } },
+          name,
+          requiredVersion: sharedVersionOf(name, rebuiltUiKitVersion ?? SHARED_VERSION),
+          singleton: true,
+        })),
+        ...(rebuiltUiKitVersion === undefined
+          ? []
+          : [
+              {
+                assets: { css: { async: [], sync: [] }, js: { async: [], sync: [UI_KIT_CHUNK_PATH] } },
+                name: `${UI_KIT_PACKAGE}/atoms/button`,
+                requiredVersion: rebuiltUiKitVersion,
+                singleton: true,
+              },
+            ]),
+      ],
     }),
   ),
+  ...(rebuiltUiKitVersion === undefined ? [] : [file(UI_KIT_CHUNK_PATH)]),
   file(
     'routes-manifest.json',
     json({ routeAssets: { index: { assets: [`/${PAGE_JS_PATH}`], referenceCssAssets: [`/${PAGE_CSS_PATH}`] } } }),
@@ -446,11 +471,15 @@ const baselineFor = (
     });
   });
 
-const shellReceiptFor = (identity: { readonly buildMarker: string; readonly sourceRevision: string }) =>
+const shellReceiptFor = (identity: {
+  readonly buildMarker: string;
+  readonly rebuiltUiKitVersion?: string;
+  readonly sourceRevision: string;
+}) =>
   Effect.gen(function* freshShellReceipt() {
     const plan = yield* planFor(SHELL_APP_ID, identity);
     const artifacts = yield* validateImmutableShellReleaseArtifacts(plan, {
-      assets: shellPublicFiles(plan),
+      assets: shellPublicFiles(plan, identity.rebuiltUiKitVersion),
     });
     return { artifacts, assetsVersionId: ASSETS_VERSION_ID, plan };
   });
@@ -1387,6 +1416,182 @@ it.effect(
       }).pipe(Effect.flip);
       expect(Schema.is(ImmutableApplicationReleaseError)(unusedShell)).toBe(true);
     }),
+);
+
+// Scripted unit proof of the publisher: fixture bytes and a scripted HTTP reader, no provider deployment.
+const retainedSlotIds = ['catalog', 'inventory', 'pricing'];
+const releaseSlotIds = [...retainedSlotIds, APP_ID];
+
+const selectiveReleaseFixture = Effect.gen(function* selectiveReleaseSlots() {
+  const approved = yield* Effect.all(releaseSlotIds.map((appId) => receiptFor(appId, { compositionReady: true })));
+  const approvedBaseline = yield* baselineFor(approved);
+  return {
+    approvedBaseline,
+    intent: { modules: releaseSlotIds.map((appId) => ({ appId })) },
+    retained: approved.filter(({ plan }) => retainedSlotIds.includes(plan.appId)),
+  };
+});
+
+/** Observes a candidate through the real publication preparation, serving only the arranged artifact bytes. */
+const prepareSelectiveCandidate = (input: {
+  readonly candidate: Parameters<typeof prepareCandidate>[1]['candidate'];
+  readonly intent: ApplicationReleaseIntent;
+  readonly moduleReceipts: readonly Effect.Success<ReturnType<typeof receiptFor>>[];
+  readonly rebuiltUiKitVersion?: string;
+  readonly selection: ApplicationReleaseSelection;
+  readonly uiKitVersions?: ReadonlyMap<string, string>;
+}) =>
+  Effect.gen(function* observeSelectiveCandidate() {
+    const shellOrigin = new URL('/', input.candidate.shell.runtimeContract.url).href;
+    const served = new Map(
+      shellPublicFiles(
+        { assetsOrigin: shellOrigin, buildMarker: input.candidate.shell.deployment.buildMarker },
+        input.rebuiltUiKitVersion,
+      ).map(({ bytes, path }) => [`${shellOrigin}${path}`, bytes]),
+    );
+    for (const { plan } of input.moduleReceipts) {
+      for (const { bytes, path } of receiptInventory(plan, input.uiKitVersions?.get(plan.appId)).assets) {
+        served.set(`${plan.assetsOrigin}${path}`, bytes);
+      }
+    }
+    const methods: string[] = [];
+    const client = HttpClient.make((request, destination) => {
+      methods.push(request.method);
+      const bytes = served.get(destination.href);
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          bytes === undefined ? new Response(null, { status: 404 }) : new Response(new Uint8Array(bytes)),
+        ),
+      );
+    });
+    const composition = yield* prepareCandidate('stage', {
+      candidate: input.candidate,
+      intent: input.intent,
+      selection: input.selection,
+    }).pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.result);
+    return { composition, methods };
+  });
+
+it.effect(
+  'admits an N-slot release with one fresh and N-1 untouched retained receipts, also under a rebuilt Shell UI kit',
+  () =>
+    Effect.gen(function* selectiveReleaseAdmission() {
+      const { approvedBaseline, intent, retained } = yield* selectiveReleaseFixture;
+      const currentSourceRevision = 'b'.repeat(40);
+      const fresh = yield* receiptFor(APP_ID, {
+        buildMarker: 'c'.repeat(64),
+        compositionReady: true,
+        sourceRevision: currentSourceRevision,
+      });
+      const receipts = [fresh, ...retained];
+      const retainedModules = approvedBaseline.composition.modules.filter(({ deployment }) =>
+        retainedSlotIds.includes(deployment.appId),
+      );
+      expect(retainedModules).toHaveLength(releaseSlotIds.length - 1);
+      const rebuiltShell = yield* shellReceiptFor({
+        buildMarker: 'd'.repeat(64),
+        rebuiltUiKitVersion: SHARED_VERSION,
+        sourceRevision: currentSourceRevision,
+      });
+      for (const shellReceipt of [undefined, rebuiltShell]) {
+        const selection = yield* selectionFor(
+          intent,
+          approvedBaseline,
+          shellReceipt === undefined ? [APP_ID] : [APP_ID, SHELL_APP_ID],
+        );
+        expect(selection.fresh.map(({ id }) => id)).toEqual([APP_ID]);
+        expect(selection.retained.map(({ id }) => id)).toEqual(retainedSlotIds);
+        const input = { approvedBaseline, currentSourceRevision, intent, receipts, selection };
+        const candidate = yield* makeImmutableApplicationReleasePublicationCandidate(
+          shellReceipt === undefined ? input : { ...input, shellReceipt },
+        );
+        expect(candidate.baseline).toEqual({
+          retainedModuleAppIds: retainedSlotIds,
+          revision: approvedBaseline.composition.revision,
+          shellMode: shellReceipt === undefined ? 'retained' : 'fresh',
+        });
+        expect(candidate.modules).toEqual(
+          releaseSlotIds.map((appId) => {
+            const receipt = receipts.find(({ plan }) => plan.appId === appId);
+            return {
+              appId,
+              backend: receipt?.backend,
+              contract: receipt?.artifacts.contract,
+              deployment: { appId, buildMarker: receipt?.plan.buildMarker },
+              federationManifest: receipt?.artifacts.federationManifest,
+            };
+          }),
+        );
+        const observationInput = { candidate, intent, moduleReceipts: receipts, selection };
+        const { composition, methods } = yield* prepareSelectiveCandidate(
+          shellReceipt === undefined ? observationInput : { ...observationInput, rebuiltUiKitVersion: SHARED_VERSION },
+        );
+        const observed = yield* Effect.fromResult(composition);
+        expect(methods.every((method) => method === 'GET')).toBe(true);
+        expect(observed.modules.filter(({ deployment }) => retainedSlotIds.includes(deployment.appId))).toEqual(
+          retainedModules,
+        );
+        expect(observed.modules.find(({ deployment }) => deployment.appId === APP_ID)?.deployment.buildMarker).toBe(
+          fresh.plan.buildMarker,
+        );
+        expect(observed.shell.sharedSingletons).toContainEqual({
+          packageName: UI_KIT_PACKAGE,
+          version: SHARED_VERSION,
+        });
+        if (shellReceipt === undefined) {
+          expect(observed.shell).toEqual(approvedBaseline.composition.shell);
+        } else {
+          expect(observed.shell.federationManifest.sha256).not.toBe(
+            approvedBaseline.composition.shell.federationManifest.sha256,
+          );
+        }
+      }
+    }),
+);
+
+it.effect('rejects a Shell UI-kit version change that a retained remote does not support, using reads only', () =>
+  Effect.gen(function* unsupportedKitSkew() {
+    const { approvedBaseline, intent, retained } = yield* selectiveReleaseFixture;
+    const currentSourceRevision = 'b'.repeat(40);
+    const nextKitVersion = '1.1.0';
+    const fresh = yield* receiptFor(APP_ID, {
+      buildMarker: 'c'.repeat(64),
+      compositionReady: true,
+      sourceRevision: currentSourceRevision,
+      uiKitVersion: nextKitVersion,
+    });
+    const shellReceipt = yield* shellReceiptFor({
+      buildMarker: 'd'.repeat(64),
+      rebuiltUiKitVersion: nextKitVersion,
+      sourceRevision: currentSourceRevision,
+    });
+    const receipts = [fresh, ...retained];
+    const selection = yield* selectionFor(intent, approvedBaseline, [APP_ID, SHELL_APP_ID]);
+    // Receipt membership is satisfied; shared-version compatibility is decided on the complete observation.
+    const candidate = yield* makeImmutableApplicationReleasePublicationCandidate({
+      approvedBaseline,
+      currentSourceRevision,
+      intent,
+      receipts,
+      selection,
+      shellReceipt,
+    });
+    const { composition, methods } = yield* prepareSelectiveCandidate({
+      candidate,
+      intent,
+      moduleReceipts: receipts,
+      rebuiltUiKitVersion: nextKitVersion,
+      selection,
+      uiKitVersions: new Map([[APP_ID, nextKitVersion]]),
+    });
+    const failure = yield* Effect.flip(Effect.fromResult(composition));
+    expect(failure).toMatchObject({
+      cause: { reason: 'module fixture.catalog requires incompatible shared singleton @techsio/ui-kit' },
+      reason: 'invalid_observation',
+    });
+    expect(methods.every((method) => method === 'GET')).toBe(true);
+  }),
 );
 
 const refusesExistingProviderRelease = (existingBackend: boolean) =>

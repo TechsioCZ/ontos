@@ -28,6 +28,7 @@ import {
   TenantIdSchema,
 } from './ids.ts';
 import type { AccessScopeId, PrincipalId } from './ids.ts';
+import { accessPathSchema } from '../authorization/access-declaration.ts';
 
 /*
  * PostgreSQL is the source of access intent; SpiceDB is a projection written only by the Core
@@ -107,12 +108,19 @@ const FIELD_GROUP_KINDS: ReadonlySet<AccessKind> = new Set(['field_read', 'field
  * role editor — decides the parent read from the released catalog itself and never from a caller.
  */
 const catalogEntryParentIssue = (entry: {
+  readonly fields?: readonly string[];
   readonly key: string;
   readonly kind: AccessKind;
   readonly parentKey?: string;
 }): string | undefined => {
   if (!FIELD_GROUP_KINDS.has(entry.kind)) {
+    if (entry.fields !== undefined) {
+      return `${entry.key} is not a field group and governs no fields`;
+    }
     return entry.parentKey === undefined ? undefined : `${entry.key} is not a field group and declares no parentKey`;
+  }
+  if (entry.fields === undefined) {
+    return `${entry.key} is a field group and must name the fields it governs (T1-2)`;
   }
   if (entry.parentKey === undefined) {
     return `${entry.key} is a field group and must name the parent capability it belongs to (O87)`;
@@ -147,6 +155,12 @@ export const CatalogSnapshotEntrySchema = Schema.Struct({
   /** Present only for a short-lived proof that cannot wait for an approval (O22). */
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(LabelSchema),
+  /**
+   * The result or payload paths a field group governs. They are part of what a release says, so a path
+   * added to, removed from or moved between groups changes the digest and reaches Novinky (T1-2);
+   * present exactly for `field_read`/`field_write`.
+   */
+  fields: Schema.optionalKey(Schema.NonEmptyArray(accessPathSchema).check(Schema.isUnique())),
   key: CapabilityKeySchema,
   kind: AccessKindSchema,
   lineage: Schema.optionalKey(
@@ -370,8 +384,26 @@ export const DelegationSchema = Schema.Struct({
 );
 export type Delegation = typeof DelegationSchema.Type;
 
-export const AccessChangeKindSchema = Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']);
+/**
+ * What one release did to a capability. `declaration_changed` is a same-key change of what the
+ * capability means (modes, record scopes, kind, field class, amount input, parent or proof lifetime):
+ * it informs and never adds a cell.
+ */
+export const AccessChangeKindSchema = Schema.Literals([
+  'new',
+  'renamed',
+  'split',
+  'removed',
+  'risk_changed',
+  'declaration_changed',
+]);
 export type AccessChangeKind = typeof AccessChangeKindSchema.Type;
+/**
+ * Whether this build knows a stored kind. A row of a kind a later build added is left out of what this
+ * build reads instead of failing the tenant's whole Novinky and role editor, so adding a kind never
+ * needs every reader updated at once.
+ */
+export const isAccessChangeKind = Schema.is(AccessChangeKindSchema);
 export const AccessChangeItemStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
 export type AccessChangeItemStatus = typeof AccessChangeItemStatusSchema.Type;
 /** A Novinky entry. Listing an item grants nothing; only an adoption decision changes roles. */

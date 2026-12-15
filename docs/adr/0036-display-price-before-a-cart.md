@@ -102,6 +102,18 @@ owner reject foreign, stale or unavailable evidence, and retires the stateless i
 the Guest-evidence scenarios stay BLOCKED, a Cart or Quotation never uses this context, and the production wiring
 preflight reports the owner-backed Guest reader as BLOCKED.
 
+## Note of 10 December 2026: Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner (#1803). A storefront may now
+obtain a Guest session that Customer Context records, and present it on the price and availability
+([ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)). Such
+a request is no longer display-only about its Guest: the context seals the session, Customer Context reads it again at
+every verification and states its own session and evidence references with the record's revision. The price stays a
+display price: no Quotation, no reservation, no Order input. A request without a session keeps the
+`ccc:display-only:…` context described above, so the stateless issuer stays. No Profile or Party evidence is added, and
+the production wiring preflight, which probes other references, is unchanged and still reports the owner-backed Guest
+reader as BLOCKED.
+
 ## Considered options
 
 1. **A stored context with a revoke flag.** Rejected for display: it writes a row per page view and adds a state

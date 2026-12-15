@@ -158,7 +158,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         yield* holding(handoff, held('reset-password', 'pa-r1'), false);
         yield* holding(handoff, held('reset-password', 'pa-r2'), false);
-        // every unexpired reset link stays valid: a new one does not revoke the older one
+        // requesting a new reset link does not revoke the older one
         expect(yield* handoff.currentness(ref('pa-r1'))).toBe('CURRENT');
         yield* handoff.settle({ issuanceRef: ref('pa-r1'), state: 'CONSUMED' });
         yield* handoff.settle({ issuanceRef: ref('pa-r2'), state: 'REVOKED' });

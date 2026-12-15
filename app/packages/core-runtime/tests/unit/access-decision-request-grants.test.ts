@@ -19,10 +19,12 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  *                                          queries name (`loadScope`, `loadAuthorityCells`,
  *                                          `loadConnection`, `loadTeamIds`), and
  *                                          `core.access_projection_tokens` (read with the scope)
+ *   access/enforcement/released-field-paths.ts
+ *                                          the two `core.access_catalog_*` release tables: every declared
+ *                                          Action and Read asks which field paths the release governs
  *
- * The projection writer's catalog reads (`access_catalog_*`) and the approval store's proposal,
- * mandate and journal writes are worker and admin paths, never the request path, so the constant
- * must not name them.
+ * The approval store's proposal, mandate and journal writes are worker and admin paths, never the
+ * request path, so the constant must not name them.
  */
 interface ExpectedGrant {
   readonly columns: readonly string[];
@@ -31,6 +33,16 @@ interface ExpectedGrant {
 }
 
 const EXPECTED: readonly ExpectedGrant[] = [
+  {
+    columns: ['catalog_snapshot_id', 'published_at'],
+    privilege: 'select',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    columns: ['capability_key', 'catalog_snapshot_id', 'entry_json'],
+    privilege: 'select',
+    table: 'core.access_catalog_entries',
+  },
   { columns: ['kind', 'principal_id', 'tenant_id'], privilege: 'select', table: 'core.principals' },
   { columns: ['legal_entity_id', 'tenant_id'], privilege: 'select', table: 'core.legal_entities' },
   {
@@ -224,8 +236,6 @@ it('keeps every grant explained, qualified, unique and least-privilege', () => {
 it('never names the projection writer or approval store tables the request path does not touch', () => {
   const tables = new Set(ACCESS_DECISION_REQUEST_GRANTS.map((grant) => grant.table));
   for (const table of [
-    'core.access_catalog_snapshots',
-    'core.access_catalog_entries',
     'core.access_roles',
     'core.access_change_items',
     'core.access_change_decisions',

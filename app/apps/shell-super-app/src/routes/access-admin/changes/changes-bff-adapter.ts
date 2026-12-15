@@ -47,6 +47,7 @@ export const changeItemView = (
   batchEligible: item.batchEligible,
   capabilityKey: item.capabilityKey,
   catalogSnapshotId: item.catalogSnapshotId,
+  declaration: item.declaration,
   id: item.id,
   kind: item.kind,
   lineage: item.lineageFrom,
@@ -55,6 +56,7 @@ export const changeItemView = (
   risk: item.risk,
   roleNames: Object.fromEntries(roles.map((role) => [role.id, role.name])),
   status: item.status,
+  suggestedRoleIds: item.suggestedRoleIds,
   suggestedRoles: item.suggestedRoleIds.map((id) => roles.find((role) => role.id === id)?.name ?? id),
   widening: item.widens,
 });
@@ -72,7 +74,11 @@ export const liveChangesClient: ChangesClient = {
       itemIds: preview.items.map((item) => item.id),
       legalEntityId: null,
     };
-    const confirmed = { ...base, previewToken: preview.token };
+    // Only an adoption chooses roles; an undo reaches the roles its adoption wrote.
+    const confirmed =
+      preview.decision === 'adopt'
+        ? { ...base, previewToken: preview.token, roleChoices: preview.roleChoices }
+        : { ...base, previewToken: preview.token };
     const [effect] = preview.effects;
     const withEffect = effect === undefined ? confirmed : { ...confirmed, namedEffect: effect.description };
     const payload = preview.decision === 'decline' ? base : withEffect;
@@ -91,7 +97,7 @@ export const liveChangesClient: ChangesClient = {
       })),
       Effect.mapError(changesClientFailure),
     ),
-  preview: (items, decision) => {
+  preview: (items, decision, roleChoices = []) => {
     const roleNames = Object.fromEntries(items.flatMap((item) => Object.entries(item.roleNames)));
     const roleLabels = Object.entries<string>(roleNames).map(([id, name]) => ({ id, name }));
     if (decision === 'decline') {
@@ -105,16 +111,20 @@ export const liveChangesClient: ChangesClient = {
         legalEntityId: null,
         requiresNamedEffect: false,
         roleChanges: null,
+        roleChoices: [],
         token: 'decline-confirmation',
         undoSkips: null,
       });
     }
-    return Schema.decodeUnknownEffect(PreviewAccessChangesPayloadSchema)({
+    const requested = {
       catalogSnapshotId: items[0]?.catalogSnapshotId,
       decision,
       itemIds: items.map((item) => item.id),
       legalEntityId: null,
-    }).pipe(
+    };
+    return Schema.decodeUnknownEffect(PreviewAccessChangesPayloadSchema)(
+      decision === 'adopt' ? { ...requested, roleChoices } : requested,
+    ).pipe(
       Effect.flatMap((payload) => previewAccessChanges(payload)),
       Effect.map((response): ChangePreviewView => ({
         affectedHumanCount: response.affectedHumanCount,
@@ -130,6 +140,7 @@ export const liveChangesClient: ChangesClient = {
           ...change,
           roleName: roleLabels.find((role) => role.id === change.roleId)?.name ?? change.roleId,
         })),
+        roleChoices,
         token: response.previewToken,
         undoSkips: response.skipped,
       })),

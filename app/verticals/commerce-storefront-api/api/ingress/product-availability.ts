@@ -1,11 +1,11 @@
 import { CurrentAvailabilityRequestSchema } from '@app/availability-contracts/current-availability';
 import { executeCurrentAvailabilityWithAuthorization } from '@app/availability-contracts/current-availability/client';
+import type { StorefrontPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import type { ProductAvailabilityQuestion } from './product-projection.ts';
-import type { askStorefrontPurchasingContext } from './purchasing-context.ts';
 
 const catalogRef = (resourceType: string, resourceId: string, tenantId: string) => ({
   moduleId: 'commerce.catalog',
@@ -45,9 +45,12 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
  * Availability is optional beside a visible Product: a failure, a refusal, no issued context or an answer later than
  * `finishBy` leaves no answer, and the Product is still served.
  */
-export const readProductAvailability = Effect.fn('ProductsIngress.optionalAvailability')(function* readAvailability(
+export const readProductAvailability = Effect.fn('ProductsIngress.optionalAvailability')(function* readAvailability<
+  ContextError extends { readonly _tag: string },
+  ContextRequirements,
+>(
   channel: StorefrontChannelRequestContext,
-  purchasingContext: ReturnType<typeof askStorefrontPurchasingContext>,
+  purchasingContext: Effect.Effect<StorefrontPurchasingContextView, ContextError, ContextRequirements>,
   question: ProductAvailabilityQuestion,
   finishBy: number,
 ) {

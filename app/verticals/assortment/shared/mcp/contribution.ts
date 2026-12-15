@@ -123,6 +123,7 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,
+    'storefront-purchase-eligibility': OntosMcpHidden,
     // Storefront Guest verification of a sealed discovery coverage set; never an agent tool.
     'verify-guest-discovery-coverage': OntosMcpHidden,
     // Search's live Guest policy decision for a page of a resealing lane; never an agent tool.

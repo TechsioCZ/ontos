@@ -814,3 +814,93 @@ it('keeps ambiguous finite legacy provenance unknown and immutable while preserv
     expect(replay.state).toEqual(cancelled);
   }
 });
+
+// PAY-01-T04: a Payment Term the Catalog has retired must never block cleaning up an assignment of it.
+const retiredTerm = () =>
+  immediate('44444444-4444-4444-8444-444444444444', {
+    lifecycle: {
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      effectiveTo: '2026-05-01T00:00:00.000Z',
+      state: 'ACTIVE',
+    },
+  });
+const stateAssigning = (term: PaymentTermDefinitionSnapshot): CustomerPaymentTermsState => ({
+  entitlements: [
+    {
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      entitlementRef,
+      paymentTermRef: term.paymentTermRef,
+      semanticRevisionId: term.semanticRevisionId,
+      status: 'ACTIVE',
+    },
+  ],
+  preferences: [],
+  profileRef,
+  revision: 4,
+});
+
+it('removes the assignment of a retired Payment Term without reading the Catalog', () => {
+  const state = stateAssigning(retiredTerm());
+  const removed = removeCustomerPaymentTerm({
+    effectiveAt: '2026-06-01T00:00:00.000Z',
+    entitlementRef,
+    expectedRevision: state.revision,
+    state,
+  });
+  expectTag(removed, 'REMOVED');
+  if (Predicate.isTagged(removed, 'REMOVED')) {
+    expect(removed.removalKind).toBe('ENDED');
+    expect(removed.changed).toBe(true);
+    expect(
+      projectCustomerPaymentTermsAt(removed.state, '2026-06-01T00:00:00.000Z', true).currentEntitlements,
+    ).toHaveLength(0);
+  }
+});
+
+it('replaces the assignment of a retired Payment Term by ending it and granting an active one in one change', () => {
+  const retired = retiredTerm();
+  const active = immediate('55555555-5555-4555-8555-555555555555');
+  const replacementRef = { ...entitlementRef, resourceId: '66666666-6666-4666-8666-666666666666' };
+  const state = stateAssigning(retired);
+  const changes = [
+    { _tag: 'END_ENTITLEMENT', effectiveAt: '2026-06-01T00:00:00.000Z', entitlementRef },
+    {
+      _tag: 'GRANT_ENTITLEMENT',
+      effectiveFrom: '2026-06-01T00:00:00.000Z',
+      entitlementRef: replacementRef,
+      paymentTermRef: active.paymentTermRef,
+      semanticRevisionId: active.semanticRevisionId,
+    },
+  ] as const;
+  // The retired term is no longer a current Catalog definition: ending its assignment needs none.
+  const replaced = changeCustomerPaymentTerms({
+    catalogDefinitions: [active],
+    changes,
+    expectedRevision: state.revision,
+    state,
+  });
+  expectTag(replaced, 'CHANGED');
+  if (Predicate.isTagged(replaced, 'CHANGED')) {
+    const current = projectCustomerPaymentTermsAt(replaced.state, '2026-06-01T00:00:00.000Z', true).currentEntitlements;
+    expect(current.map(({ entitlementRef: ref }) => ref.resourceId)).toEqual([replacementRef.resourceId]);
+  }
+  // Granting the retired term again stays refused: retirement closes new use, not cleanup.
+  const regrant = changeCustomerPaymentTerms({
+    catalogDefinitions: [retired],
+    changes: [
+      {
+        _tag: 'GRANT_ENTITLEMENT',
+        effectiveFrom: '2026-06-01T00:00:00.000Z',
+        entitlementRef: replacementRef,
+        paymentTermRef: retired.paymentTermRef,
+        semanticRevisionId: retired.semanticRevisionId,
+      },
+    ],
+    expectedRevision: 1,
+    state: emptyState(),
+  });
+  expectTag(regrant, 'PAYMENT_TERM_UNUSABLE');
+  if (Predicate.isTagged(regrant, 'PAYMENT_TERM_UNUSABLE')) {
+    expect(regrant.reason).toBe('NOT_CURRENT');
+  }
+});

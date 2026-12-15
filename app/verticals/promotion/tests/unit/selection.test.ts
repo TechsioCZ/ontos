@@ -9,6 +9,7 @@ import { createPromotionDraft } from '../../src/services/lifecycle.service.ts';
 import type { PromotionLifecycleRecord } from '../../src/services/lifecycle.service.ts';
 import {
   chooseRankedPromotion,
+  hasReachableAutomaticCartPromotion,
   PromotionSelectionFailure,
   selectMerchandisePromotions,
   selectShippingPromotion,
@@ -154,6 +155,54 @@ const shippingRequest = (
   shippingRanking: candidates.map((candidate) => candidate.promotion.promotionId),
   tenantId,
   ...overrides,
+});
+
+describe('complete purchase with non-positive lines', () => {
+  it.effect('keeps a negative line outside eligible capacity and never rewrites its value', () =>
+    Effect.gen(function* negativeUnrelatedLine() {
+      const cart = yield* makePromotion('AUTOMATIC_CART', c, fixed('10'));
+      const result = yield* selectMerchandisePromotions(
+        purchase([yield* makeLine(a, '100'), yield* makeLine(b, '-100')], {
+          cartCandidates: [{ promotion: cart }],
+          cartRanking: [c],
+        }),
+      );
+      const application = Option.getOrThrow(result.cartApplication);
+      expect(application.allocations).toEqual([{ amount: '10', eligibleBasis: '100', occurrenceId: a }]);
+      expect(result.lines.map((line) => line.exactRemainingAmount)).toEqual(['90', '-100']);
+    }),
+  );
+
+  it.effect('answers a proven non-benefit for a wholly non-positive eligible subset', () =>
+    Effect.gen(function* nonPositiveSubset() {
+      const cart = yield* makePromotion('AUTOMATIC_CART', c, percentage('10'));
+      const result = yield* selectMerchandisePromotions(
+        purchase([yield* makeLine(a, '0'), yield* makeLine(b, '-5')], {
+          cartCandidates: [{ promotion: cart }],
+          cartRanking: [c],
+        }),
+      );
+      expect(Option.isNone(result.cartApplication)).toBe(true);
+      expect(result.notApplicable).toEqual([
+        expect.objectContaining({ layer: 'CART', reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }),
+      ]);
+    }),
+  );
+});
+
+describe('reachability of an automatic cart offer', () => {
+  it.effect('treats a configured zero benefit as no offer', () =>
+    Effect.gen(function* zeroBenefitReachability() {
+      const { occurrence } = yield* makeLine(a);
+      const reachable = (effect: PromotionMonetaryEffect) =>
+        makePromotion('AUTOMATIC_CART', c, effect).pipe(
+          Effect.map((promotion) => hasReachableAutomaticCartPromotion([promotion], [occurrence], purchase([]))),
+        );
+      expect(yield* reachable(fixed('0'))).toBe(false);
+      expect(yield* reachable(percentage('0'))).toBe(false);
+      expect(yield* reachable(percentage('10'))).toBe(true);
+    }),
+  );
 });
 
 describe('explicit ranked selection', () => {

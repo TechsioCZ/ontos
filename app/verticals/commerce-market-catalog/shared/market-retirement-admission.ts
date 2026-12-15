@@ -92,7 +92,9 @@ export const RetireMarketActionSettlementPendingProblemSchema = makeProblemDetai
     committedResult: MarketRetirementSettlementPending.fields.committedResult,
     pendingSettlement: Schema.Literal(true),
     resolution: Schema.Literal('RECOVER_ORIGINAL_EFFECT'),
-    retryCommand: Schema.Literal(false),
+    // The retirement is committed; only its settlement is pending. Resending the original command with its
+    // Idempotency-Key is what completes the settlement, so a client that obeys this flag recovers.
+    retryCommand: Schema.Literal(true),
     sourceActionInvocationId: MarketRetirementSettlementPending.fields.sourceActionInvocationId,
   },
 );
@@ -104,7 +106,7 @@ export const mapMarketRetirementSettlementPendingProblem = (failure: MarketRetir
     detail: failure.reason,
     pendingSettlement: true,
     resolution: 'RECOVER_ORIGINAL_EFFECT',
-    retryCommand: false,
+    retryCommand: true,
     sourceActionInvocationId: failure.sourceActionInvocationId,
     status: RetireMarketActionSettlementPendingProblemSchema.fields.status.literal,
     title: 'Market retirement settlement pending',

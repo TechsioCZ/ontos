@@ -49,8 +49,10 @@ const assortmentRoutines = (signatures: readonly string[]) =>
 const runtimeRoutines = assortmentRoutines([
   'lock_decision_set_fence(uuid)',
   'read_guest_coverage_verification(uuid,uuid,jsonb)',
+  'read_guest_purchase_candidates(uuid,uuid,jsonb)',
   'read_guest_visibility_candidates(uuid,uuid,jsonb)',
   'record_guest_browse_context(uuid,uuid,jsonb)',
+  'record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
   'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
 ]);
 

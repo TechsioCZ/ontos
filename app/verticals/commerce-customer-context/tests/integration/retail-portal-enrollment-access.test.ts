@@ -391,6 +391,19 @@ const readProfile = (scenario: RetailScenario, person: 'customer' | 'administrat
     ),
   );
 
+/** Who really wrote the customer's access, as Core records it beside the attributed-to columns. */
+const customerAccessExecutors = (scenario: RetailScenario) =>
+  scenario.fixture.admin
+    .execute<{ readonly change: string; readonly executor: string; readonly kind: string; readonly record: string }>(
+      sql`select change, record_kind as record, executor_principal_id::text as executor, executor_kind as kind
+        from core.access_write_provenance
+        where tenant_id = ${scenario.realm.tenantId}::uuid and subject_principal_id = ${scenario.customerId}::uuid
+          and record_kind in ('assignment', 'membership')
+        order by record_kind`,
+      'objects',
+    )
+    .pipe(Effect.orDie);
+
 /** The question the Privacy consent self-service asks: may this customer manage its consents here? */
 const checkConsent = (scenario: RetailScenario) =>
   personAssertion(scenario, 'customer').pipe(
@@ -458,7 +471,8 @@ it.live(
         expect(another.body).toMatchObject({ code: 'ENROLLMENT_EVIDENCE_INSUFFICIENT' });
 
         // The continuation's bind for the Attempt the Storefront client started commits the binding and the
-        // customer's portal access together; the rows are the customer's own, not the machine's.
+        // customer's portal access together. The access columns are attributed to the customer; the provenance
+        // beside them names the Storefront client that really wrote the rows.
         const bound = yield* bind(scenario, scenario.attemptId);
         expect(bound.status).toBe(200);
         expect(bound.body).toMatchObject({ outcome: 'BINDING_ACTIVATED', state: 'ACTIVE' });
@@ -473,6 +487,14 @@ it.live(
             { recordedBy: scenario.customerId, status: 'active' },
           ],
         });
+        const written = { change: 'created', executor: scenario.realm.storefrontPrincipalId, kind: 'system' };
+        expect(yield* customerAccessExecutors(scenario)).toStrictEqual(
+          // One assignment per portal role, and the person's tenant and company memberships.
+          ['assignment', 'assignment', 'assignment', 'membership', 'membership'].map((record) => ({
+            ...written,
+            record,
+          })),
+        );
 
         // The customer now reads its own profile and may manage its consents, through the real gate.
         const profile = yield* readProfile(scenario, 'customer');

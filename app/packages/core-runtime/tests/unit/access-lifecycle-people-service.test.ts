@@ -173,6 +173,7 @@ const serviceOver = (holdings: readonly ReturnType<typeof holding>[], fixture: S
         }),
       loadCatalogSnapshot: () => Effect.succeed(Option.some(catalog)),
       loadTenantPeople: () => Effect.succeed(intent),
+      loadWriteProvenance: () => Effect.succeed([]),
     },
     projection: {
       reconcileTenant: () =>

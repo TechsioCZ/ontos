@@ -25,6 +25,13 @@ const TrustedPrincipalContextFieldsSchema = Schema.Struct({
   impersonatedByPrincipalId: Schema.optionalKey(ImpersonatedByPrincipalIdSchema),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   principalId: PrincipalIdSchema,
+  /**
+   * Set by the Shell with `tenantContextOnly` for a session assertion issued for one named company-free Action:
+   * Core then runs that Action and no other operation under it.
+   */
+  tenantActionKey: Schema.optionalKey(nonEmptyString.check(Schema.isMaxLength(300))),
+  /** Set by the Shell: this assertion runs only operations that refuse a Legal Entity. */
+  tenantContextOnly: Schema.optionalKey(Schema.Literal(true)),
   tenantId: TenantIdSchema,
   trustedStorefrontId: Schema.optionalKey(TrustedStorefrontIdSchema),
 });
@@ -83,6 +90,12 @@ export const TrustedPrincipalContextSchema = TrustedPrincipalContextFieldsSchema
             path: ['trustedStorefrontId'],
           },
         ]
+      : []),
+    ...(context.tenantContextOnly === true && context.legalEntityId !== undefined
+      ? [{ issue: 'a Tenant-context-only principal carries no legal entity', path: ['tenantContextOnly'] }]
+      : []),
+    ...(context.tenantActionKey !== undefined && context.tenantContextOnly !== true
+      ? [{ issue: 'a principal bound to an Action is Tenant-context-only', path: ['tenantActionKey'] }]
       : []),
   ]),
 );

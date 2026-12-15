@@ -32,6 +32,8 @@ it.layer(Layer.merge(NodeServices.layer, FetchHttpClient.layer))('CCC native rec
           'close',
           'deployment',
           'migrate',
+          'observe',
+          'setFault',
         ]);
       }),
     ),

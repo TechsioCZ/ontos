@@ -33,6 +33,7 @@ import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './s
 const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' } as const;
 const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
 const PRIVACY = { appId: 'privacy', moduleId: 'privacy.core' } as const;
+const PROMOTION = { appId: 'promotion', moduleId: 'commerce.promotion' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
@@ -59,6 +60,12 @@ const CUSTOMER_DELEGATION_PAIRS = [
   },
   {
     destination: { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
+    source: PRICING,
+  },
+  // The same display price when Promotion is installed (#1808): Pricing asks Promotion for the Current proof of every
+  // price calculation, offer-free ones included. Promotion's `pricing-delegation-surface` test pins what it admits.
+  {
+    destination: PROMOTION,
     source: PRICING,
   },
   /*

@@ -3,6 +3,7 @@ import type { Effect } from 'effect';
 
 import type { OperationalScope } from '../operations/context.ts';
 import type { ActionCollectorError } from './errors.ts';
+import { MandateIdSchema } from './mandate-execution.ts';
 import type {
   DataAccessEventInput,
   DeclaredDomainEvent,
@@ -61,8 +62,6 @@ export type { TrustedPrincipalContext } from './principal-context.ts';
 
 const CorrelationIdSchema = decodedStringBrand(transportIdentifier, 'CorrelationId');
 const IdempotencyKeySchema = decodedStringBrand(nonEmptyString, 'IdempotencyKey');
-/** A mandate is only a lookup handle; possession never confers execution authority. */
-const MandateIdSchema = decodedStringBrand(Schema.String.check(Schema.isUUID()), 'MandateId');
 const TraceIdSchema = decodedStringBrand(transportIdentifier, 'TraceId');
 
 export const ActionTransportMetadataSchema = Schema.Struct({

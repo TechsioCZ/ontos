@@ -5,6 +5,8 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/promotion-client.ts",
+    "./api/issue-promotion-proof-action": "./shared/apis/issue-promotion-proof-action.ts",
+    "./api/issue-promotion-proof-action/client": "./src/api/issue-promotion-proof-action-client.ts",
     "./resources/promotion": "./shared/resources/promotion.ts",
     "./resources/voucher": "./shared/resources/voucher.ts"
   },
@@ -18,7 +20,7 @@
     "serve": "ultramodern serve",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
     "test:unit": "rstest --project unit",
-    "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration",
+    "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "drizzle-kit migrate --config drizzle.config.ts",
     "db:check": "drizzle-kit check --dialect postgresql --out ./drizzle --output text",
@@ -29,6 +31,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
+    "@app/promotion-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@effect/platform-node": "4.1.4",

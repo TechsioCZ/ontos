@@ -1,8 +1,20 @@
-import { Option, Schema } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import {
+  AuthenticationNamespaceIdSchema,
+  AuthenticationNamespaceRegistrationSchema,
+} from '../../src/auth/external-identity-contracts.ts';
+import {
+  AuthenticationNamespaceRegistry,
+  makeAuthenticationNamespaceRegistry,
+} from '../../src/auth/external-identity/verifier.ts';
 import { managedPrincipalsRead, selfApiKeyBindingsRead } from '../../src/auth/principal-administration-reads.ts';
-import { projectReadResultFields } from '../../src/reads/definition.ts';
+import { getReadHandler, projectReadResultFields } from '../../src/reads/definition.ts';
+import type { TestAccessOutcome } from '../../src/testing/access-gate.ts';
+import { makeReadTestHarness } from '../../src/testing/reads.ts';
 
 /**
  * O58/A1: the Core identity administration reads carry sensitive field groups. A caller that lacks a
@@ -103,3 +115,82 @@ it('omits every declared self API-key field when its group is denied, keeping th
   expect(projected.items).toHaveLength(1);
   expect(projected.items[0]).toEqual({});
 });
+
+const staffNamespaceId = Schema.decodeSync(AuthenticationNamespaceIdSchema)('test.staff.better-auth.v1');
+const staffNamespaces = makeAuthenticationNamespaceRegistry([
+  Schema.decodeSync(AuthenticationNamespaceRegistrationSchema)({
+    allowedAudiences: ['core-runtime-test'],
+    authenticationNamespaceId: staffNamespaceId,
+    provider: 'test-provider',
+    requiresOperationAdmission: false,
+    reservationPrincipalKind: 'human',
+    subjectTypes: ['user'],
+    trustedAttesterPrincipalIds: [],
+  }),
+]);
+const managedScope = {
+  ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+    authBindingId: '11111111-1111-4111-8111-111111111111',
+    authContextRef: 'better-auth-session:managed-principals',
+    authMethod: 'session',
+    principalId: '22222222-2222-4222-8222-222222222222',
+    tenantId: '33333333-3333-4333-8333-333333333333',
+  }),
+  authenticationNamespaceId: staffNamespaceId,
+  correlationId: 'managed-principals',
+};
+
+/** The real Read lifecycle, factory and handler over a scripted gate and scripted SQL. */
+const managedOrdering = (nameGrant: TestAccessOutcome) =>
+  Effect.gen(function* listManagedPrincipals() {
+    const harness = yield* makeReadTestHarness({
+      access: {
+        'core.identity.principal.list-managed': 'allowed',
+        'core.identity.principal.read-authentication-metadata': 'allowed',
+        'core.identity.principal.read-personal-data': nameGrant,
+      },
+      executeOwnerQuery: () => Effect.succeed([]),
+      operationTime: DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-01T12:00:00.000Z')),
+      ownerAuthorizationDecision: 'allowed',
+      scope: managedScope,
+    });
+    yield* harness.runtime.runRead({
+      input: { limit: 10, offset: 0 },
+      principal: managedScope,
+      registration: managedPrincipalsRead,
+      transport: { correlationId: managedScope.correlationId },
+    });
+    return harness.snapshot().ownerQueries[0]?.sql.split(' order by ')[1]?.split(' limit ')[0];
+  }).pipe(Effect.scoped, Effect.provideService(AuthenticationNamespaceRegistry, staffNamespaces));
+
+it.layer(NodeCrypto.layer)('managed principal name ordering', (suite) => {
+  suite.effect('orders by the name only for a caller that may read it', () =>
+    Effect.gen(function* nameOrdering() {
+      const ties = '"core"."principals"."principal_id" asc, "core"."principal_auth_bindings"."created_at" asc';
+      expect(yield* managedOrdering('allowed')).toBe(`"core"."principals"."display_name" asc, ${ties}`);
+      expect(yield* managedOrdering('denied')).toBe(ties);
+    }),
+  );
+});
+
+it.effect('treats a missing field decision on the managed list as a denial', () =>
+  Effect.gen(function* missingDecision() {
+    const asked: boolean[] = [];
+    yield* getReadHandler(managedPrincipalsRead)(
+      { limit: 10, offset: 0 },
+      {
+        readKey: managedPrincipalsRead.descriptor.readKey,
+        scope: managedScope,
+        services: {
+          listManaged: ({ orderByDisplayName }) =>
+            Effect.sync(() => {
+              asked.push(orderByDisplayName);
+              return { items: [], nextOffset: Option.none() };
+            }),
+          listSelf: () => Effect.die('unused self list'),
+        },
+      },
+    );
+    expect(asked).toEqual([false]);
+  }),
+);

@@ -27,6 +27,7 @@ import { pricePersistenceForScope } from '../../src/services/price-persistence.s
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
 import { priceGroupSourcePricesPersistenceForScope } from '../../src/persistence/price-group-source-prices-persistence.ts';
 import type { PriceGroupSourcePricesRequest } from '../../shared/apis/price-group-source-prices.ts';
+import { deletePriceSourceRows } from '../support/price-source-rows.ts';
 
 const tenantId = 'e7600000-0000-4000-8000-000000000001';
 const legalEntityId = 'e7600000-0000-4000-8000-000000000002';
@@ -181,46 +182,7 @@ const withGroupSourcePrices = (database: PricingTestDatabase, input: PriceGroupS
     }),
   );
 
-const cleanup = (admin: PricingTestDatabase) =>
-  admin.transaction((transaction) =>
-    Effect.gen(function* cleanupPriceSourceProvenance() {
-      yield* transaction.execute(
-        sql`delete from pricing.price_fee_action_result_receipts where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(
-        sql`delete from pricing.price_fee_action_invocation_claims where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(
-        sql`delete from pricing.price_source_assertion_deliveries where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(sql`delete from pricing.price_source_assertions where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(
-        sql`delete from pricing.price_invocation_receipts where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(
-        sql`delete from pricing.price_schedule_acknowledgements where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(sql`delete from pricing.price_schedule_heads where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(sql`delete from pricing.price_schedule_entries where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(sql`delete from pricing.price_schedule_revisions where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(sql`delete from pricing.price_revisions where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(sql`delete from pricing.quantity_tier_set_heads where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(
-        sql`delete from pricing.quantity_tier_set_revisions where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(sql`delete from pricing.quantity_tier_set_roots where tenant_id = ${tenantId}::uuid`);
-      yield* transaction.execute(
-        sql`delete from pricing.price_candidate_set_heads where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(
-        sql`delete from pricing.price_candidate_set_revisions where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(
-        sql`delete from pricing.price_candidate_set_roots where tenant_id = ${tenantId}::uuid`,
-      );
-      yield* transaction.execute(sql`delete from pricing.prices where tenant_id = ${tenantId}::uuid`);
-    }),
-  );
+const cleanup = (admin: PricingTestDatabase) => deletePriceSourceRows(admin, tenantId);
 
 it.live('binds one exact canonical revision to one stable owner fact and retains every delivery', () =>
   Effect.scoped(

@@ -40,7 +40,10 @@ import {
   makeIssue788MaterialEvidence,
   makeIssue788Quotation,
 } from './support/issue-788-confirmation.fixture.ts';
-import { makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
+import {
+  makeIssue779PreRoundScenario,
+  mergeIssue779PromotionCompositions,
+} from './support/issue-779-line-value.fixture.ts';
 
 const quoteAcceptedAt = '2026-09-28T12:00:10.000Z';
 
@@ -56,8 +59,6 @@ const mergePreRoundLines = (
   const [secondRawLine] = second.rawComposition.lines;
   const firstPromotion = first.rawComposition.promotionComposition;
   const secondPromotion = second.rawComposition.promotionComposition;
-  const [firstPromotionLine] = firstPromotion.kind === 'PROMOTION_SELECTED' ? firstPromotion.composition.lines : [];
-  const [secondPromotionLine] = secondPromotion.kind === 'PROMOTION_SELECTED' ? secondPromotion.composition.lines : [];
   if (
     firstDecisionLine === undefined ||
     secondDecisionLine === undefined ||
@@ -66,9 +67,7 @@ const mergePreRoundLines = (
     firstRawLine === undefined ||
     secondRawLine === undefined ||
     firstPromotion.kind !== 'PROMOTION_SELECTED' ||
-    secondPromotion.kind !== 'PROMOTION_SELECTED' ||
-    firstPromotionLine === undefined ||
-    secondPromotionLine === undefined
+    secondPromotion.kind !== 'PROMOTION_SELECTED'
   ) {
     throw new Error('Issue #789 fixture requires two complete original Pricing lines');
   }
@@ -99,11 +98,11 @@ const mergePreRoundLines = (
       decision,
       lines: [firstBoundRaw, secondBoundRaw],
       promotionComposition: {
-        composition: {
-          ...firstPromotion.composition,
+        composition: mergeIssue779PromotionCompositions(
+          firstPromotion.composition,
+          secondPromotion.composition,
           decision,
-          lines: [firstPromotionLine, secondPromotionLine],
-        },
+        ),
         kind: 'PROMOTION_SELECTED',
       },
     },

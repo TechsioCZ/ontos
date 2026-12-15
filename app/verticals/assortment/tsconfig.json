@@ -25,6 +25,7 @@
   "references": [
     { "path": "../../packages/assortment-contracts" },
     { "path": "../../packages/assortment-storefront-contracts" },
+    { "path": "../../packages/catalog-customer-product-contracts" },
     { "path": "../../packages/catalog-selection-contracts" },
     { "path": "../../packages/commerce-customer-context-contracts" },
     { "path": "../../packages/party-registry-currentness-contracts" },

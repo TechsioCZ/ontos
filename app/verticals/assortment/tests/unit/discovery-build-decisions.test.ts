@@ -21,7 +21,7 @@ import { readAssortmentDecisionSetV1 } from '../../src/services/decision-set-rea
 import type { DecisionSetReadTransaction } from '../../src/services/decision-set-reader.ts';
 import type { GuestPolicyContext } from '../../src/services/discovery-build-decisions.ts';
 import { evaluateGuestBuildBatch, readGuestPolicyValidity } from '../../src/services/discovery-build-decisions.ts';
-import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-candidates.ts';
 
 const id = (sequence: number) => `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`;
 const tenantId = id(1);

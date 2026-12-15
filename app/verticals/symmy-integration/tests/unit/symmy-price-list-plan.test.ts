@@ -82,6 +82,7 @@ const build = (
   rows: ReturnType<typeof rowsOf>,
   overrides: {
     readonly idempotencyKey?: string;
+    readonly legalEntityId?: string;
     readonly receivedAt?: DateTime.Utc;
     readonly template?: SymmyFixtureExecutionPlan;
     readonly tenantId?: string;
@@ -91,7 +92,7 @@ const build = (
   buildSymmyPriceListPlan({
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'price-key-1',
-    legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
+    legalEntityId: overrides.withoutLegalEntity === true ? undefined : (overrides.legalEntityId ?? legalEntityId),
     receivedAt: overrides.receivedAt ?? DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
     route: { mappingVersion: 'route-mapping', routeId },
     rows,
@@ -99,7 +100,22 @@ const build = (
     tenantId: Schema.decodeUnknownSync(SymmyRequestTenantSchema)(overrides.tenantId ?? tenantId),
   });
 
+const recordOf = (plan: Option.Option<SymmyFixtureExecutionPlan>) =>
+  Option.getOrThrow(plan).items.find(({ source }) => source.entityKind === 'PRICE')?.source.sourceRecordId;
+
 describe('Symmy price list plan from the public rows', () => {
+  it.effect('gives the price of two companies on one source route two source records, and a replay the same one', () =>
+    Effect.gen(function* qualifiesRecord() {
+      const rows = rowsOf(list('cz-wholesale', [price('4')]));
+      const first = recordOf(yield* build(rows));
+      const replay = recordOf(yield* build(rows, { idempotencyKey: 'another-key' }));
+      const otherCompany = recordOf(yield* build(rows, { legalEntityId: '88888888-8888-4888-8888-888888888888' }));
+      expect(first).toBeDefined();
+      expect(replay).toBe(first);
+      expect(otherCompany).not.toBe(first);
+    }),
+  );
+
   it.effect('maps a list without prices to one Price Group create that carries no fence', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(yield* build(rowsOf(list('cz-wholesale'))));

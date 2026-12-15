@@ -122,7 +122,18 @@ Communications prepares and releases; the adapter validates and submits. The pub
 
 The recomputed digest must equal the one stored with the revision and, when the pin has one, the
 pinned one (`pinned_template_content_mismatch`). A pin without a digest uses the verified stored one
-and is never rewritten. Only a `text` placeholder marked `ownerSupplied` gets a value from the source
+and is never rewritten. For such a pin the check shows only that the stored revision is intact, not
+that it is the text that was pinned, and the intent keeps showing a pin without a digest.
+
+Each of these checks reads the original request scope, not the scope the pin was taken from. In mode
+B a pinned English message needs the Czech revision that a new decision for that scope would use
+(R-D7): a Legal Entity that ever activated its own Czech text is answered by that history alone, and
+only one that never did by the Tenant-wide text. The pin itself is never selected again.
+
+This is fixed forward. An earlier Communications build is not a supported rollback target while
+intents are pending, because it does not ask the same Current questions about them.
+
+Only a `text` placeholder marked `ownerSupplied` gets a value from the source
 owner, and only when the pinned revision declares it. Only the Counterparty invitation type marks one (its
 `companyName`); the three Auth types mark none. A released
 value that is blank counts as left out, and one with surrounding space is neither trimmed nor sent;
@@ -167,7 +178,7 @@ asked for that slot and may not fill it.
 - After the attempt begins and immediately before the call permit, the source, the original recipient
   and endpoint, Privacy and every linked document owner are asked once more. Anything that moved refuses
   the call (`CURRENT_GATE`, nothing sent) and the redelivered evaluation records the owner's own stop.
-  Auth's own verdict is not re-read there (ruling 2, below).
+  Auth's safe assessment is part of this reading (the limit of ruling 2, below, starts after it).
 - Before anything is bound, the prepared links are held against the pins they were made from: revision
   1, a Core Media Asset, the original recipient, one document per slot, and exactly the document and
   Asset pinned at each position. A mismatch stops the message with the closed document reasons and binds
@@ -200,10 +211,11 @@ Portal Auth is the only source owner that publishes both Reads.
 - An issuance Auth holds no record of stops the message for good at the handoff
   (`SOURCE_OCCURRENCE_UNKNOWN`). An Auth that cannot be asked, or answers about another issuance, is
   asked again.
-- Auth is last asked by the protected release, after every other owner. Between it and the provider
-  call lie only Communications' own transactions: the content is held in memory, and a redelivery or
-  restart releases again. An invalidation in that interval is not seen; Auth's link or code stays the
-  authority on its use (owner ruling 2 of 2026-12-02, T3-16).
+- Auth is last asked by the final reading before the call permit, after the protected release. Between
+  that reading and the provider call lie only Communications' own permit transaction and the call: the
+  content is held in memory, and a redelivery or restart releases again. An invalidation in that
+  interval is not seen; Auth's link or code stays the authority on its use (owner ruling 2 of
+  2026-12-02, T3-16).
 - The release is Auth's own check, not an echo. It serves only an intent that Communications decided
   `PENDING_HANDOFF` for the issuance's request, as Auth recorded that decision; a request with no
   recorded decision is unavailable (retryable), never a release. Auth pins the template content digest
@@ -259,7 +271,9 @@ purpose version, activity or legal basis.
   piece of evidence across revisions. Evidence is typed (`ACKNOWLEDGEMENT`, `APPROVAL` or
   `EXECUTION_EFFECT`, with issuer, target and observation time). `ACHIEVED` or `PARTIAL` needs an
   `EXECUTION_EFFECT` issued by the role holder or the obligation's responsible owner, about the exact
-  target, with its observation time, on the first record and on every revision (AD-6). An
+  target, with its observation time, on the first record and on every revision (AD-6). `ACHIEVED`
+  also needs the whole obligation evidenced: an effect for every affected scope, or one about the role
+  holder as a whole that was not already held while the obligation was not achieved (#1790). An
   acknowledgement or a human claim alone never completes an obligation; such a refusal is final (422).
   The kind and the issuer are stated by the caller: they are a declared claim, not proof that the effect
   happened. The responsible owner is fixed per obligation: a migrated row without one needs a new

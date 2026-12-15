@@ -28,6 +28,7 @@ import type { ActiveApplicationCompositionServiceContract, OperationalScope } fr
 import { ActiveApplicationCompositionService, loadActiveApplicationComposition } from '@app/core-runtime';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-support';
+import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
 import {
   PricingMaterialEvidenceFenceSourceSchema,
   PricingSetBackedMaterialEvidenceFenceSourceSchema,
@@ -57,11 +58,15 @@ import type {
   CurrentPricingDecisionMarketEvidenceRead,
   CurrentPricingDecisionPromotionEvidenceRead,
 } from './current-pricing-decision-external-owner-evidence.ts';
-import { makePromotionModuleNotInstalledFinalFenceGateway } from './promotion-module-not-installed-final-fence.ts';
+import { makePricingPromotionOwnerFinalFenceGateway } from './promotion-owner-final-fence.ts';
+import type { PricingPromotionOwnerForRequest } from './promotion-owner-final-fence.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
+import { promotionOwnerMaterial } from './promotion-source-evidence.ts';
 import {
   requirePricingCatalogOperation,
   requirePricingMarketFenceOperation,
   requirePricingPriceGroupOperation,
+  requirePricingPromotionOperation,
 } from './pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from './pricing-operation-requirements.ts';
 
@@ -130,6 +135,7 @@ interface LiveDependencies {
     readonly execute: CustomerExecutor;
   };
   readonly market: { readonly acquire: OwnerGatewayConnectionAcquire; readonly execute: MarketExecutor };
+  readonly promotionReplay: PricingPromotionOwnerForRequest;
   readonly validation: PricingExternalOwnerEvidenceValidationService;
 }
 
@@ -183,7 +189,7 @@ interface SourceInput {
     readonly verificationRef: string;
   }[];
   readonly effectiveAt: SourceInstant;
-  readonly family: 'COMMERCIAL_CONTEXT';
+  readonly family: 'COMMERCIAL_CONTEXT' | 'PROMOTION';
   readonly ownerEvaluation?: {
     readonly evaluatedAt: SourceInstant;
     readonly evaluationMode: 'CURRENT_AT_OWNER_EVALUATION';
@@ -804,20 +810,93 @@ const makeCustomerContextReader = (
   }),
 });
 
+const readSelectedPromotion = Effect.fn('CurrentPricingDecisionPromotionEvidence.readSelected')(
+  function* readSelectedPromotion(
+    environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
+    replayFor: PricingPromotionOwnerForRequest,
+    context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+    composition: PricingPromotionCompositionReady,
+  ) {
+    const { currentnessEvidence, promotion } = composition;
+    if (environment.requirements !== undefined) {
+      yield* requirePricingPromotionOperation(environment.requirements.promotionReplay).pipe(
+        Effect.mapError(mapFailure(PROMOTION_OWNER, 'Promotion owner operation is unavailable')),
+      );
+    }
+    const verified = yield* replayFor({
+      compositionRevision: environment.compositionRevision,
+      requestCorrelation: environment.requestCorrelation,
+      scope: environment.scope,
+    })(currentnessEvidence.replay, context.request.decision).pipe(
+      Effect.mapError(mapFailure(PROMOTION_OWNER, 'Promotion owner could not replay the retained proof')),
+    );
+    const material =
+      verified.claim === 'CURRENT'
+        ? promotionOwnerMaterial({ application: promotion, currentness: currentnessEvidence, verified })
+        : undefined;
+    if (verified.claim !== 'CURRENT' || material === undefined) {
+      return yield* failed(
+        'UNVERIFIABLE',
+        PROMOTION_OWNER,
+        'Promotion material changed after the contribution was calculated',
+      );
+    }
+    const verifiedAt = DateTime.formatIso(verified.verifiedAt);
+    const evidence = yield* sourceEvidence({
+      completeness: {
+        nextApplicabilityBoundary: DateTime.formatIso(verified.currentThrough),
+        observedAt: verifiedAt,
+        ownerRevision: verified.ownerRevision,
+        scope: verified.completenessEvidence.scope,
+      },
+      currentFacts: material.currentFacts,
+      effectiveAt: context.effectiveAt,
+      family: 'PROMOTION',
+      ownerEvaluation: { evaluatedAt: verifiedAt, evaluationMode: 'CURRENT_AT_OWNER_EVALUATION' },
+      ownerModuleId: PROMOTION_OWNER,
+      ownerRootRef: material.ownerRootRef,
+      predicateRef: material.predicateRef,
+      requestedAt: context.requestedAt,
+      tenantId: context.request.decision.tenantId,
+      verificationRef: material.verificationRef,
+    }).pipe(Effect.mapError(mapFailure(PROMOTION_OWNER, 'Promotion source proof is unverifiable')));
+    const fenceSource = yield* Schema.decodeUnknownEffect(
+      Schema.toType(PricingSetBackedMaterialEvidenceFenceSourceSchema),
+    )({
+      sourceEvidence: evidence,
+      verificationMaterial: {
+        application: promotion,
+        currentness: currentnessEvidence,
+        kind: 'PROMOTION_APPLICABILITY_AUTHORITY',
+      },
+    }).pipe(Effect.mapError(mapFailure(PROMOTION_OWNER, 'Promotion fence material is unverifiable')));
+    return {
+      fenceSource,
+      kind: 'PROMOTION_SELECTED',
+      publication: {
+        composition,
+        expectedOwnerRootRef: material.ownerRootRef,
+        expectedPredicateRef: material.predicateRef,
+        requestedAt: context.requestedAt,
+        sourceEvidence: evidence,
+      },
+    } satisfies CurrentPricingDecisionPromotionEvidenceRead;
+  },
+);
+
 const makePromotionReader = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-  applicationComposition?: ActiveApplicationCompositionServiceContract,
+  {
+    applicationComposition,
+    promotionReplay: replayFor,
+  }: Pick<LiveDependencies, 'applicationComposition' | 'promotionReplay'>,
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionPromotionEvidence.loadFresh')(function* loadFresh(
     context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
   ) {
     const selected = context.commercialTotal.sourceEvidence.preRound.rawComposition.promotionComposition;
     if (selected.kind === 'PROMOTION_SELECTED') {
-      return yield* failed(
-        'UNAVAILABLE',
-        PROMOTION_OWNER,
-        'Selected Promotion evidence requires the owner replay endpoint tracked by #894',
-      );
+      return yield* readSelectedPromotion(environment, replayFor, context, selected.composition);
     }
     if (applicationComposition === undefined) {
       return yield* failed(
@@ -827,8 +906,9 @@ const makePromotionReader = (
       );
     }
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const gateway = makePromotionModuleNotInstalledFinalFenceGateway(
+    const gateway = makePricingPromotionOwnerFinalFenceGateway(
       loadActiveApplicationComposition(applicationComposition),
+      replayFor,
     );
     yield* gateway
       .verifyOpaqueProofsAgainstCurrentState({
@@ -863,7 +943,7 @@ export const makeCurrentPricingDecisionExternalOwnerEvidenceLivePort = (
     catalog: makeCatalogReader(environment, dependencies.catalog),
     customerContext: makeCustomerContextReader(environment, dependencies.customerContext),
     market: makeMarketReader(environment, dependencies.market),
-    promotion: makePromotionReader(environment, dependencies.applicationComposition),
+    promotion: makePromotionReader(environment, dependencies),
     validation: dependencies.validation,
   });
 
@@ -885,6 +965,7 @@ export const currentPricingDecisionExternalOwnerEvidencePortFromEnvironment = (
         catalog: { acquire, execute: executeCatalog, executeCompatibility: executeCatalogCompatibility },
         customerContext: { acquire, execute: executeCustomer },
         market: { acquire, execute: executeMarket },
+        promotionReplay: (promotionEnvironment) => pricingPromotionOwnerFor(promotionEnvironment, crypto),
         validation,
       } satisfies Omit<LiveDependencies, 'applicationComposition'>;
       return makeCurrentPricingDecisionExternalOwnerEvidenceLivePort(

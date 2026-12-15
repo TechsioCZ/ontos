@@ -17,7 +17,7 @@ export const SymmyStockBatchResponseSchema = Schema.Struct({
       ...SymmyItemOutcomeSchema.fields,
       itemKey: SymmyStockRowSchema.fields.itemKey,
       locationKey: SymmyStockRowSchema.fields.locationKey,
-      outcome: Schema.Literals(['accepted', 'partial', 'not_accepted']),
+      outcome: Schema.Literals(['accepted', 'partial', 'not_accepted', 'indeterminate']),
     }),
   ),
 });

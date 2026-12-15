@@ -1,0 +1,34 @@
+{
+  "name": "@app/promotion-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Promotion-owned public merchandise proof verification contract and generated Effect client.",
+  "type": "module",
+  "exports": {
+    "./domain/promotion-evaluation-request": "./src/domain/promotion-evaluation-request.ts",
+    "./resources/promotion": "./src/resources/promotion.ts",
+    "./resources/voucher": "./src/resources/voucher.ts",
+    "./verify-promotion-proof": "./src/apis/verify-promotion-proof.ts",
+    "./verify-promotion-proof/client": "./src/api/verify-promotion-proof-client.ts"
+  },
+  "scripts": {
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6"
+  },
+  "ontosContractOwner": {
+    "appId": "promotion",
+    "moduleApis": [
+      "verify-promotion-proof"
+    ],
+    "moduleId": "commerce.promotion",
+    "packageName": "@app/promotion"
+  }
+}

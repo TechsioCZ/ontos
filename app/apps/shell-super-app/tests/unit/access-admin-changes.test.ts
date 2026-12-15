@@ -99,6 +99,7 @@ const itemView = (overrides: Partial<AccessChangesItemView> = {}): AccessChanges
   capabilityKey: CAPABILITY,
   catalogSnapshotId: CATALOG,
   createdAt: instant(3, 9),
+  declaration: {},
   holders: [
     {
       assignmentIncarnationId: INCARNATION,
@@ -400,11 +401,11 @@ it.effect('answers 401 for a request with no session and never asks the gate', (
   }),
 );
 
-it.effect('ships Novinky read-and-preview only until the real gate proves every write', () =>
-  Effect.gen(function* shipsReadOnlyUntilProven() {
+it.effect('refuses every Novinky write while the composition provides the closed gate', () =>
+  Effect.gen(function* closedGateRefusesWrites() {
     const commands = scriptedCommands({});
     const bff = bffOf({ commands: commands.service, writes: false });
-    // The shipped gate is closed, and its reason is the one a person is shown.
+    // A closed gate reports its reason, which is the one a person is shown.
     expect(accessChangesWire.writeAvailability({ available: false, reason: WRITES_PENDING_REAL_GATE })).toEqual({
       available: false,
       reason: WRITES_PENDING_REAL_GATE,

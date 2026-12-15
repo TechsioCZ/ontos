@@ -272,6 +272,7 @@ export const findPartySourceTargetMetadata = Effect.fn('PartyClientSourceEvidenc
         sourceInputFingerprint: sql<
           string | null
         >`${partyMatchDecisions.evidenceEvaluation}->>'sourceInputFingerprint'`,
+        suppliedFactsDiffer: sql<string | null>`${partyMatchDecisions.evidenceEvaluation}->>'suppliedFactsDiffer'`,
       })
       .from(partyMatchDecisions)
       .where(

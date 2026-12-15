@@ -18,6 +18,7 @@ import { InventoryBackendConfigurationSchema } from '../../shared/domain/invento
 import { ExternalStockCorrelationResolutionSchema } from '../../shared/domain/external-stock-correlation.ts';
 import type { ExternalStockCorrelationResolution } from '../../shared/domain/external-stock-correlation.ts';
 import { PhysicalStockEffectRecordSchema } from '../../shared/domain/physical-stock-effect.ts';
+import { StockItemSchema } from '../../shared/domain/stock-item.ts';
 import { StockPositionSchema } from '../../shared/domain/stock-position.ts';
 import { makeInventorySourceAssertionEvaluator } from '../../src/domain/inventory-source-assertion-evaluator.ts';
 
@@ -186,6 +187,18 @@ const resolved = (kind: 'ITEM' | 'LOCATION', selected = true): ExternalStockCorr
     target: kind === 'ITEM' ? { _tag: 'STOCK_ITEM', ref: itemRef } : { _tag: 'STOCK_LOCATION', ref: locationRef },
   });
 
+const stockItem = (retiredAt: string | null = null) =>
+  Schema.decodeUnknownSync(StockItemSchema)({
+    createdAt: '2026-01-01T00:00:00.000Z',
+    exactSelectionMeaning: { id: 'catalog-variant:primary', kind: 'PRODUCT_VARIANT' },
+    lifecycle: retiredAt === null ? 'CURRENT' : 'RETIRED',
+    retiredAt,
+    revision: retiredAt === null ? 1 : 2,
+    stockItemRef: itemRef,
+    unitRef,
+  });
+const currentStockItem = { read: () => Effect.succeed(Option.some(stockItem())) };
+
 /* oxlint-disable sonarjs/no-nested-functions -- In-memory owner ports keep the public evaluation seam explicit; expires: 2027-03-31. */
 const makePersistence = () =>
   Effect.gen(function* makeMemoryPersistence() {
@@ -202,6 +215,7 @@ const makeEvaluator = (
   persistence: InventorySourceAssertionPersistence,
   effects: readonly ReturnType<typeof effect>[] = [],
   selected = true,
+  retiredAt: string | null = null,
 ) =>
   makeInventorySourceAssertionEvaluator({
     correlations: {
@@ -210,6 +224,7 @@ const makeEvaluator = (
     effects: { listAppliedForPosition: () => Effect.succeed(effects) },
     persistence,
     positions: { read: () => Effect.succeed(Option.some(position)) },
+    stockItems: { read: () => Effect.succeed(Option.some(stockItem(retiredAt))) },
   });
 /* oxlint-enable sonarjs/no-nested-functions */
 
@@ -250,6 +265,7 @@ describe('Inventory Source Assertion quantity and Source Coverage Evidence', () 
         effects: { listAppliedForPosition: () => Effect.succeed([]) },
         persistence,
         positions: { read: () => Effect.succeed(Option.some(position)) },
+        stockItems: currentStockItem,
       });
 
       const result = yield* evaluator.evaluate({ proposal: proposal(), selectedConfiguration: configuration });
@@ -409,6 +425,7 @@ describe('Inventory Source Assertion quantity and Source Coverage Evidence', () 
         effects: { listAppliedForPosition: () => Effect.succeed([]) },
         persistence,
         positions: { read: () => Effect.succeed(Option.some(position)) },
+        stockItems: currentStockItem,
       });
 
       const failure = yield* Effect.flip(
@@ -416,6 +433,25 @@ describe('Inventory Source Assertion quantity and Source Coverage Evidence', () 
       );
       expect(Schema.is(InventorySourceAssertionRejected)(failure)).toBe(true);
       expect(failure.reason).toBe('POSITION_SCOPE_MISMATCH');
+    }),
+  );
+
+  it.effect('refuses an observation from the retirement of the Stock Item on and keeps an earlier one', () =>
+    Effect.gen(function* retiredStockItemBoundary() {
+      const { persistence, stored } = yield* makePersistence();
+      const evaluateRetiredAt = (retiredAt: string) =>
+        makeEvaluator(persistence, [], true, retiredAt).evaluate({
+          proposal: proposal(),
+          selectedConfiguration: configuration,
+        });
+
+      for (const retiredAt of [observedAt, '2026-09-24T09:59:59.999Z']) {
+        const failure = yield* Effect.flip(evaluateRetiredAt(retiredAt));
+        expect(failure).toMatchObject({ reason: 'STOCK_ITEM_RETIRED' });
+      }
+      expect(yield* Ref.get(stored)).toEqual([]);
+      const earlier = yield* evaluateRetiredAt('2026-09-24T10:00:00.001Z');
+      expect(Schema.is(DeterminateInventorySourceAssertionEvaluationSchema)(earlier)).toBe(true);
     }),
   );
 

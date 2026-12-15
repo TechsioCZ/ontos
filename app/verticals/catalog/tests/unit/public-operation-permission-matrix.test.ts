@@ -92,6 +92,7 @@ import { colorCurrentRead } from '../../src/api/color-current.read.ts';
 import { colorHistoryRead } from '../../src/api/color-history.read.ts';
 import { catalogMediaCurrentRead } from '../../src/api/catalog-media-current.read.ts';
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
+import { catalogDocumentDisclosureRead } from '../../src/api/catalog-document-disclosure.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
 import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
 import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
@@ -100,6 +101,7 @@ import { discoveryClassificationsRead } from '../../src/api/discovery-classifica
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
+import { selectionStockMeaningRead } from '../../src/api/selection-stock-meaning.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
@@ -235,6 +237,7 @@ const reads = [
   colorHistoryRead,
   catalogMediaCurrentRead,
   catalogDocumentCurrentRead,
+  catalogDocumentDisclosureRead,
   catalogSourceResolutionRead,
   catalogProductInventoryRead,
   catalogSearchCurrentnessRead,
@@ -243,6 +246,7 @@ const reads = [
   guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
+  selectionStockMeaningRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
   assortmentProductClassificationBatchV1Read,

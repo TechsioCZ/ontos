@@ -1,10 +1,12 @@
 import type { ContentChangeEntry, ContentChangesResponse } from '@app/content-contracts/content-changes';
+import { ChangePositionSchema } from '@app/content-contracts/content';
 import { ContentChangesResponseSchema } from '@app/content-contracts/content-changes';
 import { PublishedContentResponseSchema } from '@app/content-contracts/published-content';
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import type { PublishedContentSetCursor } from '@app/content-contracts/published-content-set';
 import { subjectKeyOf, subjectOfKey } from '@app/content-contracts/subject';
+import { ContentUseSchema } from '@app/content-contracts/use';
 import type { ContentUse } from '@app/content-contracts/use';
 import { Effect, Option, Schema } from 'effect';
 
@@ -33,6 +35,21 @@ type Invalidation =
   | { readonly contentId: string; readonly kind: 'publication'; readonly variantId: string }
   | { readonly hostKey: string; readonly kind: 'host' }
   | { readonly kind: 'selection'; readonly language: string; readonly use: ContentUse };
+
+/** What a consumer writes to its own store. Nothing in it says a copy may still be served. */
+const StoredSchema = Schema.fromJsonString(
+  Schema.Struct({
+    copies: Schema.Array(
+      Schema.Struct({
+        language: Schema.String,
+        text: Schema.optionalKey(PublishedContentResponseSchema),
+        use: ContentUseSchema,
+      }),
+    ),
+    position: Schema.optionalKey(ChangePositionSchema),
+    proved: Schema.Boolean,
+  }),
+);
 
 const keyOf = (use: ContentUse, language: string) => `${use.useKey}|${subjectKeyOf(use.subject)}|${language}`;
 
@@ -123,16 +140,23 @@ export interface PublishedReads {
 }
 type PublishedRead = <Input>(input: Input) => Effect.Effect<Pick<ContentResponse, 'body' | 'status'>>;
 
-export const referenceConsumer = (content: PublishedReads) => {
+/** `stored` is what an earlier run saved: a restarted consumer holds it and serves none of it before a read. */
+export const referenceConsumer = (content: PublishedReads, stored?: string) => {
   const { askChanges, askPublished, askSet } = content;
-  const copies = new Map<string, Copy>();
+  const restored = stored === undefined ? undefined : Schema.decodeUnknownSync(StoredSchema, strict)(stored);
+  const copies = new Map<string, Copy>(
+    restored?.copies.map((copy) => [keyOf(copy.use, copy.language), { ...copy, confirmed: false }]),
+  );
   /** The change position every copy is at least as new as; none before a first traversal. */
-  let position = Option.none<number>();
+  let position = Option.fromUndefinedOr(restored?.position);
+  /** Whether the last traversal proved the keys held to be the whole set. */
+  let proved = restored?.proved ?? false;
 
   /** The client may no longer read: nothing it holds is served again. */
   const stop = () => {
     copies.clear();
     position = Option.none();
+    proved = false;
   };
   const unconfirm = (matches: (copy: Copy) => boolean) => {
     for (const [key, copy] of copies) {
@@ -218,6 +242,7 @@ export const referenceConsumer = (content: PublishedReads) => {
       const named = new Set<string>();
       let cursor: PublishedContentSetCursor | undefined;
       let first: number | undefined;
+      proved = false;
       unconfirm(() => true);
       for (let page = 1; page <= pages; page += 1) {
         const response = yield* askSet(cursor === undefined ? { context: {}, limit } : { context: {}, cursor, limit });
@@ -238,8 +263,8 @@ export const referenceConsumer = (content: PublishedReads) => {
         yield* between(page);
         cursor = answer.nextCursor;
         if (answer.traversalFinished) {
-          const proved = answer.completeness !== undefined;
-          if (proved) {
+          const complete = answer.completeness !== undefined;
+          if (complete) {
             for (const key of [...copies.keys()].filter((held) => !named.has(held))) {
               copies.delete(key);
             }
@@ -247,6 +272,8 @@ export const referenceConsumer = (content: PublishedReads) => {
           position = Option.some(first);
           yield* reread();
           yield* sync();
+          // A refusal while catching up cleared the store: nothing is proved of an empty one.
+          proved = complete && Option.isSome(position);
           return { proved };
         }
       }
@@ -255,6 +282,8 @@ export const referenceConsumer = (content: PublishedReads) => {
 
   return {
     bootstrap,
+    /** Whole only after a proved traversal, and only while every copy held is confirmed. */
+    complete: () => proved && [...copies.values()].every(({ confirmed }) => confirmed),
     /** The keys the consumer holds at all, served or not. */
     held: () => [...copies.keys()].toSorted(),
     /** A signal grants nothing and carries no text: it only makes the consumer read again. */
@@ -264,6 +293,14 @@ export const referenceConsumer = (content: PublishedReads) => {
       }
       yield* reread();
     }),
+    save: () =>
+      Schema.encodeSync(StoredSchema)({
+        copies: [...copies.values()].map(({ language, text, use }) =>
+          text === undefined ? { language, use } : { language, text, use },
+        ),
+        proved,
+        ...Option.match(position, { onNone: () => ({}), onSome: (at) => ({ position: at }) }),
+      }),
     /** What the consumer would show for a use: a confirmed published copy, or nothing. */
     served: (useKey: string, language = 'cs', subject?: ContentUse['subject']) => {
       const copy = copies.get(keyOf(subject === undefined ? { useKey } : { subject, useKey }, language));

@@ -1255,9 +1255,9 @@ const materialBindsDecision = (
       'PROMOTION_APPLICABILITY_AUTHORITY',
       ({ application, currentness }) =>
         sourceEvidence !== undefined &&
-        application.acceptedRequest.candidateRef === candidateRef &&
+        application.applicationSet.tenantId === decision.tenantId &&
+        application.ownerDecisionRevision === currentness.ownerEvidence.ownerRevision &&
         currentness.candidateRef === candidateRef &&
-        application.acceptedRequest.exactPredicateRef === sourceEvidence.request.ownerScope.predicateRef &&
         currentness.exactPredicateRef === sourceEvidence.request.ownerScope.predicateRef &&
         currentness.ownerEvidence.currentness.evaluatedAt <= evaluatedAt,
     ),

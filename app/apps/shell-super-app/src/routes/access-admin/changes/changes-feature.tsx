@@ -6,7 +6,13 @@ import { browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 import { ChangesClientFailure, changesFailureNotice } from './changes-client.ts';
 import type { ChangesClient, ChangesListView } from './changes-client.ts';
 import { canConfirmPreview, canPreviewDecision, previewMatchesSelection } from './changes-model.ts';
-import type { ChangeDecision, ChangePreviewView, ChangeReceiptView, ChangesNotice } from './changes-model.ts';
+import type {
+  ChangeDecision,
+  ChangePreviewView,
+  ChangeReceiptView,
+  ChangeRoleChoice,
+  ChangesNotice,
+} from './changes-model.ts';
 import { ChangesView } from './changes-view.tsx';
 
 export const ChangesFeature = ({
@@ -77,10 +83,16 @@ export const ChangesFeature = ({
     clearSelection();
     run(client.list(), (result) => {
       setList(result);
+      // Again now that the items are here: the form takes its default roles only when it mounts.
+      clearSelection();
       setRequiresRefresh(false);
     });
   };
-  const requestPreview = (ids: readonly string[], decision: ChangeDecision) => {
+  const requestPreview = (
+    ids: readonly string[],
+    decision: ChangeDecision,
+    roleChoices: readonly ChangeRoleChoice[] = [],
+  ) => {
     if (pending.current || requiresRefresh) {
       return;
     }
@@ -91,7 +103,7 @@ export const ChangesFeature = ({
       return;
     }
     run(
-      client.preview(selected, decision).pipe(
+      client.preview(selected, decision, roleChoices).pipe(
         Effect.flatMap((result) =>
           createAccessAdministrationIdempotencyKey().pipe(
             Effect.map((key) => ({ key, result })),
@@ -152,6 +164,7 @@ export const ChangesFeature = ({
         run(client.list(list.nextCursor), (result) => {
           const additional = result.items.filter((item) => !loaded.has(item.id));
           setList({ ...result, items: [...list.items, ...additional] });
+          clearSelection();
         });
       }}
       onPreview={requestPreview}

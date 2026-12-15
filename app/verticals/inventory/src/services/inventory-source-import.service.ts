@@ -45,6 +45,7 @@ import { inventorySourceAssertionPersistenceForScope } from '../persistence/inve
 import type { InventorySourceConflictPersistence } from './inventory-source-conflict.service.ts';
 import { inventorySourceImportLedgerPersistenceForScope } from '../persistence/inventory-source-import-ledger-repository.ts';
 import { inventoryPhysicalStockEffects } from '../persistence/physical-stock-effect-table.ts';
+import { stockItemReaderForScope } from '../persistence/stock-item-repository.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- The import Action finalizes #837 evidence before its existing single immutable ledger append; expires: 2027-03-31.
 import { makeInventorySourceConflictOutcomeFinalizer } from './inventory-source-conflict-import.service.ts';
@@ -259,6 +260,7 @@ export const inventorySourceImportService = (
   const assertions = inventorySourceAssertionPersistenceForScope(transaction, scope);
   const configurations = inventoryBackendConfigurationPersistenceForScope(transaction, scope);
   const ledger = inventorySourceImportLedgerPersistenceForScope(transaction, scope);
+  const stockItems = stockItemReaderForScope(transaction, scope);
   const evaluator = makeInventorySourceAssertionEvaluator({
     correlations: {
       resolve: (input) => correlations.resolve(input).pipe(Effect.mapError(sourceAssertionUnavailable)),
@@ -296,6 +298,9 @@ export const inventorySourceImportService = (
     persistence: assertions,
     positions: {
       read: (positionRef) => positions.read(positionRef).pipe(Effect.mapError(sourceAssertionUnavailable)),
+    },
+    stockItems: {
+      read: (stockItemRef) => stockItems.read(stockItemRef).pipe(Effect.mapError(sourceAssertionUnavailable)),
     },
   });
   const finalizeOutcome = makeInventorySourceConflictOutcomeFinalizer({

@@ -13,6 +13,7 @@ import {
   assetCurrentRead,
   assetDownloadRead,
   assetMetadataRead,
+  changeDocumentLinkAction,
   confirmAssetAction,
   coreActionCatalog,
   recordAssetIntegrityFailureAction,
@@ -57,10 +58,11 @@ const integrity = recordAssetIntegrityFailureAction.descriptor;
 const metadata = assetMetadataRead.descriptor;
 const download = assetDownloadRead.descriptor;
 const current = assetCurrentRead.descriptor;
-const ACTIONS = [upload, confirm, rename, integrity] as const;
-const ALL = [upload, confirm, rename, integrity, metadata, download, current] as const;
+const documentLink = changeDocumentLinkAction.descriptor;
+const ACTIONS = [upload, confirm, rename, integrity, documentLink] as const;
+const ALL = [upload, confirm, rename, integrity, documentLink, metadata, download, current] as const;
 
-/** The declarations of the seven capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
+/** The declarations of the eight capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
 const EXPECTED = {
   confirm: {
     key: 'core.media.asset.confirm',
@@ -80,6 +82,16 @@ const EXPECTED = {
     placement: { group: 'media', level: 'basic' },
     risk: 'routine',
     selectors: [],
+  },
+  // Which document of a document owner an asset is (#1791): it bounds what the owner workload may download, so it is
+  // critical and held by a person.
+  documentLink: {
+    key: 'core.media.document-link.change',
+    kind: 'action',
+    modes: ['run', 'propose', 'approve'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'critical',
+    selectors: ['all'],
   },
   download: {
     key: 'core.media.asset-download.read',
@@ -138,12 +150,13 @@ it('declares each existing capability under its own key with the audited kind, r
   expect(integrity.accessDeclaration).toEqual(EXPECTED.integrity);
   expect(metadata.accessDeclaration).toEqual(EXPECTED.metadata);
   expect(download.accessDeclaration).toEqual(EXPECTED.download);
+  expect(documentLink.accessDeclaration).toEqual(EXPECTED.documentLink);
   expect(current.accessDeclaration).toEqual(EXPECTED.current);
 });
 
-it('gives the seven capabilities seven distinct keys, all prefixed by the Core Media owner and none shared', () => {
+it('gives the eight capabilities eight distinct keys, all prefixed by the Core Media owner and none shared', () => {
   const keys = ALL.map((descriptor) => descriptor.accessDeclaration?.key ?? '');
-  expect(new Set(keys).size).toBe(7);
+  expect(new Set(keys).size).toBe(8);
   for (const key of keys) {
     expect(key.startsWith('core.media.')).toBe(true);
   }
@@ -176,12 +189,16 @@ it('is protected and Core-owned on every entrypoint, so the one gate always asks
   expect(current.entrypoint).toMatchObject({ access: 'read', role: 'api' });
 });
 
-it('is routine on every capability but the download, and only the rename may be proposed or approved', () => {
+it('is routine on every capability but the download and the link, and only the rename and the link may be proposed', () => {
   // The integrity record is run-only too: a proposal keeps no proof, and a proof is a service, never a payload.
   expect(integrity.accessDeclaration?.modes).toEqual(['run']);
   for (const [name, declaration] of Object.entries(EXPECTED)) {
     // Bytes leaving Core are never routine: the download is sensitive, so an agent is refused it (design-part-2, D-H).
-    expect(declaration.risk).toBe(name === 'download' ? 'sensitive' : 'routine');
+    const raised = new Map<string, string>([
+      ['documentLink', 'critical'],
+      ['download', 'sensitive'],
+    ]);
+    expect(declaration.risk).toBe(raised.get(name) ?? 'routine');
   }
   expect(download.accessDeclaration?.risk).not.toBe('routine');
   expect(download.accessDeclaration?.modes).toEqual(['run']);
@@ -191,6 +208,7 @@ it('is routine on every capability but the download, and only the rename may be 
   expect(metadata.accessDeclaration?.modes).toEqual(['run']);
   expect(current.accessDeclaration?.modes).toEqual(['run']);
   expect(rename.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
+  expect(documentLink.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
 });
 
 it('names the one exact record on exactly the record-scoped capabilities, never a name, key or storage location', () => {
@@ -221,7 +239,7 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(rename.accessDeclaration?.selectors).toEqual(['all']);
 });
 
-it('rides the machine carrier on the upload legs and the integrity record only, with Core Media workload keys', () => {
+it('rides the machine carrier on the upload legs, the integrity record and the download only', () => {
   expect(upload.accessWorkload?.workloads).toEqual(['core.media.ingest']);
   expect(confirm.accessWorkload?.workloads).toEqual(['core.media.ingest']);
   // Recording proven corruption is its own workload: the ingest binding of an uploader never records integrity.
@@ -230,19 +248,21 @@ it('rides the machine carrier on the upload legs and the integrity record only, 
   // Rename and the metadata read are human and agent only: a bound machine is refused by the declaration carrier.
   expect(rename.accessWorkload).toBeUndefined();
   expect(metadata.accessWorkload).toBeUndefined();
-  // The download is human only too: a bound machine never downloads, and an agent is refused (sensitive read).
-  expect(download.accessWorkload).toBeUndefined();
+  // The download admits one document owner workload beside people (#1791); an agent is refused (sensitive read).
+  expect(download.accessWorkload?.workloads).toEqual(['core.media.catalog-document-download']);
+  // The owner workload cannot change the link that bounds what it downloads.
+  expect(documentLink.accessWorkload).toBeUndefined();
   // Current is a consumer's read decided as the requester: no machine carrier.
   expect(current.accessWorkload).toBeUndefined();
   // Only Current accepts a module that relays its requester, and only Catalog and Content; the requester's own right
   // decides.
   expect(current.accessActor).toMatchObject({ callers: ['catalog', 'content'], subject: 'rights' });
-  for (const other of [upload, confirm, rename, integrity, metadata, download]) {
+  for (const other of [upload, confirm, rename, integrity, documentLink, metadata, download]) {
     expect(other.accessActor).toBeUndefined();
   }
 });
 
-it('lists exactly the seven existing keys in the access catalog, with no duplicate and no workload entry', () => {
+it('lists exactly the eight existing keys in the access catalog, with no duplicate and no workload entry', () => {
   const descriptors = ALL.flatMap((descriptor) =>
     descriptor.accessDeclaration === undefined
       ? []
@@ -258,12 +278,14 @@ it('lists exactly the seven existing keys in the access catalog, with no duplica
     'core.media.asset.confirm',
     'core.media.asset.upload',
     'core.media.display-filename.rename',
+    'core.media.document-link.change',
   ]);
 });
 
 it('has no Core Media Action beyond the audited ones', () => {
   const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
+    'core.media.change-document-link',
     'core.media.confirm-asset',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
@@ -301,7 +323,7 @@ const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* al
 });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the seven audited keys, and none of the still-open keys exists before its operation', () =>
+  suite.effect('are exactly the eight audited keys, and none of the still-open keys exists before its operation', () =>
     Effect.gen(function* sourceKeys() {
       const declared = new Set<string>();
       for (const [, text] of yield* allSources()) {
@@ -317,6 +339,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarat
         'core.media.asset.confirm',
         'core.media.asset.upload',
         'core.media.display-filename.rename',
+        'core.media.document-link.change',
       ]);
       for (const open of OPEN_DECLARATIONS) {
         expect(declared.has(open), `${open} is declared before its operation exists`).toBe(false);

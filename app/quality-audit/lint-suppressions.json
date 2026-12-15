@@ -63,7 +63,7 @@
     "max-classes-per-file": 5,
     "no-duplicate-imports": 1,
     "no-negated-condition": 2,
-    "no-unused-vars": 18,
+    "no-unused-vars": 17,
     "oxc/no-barrel-file": 22,
     "perfectionist/sort-object-types": 1,
     "perfectionist/sort-objects": 29,

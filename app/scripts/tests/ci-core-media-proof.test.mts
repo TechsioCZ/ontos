@@ -100,6 +100,8 @@ it('requires every case, runs the digest guard with its own setting and records 
     path.join(directory, 'mise'),
     [
       '#!/bin/sh',
+      // A restore hold inherited from the caller's environment must not reach any run of the proof.
+      'printenv CORE_MEDIA_RESTORE_HOLD >/dev/null && exit 1',
       'guard="$(printenv CORE_MEDIA_DIGEST_STEP_TIMEOUT_MS || echo unset)"',
       String.raw`printf "%s|%s|%s|%s|%s\n" "$D20_E2E_REQUIRED" "$guard" "$CORE_MEDIA_S3_ENDPOINT" "$SPICEDB_ENDPOINT" "$*" >>"$LAUNCHES"`,
       '',
@@ -114,6 +116,7 @@ it('requires every case, runs the digest guard with its own setting and records 
       cwd: app,
       env: {
         CORE_MEDIA_EVIDENCE_DIR: evidence,
+        CORE_MEDIA_RESTORE_HOLD: '[{"tenantId":"*"}]',
         LAUNCHES: launches,
         ONTOS_CI_CORE_MEDIA_COMPOSITION_PORT: '19012',
         ONTOS_CI_CORE_MEDIA_ENGINE_RELAY_PORT: '19011',

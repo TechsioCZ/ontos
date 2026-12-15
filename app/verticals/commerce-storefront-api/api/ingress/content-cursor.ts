@@ -23,8 +23,19 @@ export interface ContentCursorBinding {
 }
 
 const SealedSchema = Schema.fromJsonString(
-  Schema.Struct({ expiresAt: Schema.Finite, position: PublishedContentSetCursorSchema }),
+  Schema.Struct({
+    expiresAt: Schema.Finite,
+    position: PublishedContentSetCursorSchema,
+    /** An earlier page of the traversal left out a use the edge cannot decide: the traversal never answers complete. */
+    undecidedUseLeftOut: Schema.Boolean,
+  }),
 );
+
+/** Where a traversal continues, and whether any page before it left out a use the edge cannot decide. */
+export interface ContentCursorPosition {
+  readonly position: PublishedContentSetCursor;
+  readonly undecidedUseLeftOut: boolean;
+}
 const encodeContext = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const utf8 = new TextEncoder();
 
@@ -46,14 +57,14 @@ const associatedData = (binding: ContentCursorBinding) =>
 export const sealContentCursor = Effect.fn('ContentCursor.seal')(function* seal(
   key: Aead.Key,
   binding: ContentCursorBinding,
-  position: PublishedContentSetCursor,
+  { position, undecidedUseLeftOut }: ContentCursorPosition,
 ) {
   const aead = yield* Aead.Aead;
   const random = yield* SecureRandom.SecureRandom;
   const expiresAt = (yield* Clock.currentTimeMillis) + Duration.toMillis(CURSOR_LIFETIME);
   const [plaintext, nonce, aad] = yield* Effect.all(
     [
-      Schema.encodeEffect(SealedSchema)({ expiresAt, position }).pipe(Effect.orDie),
+      Schema.encodeEffect(SealedSchema)({ expiresAt, position, undecidedUseLeftOut }).pipe(Effect.orDie),
       random.randomBytes(NONCE_BYTES),
       associatedData(binding),
     ],
@@ -78,13 +89,13 @@ export const openContentCursor = Effect.fn('ContentCursor.open')(
       aad,
       nonce: bytes.subarray(0, NONCE_BYTES),
     });
-    const { expiresAt, position } = yield* Schema.decodeUnknownEffect(SealedSchema)(
+    const { expiresAt, position, undecidedUseLeftOut } = yield* Schema.decodeUnknownEffect(SealedSchema)(
       new TextDecoder().decode(plaintext),
     );
     if ((yield* Clock.currentTimeMillis) >= expiresAt) {
       return yield* new ContentCursorRefused();
     }
-    return position;
+    return { position, undecidedUseLeftOut } satisfies ContentCursorPosition;
   },
   Effect.catchTags({
     CryptoError: () => new ContentCursorRefused(),

@@ -1,6 +1,12 @@
 import type { PgClient } from '@effect/sql-pg';
 import { Effect } from 'effect';
 
+/**
+ * The Core table of the OntOS Search staff entries, whose title is a Content's internal name. A first build sweeping
+ * the database, another test file's included, writes them on its own schedule, so an entry is there or not yet.
+ */
+export const STAFF_ENTRY_TABLE = 'core.search_structured_entries';
+
 const quoted = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 
 /**

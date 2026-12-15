@@ -1,11 +1,12 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Latch, Result, Schema } from 'effect';
+import { Deferred, Effect, Latch, Result, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
 
 import {
+  AccessDeclarationFactsSchema,
   DecideAccessChangesResponseSchema,
   ListAccessChangesResponseSchema,
   PreviewAccessChangesResponseSchema,
@@ -17,8 +18,8 @@ import { routeMeta } from '../../src/routes/[lang]/access/changes/route.meta.ts'
 import type { AuthenticatedHomePageModel } from '../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
 import { ChangesClientFailure } from '../../src/routes/access-admin/changes/changes-client.ts';
-import type { ChangesClient } from '../../src/routes/access-admin/changes/changes-client.ts';
-import { ChangeRoleDiff } from '../../src/routes/access-admin/changes/changes-diff.tsx';
+import type { ChangesClient, ChangesListView } from '../../src/routes/access-admin/changes/changes-client.ts';
+import { ChangeDeclaration, ChangeRoleDiff } from '../../src/routes/access-admin/changes/changes-diff.tsx';
 import { ChangesFeature } from '../../src/routes/access-admin/changes/changes-feature.tsx';
 import {
   canConfirmPreview,
@@ -53,6 +54,7 @@ const routine: ChangeItemView = {
   batchEligible: true,
   capabilityKey: 'core.shell.test.read',
   catalogSnapshotId: 'catalog-1',
+  declaration: {},
   id: 'routine',
   kind: 'new',
   lineage: [],
@@ -61,6 +63,7 @@ const routine: ChangeItemView = {
   risk: 'routine',
   roleNames: {},
   status: 'pending',
+  suggestedRoleIds: ['role-readers'],
   suggestedRoles: ['Readers'],
   widening: false,
 };
@@ -81,6 +84,7 @@ const previewFor = (
   legalEntityId: null,
   requiresNamedEffect: items.some((item) => !isBatchEligible(item)),
   roleChanges: [],
+  roleChoices: [],
   token: 'preview-1',
   undoSkips: [],
 });
@@ -179,6 +183,26 @@ it('declares a private, non-indexable tenant system page with its own protected 
   expect(routeMeta.accessDeclaration.key).toBe('shell-super-app.access-changes.page');
 });
 
+it('lists exactly the declaration facts a release changed, before and after', () => {
+  const before = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({
+    capabilityKey: 'core.shell.test.read',
+    kind: 'read',
+    modes: ['run', 'propose'],
+    risk: 'routine',
+    selectors: ['assigned'],
+  });
+  render(
+    <ShellCopy>
+      <ChangeDeclaration declaration={{ after: { ...before, modes: ['run'], selectors: ['all'] }, before }} />
+    </ShellCopy>,
+  );
+  expect(screen.getByRole('row', { name: /declaration\.modes/u }).textContent).toContain('mode.propose');
+  expect(screen.getByRole('row', { name: /declaration\.selectors/u }).textContent).toContain('role.scopeAll');
+  // Unchanged facts are not listed, so a change is never lost among them.
+  expect(screen.queryByRole('row', { name: /declaration\.risk/u })).toBeNull();
+  expect(screen.queryByRole('row', { name: /declaration\.permission/u })).toBeNull();
+});
+
 it('renders exact role revisions and before/after cells without claiming one revision per item', () => {
   render(
     <ChangeRoleDiff
@@ -240,6 +264,7 @@ it('uses authoritative widening and batch eligibility, not P1 risk-only classifi
         batchEligible: false,
         capabilityKey: 'core.shell.test.read',
         catalogSnapshotId: '10000000-0000-4000-8000-000000000001',
+        declaration: {},
         holders: [],
         id: '10000000-0000-4000-8000-000000000002',
         kind: 'new',
@@ -338,6 +363,54 @@ it.effect('invalidates a routine preview when the selection changes', () =>
     );
     expect(screen.queryByRole('button', { name: key('adopt') })).toBeNull();
     expect(decide).not.toHaveBeenCalled();
+  }),
+);
+
+const twoRoles: ChangeItemView = {
+  ...routine,
+  capabilityKey: 'core.shell.pair.read',
+  id: 'pair',
+  roleNames: { 'role-editors': 'Editors', 'role-readers': 'Readers' },
+  suggestedRoleIds: ['role-readers', 'role-editors'],
+  suggestedRoles: ['Readers', 'Editors'],
+};
+
+it.effect('previews a batch with the roles the person left checked, never every suggested one', () =>
+  Effect.gen(function* batchRoleChoice() {
+    const user = userEvent.setup();
+    const preview = rstest.fn(makeClient([twoRoles, another]).preview);
+    show([twoRoles, another], { ...makeClient([twoRoles, another]), preview });
+    for (const item of [twoRoles, another]) {
+      yield* Effect.promise(() =>
+        user.click(screen.getByRole('checkbox', { name: `${key('selectItem')}${item.capabilityKey}` })),
+      );
+    }
+    yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: 'Editors' })));
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('previewBatch') })));
+    expect(preview.mock.calls.map((call) => call[2])).toEqual([[{ itemId: 'pair', roleIds: ['role-readers'] }]]);
+  }),
+);
+
+it.effect('starts every suggested role checked for an item that Load more brings in', () =>
+  Effect.gen(function* loadMoreDefaults() {
+    const user = userEvent.setup();
+    // A real request answers later: the form has already remounted by the time the page arrives.
+    const page = yield* Deferred.make<ChangesListView>();
+    const list = rstest.fn(() => Deferred.await(page));
+    render(
+      <ChangesFeature
+        client={{ ...makeClient([routine]), list }}
+        initial={{ items: [routine], nextCursor: 'page-2', writeAvailability: { available: true, reason: '' } }}
+        initialNotice={null}
+      />,
+      { wrapper: ShellCopy },
+    );
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('loadMore') })));
+    yield* Deferred.succeed(page, { items: [twoRoles], nextCursor: null });
+    for (const name of ['Readers', 'Editors']) {
+      const box = yield* Effect.promise(() => screen.findByRole('checkbox', { name }));
+      expect(box).toHaveProperty('checked', true);
+    }
   }),
 );
 

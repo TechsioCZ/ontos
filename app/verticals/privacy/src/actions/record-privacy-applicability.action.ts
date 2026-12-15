@@ -25,6 +25,7 @@ import type { ProcessingPurposeRepositoryService } from '../persistence/processi
 import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
 import { organizationBusinessSourceAuthorityForScope } from '../services/organization-business-applicability.service.ts';
 import type { OrganizationBusinessSourceAuthority } from '../services/organization-business-applicability.service.ts';
+import { processingPurposeUnavailable } from '../services/standing-source-scope.ts';
 import {
   PrivacyActionAuditEvidenceSchema,
   PrivacyActionErrorSchema,
@@ -237,17 +238,7 @@ export const recordPrivacyApplicabilityAction = defineAction(
     );
     return {
       authority,
-      getPurpose: (...args) =>
-        purposes.get(...args).pipe(
-          Effect.mapError((cause) => {
-            const error = new PrivacyOperationPersistenceError({
-              code: 'privacy_operation_persistence_unavailable',
-              reason: 'Processing Purpose authority is temporarily unavailable',
-            });
-            Object.defineProperty(error, 'cause', { configurable: true, value: cause });
-            return error;
-          }),
-        ),
+      getPurpose: (...args) => purposes.get(...args).pipe(Effect.mapError(processingPurposeUnavailable)),
       listApplicabilityPolicies: operations.listApplicabilityPolicies,
       listResponsibilities: operations.listResponsibilities,
       recordApplicability: operations.recordApplicability,

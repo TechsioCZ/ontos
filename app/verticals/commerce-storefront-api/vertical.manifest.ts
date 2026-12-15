@@ -25,6 +25,7 @@ import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-con
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
+import { GuestSessionsChannelApi } from '@app/commerce-storefront-api-contracts/guest-sessions';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 // </generated-module-manifest-imports>
 
@@ -60,6 +61,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'counterparty-profile': CounterpartyProfileChannelApi,
       'customer-enrollment-detail': CustomerEnrollmentDetailChannelApi,
       'customer-enrollments': CustomerEnrollmentsChannelApi,
+      'guest-sessions': GuestSessionsChannelApi,
       'invitation-acceptance': InvitationAcceptanceChannelApi,
       markets: MarketsChannelApi,
       me: MeChannelApi,

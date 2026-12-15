@@ -14,7 +14,7 @@ import {
 import {
   ApprovalStore,
   ApprovalStoreLive,
-  makeJoinedDrizzleApprovalStore,
+  joinedDrizzleApprovalStore,
 } from '../../src/access/approvals/drizzle-store.ts';
 import type { WitnessFacts } from '../../src/access/approvals/execution.ts';
 import { ActionInvocationRefSchema, witnessAuthorityOf } from '../../src/access/approvals/execution.ts';
@@ -30,6 +30,7 @@ import { makeApprovalsService } from '../../src/access/approvals/service.ts';
 import { makeAccessChangesDrizzleStore } from '../../src/access/changes/persistence/drizzle-store.ts';
 import type { AccessPrincipalKinds } from '../../src/access/enforcement/actor.ts';
 import { makeDrizzleAccessPrincipalKinds } from '../../src/access/enforcement/actor.ts';
+import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import type { AccessRecordProjectionPort } from '../../src/access/enforcement/record-projection-port.ts';
 import type { AccessScopeId, CapabilityKey, PrincipalId, ProposalId, TenantId } from '../../src/access/ids.ts';
 import {
@@ -45,7 +46,7 @@ import {
   TenantIdSchema,
 } from '../../src/access/ids.ts';
 import { callerTransactions, requestTransactions } from '../../src/access/intent/persistence.ts';
-import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import { joinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessMode, AuthorityWitness, Holder } from '../../src/access/model.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import type { DatabaseConfigValue } from '../../src/db/config.ts';
@@ -500,10 +501,10 @@ const liveApprovals = Effect.fn('LiveApprovalsFixture.make')(function* liveAppro
    */
   const joinedServices = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction),
+    intent: joinedTenantIntentLoader(transaction),
     join: joinedServices,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
-    records: makeJoinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
+    records: joinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
     transactions: callerTransactions(transaction),
   });
   const services: LiveApprovalServices = {
@@ -662,6 +663,12 @@ const inspectVoidApproval =
     });
 
 const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+/** The owner answers None for the record: it projects nothing, a definite answer. */
+const projectsNothingForRecord: AccessRecordProjectionPort = () => Effect.succeed(Option.none());
+/** The owner's projection cannot be read: unavailability, never a denial. */
+const failingProjection: AccessRecordProjectionPort = () =>
+  Effect.fail(accessDecisionUnavailable('the owner projection is down'));
 
 it.layer(nativeServices)('live approvals composition', (suite) => {
   suite.effect('proposes and approves a mandate from Core intent alone', () =>
@@ -1075,6 +1082,16 @@ it.layer(nativeServices)('live approvals composition', (suite) => {
         const theirs = yield* inspect({ ...live, recordProjection: projectionOf(JANA, []) });
         expect(theirs.map(({ reachesTarget }) => reachesTarget)).toStrictEqual([false]);
         expect(verdictOf(theirs, { expectedHolder: holder(EVA), scopeId: COMPANY_SCOPE, target: RECORD })).toBe('lost');
+
+        // The owner answers None for the record (it projects nothing for it): a definite "not reached", the
+        // same denial as another holder's record, and never the retryable unavailability below (T3-20).
+        const none = yield* inspect({ ...live, recordProjection: projectsNothingForRecord });
+        expect(none.map(({ reachesTarget }) => reachesTarget)).toStrictEqual([false]);
+        expect(verdictOf(none, { expectedHolder: holder(EVA), scopeId: COMPANY_SCOPE, target: RECORD })).toBe('lost');
+
+        // The owner's projection fails: that is unavailability, retryable, and not a "not reached" denial.
+        const failure = yield* Effect.flip(inspect({ ...live, recordProjection: failingProjection }));
+        expect(failure.code).toBe('approval_authority_unavailable');
       }),
     ),
   );

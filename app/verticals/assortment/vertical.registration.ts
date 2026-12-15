@@ -27,6 +27,7 @@ import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-c
 import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
+import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 import { visibilityRead } from './src/api/visibility.read.ts';
 // </generated-module-registration-imports>
@@ -64,6 +65,8 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
         import('@app/assortment-storefront-contracts/storefront-product-listing/client'),
       'storefront-product-visibility': () =>
         import('@app/assortment-storefront-contracts/storefront-product-visibility/client'),
+      'storefront-purchase-eligibility': () =>
+        import('@app/assortment-storefront-contracts/storefront-purchase-eligibility/client'),
       'verify-guest-discovery-coverage': () =>
         import('@app/assortment-contracts/verify-guest-discovery-coverage/client'),
       visibility: () => import('./src/api/visibility-client.ts'),
@@ -105,6 +108,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     stableRuleDetailRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
+    storefrontPurchaseEligibilityRead,
     verifyGuestDiscoveryCoverageRead,
     visibilityRead,
     // </generated-module-registration-reads>

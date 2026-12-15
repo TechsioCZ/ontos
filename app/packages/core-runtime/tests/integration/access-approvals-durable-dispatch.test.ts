@@ -15,7 +15,7 @@ import { freezeCommand } from '../../src/access/approvals/command.ts';
 import {
   ApprovalStore,
   ApprovalStoreLive,
-  makeJoinedDrizzleApprovalStore,
+  joinedDrizzleApprovalStore,
 } from '../../src/access/approvals/drizzle-store.ts';
 import { ActionInvocationRefSchema } from '../../src/access/approvals/execution.ts';
 import { ActionKeySchema, FrozenCommands } from '../../src/access/approvals/frozen-command.ts';
@@ -449,7 +449,7 @@ const dispatchFixture = Effect.fn('durableDispatchFixture')(function* dispatchFi
     const records =
       transaction === undefined
         ? store.recordsFor(scope)
-        : makeJoinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto).recordsFor(scope);
+        : joinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto).recordsFor(scope);
     const ports: ApprovalsPorts = {
       administrators: makeScriptedScopeAdministration([]),
       authority: projection,

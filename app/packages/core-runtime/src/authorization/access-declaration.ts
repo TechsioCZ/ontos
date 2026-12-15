@@ -127,7 +127,7 @@ const accessFieldClassSchema = Schema.String.check(
   Schema.isPattern(/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/u),
 );
 /** A bounded property path into a payload or result object, e.g. `priceRevisions.amount` (O18). */
-const accessPathSchema = Schema.String.check(
+export const accessPathSchema = Schema.String.check(
   Schema.isMaxLength(200),
   Schema.isPattern(/^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/u),
 );

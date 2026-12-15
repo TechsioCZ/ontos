@@ -7,6 +7,7 @@ import {
   makeOperationalScopeRepository,
   makeOperationalScopeResolver,
   scopedRoutineInvokerFromTransaction,
+  findPostgresFailure,
   TrustedPrincipalContextSchema,
   OntosModuleDeploymentContractSchema,
   makeActiveApplicationCompositionService,
@@ -17,7 +18,7 @@ import { makeTestOperationalScopeAccess } from '@app/core-runtime/testing/access
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import {
   PurchaseCurrencyPolicyAdministrationPayloadSchema,
@@ -862,6 +863,28 @@ const runOwnedPolicyAcceptance = Effect.fn('QuantityProfileAdmissionTests.ownedP
       transaction.execute(sql`select * from commerce_customer_context.persist_market_bootstrap_policy_state(
     ${tenantId}::uuid, ${legalEntityId}::uuid, 0::bigint, ${JSON.stringify(bootstrapPayload)}::jsonb)`),
     );
+    // The routine skips only identical rows, so a rewritten meaning still reaches the immutability guard.
+    const rewrittenBootstrap = {
+      completeness: { ...bootstrapPayload.completeness, ownerRevision: 'MARKET_BOOTSTRAP:2' },
+      state: {
+        ...bootstrapPayload.state,
+        generation: 2,
+        revisions: bootstrapPayload.state.revisions.map((revision) => ({ ...revision, reason: 'Rewritten history' })),
+      },
+    };
+    const rewritten = yield* Effect.exit(
+      scoped(runtime, (transaction) =>
+        transaction.execute(sql`select * from commerce_customer_context.persist_market_bootstrap_policy_state(
+    ${tenantId}::uuid, ${legalEntityId}::uuid, 1::bigint, ${JSON.stringify(rewrittenBootstrap)}::jsonb)`),
+      ),
+    );
+    expect(
+      Exit.isFailure(rewritten) &&
+        Option.exists(
+          findPostgresFailure(rewritten.cause),
+          ({ constraint }) => constraint === 'ccc_policy_revision_meaning_immutable',
+        ),
+    ).toBe(true);
     const bootstrapCandidates = yield* scoped(runtime, (transaction) =>
       transaction
         .execute<BootstrapCandidatesResult>(

@@ -736,6 +736,26 @@ const readinessMock = (request: Request, selected?: ReadinessWire) => {
     : Option.none();
 };
 
+/** The Inventory answer for the one imported row: accepted, or refused for the given reason. */
+const importSourceAssertionResult = (rejection: string | undefined) => {
+  const assertionId = '10000000-0000-4000-8000-000000000051';
+  const accepted = rejection === undefined ? 1 : 0;
+  return {
+    items: [
+      rejection === undefined
+        ? { assertionId, postEffectOnHand: { amount: '5', unitRef }, status: 'ACCEPTED' }
+        : { assertionId, reason: rejection, status: 'REJECTED' },
+    ],
+    summary: {
+      accepted,
+      allItemsDeterminate: true,
+      duplicates: 0,
+      indeterminate: 0,
+      rejected: 1 - accepted,
+      stale: 0,
+    },
+  };
+};
 const harness = (
   replay: boolean,
   selectedEffect = effect,
@@ -751,6 +771,7 @@ const harness = (
   definitionGroup = priceGroupA,
   reviseProblem?: ReviseProblem,
   readinessWire?: ReadinessWire,
+  importRejection?: string,
 ) => {
   const requests: Request[] = [];
   const events: string[] = [];
@@ -882,18 +903,7 @@ const harness = (
     }
     events.push(request.url.includes('/reads/') ? 'owner-recovery' : 'owner-write');
     if (request.url.includes('/actions/import-source-assertion')) {
-      return Promise.resolve(
-        Response.json({
-          items: [
-            {
-              assertionId: '10000000-0000-4000-8000-000000000051',
-              postEffectOnHand: { amount: '5', unitRef },
-              status: 'ACCEPTED',
-            },
-          ],
-          summary: { accepted: 1, allItemsDeterminate: true, duplicates: 0, indeterminate: 0, rejected: 0, stale: 0 },
-        }),
-      );
+      return Promise.resolve(Response.json(importSourceAssertionResult(importRejection)));
     }
 
     if (denyRecovery && request.url.includes('/reads/create-product-recovery')) {
@@ -1121,6 +1131,39 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
+  it.effect('settles a Stock row refused for a retired Item as invalid, not as a pending dependency', () => {
+    const h = harness(
+      false,
+      stockEffectForBackend('native-backend-A'),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      priceGroupA,
+      undefined,
+      undefined,
+      'STOCK_ITEM_RETIRED',
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({
+          ...h.input,
+          inventoryBackendId: 'native-backend-A',
+          readOriginalActionInvocation: () =>
+            Effect.succeed(
+              h.events.includes('owner-write')
+                ? Option.some({ actionInvocationId: invocationId, status: 'succeeded' })
+                : Option.none(),
+            ),
+        });
+        expect(outcome.status).toBe('invalid');
+      }),
+    );
+  });
+
   it.effect(
     'names exact conditional providers independently for the Product command and protected recovery Read',
     () => {

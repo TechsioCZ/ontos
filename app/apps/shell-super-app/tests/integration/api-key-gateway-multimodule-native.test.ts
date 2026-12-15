@@ -19,7 +19,7 @@ import {
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect, it } from 'effect-rstest';
-import { Config, Effect, Layer, Redacted, Schema } from 'effect';
+import { Clock, Config, DateTime, Duration, Effect, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { createLocalJWKSet, jwtVerify } from 'jose';
@@ -198,6 +198,15 @@ it.live(
           values(${randomUUID()},${randomUUID()},${tenantId},${actor.principalId},'integration.symmy-poll','active')`;
         // The poll workload admits the job read and the business reads, whose decoders now answer; a write still needs admit.
         expect(yield* malformedSymmyStatuses).toEqual([403, 403, 403, 400, 400]);
+        // An admitted, well-formed read whose owner is not running is unavailability, not a refusal.
+        const unreached = yield* client.get(
+          `${shell.baseUrl}${SYMMY_ROUTES.job.path.replace('{id}', '10000000-0000-4000-8000-000000000001')}`,
+          { headers: symmyHeaders },
+        );
+        expect([unreached.status, yield* unreached.json]).toMatchObject([
+          503,
+          { retryable: true, type: 'https://ontos.dev/problems/symmy-unavailable' },
+        ]);
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=now()
           where tenant_id=${tenantId} and principal_id=${actor.principalId} and workload_key='integration.symmy-poll' and status='active'`;
         yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
@@ -358,4 +367,58 @@ it.live(
       }),
     ).pipe(Effect.provide(services)),
   120_000,
+);
+
+it.live(
+  'answers a Symmy request as unavailable once the active release has expired',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* expiredShellRelease() {
+        const release = yield* resolveShellFixtureRelease();
+        const shellContract = createShellRuntimeContract(release.buildMarker);
+        // Current long enough to enrol the caller, then expired.
+        const snapshot = yield* makeApiKeyGatewayNativeComposition(
+          [makeModuleContractFixture({ appId: 'symmy-integration', moduleId: 'integration.symmy' })],
+          45_000,
+          {
+            document: yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(shellContract),
+            receiverDeployment: shellContract.deployment,
+          },
+        );
+        const ownedDatabase = yield* makeIsolatedNativeDatabaseFixture({
+          compositionSnapshot: snapshot,
+          mode: 'schema-only',
+          purpose: 'implementation-1096-registered-workload-gateway',
+        });
+        const admin = yield* PgClient.make({ url: Redacted.make(ownedDatabase.connections.admin.connectionString) });
+        const shell = yield* makeApiKeyGatewayNativeFixture({
+          ownedDatabase,
+          productionGate: true,
+          snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
+            snapshot,
+          ),
+        });
+        const tenantId = randomUUID();
+        yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale)
+      values(${tenantId},'Native release fixture',${tenantId},'active','en')`;
+        const actor = yield* bindUser(admin, tenantId, shell.providerUserId, 'integration');
+        const actorKey = yield* shell.issueFixtureProviderKey(actor);
+        yield* bindKey(admin, actor, actorKey.providerKeyId);
+        yield* actorKey.acknowledgeBinding;
+        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+          values(${randomUUID()},${randomUUID()},${tenantId},${actor.principalId},'integration.symmy-poll','active')`;
+        const remaining = DateTime.toEpochMillis(snapshot.validUntil) - (yield* Clock.currentTimeMillis);
+        yield* Effect.sleep(Duration.millis(Math.max(0, remaining) + 1000));
+        const response = yield* (yield* HttpClient.HttpClient).get(
+          `${shell.baseUrl}${SYMMY_ROUTES.job.path.replace('{id}', '10000000-0000-4000-8000-000000000001')}`,
+          { headers: { 'x-api-key': Redacted.value(actorKey.secret) } },
+        );
+        expect([response.status, yield* response.json]).toMatchObject([
+          503,
+          { retryable: true, type: 'https://ontos.dev/problems/symmy-unavailable' },
+        ]);
+        expect(yield* shell.releaseDiagnostics()).toEqual([{ reason: 'catalog_unavailable', stage: 'release' }]);
+      }),
+    ).pipe(Effect.provide(services)),
+  240_000,
 );

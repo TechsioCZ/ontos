@@ -8,7 +8,11 @@ import {
 import { SymmyInternalExecutionPlanSchema } from './symmy-job-execution.ts';
 import { SymmyPriceBatchSchema, SymmyPriceReviseFactsListSchema } from './symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema } from './symmy-price-list-batch.ts';
-import { SymmyProductPriceGroupFactsSchema, SymmyProductRowsSchema } from './symmy-product-batch.ts';
+import {
+  SymmyProductCatalogFactsSchema,
+  SymmyProductPriceGroupFactsSchema,
+  SymmyProductRowsSchema,
+} from './symmy-product-batch.ts';
 
 import { SymmyPolicyFixtureRouteKeySchema } from './symmy-policy-fixture-intents.ts';
 
@@ -23,6 +27,7 @@ const SymmyClientIdempotencyKeySchema = Schema.String.check(Schema.isPattern(/^[
 );
 
 interface AdmissionFields {
+  readonly catalogFacts?: unknown;
   readonly code?: unknown;
   readonly contractVersion?: unknown;
   readonly customers?: unknown;
@@ -37,8 +42,8 @@ interface AdmissionFields {
   readonly reviseFacts?: unknown;
   readonly routeKey: string;
 }
-const carriesNoProductSource = ({ priceGroupFacts, products }: AdmissionFields) =>
-  products === undefined && priceGroupFacts === undefined;
+const carriesNoProductSource = ({ catalogFacts, priceGroupFacts, products }: AdmissionFields) =>
+  products === undefined && priceGroupFacts === undefined && catalogFacts === undefined;
 const carriesNoCustomerSource = ({ customers, groupCustomerFacts, groupCustomers }: AdmissionFields) =>
   customers === undefined && groupCustomers === undefined && groupCustomerFacts === undefined;
 const carriesNoFixtureSource = ({ code, contractVersion, fixtureId, plan }: AdmissionFields) =>
@@ -100,6 +105,11 @@ const fixtureAdmissionValid = (fields: AdmissionFields) =>
   Schema.is(codedRoutes)(fields.routeKey) === (fields.code !== undefined);
 
 export const AdmitSymmyJobPayloadSchema = Schema.Struct({
+  /**
+   * What Catalog holds for the named products, read for the route. Never caller intent. Products with a named one on a
+   * route that enrolls no Catalog source read send none: an admitted key still replays and nothing new is admitted.
+   */
+  catalogFacts: Schema.optionalKey(SymmyProductCatalogFactsSchema),
   code: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300))),
   contractVersion: Schema.optionalKey(Schema.Literal('INTERNAL_C14')),
   /** The public customers. The route enrollment and the admission supply every owner fact the body lacks. */

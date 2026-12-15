@@ -456,6 +456,8 @@ interface MfaHttpFixtureState {
   currentSession: Option.Option<{ readonly authenticatedAtMillis: number }>;
   readonly disableInputs: Parameters<CommercePortalAuthMfaServiceApi['disableTwoFactor']>[0][];
   readonly enableInputs: Parameters<CommercePortalAuthMfaServiceApi['enableTwoFactor']>[0][];
+  /** What the gate reads of the caller's enrollment before a challenge route: see `readEnrollment` in http.ts. */
+  enrollment: 'enrolled-or-signed-out' | 'unenrolled' | 'unreadable';
   readonly generateBackupCodesInputs: Parameters<CommercePortalAuthMfaServiceApi['generateBackupCodes']>[0][];
   readonly readHeaders: Headers[];
   readonly totpUriInputs: Parameters<CommercePortalAuthMfaServiceApi['getTOTPURI']>[0][];
@@ -476,6 +478,7 @@ const makeMfaHttpFixture = (): MfaHttpFixture => {
     currentSession: Option.some({ authenticatedAtMillis: TEST_NOW_MILLIS - 60_000 }),
     disableInputs: [],
     enableInputs: [],
+    enrollment: 'enrolled-or-signed-out',
     generateBackupCodesInputs: [],
     readHeaders: [],
     totpUriInputs: [],
@@ -497,6 +500,7 @@ const makeMfaHttpFixture = (): MfaHttpFixture => {
         state.readHeaders.push(requestHeaders);
         return state.currentSession;
       }),
+    readEnrollment: () => Effect.sync(() => state.enrollment),
   };
   const service: CommercePortalAuthMfaServiceApi = {
     confirmEnableTotp: (input) =>
@@ -621,6 +625,39 @@ it.effect('gates enable behind the trusted origin, the freshness window, and the
     expect(fixture.state.enableInputs[0]?.body).toStrictEqual({ password: 'P'.repeat(24) });
   }),
 );
+
+/**
+ * Better Auth treats `send-otp`, `verify-otp` and `verify-totp` as dual purpose, so the owner reads the caller's
+ * enrollment first: a signed-in account without a second factor is refused, and a session the owner cannot read is
+ * an outage, never a pass.
+ */
+const challengeRoutes = [
+  ['send-otp', {}],
+  ['verify-otp', { code: '000000' }],
+  ['verify-totp', { code: '000000' }],
+] as const;
+
+for (const [enrollment, status, code] of [
+  ['unreadable', 503, 'authentication_unavailable'],
+  ['unenrolled', 401, 'mfa_rejected'],
+] as const) {
+  it.effect(`answers ${status} ${code} on every challenge route when the caller's enrollment is ${enrollment}`, () =>
+    Effect.gen(function* challengeGate() {
+      const fixture = makeMfaHttpFixture();
+      fixture.state.enrollment = enrollment;
+      const app = yield* makeMfaHttpApp(fixture);
+      for (const [route, body] of challengeRoutes) {
+        const response = yield* Effect.promise(() =>
+          app.handler(mfaHttpRequest(`/api/portal-auth/two-factor/${route}`, body), httpRequestContextMfa),
+        );
+        expect(response.status).toBe(status);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ code, status });
+        expect(response.headers.get('set-cookie')).toBeNull();
+      }
+      expect(fixture.state.verifyTotpInputs).toHaveLength(0);
+    }),
+  );
+}
 
 /**
  * Better Auth 1.7.2 activates `method: 'otp'` immediately inside `/enable`

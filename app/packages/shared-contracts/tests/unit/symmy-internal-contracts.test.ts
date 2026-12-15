@@ -415,6 +415,21 @@ it.effect('reports accepted siblings alongside unsupported and indeterminate eff
     });
     expect(summarizeSymmyItemOutcome(accepted)).toBe('accepted');
 
+    // An unresolved owner effect with nothing accepted is never summarised as nothing written.
+    const unresolvedOnly = yield* decodeSymmyItemOutcome({
+      effects: [{ effectId, owner: 'test.pricing', status: 'indeterminate' }],
+      itemId,
+    });
+    expect(summarizeSymmyItemOutcome(unresolvedOnly)).toBe('indeterminate');
+    const refusedAndUnresolved = yield* decodeSymmyItemOutcome({
+      effects: [
+        { owner: 'test.catalog', status: 'denied' },
+        { effectId, owner: 'test.pricing', status: 'indeterminate' },
+      ],
+      itemId,
+    });
+    expect(summarizeSymmyItemOutcome(refusedAndUnresolved)).toBe('indeterminate');
+
     for (const status of ['stale', 'unresolved', 'ambiguous', 'denied', 'conflict', 'unavailable']) {
       const rejected = yield* decodeSymmyItemOutcome({ effects: [{ owner: 'test.catalog', status }], itemId });
       expect(rejected.effects[0].status).toBe(status);

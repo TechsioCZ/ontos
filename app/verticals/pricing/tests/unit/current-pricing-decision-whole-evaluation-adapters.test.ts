@@ -50,7 +50,6 @@ import {
   CurrentPricingDecisionZeroFloorSetReader,
 } from '../../src/services/current-pricing-decision-whole-evaluation.service.ts';
 import { ExactPriceResolver } from '../../src/services/exact-price-resolution.service.ts';
-import { PricingPromotionCurrentEvaluation } from '../../src/services/promotion-current-evaluation.service.ts';
 import type { ZeroFloorAuthorizationPersistence } from '../../src/services/zero-floor-authorization-persistence.service.ts';
 import {
   authorizationSetFor,
@@ -689,7 +688,7 @@ describe('Current Pricing Decision whole-evaluation production adapters #790', (
     ),
   );
 
-  itWithCrypto.effect('provides exactly the nine evaluator services from one owner-local aggregate Layer', () =>
+  itWithCrypto.effect('provides exactly the eight evaluator services from one owner-local aggregate Layer', () =>
     Effect.scoped(
       Effect.gen(function* aggregateLayer() {
         const adapters = yield* adaptersForScope();
@@ -705,7 +704,6 @@ describe('Current Pricing Decision whole-evaluation production adapters #790', (
         expect(composition.buildPublicationInput).toBeTypeOf('function');
         expect(composition.resolvePromotionRequirement).toBeTypeOf('function');
         expect(Context.get(context, ExactPriceResolver).resolve).toBeTypeOf('function');
-        expect(Context.get(context, PricingPromotionCurrentEvaluation).evaluate).toBeTypeOf('function');
       }),
     ),
   );

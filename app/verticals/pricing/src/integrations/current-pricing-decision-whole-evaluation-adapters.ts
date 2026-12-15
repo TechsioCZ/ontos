@@ -1,5 +1,9 @@
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import type { ActiveApplicationCompositionLoad, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  loadActiveApplicationComposition,
+  OperationContextUnavailable,
+} from '@app/core-runtime';
 import type { CurrentSupportedCurrenciesSuccess } from '@app/pricing-contracts/current-supported-currencies';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
@@ -72,6 +76,7 @@ import {
   PricingSourceEvidenceVerifiedPresentSchema,
 } from '@app/pricing-contracts/domain/source-revision-evidence';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { resolveCurrentSupportedCurrencies } from '../api/current-supported-currencies.read.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
@@ -102,15 +107,10 @@ import type { ExactPriceResolutionService as ExactPriceResolutionPort } from '..
 import { ExactPriceResolver, exactPriceResolutionServiceForScope } from '../services/exact-price-resolution.service.ts';
 import type { PricingDiscountApplicability } from '../services/discount-applicability.service.ts';
 import { resolveCurrentPricingDiscountRevisions } from '../services/discount-applicability.service.ts';
-import {
-  makePricingPromotionCompositionService,
-  unavailablePromotionContributionSource,
-} from '../services/promotion-contribution-composition.service.ts';
-import {
-  PricingPromotionCurrentEvaluation,
-  makePricingPromotionCurrentEvaluationService,
-} from '../services/promotion-current-evaluation.service.ts';
-import { PricingPromotionUnavailable } from '../services/pricing-promotion-unavailable.ts';
+import { evaluatePricingPromotion } from '../services/promotion-application.service.ts';
+import { installsPromotion, PROMOTION_MODULE_ID } from './promotion-owner-final-fence.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
+import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
 import type { PriceGroupInterpretationService as PriceGroupInterpretationPort } from '../services/price-group-interpretation.service.ts';
 import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
 import { unitPriceGroupAbsenceEvidence } from '../services/unit-price-material-evidence.service.ts';
@@ -130,7 +130,11 @@ import { catalogPricingPurposeEquivalencePortFromEnvironment } from './catalog-p
 import { commercePriceGroupResolutionPortFromEnvironment } from './commerce-price-group-resolution.ts';
 import { currentPricingDecisionExternalOwnerEvidencePortFromEnvironment } from './current-pricing-decision-external-owner-evidence-live.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from './price-group-compatibility.ts';
-import { requirePricingCatalogOperation, requirePricingPriceGroupOperation } from './pricing-operation-requirements.ts';
+import {
+  requirePricingCatalogOperation,
+  requirePricingPriceGroupOperation,
+  requirePricingPromotionOperation,
+} from './pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from './pricing-operation-requirements.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -1722,7 +1726,14 @@ const requireFence = (
     Effect.mapError((cause) => failure('UNVERIFIABLE', ownerRef, reason, cause)),
   );
 
-export const makeCurrentPricingDecisionWholeComposition = (): CurrentPricingDecisionWholeCompositionPort => ({
+export interface PricingWholeCompositionPromotion {
+  readonly composition: ActiveApplicationCompositionLoad;
+  readonly owner: PricingPromotionOwnerPort;
+}
+
+export const makeCurrentPricingDecisionWholeComposition = (
+  promotion?: PricingWholeCompositionPromotion,
+): CurrentPricingDecisionWholeCompositionPort => ({
   buildAllocationInput: ({ discountComposition, feeResults, request }) =>
     Effect.succeed({
       discountComposition,
@@ -2564,21 +2575,32 @@ export const makeCurrentPricingDecisionWholeComposition = (): CurrentPricingDeci
             'Publication owner evidence differs from the retained whole-attempt snapshot',
           ),
         ),
-  resolvePromotionRequirement: () => Effect.succeed({ kind: 'PROMOTION_NOT_SELECTED' as const }),
+  resolvePromotionRequirement: ({ allocation, attempt, request }) =>
+    promotion === undefined
+      ? Effect.succeed({ kind: 'PROMOTION_NOT_SELECTED' as const })
+      : promotion.composition.pipe(
+          Effect.mapError((cause) =>
+            failure(
+              'UNAVAILABLE',
+              PROMOTION_MODULE_ID,
+              'The active Application Composition cannot say whether Promotion is installed',
+              cause,
+            ),
+          ),
+          Effect.map((snapshot) =>
+            installsPromotion(snapshot)
+              ? {
+                  evaluate: evaluatePricingPromotion({
+                    allocation,
+                    candidate: { candidateRef: attempt.candidateRef, decision: request.decision },
+                    owner: promotion.owner,
+                  }),
+                  kind: 'PROMOTION_SELECTED' as const,
+                }
+              : { kind: 'PROMOTION_NOT_SELECTED' as const },
+          ),
+        ),
 });
-
-const promotionEvaluation = makePricingPromotionCurrentEvaluationService(
-  makePricingPromotionCompositionService(unavailablePromotionContributionSource).compose,
-  {
-    revalidate: () =>
-      Effect.fail(
-        new PricingPromotionUnavailable({
-          reason: 'Promotion has no installed Current owner-evidence revalidation authority',
-          retryable: true,
-        }),
-      ),
-  },
-);
 
 const scopedAdapters = (
   transaction: ScopedTransaction,
@@ -2603,9 +2625,11 @@ const scopedAdapters = (
   };
   return Effect.all(
     {
+      applicationComposition: Effect.serviceOption(ActiveApplicationCompositionService),
       catalogEquivalence: catalogPricingPurposeEquivalencePortFromEnvironment(environment),
       catalogQuantity: catalogQuantityBasisCompatibilityPortFromEnvironment(environment),
       commercePriceGroup: commercePriceGroupResolutionPortFromEnvironment(environment),
+      crypto: SecureRandom.SecureRandom,
       currency: currencySupportPersistenceForScope(transaction, scope, compositionRevision),
       discount: contractualDiscountPersistenceForScope(transaction, scope),
       exactPrice: exactPriceResolutionServiceForScope(transaction, scope, compositionRevision),
@@ -2621,13 +2645,15 @@ const scopedAdapters = (
       }),
       tier: quantityTierPersistenceForScope(transaction, scope),
     },
-    { concurrency: 12 },
+    { concurrency: 14 },
   ).pipe(
     Effect.map(
       ({
+        applicationComposition,
         catalogEquivalence,
         catalogQuantity,
         commercePriceGroup,
+        crypto,
         currency,
         discount,
         exactPrice,
@@ -2685,13 +2711,27 @@ const scopedAdapters = (
             loadCurrencySupport: currency.loadCurrent,
             priceCandidateSets: price,
           }),
-          composition: makeCurrentPricingDecisionWholeComposition(),
+          composition: makeCurrentPricingDecisionWholeComposition(
+            Option.isSome(applicationComposition)
+              ? {
+                  composition: loadActiveApplicationComposition(applicationComposition.value),
+                  owner: {
+                    ask:
+                      requirements === undefined
+                        ? pricingPromotionOwnerFor(environment, crypto)
+                        : (question, decision) =>
+                            requirePricingPromotionOperation(requirements.promotionReplay).pipe(
+                              Effect.andThen(() => pricingPromotionOwnerFor(environment, crypto)(question, decision)),
+                            ),
+                  },
+                }
+              : undefined,
+          ),
           discountReader: makeDiscountReader(discount),
           exactPrice,
           externalOwnerEvidence,
           feeReader: makeFeeReader(fee),
           floorReader: makeCurrentPricingDecisionZeroFloorSetReader(floor),
-          promotion: promotionEvaluation,
           tierReader: tierReaderFor(tier, price, scopedEquivalence),
         };
       },
@@ -2715,7 +2755,6 @@ export const currentPricingDecisionWholeEvaluationAdaptersForScope = (
         Layer.succeed(CurrentPricingDecisionZeroFloorSetReader, adapters.floorReader),
         Layer.succeed(CurrentPricingDecisionWholeComposition, adapters.composition),
         Layer.succeed(ExactPriceResolver, adapters.exactPrice),
-        Layer.succeed(PricingPromotionCurrentEvaluation, adapters.promotion),
       ),
     ),
   );
@@ -2735,7 +2774,6 @@ export const currentPricingDecisionWholeEvaluationForScope = (
         externalOwnerEvidence: adapters.externalOwnerEvidence,
         feeReader: adapters.feeReader,
         floorReader: adapters.floorReader,
-        promotionEvaluation: adapters.promotion,
         tierReader: adapters.tierReader,
       }),
     ),

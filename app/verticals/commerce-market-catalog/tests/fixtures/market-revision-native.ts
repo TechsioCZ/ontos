@@ -16,6 +16,7 @@ import {
   MarketRevisionNativeResponseSchema,
 } from '../support/market-revision-native-protocol.ts';
 import type {
+  MarketRevisionNativeCustomerContextFault,
   MarketRevisionNativeCustomerContextState,
   MarketRevisionNativeIssueSchema,
 } from '../support/market-revision-native-protocol.ts';
@@ -363,6 +364,15 @@ export const spawnMarketRevisionNativeOwner = Effect.fn('MarketRevisionNativeLau
         }
         return response.result;
       }),
+      setCustomerContextFault: Effect.fn('MarketRevisionNativeLauncher.setCustomerContextFault')(
+        function* setCustomerContextFault(fault: MarketRevisionNativeCustomerContextFault) {
+          const response = yield* exchange({ fault, type: 'SET_CCC_FAULT' });
+          if (response.type !== 'CCC_FAULT_SET') {
+            return yield* unavailable();
+          }
+          return yield* Effect.void;
+        },
+      ),
       setCustomerContextState: Effect.fn('MarketRevisionNativeLauncher.setCustomerContextState')(
         function* setCustomerContextState(state: MarketRevisionNativeCustomerContextState) {
           const response = yield* exchange({ state, type: 'SET_CCC_STATE' });

@@ -6,9 +6,10 @@ import {
   itemDecisionFactsOf,
   publishedReleaseView,
   roleNamesOf,
+  withChosenRoles,
 } from '../../src/access/changes/commands.ts';
 import { describe, expect, test } from 'effect-rstest';
-import { Option } from 'effect';
+import { Option, Result } from 'effect';
 
 import {
   cell,
@@ -248,5 +249,48 @@ describe('decision target', () => {
     const foreign = decisionScopeIssue({ legalEntityId: company, roleIds: [foreignRole], roles });
     expect(foreign?.code).toBe('access_changes_target_invalid');
     expect(foreign?.reason).toContain(foreignRole);
+  });
+});
+
+/*
+ * The per-role choice of an adoption (D7, T3-1): an administrator reaches exactly the suggested roles
+ * they choose, and a choice naming anything else is refused rather than widening the decision.
+ */
+describe('role choice', () => {
+  const both = [ROLE, OTHER_ROLE];
+  const pending = item({ capabilityKey: 'party.registry.party.read', suggestedRoleIds: both });
+  const itemId = pending.id;
+
+  test('without a choice every suggested role stays in the decision', () => {
+    const result = withChosenRoles([pending]);
+
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual(both);
+  });
+
+  test('a choice narrows the decision to the chosen suggested roles', () => {
+    const result = withChosenRoles([pending], [{ itemId, roleIds: [ROLE] }]);
+
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual([ROLE]);
+  });
+
+  test('a role the item does not suggest, an unknown item, an empty or repeated choice are refused', () => {
+    const foreign = fixedId(99);
+    const refusals = [
+      withChosenRoles([pending], [{ itemId, roleIds: [foreign] }]),
+      withChosenRoles([pending], [{ itemId: fixedId(98), roleIds: [ROLE] }]),
+      withChosenRoles([pending], [{ itemId, roleIds: [] }]),
+      withChosenRoles([pending], [{ itemId, roleIds: [ROLE, ROLE] }]),
+      withChosenRoles(
+        [pending],
+        [
+          { itemId, roleIds: [ROLE] },
+          { itemId, roleIds: [OTHER_ROLE] },
+        ],
+      ),
+    ];
+
+    for (const refused of refusals) {
+      expect(Result.isFailure(refused) ? refused.failure.code : undefined).toBe('access_changes_target_invalid');
+    }
   });
 });

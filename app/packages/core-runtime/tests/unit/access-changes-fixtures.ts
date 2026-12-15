@@ -98,6 +98,7 @@ export const failureOf = <Value>(result: Result.Result<Value, AccessChangesFailu
 export interface EntryInput {
   readonly amountInput?: string;
   readonly fieldClass?: string;
+  readonly fields?: readonly string[];
   readonly group?: string;
   readonly key: string;
   readonly kind?: string;
@@ -105,6 +106,7 @@ export interface EntryInput {
   readonly lineage?: { readonly renamedFrom?: readonly string[]; readonly splitFrom?: string };
   readonly modes?: readonly string[];
   readonly moduleKey?: string;
+  readonly parentKey?: string;
   readonly risk?: string;
   readonly selectors?: readonly string[];
 }
@@ -122,7 +124,9 @@ export const entry = (input: EntryInput): CatalogSnapshotEntry => {
   const withFieldClass = input.fieldClass === undefined ? base : { ...base, fieldClass: input.fieldClass };
   const withAmountInput =
     input.amountInput === undefined ? withFieldClass : { ...withFieldClass, amountInput: input.amountInput };
-  const value = input.lineage === undefined ? withAmountInput : { ...withAmountInput, lineage: input.lineage };
+  const withLineage = input.lineage === undefined ? withAmountInput : { ...withAmountInput, lineage: input.lineage };
+  const withFields = input.fields === undefined ? withLineage : { ...withLineage, fields: input.fields };
+  const value = input.parentKey === undefined ? withFields : { ...withFields, parentKey: input.parentKey };
   return decodeWith('catalog entry', CatalogSnapshotEntrySchema, value);
 };
 

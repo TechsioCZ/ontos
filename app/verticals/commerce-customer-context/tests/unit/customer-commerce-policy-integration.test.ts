@@ -1507,3 +1507,50 @@ describe('quantity native profile constraint boundary', () => {
     );
   }
 });
+
+describe('market retirement guard boundary (PR #2239 audit)', () => {
+  for (const sample of [
+    {
+      constraint: 'market_retirement_reservation_conflict',
+      expected: 'INVALID_LIFECYCLE_TRANSITION',
+      retryable: false,
+    },
+    { constraint: 'some_other_constraint', expected: 'PERSISTENCE_UNAVAILABLE', retryable: true },
+    {
+      constraint: 'market_retirement_reservation_conflict',
+      expected: 'PERSISTENCE_UNAVAILABLE',
+      ownerModuleKey: 'foreign.owner',
+      retryable: true,
+    },
+  ]) {
+    it.effect(`answers a write the retirement guard refused as ${sample.expected}, not as an outage to retry`, () =>
+      Effect.gen(function* guardedMarketWrite() {
+        const failure = Schema.decodeUnknownSync(ScopedRoutineInvocationError)({
+          _tag: 'ScopedRoutineInvocationError',
+          code: 'scoped_routine_invocation_failed',
+          ownerModuleKey: 'commerce.customer-context',
+          postgresCode: '55P03',
+          reason: 'Native guarded write failed',
+          routineKey: 'customer-commerce-policy.persist-market-bootstrap-policy-state',
+          ...sample,
+        });
+        const invoker: CustomerCommercePolicyScopedRoutineInvoker = { invoke: () => Effect.fail(failure) };
+        const repository = yield* customerCommercePolicyRepositoryForScope(invoker, scope);
+        const result = yield* Effect.flip(
+          repository.persistMarketBootstrapPolicyState(0, {
+            completeness: {
+              observedAt: at,
+              ownerRevision: 'MARKET_BOOTSTRAP:1',
+              scope: {
+                kind: 'EXACT_PREDICATE',
+                predicateRef: 'commerce.customer-context.policy.market_bootstrap.current',
+              },
+            },
+            state: { field: 'MARKET_BOOTSTRAP', generation: 1, revisions: [] },
+          }),
+        );
+        expect(result).toMatchObject({ code: sample.expected, retryable: sample.retryable });
+      }),
+    );
+  }
+});

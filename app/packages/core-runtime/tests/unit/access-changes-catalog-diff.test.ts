@@ -214,3 +214,19 @@ it('reports the risk of a split parent and of a removed capability', () => {
   // A split waits for review: it never carries the parent's cells.
   expect(drafts.find(({ kind }) => kind === 'split')?.carriesCells).toBe(false);
 });
+
+it('omits only explicit retirements from removal review and still reviews broader access', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const silent = entry({ key: 'test.party.silent' });
+  const before = snapshot([gone, silent, entry({ key: 'test.party.risk', risk: 'routine' })], 1);
+  const after = {
+    ...snapshot([entry({ key: 'test.party.risk', risk: 'sensitive' })], 2),
+    retired: [{ key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete', retiredIn: 'v2' }],
+  };
+  expect(
+    succeeded(diffCatalogSnapshots(before, after)).map(({ capabilityKey, kind }) => [capabilityKey, kind]),
+  ).toEqual([
+    ['test.party.risk', 'risk_changed'],
+    ['test.party.silent', 'removed'],
+  ]);
+});

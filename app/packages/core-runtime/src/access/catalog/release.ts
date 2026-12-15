@@ -71,6 +71,7 @@ const entryLine = (entry: CatalogSnapshotEntry): string =>
     entry.fieldClass ?? '',
     entry.amountInput ?? '',
     entry.parentKey ?? '',
+    [...(entry.fields ?? [])].toSorted(compareText).join(','),
     [...(entry.lineage?.renamedFrom ?? [])].toSorted(compareText).join(','),
     entry.lineage?.splitFrom ?? '',
   ].join(FIELD_SEPARATOR);
@@ -87,16 +88,19 @@ const retirementLines = (retired: readonly CatalogRetirement[]): readonly string
       ['retired', key, moduleKey, reason, retiredIn].join(FIELD_SEPARATOR),
     );
 
-/** The release identity: SHA-256 over the canonical text of its entries and its retirements. */
+/**
+ * The release identity: SHA-256 over the canonical text of its entries and retirements. Content that returns to an
+ * earlier release is a new release that names what it supersedes, so a release is never reverted to.
+ */
 export const catalogReleaseDigest = (
   entries: readonly CatalogSnapshotEntry[],
+  supersedes?: CatalogDigest,
   retired: readonly CatalogRetirement[] = [],
-): CatalogDigest =>
-  CatalogDigestSchema.make(
-    Hex.encode(
-      sha256(utf8ToBytes([...catalogReleaseLines(entries), ...retirementLines(retired)].join(LINE_SEPARATOR))),
-    ),
-  );
+): CatalogDigest => {
+  const lines = [...catalogReleaseLines(entries), ...retirementLines(retired)];
+  const identity = supersedes === undefined ? lines : [...lines, `supersedes${FIELD_SEPARATOR}${supersedes}`];
+  return CatalogDigestSchema.make(Hex.encode(sha256(utf8ToBytes(identity.join(LINE_SEPARATOR)))));
+};
 
 /**
  * The release identifier is its digest, so the same content is the same release. A retried
@@ -151,6 +155,7 @@ const publishedInputs = (
         // names the declaration its access rides, so the release answers the parent read itself (O87).
         descriptors.push({
           declaration: group,
+          fields: group.fields,
           moduleId: module.moduleId,
           parentKey: accessDeclaration.key,
           published: true,
@@ -196,7 +201,7 @@ export const buildAccessCatalogRelease = (
   }
   const { entries } = published.success;
   const retired = input.retired ?? [];
-  const digest = catalogReleaseDigest(entries, retired);
+  const digest = catalogReleaseDigest(entries, undefined, retired);
   const release = { digest, entries, id: catalogReleaseId(digest), publishedAt: input.publishedAt };
   // A release that retires nothing carries no retirement field, as every release before retirements existed.
   const snapshot = Schema.decodeResult(

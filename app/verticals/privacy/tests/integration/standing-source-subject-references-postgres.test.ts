@@ -298,6 +298,22 @@ it.live(
             expect(subjectOf(yield* evaluate(exportOf('client:two', partyTwo), 'party-registry'))).toBe(reconciledTwo);
           });
           yield* restrictedEverywhere();
+          // A Party that is not the admitted record's own person is refused, whoever the owner proof speaks for.
+          expect(yield* evaluate(exportOf('client:two', partyOne), 'party-registry')).toMatchObject({
+            outcome: 'DENIED',
+            reason: 'AUTHORITY_NOT_CURRENT',
+          });
+          // With no reachable Party owner (the unreplaced services have none here), the use fails instead of passing.
+          expect(
+            yield* Effect.flip(
+              evaluateSourceProcessingEligibility(
+                exportOf('client:two', partyTwo),
+                caller('party-registry'),
+                real,
+                first.evaluatedAt,
+              ),
+            ),
+          ).toMatchObject({ code: 'read_handler_unavailable' });
 
           // Renewal: the grant ends and a new one starts its own ledger. Nobody is re-admitted, nothing is forgotten.
           yield* authorizations.end(

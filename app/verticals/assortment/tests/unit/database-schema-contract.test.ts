@@ -243,15 +243,18 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
   }
 });
 
-it('reaches anonymous visibility only through scoped owner routines, never raw table privileges', () => {
+it('reaches anonymous visibility and purchase only through scoped owner routines, never raw table privileges', () => {
   const sql = migrations();
-  for (const routine of [
-    'read_guest_visibility_candidates',
-    'record_guest_browse_context',
-    'record_guest_visibility_decision_evidence',
+  // The visibility routines predate the Assortment request login and moved to it; the purchase routines start there.
+  for (const [role, routine] of [
+    ['assortment_runtime', 'read_guest_purchase_candidates'],
+    ['ontos_runtime', 'read_guest_visibility_candidates'],
+    ['ontos_runtime', 'record_guest_browse_context'],
+    ['assortment_runtime', 'record_guest_purchase_decision_evidence'],
+    ['ontos_runtime', 'record_guest_visibility_decision_evidence'],
   ]) {
     expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) FROM PUBLIC`);
-    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "ontos_runtime"`);
+    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "${role}"`);
   }
   expect(sql).toContain("current_setting('ontos.legal_entity_id', true)");
   expect(sql).toContain('assortment_guest_browse_contexts_append_only');

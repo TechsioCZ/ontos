@@ -10,7 +10,6 @@ import {
   PaymentTermInUse,
   PaymentTermNotFound,
   PaymentTermRevisionConflict,
-  PaymentTermRetirementReservationUnavailable,
 } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
 import { createPaymentTermAction, handleCreatePaymentTerm } from '../../src/actions/create-payment-term.action.ts';
@@ -20,20 +19,9 @@ import {
   reconcilePaymentTermReferenceAction,
 } from '../../src/actions/reconcile-payment-term-reference.action.ts';
 import { handleRetirePaymentTerm, retirePaymentTermAction } from '../../src/actions/retire-payment-term.action.ts';
-import type {
-  RetirePaymentTermPayload,
-  RetirePaymentTermServices,
-} from '../../src/actions/retire-payment-term.action.ts';
+import type { RetirePaymentTermServices } from '../../src/actions/retire-payment-term.action.ts';
 import { readCurrentPaymentTerms } from '../../src/api/current-payment-terms.read.ts';
 import { readPaymentTermHistory } from '../../src/api/payment-term-history.read.ts';
-import {
-  PaymentTermRetirementPreparations,
-  emptyPaymentTermRetirementPreparations,
-  planPaymentTermRetirement,
-  preparePaymentTermRetirement,
-  readPreparedPaymentTermRetirement,
-  settlePaymentTermRetirementAttempt,
-} from '../../src/services/payment-term-retirement-preparation.ts';
 import {
   CustomerContextGatewayCredentialService,
   customerPaymentTermAffectedUseAuthority,
@@ -93,6 +81,25 @@ const retired: PaymentTermDefinition = {
   retired: { ...provenance, at: '2026-09-09T11:00:00.000Z' },
 };
 
+const unused = () => Effect.die('unused test service');
+const services = (overrides: Partial<RetirePaymentTermServices>): RetirePaymentTermServices => ({
+  claimForRetirement: unused,
+  confirmReservation: () => Effect.void,
+  correct: unused,
+  create: unused,
+  getCurrent: () => Effect.succeed(Option.some(active)),
+  getHistory: () => Effect.succeed(Option.some({ aliases: [], lifecycle: [], revisions: [active] })),
+  listCurrent: () => Effect.succeed({ definitions: [active], truncated: false }),
+  lockForRetirement: unused,
+  markRetirementSettled: unused,
+  reconcile: unused,
+  resolveReference: unused,
+  retire: unused,
+  verifyRetirementGovernance: ({ claimedAssessment, claimedDisposition }) =>
+    Effect.succeed({ assessment: claimedAssessment, disposition: claimedDisposition }),
+  ...overrides,
+});
+
 const retirementPayload = {
   affectedUseAssessment: {
     currentCustomerEntitlementCount: 0,
@@ -106,29 +113,6 @@ const retirementPayload = {
   paymentTermRef: ref,
   reason: 'Retire from new commercial use',
 };
-
-const unused = () => Effect.die('unused test service');
-const services = (overrides: Partial<RetirePaymentTermServices>): RetirePaymentTermServices => ({
-  correct: unused,
-  create: unused,
-  getCurrent: () => Effect.succeed(Option.some(active)),
-  getHistory: () => Effect.succeed(Option.some({ aliases: [], lifecycle: [], revisions: [active] })),
-  listCurrent: () => Effect.succeed({ definitions: [active], truncated: false }),
-  preparedRetirement: () =>
-    Effect.succeed({
-      assessment: retirementPayload.affectedUseAssessment,
-      disposition: retirementPayload.affectedUseDisposition,
-    }),
-  reconcile: unused,
-  resolveReference: unused,
-  retire: unused,
-  ...overrides,
-});
-/** The Customer Context verdict the preflight obtained for exactly this retirement request. */
-const verifiedFor = (payload: Pick<RetirePaymentTermPayload, 'affectedUseAssessment' | 'affectedUseDisposition'>) => ({
-  preparedRetirement: () =>
-    Effect.succeed({ assessment: payload.affectedUseAssessment, disposition: payload.affectedUseDisposition }),
-});
 
 const scope = {
   authMethod: 'session' as const,
@@ -473,18 +457,16 @@ it.effect('blocks retirement in use without explicit migration or grace', () =>
   Effect.gen(function* blocksRetirementInUse() {
     let retireCalls = 0;
     const counters = { audits: 0, events: 0, outboxes: 0, reads: 0 };
-    const inUsePayload = {
-      ...retirementPayload,
-      affectedUseAssessment: {
-        ...retirementPayload.affectedUseAssessment,
-        currentCustomerEntitlementCount: 2,
-      },
-    };
     const failure = yield* handleRetirePaymentTerm(
-      inUsePayload,
+      {
+        ...retirementPayload,
+        affectedUseAssessment: {
+          ...retirementPayload.affectedUseAssessment,
+          currentCustomerEntitlementCount: 2,
+        },
+      },
       context(
         services({
-          ...verifiedFor(inUsePayload),
           retire: () => {
             retireCalls += 1;
             return Effect.succeed({ _tag: 'retired', definition: retired });
@@ -500,157 +482,42 @@ it.effect('blocks retirement in use without explicit migration or grace', () =>
   }),
 );
 
-const reservationRef = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-/** A Customer Context reservation double that logs every call in order. */
-const loggedReservations = (calls: string[], reservedRefs: PaymentTermRef[][] = []) => ({
-  commitRetirement: (input: { readonly reservationRef: string }) =>
-    Effect.sync(() => {
-      calls.push(`commit:${input.reservationRef}`);
-      return { reservationRef: input.reservationRef };
-    }),
-  releaseRetirement: (input: { readonly reservationRef: string }) =>
-    Effect.sync(() => {
-      calls.push(`release:${input.reservationRef}`);
-      return { reservationRef: input.reservationRef };
-    }),
-  reserveRetirement: (input: { readonly equivalentPaymentTermRefs: readonly PaymentTermRef[] }) =>
-    Effect.sync(() => {
-      calls.push('reserve');
-      reservedRefs.push([...input.equivalentPaymentTermRefs]);
-      return { reservationRef };
-    }),
-});
-const echoGovernance = {
-  verifyRetirementGovernance: ({
-    claimedAssessment,
-    claimedDisposition,
-  }: {
-    readonly claimedAssessment: RetirePaymentTermPayload['affectedUseAssessment'];
-    readonly claimedDisposition: RetirePaymentTermPayload['affectedUseDisposition'];
-  }) => Effect.succeed({ assessment: claimedAssessment, disposition: claimedDisposition }),
-};
-
 it.effect('inventories canonical and reconciled alias references before retirement', () =>
   Effect.gen(function* inventoriesAliases() {
     const aliasRef = paymentTermRef('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     let assessedRefs: readonly PaymentTermRef[] = [];
-    const reservedRefs: PaymentTermRef[][] = [];
-    const persistence = services({
-      getHistory: () =>
-        Effect.succeed(
-          Option.some({
-            aliases: [{ aliasRef, canonicalRef: ref, reconciled: provenance }],
-            lifecycle: [],
-            revisions: [active],
-          }),
-        ),
-    });
-    yield* preparePaymentTermRetirement({
-      actionInvocationId: provenance.actionInvocationId,
-      affectedUse: {
-        verifyRetirementGovernance: (input) => {
-          assessedRefs = input.equivalentPaymentTermRefs;
-          return echoGovernance.verifyRetirementGovernance(input);
-        },
-      },
-      payload: retirementPayload,
-      plan: planPaymentTermRetirement(retirementPayload, tenantId, persistence),
-      retirement: loggedReservations([], reservedRefs),
-    });
-
-    expect(reservedRefs).toEqual([[ref, aliasRef]]);
-    expect(assessedRefs).toEqual([ref, aliasRef]);
-  }),
-);
-
-const retiredResult = {
-  changed: true,
-  compatibilityId: retired.compatibilityId,
-  definitionRevisionId: retired.definitionRevisionId,
-  metadataRevision: retired.metadataRevision,
-  paymentTermRef: retired.paymentTermRef,
-  retiredEffectiveAt: retirementPayload.effectiveAt,
-  semanticRevisionId: retired.semanticRevisionId,
-};
-/** Reserves, runs the handler against the prepared verdict, then settles one attempt outcome. */
-const settleOneAttempt = Effect.fn('PaymentTermBehaviorTest.settleOneAttempt')(function* settleOneAttempt(
-  calls: string[],
-  outcome: Parameters<typeof settlePaymentTermRetirementAttempt>[0]['outcome'],
-) {
-  const slot = yield* PaymentTermRetirementPreparations;
-  yield* slot.set(
-    yield* preparePaymentTermRetirement({
-      actionInvocationId: '77777777-7777-4777-8777-777777777777',
-      affectedUse: echoGovernance,
-      payload: retirementPayload,
-      plan: planPaymentTermRetirement(retirementPayload, tenantId, services({})),
-      retirement: loggedReservations(calls),
-    }),
-  );
-  yield* Effect.exit(
-    handleRetirePaymentTerm(
+    yield* handleRetirePaymentTerm(
       retirementPayload,
       context(
         services({
-          preparedRetirement: (actionInvocationId) =>
-            readPreparedPaymentTermRetirement(Option.some(slot), actionInvocationId),
-          retire: () => {
-            calls.push('retire');
-            return Effect.succeed({ _tag: 'retired', definition: retired });
+          getHistory: () =>
+            Effect.succeed(
+              Option.some({
+                aliases: [
+                  {
+                    aliasRef,
+                    canonicalRef: ref,
+                    reconciled: provenance,
+                  },
+                ],
+                lifecycle: [],
+                revisions: [active],
+              }),
+            ),
+          retire: () => Effect.succeed({ _tag: 'retired', definition: retired }),
+          verifyRetirementGovernance: ({ claimedAssessment, claimedDisposition, equivalentPaymentTermRefs }) => {
+            assessedRefs = equivalentPaymentTermRefs;
+            return Effect.succeed({
+              assessment: claimedAssessment,
+              disposition: claimedDisposition,
+            });
           },
         }),
         { audits: 0, events: 0, outboxes: 0, reads: 0 },
       ),
-    ),
-  );
-  return yield* settlePaymentTermRetirementAttempt({
-    actionInvocationId: '77777777-7777-4777-8777-777777777777',
-    outcome,
-  });
-});
-
-it.effect('reserves in Customer Context before the write transaction and settles the reservation after it', () =>
-  Effect.gen(function* reservationOutsideTheWriteTransaction() {
-    const committed: string[] = [];
-    const uncommitted: string[] = [];
-    const unknown: string[] = [];
-    const fresh = Effect.provideServiceEffect(
-      PaymentTermRetirementPreparations,
-      emptyPaymentTermRetirementPreparations,
     );
 
-    yield* settleOneAttempt(committed, { _tag: 'Committed', result: retiredResult }).pipe(fresh);
-    yield* settleOneAttempt(uncommitted, { _tag: 'DefinitelyUncommitted' }).pipe(fresh);
-    yield* settleOneAttempt(unknown, { _tag: 'Indeterminate' }).pipe(fresh);
-
-    // The handler only reads the prepared verdict: no Customer Context call happens between reserve and retire.
-    expect(committed).toEqual(['reserve', 'retire', `commit:${reservationRef}`]);
-    expect(uncommitted).toEqual(['reserve', 'retire', `release:${reservationRef}`]);
-    // An unknown commit keeps the reservation, so the Customer Context barrier stays in place.
-    expect(unknown).toEqual(['reserve', 'retire']);
-  }),
-);
-
-it.effect('refuses a retirement that was not reserved before its write transaction', () =>
-  Effect.gen(function* unreservedRetirement() {
-    let retireCalls = 0;
-    const failure = yield* handleRetirePaymentTerm(
-      retirementPayload,
-      context(
-        services({
-          preparedRetirement: (actionInvocationId) =>
-            readPreparedPaymentTermRetirement(Option.none(), actionInvocationId),
-          retire: () => {
-            retireCalls += 1;
-            return Effect.succeed({ _tag: 'retired', definition: retired });
-          },
-        }),
-        { audits: 0, events: 0, outboxes: 0, reads: 0 },
-      ),
-    ).pipe(Effect.flip);
-
-    expect(Schema.is(PaymentTermRetirementReservationUnavailable)(failure)).toBe(true);
-    expect(retireCalls).toBe(0);
+    expect(assessedRefs).toEqual([ref, aliasRef]);
   }),
 );
 
@@ -773,11 +640,11 @@ it.effect.each([
       { ...retirementPayload, affectedUseDisposition: disposition },
       context(
         services({
-          preparedRetirement: () => Effect.fail(governanceFailure),
           retire: () => {
             retireCalls += 1;
             return Effect.succeed({ _tag: 'retired', definition: retired });
           },
+          verifyRetirementGovernance: () => Effect.fail(governanceFailure),
         }),
         counters,
       ),
@@ -840,26 +707,19 @@ it.effect('stale retirement loses the concurrency race before persistence', () =
 it.effect('explicit migration permits retirement in use and emits one audited event', () =>
   Effect.gen(function* migratedRetirement() {
     const counters = { audits: 0, events: 0, outboxes: 0, reads: 0 };
-    const migratedPayload: RetirePaymentTermPayload = {
-      ...retirementPayload,
-      affectedUseAssessment: {
-        ...retirementPayload.affectedUseAssessment,
-        openPurchaseCount: 3,
-      },
-      affectedUseDisposition: {
-        kind: 'EXPLICIT_MIGRATION',
-        migrationReference: 'commerce-migration:payment-term-7',
-      },
-    };
     const result = yield* handleRetirePaymentTerm(
-      migratedPayload,
-      context(
-        services({
-          ...verifiedFor(migratedPayload),
-          retire: () => Effect.succeed({ _tag: 'retired', definition: retired }),
-        }),
-        counters,
-      ),
+      {
+        ...retirementPayload,
+        affectedUseAssessment: {
+          ...retirementPayload.affectedUseAssessment,
+          openPurchaseCount: 3,
+        },
+        affectedUseDisposition: {
+          kind: 'EXPLICIT_MIGRATION',
+          migrationReference: 'commerce-migration:payment-term-7',
+        },
+      },
+      context(services({ retire: () => Effect.succeed({ _tag: 'retired', definition: retired }) }), counters),
     );
 
     expect(result.changed).toBe(true);

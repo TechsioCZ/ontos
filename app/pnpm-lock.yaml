@@ -623,6 +623,9 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/customer-market-retirement-contracts':
         specifier: workspace:*
         version: link:../../packages/customer-market-retirement-contracts
@@ -722,6 +725,9 @@ importers:
 
   packages/assortment-storefront-contracts:
     dependencies:
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../catalog-selection-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
@@ -1356,6 +1362,25 @@ importers:
         specifier: ^26.6.6
         version: 26.6.6
 
+  packages/promotion-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+
   packages/shared-contracts:
     dependencies:
       '@app/core-runtime':
@@ -1426,6 +1451,9 @@ importers:
       '@app/catalog':
         specifier: workspace:*
         version: link:../catalog
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
@@ -1577,9 +1605,15 @@ importers:
 
   verticals/availability:
     dependencies:
+      '@app/assortment-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-storefront-contracts
       '@app/availability-contracts':
         specifier: workspace:*
         version: link:../../packages/availability-contracts
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
@@ -2521,6 +2555,9 @@ importers:
 
   verticals/communications:
     dependencies:
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/communications-contracts':
         specifier: workspace:*
         version: link:../../packages/communications-contracts
@@ -3311,6 +3348,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
+      '@app/promotion-contracts':
+        specifier: workspace:*
+        version: link:../../packages/promotion-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -3683,6 +3723,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
+      '@app/promotion-contracts':
+        specifier: workspace:*
+        version: link:../../packages/promotion-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

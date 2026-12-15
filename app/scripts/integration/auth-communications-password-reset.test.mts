@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Redacted } from 'effect';
+import { DateTime, Effect, Exit, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -9,6 +9,7 @@ import {
   COMMERCE_PORTAL_AUTH_POLICY,
   PortalAuthIssuanceRefSchema,
   portalAuthCommunicationRequest,
+  session,
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { portalAuthDefaultCopy } from '@app/communications/testing/source-owner-world';
@@ -327,6 +328,45 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
     }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
+  it.live(
+    '[#1797 AC-03] the delivered link changes the password, ends the earlier sessions and restores sign-in; it works once',
+    () =>
+      Effect.gen(function* journey() {
+        const { realm, subjectId, world } = yield* setup();
+        const signIn = (password: string) =>
+          Effect.tryPromise(
+            async () =>
+              await realm.auth.api.signInEmail({
+                body: { email: realm.email, password },
+                headers: headersOf(realm.ip),
+              }),
+          );
+        const sessions = realm.database.executor
+          .select({ id: session.id })
+          .from(session)
+          .where(eq(session.userId, subjectId));
+        // the realm signs in verified addresses only; the verification flow is the other suite's subject
+        yield* realm.database.executor.update(user).set({ emailVerified: true }).where(eq(user.id, subjectId));
+        yield* signIn(PASSWORD);
+        expect(yield* sessions).toHaveLength(1);
+
+        yield* requestReset(realm);
+        expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+        // only the link the recipient was sent is used from here on
+        const token = Redacted.make(Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0]))));
+        expect(
+          yield* realm.recovery.resetPassword({ newPassword: Redacted.make(REPLACEMENT_PASSWORD), token }),
+        ).toEqual(expect.objectContaining({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' }));
+        expect(yield* sessions).toHaveLength(0);
+        expect(Exit.isFailure(yield* Effect.exit(signIn(PASSWORD)))).toBe(true);
+        expect((yield* signIn(REPLACEMENT_PASSWORD)).user.id).toBe(subjectId);
+        const again = yield* Effect.exit(realm.recovery.resetPassword({ newPassword: Redacted.make(PASSWORD), token }));
+        expect(Exit.isFailure(again)).toBe(true);
+        expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CONSUMED');
+        expect(yield* world.intentRows).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
   it.live('[AUTH-COM-04] the ORIGINAL address is kept: a later profile edit does not redirect the message', () =>
     Effect.gen(function* originalBinding() {
       const { realm, world } = yield* setup();
@@ -528,6 +568,14 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         expect((yield* attemptsOf(world)).length).toBe(1);
         const page = yield* (yield* historyReads(world)).list();
         expect(page.items[0]?.headline).toMatchObject({ attention: 'UNKNOWN', providerAccepted: false });
+        // a restarted Auth process after the possible provider effect changes nothing: no blind send, no second link
+        yield* world.restartAuth;
+        yield* realm.relay;
+        yield* step(world, world.messageHandoff, intentId);
+        expect(world.mailbox).toHaveLength(1);
+        expect(world.submissions).toHaveLength(1);
+        expect(realm.issued.reset).toHaveLength(1);
+        expect(yield* attemptsOf(world)).toHaveLength(1);
 
         // a SEPARATE account: acceptance by the provider is not the reset: the link is still unspent and the password unchanged
         const accepted = yield* setup();
@@ -541,6 +589,72 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         const [token] = accepted.realm.issued.reset;
         const ledger = yield* accepted.realm.store.peekPasswordResetLedger({ token: Redacted.make(token ?? '') });
         expect(Option.isSome(ledger)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-05 S5.2] the relay credential removed before the send: the accepted reset waits, goes no other way, and the restored relay submits the same request',
+    () =>
+      Effect.gen(function* credentialRemovedBeforeSend() {
+        const { realm, world } = yield* setup();
+        // the credential is gone when the reset is accepted on the COMMUNICATIONS route: the issuance and its request commit
+        world.unavailableSubject.current = true;
+        yield* requestReset(realm);
+        yield* realm.relay;
+        const [held, ...others] = yield* world.outboxRows;
+        expect(others).toHaveLength(0);
+        expect(held?.state).toBe('PENDING');
+        expect(realm.issued.reset).toHaveLength(1);
+        // no DIRECT fallback, no second link, no blind send: nothing reached Communications, no message exists
+        expect(world.submissions).toHaveLength(0);
+        expect(pendingIntentsOf(world)).toHaveLength(0);
+        expect(world.mailbox).toHaveLength(0);
+
+        // the credential returns: the SAME committed request is submitted, once, and the message goes out once
+        world.unavailableSubject.current = false;
+        yield* realm.relay;
+        expect(world.submissions).toHaveLength(1);
+        expect(world.submissions[0]?.request.occurrence.occurrenceId).toBe(held?.issuanceRef);
+        expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+        expect(world.mailbox).toHaveLength(1);
+        expect(realm.issued.reset).toHaveLength(1);
+        expect(yield* attemptsOf(world)).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-05 S5.2] the relay credential removed after a possible provider effect: no DIRECT fallback, no second link, no blind send, also once it returns',
+    () =>
+      Effect.gen(function* credentialRemovedAfterProviderEffect() {
+        const { realm, world } = yield* setup();
+        world.providerAnswer.current = () => ({ kind: 'INDETERMINATE', reason: 'timeout' });
+        yield* requestReset(realm);
+        const intentId = yield* onlyIntent(world);
+        yield* step(world, world.messageHandoff, intentId);
+        expect(world.mailbox).toHaveLength(1);
+        expect((yield* attemptsOf(world)).length).toBe(1);
+
+        // the provider may have sent it; now the credential is gone and Auth restarts
+        world.unavailableSubject.current = true;
+        yield* world.restartAuth;
+        yield* realm.relay;
+        yield* step(world, world.messageHandoff, intentId);
+        const unchanged = Effect.sync(() => {
+          expect(world.mailbox).toHaveLength(1);
+          expect(world.submissions).toHaveLength(1);
+          expect(realm.issued.reset).toHaveLength(1);
+        });
+        yield* unchanged;
+        expect(yield* attemptsOf(world)).toHaveLength(1);
+
+        // and when it returns nothing is resent either: the unknown outcome stays unknown
+        world.unavailableSubject.current = false;
+        yield* realm.relay;
+        yield* step(world, world.messageHandoff, intentId);
+        yield* unchanged;
+        expect(yield* attemptsOf(world)).toHaveLength(1);
+        const page = yield* (yield* historyReads(world)).list();
+        expect(page.items[0]?.headline).toMatchObject({ attention: 'UNKNOWN', providerAccepted: false });
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 

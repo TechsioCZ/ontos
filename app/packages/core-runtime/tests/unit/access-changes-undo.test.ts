@@ -28,6 +28,7 @@ import {
   legalEntityScopeRecord,
   MANAGER,
   ownerBasis,
+  scopeAdminBasis,
   PERSON,
   principalHolder,
   ROLE,
@@ -369,4 +370,29 @@ it('bounds a delegated undo to the delegation scope', () => {
     succeeded(restore([{ revision: strippedRevision, role: role({ legalEntityId: LEGAL_ENTITY }) }])).roleEdits[0]
       ?.addedCells,
   ).toEqual([xCell]);
+});
+
+it('asks for the adoption’s own authority when the undo changes no cell', () => {
+  // An acknowledgement wrote no revision, and undoing it still ends the item for good.
+  const item = changeItem({ capabilityKey: Y, id: fixedId(72), kind: 'declaration_changed', status: 'adopted' });
+  const adoption = decision({ id: fixedId(82), itemId: item.id });
+  const undoAs = (authority: AccessConfigureBasis) =>
+    planUndo(
+      undoRequest({
+        actor: principalHolder(MANAGER),
+        authority,
+        revisions: [firstRevision],
+        roles: roleAt(firstRevision),
+        selections: [{ adoption, item }],
+      }),
+    );
+  expect(succeeded(undoAs(ownerBasis())).items.map(({ status }) => status)).toEqual(['undone']);
+  // Administering one company is not administering the tenant-wide role the item reaches.
+  expect(failureOf(undoAs(scopeAdminBasis({ legalEntityIds: [LEGAL_ENTITY], tenantContext: false }))).code).toBe(
+    'access_changes_authority_missing',
+  );
+  // A delegation that names neither the capability nor the role reaches nothing of it.
+  expect(
+    failureOf(undoAs(delegatedBasis(delegation({ capabilityKeys: [X], managerId: MANAGER, roleIds: [ROLE] })))).code,
+  ).toBe('access_changes_delegation_out_of_envelope');
 });

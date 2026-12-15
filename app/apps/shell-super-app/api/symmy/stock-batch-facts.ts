@@ -31,12 +31,16 @@ const sourceUnavailable = (
     type: 'https://ontos.dev/problems/symmy-stock-source-unavailable',
   });
 
+const invalidRowDetail = {
+  LOCATION_NOT_ENROLLED: 'Use a location key enrolled for this integration.',
+  STOCK_ITEM_RETIRED:
+    'This item key names a retired stock item. Do not resend the row until its item correlation is corrected.',
+  UNIT_NOT_ENROLLED: 'Use the stock unit enrolled for this integration.',
+} as const satisfies Record<typeof SymmyStockInputProblemSchema.Type.reason, string>;
+
 const invalidRow = (reason: typeof SymmyStockInputProblemSchema.Type.reason, row: SymmyStockRows[number]) =>
   SymmyStockInputProblemSchema.make({
-    detail:
-      reason === 'UNIT_NOT_ENROLLED'
-        ? 'Use the stock unit enrolled for this integration.'
-        : 'Use a location key enrolled for this integration.',
+    detail: invalidRowDetail[reason],
     itemKey: row.itemKey,
     locationKey: row.locationKey,
     reason,
@@ -105,6 +109,9 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
       );
       return yield* Match.value(resolution).pipe(
         Match.tag('UNRESOLVED', ({ reason }) => {
+          if (reason === 'STOCK_ITEM_RETIRED') {
+            return Effect.fail(invalidRow(reason, row));
+          }
           if (reason === 'ITEM_NOT_PROVISIONED' || reason === 'POSITION_NOT_FOUND') {
             return Effect.fail(
               SymmyStockDependencyNotReadyProblemSchema.make({

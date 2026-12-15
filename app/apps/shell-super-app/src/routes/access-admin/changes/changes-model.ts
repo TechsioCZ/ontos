@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import type { AccessCellSchema } from '../../../../shared/access-admin-api.ts';
+import type { AccessCellSchema, AccessDeclarationFactsSchema } from '../../../../shared/access-admin-api.ts';
 
 const ChangeDecisionSchema = Schema.Literals(['adopt', 'decline', 'undo']);
 const ChangeStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
@@ -24,6 +24,9 @@ export interface RoleChangeView {
   readonly roleName: string;
 }
 
+/** One released declaration, as the server published it. */
+export type DeclarationView = typeof AccessDeclarationFactsSchema.Type;
+
 /** Presentation data only. Missing safety metadata never enables a bulk decision. */
 export interface ChangeItemView {
   readonly addedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
@@ -31,16 +34,25 @@ export interface ChangeItemView {
   readonly batchEligible: boolean;
   readonly capabilityKey: string;
   readonly catalogSnapshotId: string;
+  /** What the item's release changed; `before` is absent when new, `after` when removed. */
+  readonly declaration: { readonly after?: DeclarationView; readonly before?: DeclarationView };
   readonly id: string;
-  readonly kind: 'new' | 'renamed' | 'split' | 'removed' | 'risk_changed';
+  readonly kind: 'new' | 'renamed' | 'split' | 'removed' | 'risk_changed' | 'declaration_changed';
   readonly lineage: readonly string[];
   readonly provenance: string | null;
   readonly removedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
   readonly risk: ChangeRisk;
   readonly roleNames: Readonly<Record<string, string>>;
   readonly status: ChangeStatus;
+  readonly suggestedRoleIds: readonly string[];
   readonly suggestedRoles: readonly string[];
   readonly widening: boolean | null;
+}
+
+/** The suggested roles chosen to adopt one item (D7); an item without one keeps every suggested role. */
+export interface ChangeRoleChoice {
+  readonly itemId: string;
+  readonly roleIds: readonly string[];
 }
 
 export interface ChangePreviewView {
@@ -52,6 +64,8 @@ export interface ChangePreviewView {
   readonly legalEntityId: string | null;
   readonly requiresNamedEffect: boolean;
   readonly roleChanges: readonly RoleChangeView[] | null;
+  /** The roles this preview was computed for, sent back unchanged with the decision. */
+  readonly roleChoices: readonly ChangeRoleChoice[];
   readonly token: string;
   readonly undoSkips: ChangeReceiptView['skipped'] | null;
 }
@@ -65,6 +79,7 @@ export interface ChangeReceiptView {
       | 'already_removed'
       | 'capability_not_published'
       | 'cell_revoked_later'
+      | 'declaration_unsupported'
       | 'role_missing';
     readonly roleId: string;
     readonly slot: string;
@@ -83,6 +98,36 @@ export type ChangesNotice = typeof ChangesNoticeSchema.Type;
 
 export const isBatchEligible = (item: ChangeItemView): boolean =>
   item.status === 'pending' && item.risk === 'routine' && item.widening === false && item.batchEligible;
+
+/** The checkbox member naming one role of one item. */
+export const roleChoiceKey = (itemId: string, roleId: string): string => `${itemId}|${roleId}`;
+
+/**
+ * The roles an adoption reaches: only an item with several suggested roles offers a choice, and the
+ * choice names at least one of them. Every adopted item whose person unchecked a role is named, in a
+ * batch as well.
+ */
+export const roleChoicesFor = (
+  items: readonly ChangeItemView[],
+  chosenRoleKeys: readonly string[],
+): readonly ChangeRoleChoice[] => {
+  const chosen = new Set(chosenRoleKeys);
+  return items.flatMap((item) => {
+    const roleIds = item.suggestedRoleIds.filter((roleId) => chosen.has(roleChoiceKey(item.id, roleId)));
+    return item.suggestedRoleIds.length < 2 || roleIds.length === item.suggestedRoleIds.length
+      ? []
+      : [{ itemId: item.id, roleIds }];
+  });
+};
+
+/** An adoption that offers a choice needs at least one chosen role; the others never lose the default. */
+export const hasChosenRole = (item: ChangeItemView, chosenRoleKeys: readonly string[]): boolean => {
+  const chosen = new Set(chosenRoleKeys);
+  return (
+    item.suggestedRoleIds.length < 2 ||
+    item.suggestedRoleIds.some((roleId) => chosen.has(roleChoiceKey(item.id, roleId)))
+  );
+};
 
 export const canPreviewDecision = (items: readonly ChangeItemView[], decision: ChangeDecision): boolean => {
   if (items.length === 0 || new Set(items.map((item) => item.id)).size !== items.length) {

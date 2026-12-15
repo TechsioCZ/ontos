@@ -139,7 +139,9 @@ export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(fun
     }
   }
   yield* store
-    .publishCatalog({ snapshot: candidate })
+    .publishCatalog(
+      Option.isSome(newest) ? { expectedCurrentId: newest.value.id, snapshot: candidate } : { snapshot: candidate },
+    )
     .pipe(Effect.mapError((cause) => refusal('the deployed access catalog could not be published', cause)));
   return candidate;
 });

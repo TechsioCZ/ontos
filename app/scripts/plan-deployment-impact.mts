@@ -140,6 +140,12 @@ const CLOUDFLARE_DEPLOY_INPUT_PATHS: ReadonlySet<string> = new Set([
 
 export interface DeploymentImpactPlan {
   readonly any: boolean;
+  /**
+   * The committed access catalog changed (or the whole plan is deployed), so a release may be owed. The
+   * migrator cannot publish it: it runs before the application deploys. The promotion's last step does,
+   * once every instance serves the build (`authorization-catalog-publish.mts --application-live`).
+   */
+  readonly catalogPublication: boolean;
   readonly changedPaths: readonly string[];
   readonly comparison: {
     readonly baseRevision?: string | undefined;
@@ -198,6 +204,7 @@ const DeploymentPhaseSchema = Schema.Struct({
 
 const DeploymentImpactPlanSchema = Schema.Struct({
   any: Schema.Boolean,
+  catalogPublication: Schema.Boolean,
   changedPaths: Schema.Array(Schema.String),
   comparison: Schema.Struct({
     baseRevision: Schema.optional(Schema.String),
@@ -251,6 +258,9 @@ const INFRASTRUCTURE_PHASES = {
     stageSetup: 'spicedb',
   },
 } as const;
+
+/** The committed declaration set a release is published from, whatever directory the repository root is. */
+const CATALOG_ARTIFACT_PATH = /(?:^|\/)topology\/authorization-catalog\.json$/u;
 
 const GIT_EXECUTABLE = '/usr/bin/git';
 const PACKAGE_MANIFEST = 'package.json';
@@ -976,9 +986,11 @@ const isMigrationChange = (changedPath: string): boolean =>
   /(?:^|\/)(?:drizzle(?:-auth)?\/|drizzle(?:\.auth)?\.config\.ts$|schema\.ts$|prepare-[^/]+-migration\.mts$|verify-(?:auth-)?db-schema\.mts$)/u.test(
     changedPath,
   ) ||
-  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|docker-init-runtime-role\.sh))$/u.test(
+  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/authorization-catalog-publish\.mts|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|runtime-role-grants\.mts|docker-init-runtime-role\.sh))$/u.test(
     changedPath,
   ) ||
+  // The publish step and the migrator's reminder read the catalog the migrator artifact carries.
+  changedPath === 'topology/authorization-catalog.json' ||
   changedPath === 'packages/core-runtime/src/install/spicedb-database-config.ts' ||
   // The migrator provisions the dedicated database identities and grants from these manifests.
   changedPath === 'packages/core-runtime/src/db/database-identities.ts' ||
@@ -1443,6 +1455,7 @@ export const planDeploymentImpact = (options: PlanDeploymentImpactOptions = {}) 
     );
     const plan: DeploymentImpactPlan = {
       any: phases.length + stoppedWorkers.length > 0,
+      catalogPublication: fullDeploy || changedPaths.some((changedPath) => CATALOG_ARTIFACT_PATH.test(changedPath)),
       changedPaths,
       comparison: makeComparison(baseRevision, headRevision, fullDeploy),
       phases,

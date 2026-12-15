@@ -73,6 +73,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'guest_admission_generation',
   'inspect_commerce_quantity_assignment_profile',
   'inspect_price_group_profile',
+  'issue_guest_session',
   'list_access_grants',
   'list_active_retail_portal_bindings',
   'list_counterparty_portal_principal_subjects',
@@ -131,6 +132,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_effective_customer_group_memberships',
   'read_enrollment_invitation_claim',
   'read_guest_attribution',
+  'read_guest_session',
   'read_invitation_acceptance_replay',
   'read_invitation_claim_redemptions',
   'read_invitation_delivery_state',
@@ -183,6 +185,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'retire_reconciliation_retail_bindings',
   'revalidate_purchase_approval',
   'revoke_access',
+  'revoke_guest_session',
   'staff_search_customer_groups',
   'staff_search_saved_addresses',
   'staff_search_visible_saved_addresses',
@@ -196,6 +199,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'verify_invitation_claim_authority',
   'verify_invitation_proof_recipient',
   'verify_payment_terms_reconciliation_owner',
+  'verify_profile_capability_reconciliation_owner',
 ] as const;
 
 const SECURITY_DEFINER_SEARCH_PATH = 'search_path=pg_catalog, commerce_customer_context, pg_temp';

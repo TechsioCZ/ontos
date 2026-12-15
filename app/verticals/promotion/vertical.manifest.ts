@@ -31,6 +31,8 @@ import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
 import { VoucherDetailApi } from './shared/apis/voucher-detail.ts';
 import { voucherDetailRead } from './src/api/voucher-detail.read.ts';
+import { VerifyPromotionProofApi } from '@app/promotion-contracts/verify-promotion-proof';
+import { verifyPromotionProofRead } from './src/api/verify-promotion-proof.read.ts';
 import { voucherResourceDescriptor } from './shared/resources/voucher.ts';
 // </generated-module-manifest-imports>
 
@@ -73,6 +75,7 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       'read-promotion-policies': ReadPromotionPoliciesApi,
       'read-promotions': ReadPromotionsApi,
       'read-vouchers': ReadVouchersApi,
+      'verify-promotion-proof': VerifyPromotionProofApi,
       'voucher-detail': VoucherDetailApi,
       // </generated-module-manifest-apis>
     },
@@ -93,6 +96,11 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       { apiKey: 'read-promotions', operationKey: 'readPromotions.execute', registration: readPromotionsRead },
       { apiKey: 'read-vouchers', operationKey: 'readVouchers.execute', registration: readVouchersRead },
       { apiKey: 'voucher-detail', operationKey: 'voucherDetail.execute', registration: voucherDetailRead },
+      {
+        apiKey: 'verify-promotion-proof',
+        operationKey: 'verifyPromotionProof.execute',
+        registration: verifyPromotionProofRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

@@ -65,6 +65,8 @@ import {
 const apiBase = '/commerce-storefront-api-api/storefront/v1';
 
 const B2B_APP = 'shop-b2b';
+/** A second B2B storefront of the same company, which only a Counterparty-wide grant reaches. */
+const SECOND_B2B_APP = 'shop-b2b-second';
 /** Distinct enough to be looked for in every log: none of them may be there. */
 const postalAddress = { addressLine1: 'Soukromá-b2b 4417', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 const newAddress = { label: 'Sklad-b2b-4417', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
@@ -533,6 +535,75 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   expect(scoped).toMatchObject({ grant: { scope: 'STOREFRONT' }, outcome: 'APPLIED' });
 });
 
+/**
+ * #328 grants are positive only: revoking the narrower `STOREFRONT` grant leaves the `COUNTERPARTY` one standing. The
+ * wide grant stops covering another storefront only when it is itself revoked beside a new narrow one. The colleague
+ * enters with the `STOREFRONT` grant of the previous step.
+ */
+const replacesOnlyTheChangedGrantScope = Effect.fn(function* replacesGrantScope(
+  world: World,
+  input: { readonly bearer: string; readonly otherBearer: string; readonly representative: Session },
+  { administered, colleague }: Counterparties,
+) {
+  const { bearer, otherBearer, representative } = input;
+  const access = `counterparties/${administered.counterpartyId}/access-grants`;
+  const addresses = `${profilePath(administered)}/addresses`;
+  const cookie = yield* signIn(world, colleague.email);
+  const here = sessionOf(world, bearer, cookie);
+  const elsewhere = sessionOf(world, otherBearer, cookie);
+  const permission = 'counterparty.address_book.use';
+
+  const opens = Effect.fn(function* opens(session: Session) {
+    yield* expectStatus(world, yield* session.call(addresses), 200);
+  });
+  const refuses = Effect.fn(function* refuses(session: Session) {
+    yield* expectProblem(world, yield* session.call(addresses), 403, 'PROFILE_ACCESS_DENIED');
+  });
+  const grant = Effect.fn(function* grant(scope: 'COUNTERPARTY' | 'STOREFRONT') {
+    const answer = yield* representative.change(access, {
+      body: { permission, principalId: colleague.principalId, scope },
+    });
+    const granted = yield* decoded(world, answer, StorefrontCounterpartyAccessChangeGrantResponseSchema, 201);
+    expect(granted).toMatchObject({ grant: { scope, state: 'ACTIVE' }, outcome: 'APPLIED' });
+    return granted.grant.grantId;
+  });
+  const revoke = Effect.fn(function* revoke(grantId: string) {
+    yield* expectStatus(world, yield* representative.change(`${access}/${grantId}`, { method: 'DELETE' }), 204);
+  });
+  const colleagueGrants = Effect.fn(function* colleagueGrants() {
+    const listed = yield* decoded(
+      world,
+      yield* representative.call(access),
+      StorefrontCounterpartyAccessListResponseSchema,
+    );
+    return listed.grants.filter((held) => held.principalId === colleague.principalId && held.permission === permission);
+  });
+
+  const narrow = (yield* colleagueGrants()).find((held) => held.state === 'ACTIVE');
+  expect(narrow?.scope).toBe('STOREFRONT');
+  yield* opens(here);
+  yield* refuses(elsewhere);
+
+  const wide = yield* grant('COUNTERPARTY');
+  yield* opens(elsewhere);
+
+  yield* revoke(narrow?.grantId ?? '');
+  yield* opens(here);
+  yield* opens(elsewhere);
+
+  const replacement = yield* grant('STOREFRONT');
+  yield* revoke(wide);
+  yield* opens(here);
+  yield* refuses(elsewhere);
+  expect((yield* colleagueGrants()).filter((held) => held.state === 'ACTIVE')).toStrictEqual([
+    { grantId: replacement, permission, principalId: colleague.principalId, scope: 'STOREFRONT', state: 'ACTIVE' },
+  ]);
+
+  yield* revoke(replacement);
+  yield* refuses(here);
+  yield* refuses(elsewhere);
+});
+
 /** A path of an invitation of the Counterparty that nobody was invited by. */
 const unknownInvitation = (counterpartyId: string) =>
   uuid.pipe(
@@ -624,23 +695,30 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeShellAuthenticationApiRuntime,
                 },
                 {
-                  additionalStorefronts: [
-                    { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
-                  ],
+                  additionalStorefronts: [B2B_APP, SECOND_B2B_APP].map((storefrontAppId) => ({
+                    sellingLegalEntityIds: accessCase.companies.slice(0, 1),
+                    storefrontAppId,
+                  })),
                   routeDeadlineMillis: 60_000,
                   unitEnvironment: rememberingEnvironment(ledger),
                 },
               );
               const world = recordingWorld(composed, ledger);
-              yield* seedStorefront(accessCase, {
-                allowedChannels: '["B2B"]',
-                appId: B2B_APP,
-                client: world.additionalStorefronts.at(0),
-                tenantId: world.tenantA,
-              });
-              const client = world.additionalStorefronts.at(0);
-              expect(client).toBeDefined();
+              const [client, secondClient] = world.additionalStorefronts;
+              for (const [appId, storefront] of [
+                [B2B_APP, client],
+                [SECOND_B2B_APP, secondClient],
+              ] as const) {
+                yield* seedStorefront(accessCase, {
+                  allowedChannels: '["B2B"]',
+                  appId,
+                  client: storefront,
+                  tenantId: world.tenantA,
+                });
+              }
+              expect([client, secondClient]).not.toContain(undefined);
               const bearer = yield* world.accessToken(client ?? world.storefront);
+              const otherBearer = yield* world.accessToken(secondClient ?? world.storefront);
               const seeded = yield* seedCounterparties(world);
               for (const counterparty of [seeded.administered, seeded.bought, seeded.elsewhere]) {
                 remember(ledger, 'counterparty id', counterparty.counterpartyId);
@@ -656,6 +734,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* readsOnlyWithTheExactPermission(world, representative, seeded);
               yield* maintainsTheSharedAddressBook(world, representative, seeded);
               yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
+              yield* replacesOnlyTheChangedGrantScope(world, { bearer, otherBearer, representative }, seeded);
               yield* revokesOnlyAnInvitationItHolds(world, representative, seeded);
               const correlationId = yield* followedCorrelationId('counterparty');
               const path = profilePath(seeded.administered);

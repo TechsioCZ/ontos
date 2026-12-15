@@ -28,6 +28,7 @@ it('owns the exact Payment Term Catalog in one legal-entity-scoped schema', () =
     'gateway_assertion_redemptions',
     'payment_term_aliases',
     'payment_term_lifecycle_events',
+    'payment_term_retirement_claims',
     'payment_term_revisions',
     'payment_term_source_acceptance_lineage',
     'payment_term_source_authorities',

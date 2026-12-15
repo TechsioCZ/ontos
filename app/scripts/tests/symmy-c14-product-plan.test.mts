@@ -8,6 +8,7 @@ import { mapSymmyProductsBatchRequest } from '../../apps/shell-super-app/api/sym
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import { buildSymmyProductPlan } from '../../verticals/symmy-integration/src/persistence/symmy-product-plan.ts';
 import {
+  internalProductSource,
   makeInternalC14ProductBody,
   makeInternalC14ProductRouteTemplate,
 } from '../integration/support/symmy-c14-product-plan.mts';
@@ -29,6 +30,12 @@ it.effect('admits the original category-free Product recovery fixture without Ca
       }),
     );
     const input = {
+      catalog: {
+        issuerId: internalProductSource.issuerId,
+        products: [],
+        recordNamespace: internalProductSource.namespace,
+        routeScope: '22222222-2222-4222-8222-222222222222',
+      },
       digest: (value) => Effect.succeed(createHash('sha256').update(value).digest('hex')),
       idempotencyKey: 'INTERNAL_C14_PRODUCT_JOB',
       legalEntityId: '44444444-4444-4444-8444-444444444444',

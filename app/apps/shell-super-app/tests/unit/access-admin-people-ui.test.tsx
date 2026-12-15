@@ -709,6 +709,59 @@ it.effect('a refresh that withdraws a picked person or role asks for that choice
   }),
 );
 
+const withProvenance = () => {
+  const { snapshot } = fixture();
+  const [person] = snapshot.people.items;
+  const [assignment] = person?.assignments ?? [];
+  if (person === undefined || assignment === undefined) {
+    throw new Error('The fixture has no assignment');
+  }
+  const recorded = {
+    authMethod: 'system' as const,
+    executorKind: 'system' as const,
+    executorPrincipalId: managerId,
+    recordedAt: from,
+    requesterPrincipalId: personId,
+    sourceModuleKey: 'commerce.order',
+    state: 'recorded' as const,
+  };
+  return {
+    ...snapshot,
+    people: {
+      ...snapshot.people,
+      items: [
+        {
+          ...person,
+          assignments: [
+            {
+              ...assignment,
+              provenance: {
+                attributedToPrincipalId: personId,
+                created: recorded,
+                ended: { state: 'unknown' as const },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+};
+
+test('shows who changed a row beside who it is attributed to and who asked, only when it is disclosed', () => {
+  renderPeople();
+  expect(screen.queryByText(translate('shell.accessAdmin.people.provenance.title'))).toBeNull();
+  cleanup();
+
+  renderPeople(withProvenance());
+  expect(screen.getByText(translate('shell.accessAdmin.people.provenance.title'))).toBeTruthy();
+  expect(screen.getByText(translate('shell.accessAdmin.people.provenance.requester'))).toBeTruthy();
+  expect(screen.getByText(translate('shell.accessAdmin.people.provenance.created'))).toBeTruthy();
+  expect(screen.getByText(translate('shell.accessAdmin.people.provenance.unknown'))).toBeTruthy();
+  expect(screen.getByText(translate('shell.accessAdmin.people.provenance.evidenceOnly'))).toBeTruthy();
+  expect(screen.getByText('commerce.order')).toBeTruthy();
+});
+
 test('English and Czech presentation use real locale keys without untranslated output', () => {
   for (const language of ['en', 'cs'] as const) {
     locale.current = language;

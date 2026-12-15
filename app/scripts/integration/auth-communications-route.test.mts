@@ -7,6 +7,8 @@ import {
   EnrollmentTenantIdSchema,
   PASSWORD,
   makeProductionRouteRealm,
+  makeRoutedRealm,
+  signUp,
   verification,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { eq } from 'drizzle-orm';
@@ -72,6 +74,40 @@ describe('Portal Auth on the Communications-selected composition (#1406, R-D13)'
           .from(verification)
           .where(eq(verification.value, created.providerSubjectId));
         expect(ledgerAfter).toHaveLength(ledgerBefore.length);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    '[#1797 AC-03 AC-05] a password reset answers a known and an unknown address alike while the issuance authority is missing, and never goes direct',
+    () =>
+      Effect.gen(function* resetParity() {
+        // no relay credential is configured anywhere here: whatever is committed waits, nothing is sent another way
+        const ask = Effect.fnUntraced(function* askReset(tenantId: string) {
+          const deployment = yield* makeRoutedRealm({ caseName: 'parity', declaration: 'COMMUNICATIONS', tenantId });
+          const subjectId = yield* signUp(deployment.realm);
+          const known = yield* deployment.realm.recovery.requestPasswordReset({ email: deployment.realm.email });
+          const unknown = yield* deployment.realm.recovery.requestPasswordReset({
+            email: `nobody-${deployment.realm.email}`,
+          });
+          return {
+            committed: yield* deployment.committedFor(subjectId),
+            known,
+            sent: yield* deployment.sent,
+            unknown,
+          };
+        });
+        // a Tenant value that names no Tenant: Auth cannot establish its trusted scope, so it can commit no issuance
+        const broken = yield* ask('fictional-not-a-tenant');
+        expect(broken.known).toStrictEqual(broken.unknown);
+        expect([broken.committed.issuances, broken.committed.requests, broken.sent]).toEqual([[], [], 0]);
+
+        // the same calls with the scope in place do reach the issuance: one request is owed, and still nothing is sent directly
+        const working = yield* ask(randomUUID());
+        expect(working.known).toStrictEqual(working.unknown);
+        expect(working.known).toStrictEqual(broken.known);
+        expect(working.committed.issuances).toHaveLength(1);
+        expect(working.committed.requests.map(({ state }) => state)).toEqual(['PENDING']);
+        expect(working.sent).toBe(0);
       }).pipe(Effect.scoped),
   );
 });

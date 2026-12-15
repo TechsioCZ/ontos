@@ -44,8 +44,9 @@ import {
 import type { SqlError } from 'effect/sql/SqlError';
 import { ConnectionError, UnknownError, isSqlError } from 'effect/sql/SqlError';
 
-import type { AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
+import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessAmount, AccessDecision, AccessRecordTarget } from '../access/decision/contract.ts';
+import { ActionMandateDispatchBinding } from '../access/approvals/action-mandate-dispatch-binding.ts';
 import { lockActionAccessFence } from '../access/approvals/action-mandate-dispatch.ts';
 import { resolveGovernedAmount } from '../access/approvals/governed-amount.ts';
 import type {
@@ -56,6 +57,9 @@ import type {
 import { CapabilityKeySchema, ModuleKeySchema, RecordKeySchema } from '../access/ids.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
+import { governByRelease } from '../access/enforcement/released-field-paths.ts';
+import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
+import { preserveFailureCause } from '../reads/run-form.ts';
 import { authorizeDeclaredFieldWrites } from './field-write-authorization.ts';
 
 import {
@@ -319,6 +323,8 @@ export interface ResolveActionCommitInput {
   /** Owner-specific resolution must pin its Action, not just a principal's invocation identifier. */
   readonly expectedActionKey?: unknown;
   readonly invocationId: unknown;
+  /** A legal-entity-scoped Action must also pin the invocation to the principal's selected Legal Entity. */
+  readonly legalEntityScope?: 'required';
   readonly principal: unknown;
 }
 
@@ -408,6 +414,11 @@ export interface ActionRuntimeOptions {
   readonly openGovernedTransaction?: typeof openGovernedTransaction;
   readonly ownerAuthorizationOverlay?: (typeof OwnerAuthorizationOverlay)['Service'];
   readonly ownerRegistration?: VerticalRuntimeRegistration;
+  /**
+   * The published field groups a field-write check also follows (T1-2). A composition without it
+   * governs the deployed descriptor's paths only.
+   */
+  readonly releasedFieldPaths?: ReleasedFieldPathsService;
   readonly resolveCompositionRevision?: (
     principal: TrustedPrincipalContext,
   ) => Effect.Effect<string, ActionTransactionError>;
@@ -1189,6 +1200,31 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
     ownerAuthorizationOverlay = failClosedOwnerAuthorizationOverlay,
   } = options;
   const resolveHandler = options.resolveHandler ?? getActionHandler;
+  /**
+   * What a payload is held to: the carrier's field groups plus what the published release governs under
+   * its declaration (T1-2). None when there is no declaration and no group to decide.
+   */
+  const fieldWriteGovernanceOf = Effect.fn('ActionRuntime.fieldWriteGovernance')(function* fieldWriteGovernanceEffect(
+    carrier: {
+      readonly accessDeclaration?: AccessDeclaration | undefined;
+      readonly accessFieldGroups?: readonly AccessFieldGroup[] | undefined;
+    },
+    transaction?: CoreTransaction,
+  ) {
+    const { accessDeclaration: declaration, accessFieldGroups: declared = NO_ACCESS_FIELD_GROUPS } = carrier;
+    if (accessDecision === undefined || declaration === undefined) {
+      // Definition time refuses a field group without its parent declaration (O58); a registration
+      // that lost one is a Core defect, so the Action answers a retryable 503.
+      return declared.length === 0 ? Option.none() : yield* permissionUnavailable();
+    }
+    const groups =
+      options.releasedFieldPaths === undefined
+        ? declared
+        : yield* options.releasedFieldPaths
+            .governed(declaration.key, declared, transaction)
+            .pipe(Effect.mapError((cause) => preserveFailureCause(permissionUnavailable(), cause)));
+    return Option.some({ accessDecision, declaration, groups });
+  });
   const resolveServiceFactory = options.resolveServiceFactory ?? getActionServiceFactory;
   const installScope = options.installScope ?? installOperationalScope;
   const openOwnerTransaction = options.openGovernedTransaction ?? openGovernedTransaction;
@@ -1580,6 +1616,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 {
                   correlationId: transport.correlationId,
                   legalEntityScope: input.registration.descriptor.legalEntityScope,
+                  operationKey: input.registration.descriptor.actionKey,
                   principal,
                 },
                 transport.traceId !== undefined,
@@ -2125,6 +2162,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     correlationId: transport.correlationId,
                     payload,
                     principal,
+                    proposeIntent,
                     scope,
                   })
                   .pipe(Effect.tapError((error) => Effect.logError(error.reason)));
@@ -2213,20 +2251,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       const authorizeFieldWrites = Effect.fn('ActionRuntime.authorizeFieldWrites')(function* authorizeFieldWritesEffect(
         now: Date,
       ) {
-        const declaration = declaredCarrier.accessDeclaration;
-        const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-        if (groups.length === 0) {
+        const governance = yield* fieldWriteGovernanceOf(declaredCarrier);
+        if (Option.isNone(governance)) {
           return yield* Effect.void;
         }
-        if (accessDecision === undefined || declaration === undefined) {
-          // Definition time refuses a field group without its parent declaration (O58); a
-          // registration that lost one is a Core defect, so the Action answers a retryable 503.
-          return yield* permissionUnavailable();
-        }
         const authorization = yield* authorizeDeclaredFieldWrites({
-          accessDecision,
-          declaration,
-          groups,
+          ...governance.value,
           legalEntityScope: input.registration.descriptor.legalEntityScope,
           now,
           payload,
@@ -2303,18 +2333,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         if (decision.outcome !== 'ALLOWED') {
           return false;
         }
-        const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-        if (groups.length === 0) {
+        const governance = yield* fieldWriteGovernanceOf(declaredCarrier);
+        if (Option.isNone(governance)) {
           return true;
         }
-        const declaration = declaredCarrier.accessDeclaration;
-        if (accessDecision === undefined || declaration === undefined) {
-          return yield* permissionUnavailable();
-        }
         const fieldWrites = yield* authorizeDeclaredFieldWrites({
-          accessDecision,
-          declaration,
-          groups,
+          ...governance.value,
           legalEntityScope: input.registration.descriptor.legalEntityScope,
           now,
           payload,
@@ -2697,20 +2721,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               ? approvalRequiredFailure(current)
               : accessDeniedFailure(current);
           }
-          const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-          if (groups.length === 0) {
+          const governance = yield* fieldWriteGovernanceOf(declaredCarrier, transaction);
+          if (Option.isNone(governance)) {
             return Option.some(current);
           }
-          const declaration = declaredCarrier.accessDeclaration;
-          if (accessDecision === undefined || declaration === undefined) {
-            return yield* permissionUnavailable();
-          }
+          const { accessDecision: gate } = governance.value;
           const fieldWrites = yield* authorizeDeclaredFieldWrites({
+            ...governance.value,
             // The same transaction-bound decision: a governed field written inside the owner transaction
             // is decided from that transaction, exactly like the Action's own capability above (O75).
-            accessDecision: { decide: (fieldInput) => accessDecision.decide(fieldInput, transaction) },
-            declaration,
-            groups,
+            accessDecision: { decide: (fieldInput) => gate.decide(fieldInput, transaction) },
             legalEntityScope: input.registration.descriptor.legalEntityScope,
             now,
             payload,
@@ -3590,6 +3610,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         {
           expectedActionKey,
           invocationId,
+          legalEntityScope: input.legalEntityScope,
           principal,
         },
       )
@@ -3634,6 +3655,7 @@ export const makeActionRuntimeLive = (
       const applicationComposition = yield* ActiveApplicationCompositionService;
       const ownerAuthorizationOverlay = yield* Effect.serviceOption(OwnerAuthorizationOverlay);
       const authorizationPreflight = yield* Effect.serviceOption(ActionAuthorizationPreflight);
+      const mandateDispatch = yield* Effect.serviceOption(ActionMandateDispatchBinding);
       const [database, repository, permission, moduleEntrypointGateway, moduleStateGate, scopeResolver, contextAccess] =
         yield* Effect.all(
           [
@@ -3658,6 +3680,10 @@ export const makeActionRuntimeLive = (
         ownerAuthorizationOverlay: Option.isSome(ownerAuthorizationOverlay)
           ? ownerAuthorizationOverlay.value
           : failClosedOwnerAuthorizationOverlay,
+        releasedFieldPaths: {
+          governed: (parentKey, groups, transaction) =>
+            governByRelease(transaction ?? database.executor, parentKey, groups),
+        },
         resolveCompositionRevision: makeActionCompositionRevisionResolver(applicationComposition, expectedDeployment),
       };
       if (ownerRegistration !== undefined) {
@@ -3665,6 +3691,9 @@ export const makeActionRuntimeLive = (
       }
       if (Option.isSome(authorizationPreflight)) {
         runtimeOptions = { ...runtimeOptions, authorizationPreflight: authorizationPreflight.value };
+      }
+      if (Option.isSome(mandateDispatch)) {
+        runtimeOptions = { ...runtimeOptions, mandateDispatch: mandateDispatch.value };
       }
       return makeActionRuntime(database, repository, permission, scopeResolver, runtimeOptions);
     }),

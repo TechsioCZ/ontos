@@ -1,10 +1,11 @@
-import type { ReadServiceFactory } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import { StockItemRejected, StockItemSchema } from '../../shared/domain/stock-item.ts';
 import type { ExactCatalogSelectionMeaningId, StockItem, StockItemInstant } from '../../shared/domain/stock-item.ts';
 import { StockItemPersistenceUnavailable } from '../../shared/domain/stock-item-persistence-unavailable.ts';
+import type { StockItemRef } from '../../shared/resources/stock-item.ts';
 import { inventoryStockItems } from './stock-item-table.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -196,6 +197,14 @@ export const makeDrizzleStockItemRepository = (transaction: ScopedTransaction): 
         ),
       ),
 });
+
+/** The Item lookup an owner service needs inside one Core-installed scope; it answers only that Tenant. */
+export const stockItemReaderForScope = (transaction: ScopedTransaction, scope: OperationalScope) => {
+  const repository = makeDrizzleStockItemRepository(transaction);
+  return Object.freeze({
+    read: (stockItemRef: StockItemRef) => repository.findById(scope.tenantId, stockItemRef.resourceId),
+  });
+};
 
 /** Owner composition binds this repository only to an already installed native operation transaction. */
 export const stockItemRepositoryLayerForTransaction = (

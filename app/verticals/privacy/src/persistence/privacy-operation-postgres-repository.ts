@@ -58,6 +58,7 @@ import {
   applyDsrCaseLifecycleMutation,
   canCloseDsrCase,
   canFinalizeDsrResponse,
+  dsrResponseCoversCurrentDecisions,
   hasValidDsrOwnerTaskAuthorityProvenance,
   isDsrDeliveryEvidenceNewerThanResponse,
   materializeDsrResponse,
@@ -75,7 +76,10 @@ import {
   DsrSubstantiveDecisionSchema,
   DsrVerificationSchema,
 } from '../../shared/domain/privacy-dsr.ts';
-import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
+import {
+  currentLegalBasisAssignment,
+  PrivacyLegalBasisAssignmentSchema,
+} from '../../shared/domain/privacy-legal-basis.ts';
 import {
   isSameOwnerExecutionReceipt,
   OwnerExecutionOutcomeSchema,
@@ -106,6 +110,7 @@ import type { PrivacyNoticeProvision } from '../../shared/domain/privacy-notice-
 import {
   PrivacyEligibilityEvidenceSchema,
   currentProcessingIntervention,
+  standingConsentRefusal,
   PrivacyProcessingInterventionSchema,
   validatePrivacyApplicabilityEligibilityAuthorityResult,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
@@ -535,6 +540,21 @@ const processingInterventionAuthorityMatches = (
     authorityResult.intervention.currentness.authoritative,
   ].every(Boolean);
 
+/** A later trusted decision, owner task or delivery proof supersedes a response given before it. */
+const dsrResponseIsSuperseded = (
+  response: DsrResponse,
+  later: {
+    readonly laterDecisions: readonly { readonly decidedAt: Date }[];
+    readonly laterEvidence: readonly DsrDeliveryEvidence[];
+    readonly laterTasks: readonly { readonly updatedAt: Date }[];
+  },
+): boolean =>
+  [
+    ...later.laterDecisions.map(({ decidedAt }) => decidedAt),
+    ...later.laterTasks.map(({ updatedAt }) => updatedAt),
+  ].some((at) => isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(at)), response.createdAt)) ||
+  later.laterEvidence.some((evidence) => isDsrDeliveryEvidenceNewerThanResponse(response, evidence));
+
 const dsrFinalResponseIsCurrent = (input: {
   readonly caseRecord: DsrCase;
   readonly decisions: readonly DsrSubstantiveDecision[];
@@ -546,15 +566,7 @@ const dsrFinalResponseIsCurrent = (input: {
   readonly response: DsrResponse;
   readonly tasks: readonly DsrOwnerTask[];
 }): boolean =>
-  [
-    !input.laterDecisions.some(({ decidedAt }) =>
-      isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(decidedAt)), input.response.createdAt),
-    ),
-    !input.laterTasks.some(({ updatedAt }) =>
-      isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(updatedAt)), input.response.createdAt),
-    ),
-    !input.laterEvidence.some((candidate) => isDsrDeliveryEvidenceNewerThanResponse(input.response, candidate)),
-  ].every(Boolean) &&
+  !dsrResponseIsSuperseded(input.response, input) &&
   canFinalizeDsrResponse({
     caseRecord: input.caseRecord,
     decisions: input.decisions,
@@ -1728,7 +1740,16 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         return yield* conflict(inventoryError);
       }
       const workflow = yield* listDsrWorkflow(tenantId, legalEntityId, caseRecord.caseRef);
-      const finalResponse = workflow.responses.find(({ final }) => final);
+      // Superseded final responses stay in the history; closure rests on the latest one.
+      let finalResponse: DsrResponse | undefined;
+      for (const response of workflow.responses) {
+        if (
+          response.final &&
+          (finalResponse === undefined || isPrivacyInstantAfter(response.createdAt, finalResponse.createdAt))
+        ) {
+          finalResponse = response;
+        }
+      }
       if (finalResponse === undefined || Option.isNone(finalResponse.deliveryEvidenceRef)) {
         return yield* conflict(DSR_CASE_INCOMPLETE_MESSAGE);
       }
@@ -2828,18 +2849,24 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             laterEvidenceRows.map(({ record }) => record),
             DSR_DELIVERY_EVIDENCE_LABEL,
           );
-          if (
-            laterDecisionRows.some(({ decidedAt }) =>
-              isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(decidedAt)), response.createdAt),
-            ) ||
-            laterTaskRows.some(({ updatedAt }) =>
-              isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(updatedAt)), response.createdAt),
-            ) ||
-            laterEvidence.some((evidence) => isDsrDeliveryEvidenceNewerThanResponse(response, evidence))
-          ) {
+          const later = { laterDecisions: laterDecisionRows, laterEvidence, laterTasks: laterTaskRows };
+          if (dsrResponseIsSuperseded(response, later)) {
             return yield* conflict(
               'DSR final response is stale after a later trusted decision, owner task, or delivery evidence',
             );
+          }
+          // The locked Case row serializes resolvers: only one of them can give the current final response.
+          // A final response that no longer covers the current decisions may be corrected by a new one.
+          if (
+            workflow.responses.some(
+              (earlier) =>
+                earlier.final &&
+                earlier.responseRef !== response.responseRef &&
+                !dsrResponseIsSuperseded(earlier, later) &&
+                dsrResponseCoversCurrentDecisions(caseRecord, workflow.decisions, earlier),
+            )
+          ) {
+            return yield* conflict('DSR Case already has a current final response');
           }
         }
         if (response.final && Option.isNone(response.deliveryEvidenceRef)) {
@@ -3538,21 +3565,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
                 authorityResult.receiptRef,
               );
 
-        const matchingBasis = basisHistory.filter(
-          (assignment) =>
-            assignment.scope.operation === intendedScope.operation &&
-            assignment.effectiveFrom <= asOf &&
-            (assignment.effectiveTo === null || asOf < assignment.effectiveTo) &&
-            assignment.scope.controllerRef === intendedScope.controllerRef &&
-            assignment.scope.processingScopeRef.scopeId === intendedScope.processingScopeRef.scopeId &&
-            assignment.scope.processingScopeRef.scopeType === intendedScope.processingScopeRef.scopeType &&
-            assignment.scope.purposeRef.resourceId === intendedScope.purposeRef &&
-            assignment.scope.purposeVersionId === intendedScope.purposeVersionId,
-        );
-        const basisAssignment =
-          matchingBasis.length === 1
-            ? matchingBasis.find((assignment) => assignment.decision === 'APPROVED')
-            : undefined;
+        const basisAssignment = currentLegalBasisAssignment(basisHistory, intendedScope, asOf);
         const legalBasis =
           basisAssignment === undefined
             ? null
@@ -3568,12 +3581,24 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
                 scope: intendedScope,
               };
 
-        const consent = consentResolution.outcome === 'CURRENT' ? consentResolution.decision : null;
+        // A renewed grant has a new processing scope, so a standing refusal is read from the route's earlier ones too.
+        const refusal =
+          standing === undefined
+            ? undefined
+            : standingConsentRefusal(
+                (yield* listConsentHistories(tenantId, legalEntityId, standing.subjectIds)).flatMap(
+                  ({ decisions }) => decisions,
+                ),
+                intendedScope,
+                standing,
+                asOf,
+              );
+        const consent = refusal ?? (consentResolution.outcome === 'CURRENT' ? consentResolution.decision : null);
         let consentCurrentness: PrivacyInputCurrentness | null = null;
-        if (consentResolution.outcome === 'CURRENT') {
+        if (consent !== null) {
           consentCurrentness = authoritativeCurrentness(
-            consentResolution.decision.recordedAt,
-            consentResolution.decision.decisionId,
+            consent.recordedAt,
+            consent.decisionId,
             'privacy.core.consent-decisions',
           );
         } else if (consentResolution.outcome === 'CONFLICT') {

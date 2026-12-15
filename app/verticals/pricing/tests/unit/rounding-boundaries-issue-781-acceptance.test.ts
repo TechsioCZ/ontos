@@ -11,7 +11,12 @@ import { describe, expect, it } from 'effect-rstest';
 import { allocatePricingDiscountsAndFees } from '../../src/services/discount-fee-allocation.service.ts';
 import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
 import { calculatePricingCommercialTotals } from '../../src/services/commercial-totals.service.ts';
-import { candidateRef, makeIssue779PreRoundScenario, money } from './support/issue-779-line-value.fixture.ts';
+import {
+  candidateRef,
+  makeIssue779PreRoundScenario,
+  money,
+  mergeIssue779PromotionCompositions,
+} from './support/issue-779-line-value.fixture.ts';
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -27,8 +32,6 @@ const mergePreRoundLines = (
   const [secondRawLine] = second.rawComposition.lines;
   const firstPromotion = first.rawComposition.promotionComposition;
   const secondPromotion = second.rawComposition.promotionComposition;
-  const [firstPromotionLine] = firstPromotion.kind === 'PROMOTION_SELECTED' ? firstPromotion.composition.lines : [];
-  const [secondPromotionLine] = secondPromotion.kind === 'PROMOTION_SELECTED' ? secondPromotion.composition.lines : [];
   if (
     firstDecisionLine === undefined ||
     secondDecisionLine === undefined ||
@@ -37,9 +40,7 @@ const mergePreRoundLines = (
     firstRawLine === undefined ||
     secondRawLine === undefined ||
     firstPromotion.kind !== 'PROMOTION_SELECTED' ||
-    secondPromotion.kind !== 'PROMOTION_SELECTED' ||
-    firstPromotionLine === undefined ||
-    secondPromotionLine === undefined
+    secondPromotion.kind !== 'PROMOTION_SELECTED'
   ) {
     throw new Error('Issue #781 multi-line fixture requires two complete original Pricing lines');
   }
@@ -70,11 +71,11 @@ const mergePreRoundLines = (
       decision,
       lines: [firstBoundRaw, secondBoundRaw],
       promotionComposition: {
-        composition: {
-          ...firstPromotion.composition,
+        composition: mergeIssue779PromotionCompositions(
+          firstPromotion.composition,
+          secondPromotion.composition,
           decision,
-          lines: [firstPromotionLine, secondPromotionLine],
-        },
+        ),
         kind: 'PROMOTION_SELECTED',
       },
     },

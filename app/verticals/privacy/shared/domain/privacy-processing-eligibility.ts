@@ -237,6 +237,53 @@ const currentExactIntervention = (
   };
 };
 
+/**
+ * The refusal or withdrawal that still governs a standing use. Every authorization of a route is its own processing
+ * scope, so the subject's decisions of the intended purpose (any version) on the route's earlier scopes and on the
+ * current one are one history. A later GRANTED releases a refusal or withdrawal only when it was given to the intended
+ * Controller; a refusal carries whichever Controller it was given to. Only a refusal is ever returned, never a grant.
+ */
+export const standingConsentRefusal = (
+  decisions: readonly ConsentDecision[],
+  intendedScope: IntendedProcessingScope,
+  standing: StandingInterventionUse,
+  asOf: string,
+): ConsentDecision | undefined => {
+  const subjectIds = new Set(standing.subjectIds);
+  const scopeRefs = new Set([intendedScope, ...standing.priorScopes].map((scope) => scope.processingScopeRef.scopeId));
+  let latest: ConsentDecision[] = [];
+  for (const decision of decisions) {
+    if (
+      scopeRefs.has(decision.scope.scopeRef) &&
+      subjectIds.has(decision.scope.privacySubjectRef.resourceId) &&
+      decision.scope.processingPurposeRef.resourceId === intendedScope.purposeRef &&
+      (decision.decision !== 'GRANTED' || decision.scope.controllerRef === intendedScope.controllerRef) &&
+      isPrivacyInstantAtOrBefore(decision.effectiveAt, asOf)
+    ) {
+      const order =
+        latest[0] === undefined ? 1 : (comparePrivacyNoticeInstants(decision.effectiveAt, latest[0].effectiveAt) ?? 0);
+      if (order > 0) {
+        latest = [decision];
+      } else if (order === 0) {
+        latest.push(decision);
+      }
+    }
+  }
+  const refusal = latest.find((decision) => decision.decision !== 'GRANTED');
+  return refusal === undefined
+    ? undefined
+    : {
+        ...refusal,
+        scope: {
+          ...refusal.scope,
+          controllerRef: intendedScope.controllerRef,
+          privacySubjectRef: intendedScope.subjectRef,
+          purposeVersionRef: intendedScope.purposeVersionId,
+          scopeRef: intendedScope.processingScopeRef.scopeId,
+        },
+      };
+};
+
 /** Resolve every applicable original ledger independently; a release in one cannot clear another. */
 export const currentProcessingIntervention = (
   interventions: readonly PrivacyProcessingIntervention[],

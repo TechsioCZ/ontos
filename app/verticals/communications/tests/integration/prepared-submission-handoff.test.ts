@@ -29,7 +29,7 @@ import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-
 import { CommunicationResourceIdSchema } from '../../src/domain/catalog/vocabulary.ts';
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
 import { CurrentOwnerReading } from '../../src/integrations/owner-reading.ts';
-import { templateRevisions } from '../../src/database/schema.ts';
+import { intentDocumentPins, templateRevisions } from '../../src/database/schema.ts';
 import type { MessageIntentIdSchema as IntentId } from '../../shared/communication-intake.ts';
 import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
@@ -1000,6 +1000,60 @@ describe('the final Current reading runs after the begin, right before the call 
       expect(refused).toMatchObject({ evidence: { outcome: { refusal: 'CURRENT_GATE' } }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toEqual([]);
       expect(yield* permitsOf(world, intentId)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('[#1791] one of two documents revoked after the begin: no permit, no call, both original pins stay', () =>
+    Effect.gen(function* revokedOneOfTwo() {
+      const world = yield* documentSetup();
+      const handoff = handoffDouble();
+      const run = yield* world.runner.submit(
+        world.tenantId,
+        communicationRequest({
+          bindings: [originalRecipient('customer-1')],
+          documents: [{ documentId: 'doc-1' }, { documentId: 'doc-2' }],
+          tenantId: world.tenantId,
+        }),
+      );
+      const result = decided(run);
+      const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
+      const intentId = intent?.intentId ?? (yield* Effect.die('one intent'));
+      world.documents.assign('doc-1', assetRef('asset-1'));
+      world.documents.assign('doc-2', assetRef('asset-2'));
+      const originalPins = [
+        ['doc-1', 'asset-1'],
+        ['doc-2', 'asset-2'],
+      ];
+      const pins = world
+        .read((tx) => tx.select().from(intentDocumentPins))
+        .pipe(
+          Effect.map((rows) =>
+            rows
+              .toSorted((left, right) => left.position - right.position)
+              .map(({ assetId, documentId }) => [documentId, assetId]),
+          ),
+        );
+      const refused = yield* stepWith(
+        world,
+        handoff,
+        intentId,
+        world.types,
+        undefined,
+        revokedAfterBegin(world, () =>
+          world.documents.assign('doc-2', assetRef('asset-2'), { disclosure: 'FORBIDDEN' }),
+        ),
+      );
+      expect(refused).toMatchObject({ evidence: { outcome: { refusal: 'CURRENT_GATE' } }, followUp: 'CALL_DUE' });
+      expect(handoff.calls).toEqual([]);
+      expect(yield* permitsOf(world, intentId)).toEqual([]);
+      expect(yield* pins).toEqual(originalPins);
+      // the redelivered evaluation records the owner's own stop for the whole message and repoints nothing
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'DOCUMENT_OWNER_FORBIDDEN', proven: true }],
+      });
+      expect(handoff.calls).toEqual([]);
+      expect(yield* pins).toEqual(originalPins);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

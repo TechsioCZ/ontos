@@ -544,6 +544,7 @@ const storeService = (
   roles: readonly RoleWithRevision[] = [headRole([cell(READ)])],
 ): AccessChangesStoreService => ({
   loadPublishedCatalog: () => Effect.succeed(Option.some(catalog)),
+  loadReleaseHistory: () => Effect.succeed([catalog]),
   loadTenantChanges: () => Effect.succeed(changesOf(roles)),
   publishCatalog: unusedCall,
   recordAdoption: unusedCall,
