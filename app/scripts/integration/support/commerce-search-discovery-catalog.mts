@@ -32,7 +32,11 @@ import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared
 import { SetProductLocalizedFactsResultSchema } from '../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
 import { UpdateProductResultSchema } from '../../../verticals/catalog/shared/actions/update-product.ts';
 import { DiscoveryResourceIdSchema } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+  discoveryPrivateFacts,
+} from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryCatalogAccess {
@@ -257,12 +261,13 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
 
 const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assignCurrentSku(
   act: ReturnType<typeof catalogActions>,
-  { resourceId: variantId, resourceType, tenantId }: Mug['variantRef'],
+  { resourceId: variantId, tenantId }: Mug['variantRef'],
+  code: string,
 ) {
   const assigned = yield* act('assign-sku', AssignSkuResultSchema, (...args) =>
     executeAssignSkuWithAuthorization(
       {
-        code: intent.permittedSku,
+        code,
         evidenceRefs,
         expectedRevision: 0,
         reason,
@@ -272,9 +277,8 @@ const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assig
     ),
   );
   if (assigned.revision !== 1) {
-    return yield* unexpected('assign-sku');
+    yield* unexpected('assign-sku');
   }
-  return yield* grantCode(act, { resourceId: variantId, resourceType, tenantId }, variantId);
 });
 
 export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
@@ -306,7 +310,8 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   // Both localized Products must be candidates. Only Assortment decides which one a Guest can see.
   yield* activateMug(act, permitted);
   yield* activateMug(act, hidden);
-  yield* assignCurrentSku(act, permitted.variantRef);
+  yield* assignCurrentSku(act, permitted.variantRef, intent.permittedSku);
+  yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
   return ids;
 });
 
@@ -325,8 +330,11 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs distinct Catalog identities'));
     }
   }
-  for (const product of products) {
+  for (const [index, product] of products.entries()) {
     yield* activateMug(act, product);
+    if (index === 0) {
+      yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
+    }
   }
   return products.map(({ productRef }) => productRef.resourceId);
 });

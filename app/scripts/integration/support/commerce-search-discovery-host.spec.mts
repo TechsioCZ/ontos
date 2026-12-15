@@ -34,6 +34,7 @@ import {
 } from './commerce-search-discovery-catalog.mts';
 import { activateDiscoveryProductsOnly } from './commerce-search-discovery-configuration.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
+import { startDiscoveryCursor } from './commerce-search-discovery-cursor.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
 import { runDiscoveryGroups, runDiscoveryProductsOnly } from './commerce-search-discovery-groups.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
@@ -43,6 +44,8 @@ import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertio
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
+import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
+import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
@@ -270,6 +273,18 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
+  const privateFactsProof = yield* runDiscoveryPrivateFacts({
+    ...client,
+    catalog,
+    draftRevisionId: content.draftRevisionId,
+    projectionRevision,
+  });
+  const staffRefusalProof = yield* runDiscoveryStaffRefusal({
+    ...client,
+    catalog,
+    projectionRevision,
+    staffPrincipalId: host.staffPrincipalId,
+  });
   const gtin = {
     ...client,
     ...packaging,
@@ -304,7 +319,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
+  const cursor = yield* startDiscoveryCursor(groups);
   const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, groupsProof, storefrontAppId });
+  const cursorProof = yield* cursor.afterActivation(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.
   yield* verifyDiscoveryGtinAttribution({ ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant });
@@ -323,12 +340,15 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     catalog,
     composition: host.composition,
     configurationProof,
+    cursorProof,
     detailProof,
     groupsProof,
     gtinProof,
     guestProof,
+    privateFactsProof,
     productsOnlyProof,
     projectionRevision,
     retailProof,
+    staffRefusalProof,
   };
 });

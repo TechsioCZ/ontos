@@ -297,6 +297,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       return sign(buyer.secret, audience, company);
     },
     signRequester: sign(apiKey.secret, searchAudience, true),
+    staffPrincipalId: principalId,
     storefront: { principalId: clientId, secret: storefrontKey.secret },
     tenantId,
   };

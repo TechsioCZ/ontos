@@ -17,7 +17,7 @@ import {
   PublishRevisionResultSchema,
   ChangeSelectionResultSchema,
 } from '../../../verticals/content/shared/action-contracts.ts';
-import { discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import { discoveryLimitCorpus, discoveryPrivateFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryContentAccess {
@@ -57,16 +57,27 @@ const contentActions =
         }),
       );
     });
+const saveAction = 'save-revision';
 const language = 'cs-CZ';
 const target = { kind: 'TENANT' } as const;
+
+const makeDocument = (title: string) =>
+  Schema.decodeUnknownEffect(ContentDocumentSchema)({
+    blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], type: 'paragraph' }],
+    title,
+  });
 
 export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function* seedContent(
   access: DiscoveryContentAccess,
 ) {
   const act = contentActions(access);
-  const publish = Effect.fnUntraced(function* publish(kind: 'PAGE' | 'ARTICLE', title: string) {
+  const publish = Effect.fnUntraced(function* publish(
+    kind: 'PAGE' | 'ARTICLE',
+    title: string,
+    internalName: string = title,
+  ) {
     const created = yield* act('create-content', CreateContentResultSchema, (...args) =>
-      executeCreateContentWithAuthorization({ internalName: title, kind }, ...args),
+      executeCreateContentWithAuthorization({ internalName, kind }, ...args),
     );
     if (created.version !== 1) {
       return yield* unexpected('create-content');
@@ -79,15 +90,12 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
       return yield* unexpected('create-variant');
     }
     const { variantId } = variant;
-    const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema)({
-      blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], type: 'paragraph' }],
-      title,
-    });
-    const saved = yield* act('save-revision', SaveRevisionResultSchema, (...args) =>
+    const document = yield* makeDocument(title);
+    const saved = yield* act(saveAction, SaveRevisionResultSchema, (...args) =>
       executeSaveRevisionWithAuthorization({ contentId, document, variantId }, ...args),
     );
     if (saved.contentId !== contentId || saved.variantId !== variantId || saved.sequence !== 1) {
-      return yield* unexpected('save-revision');
+      return yield* unexpected(saveAction);
     }
     const { revisionId } = saved;
     const published = yield* act('publish-revision', PublishRevisionResultSchema, (...args) =>
@@ -107,8 +115,13 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
     }
     return { contentId, revisionId, variantId };
   });
-  const select = Effect.fnUntraced(function* select(kind: 'PAGE' | 'ARTICLE', title: string, useKey: string) {
-    const unit = yield* publish(kind, title);
+  const select = Effect.fnUntraced(function* select(
+    kind: 'PAGE' | 'ARTICLE',
+    title: string,
+    useKey: string,
+    internalName: string = title,
+  ) {
+    const unit = yield* publish(kind, title, internalName);
     const selected = yield* act('change-selection', ChangeSelectionResultSchema, (...args) =>
       executeChangeSelectionWithAuthorization(
         { choice: 'VARIANT', expectedVersion: 0, language, target, use: { useKey }, variantId: unit.variantId },
@@ -120,7 +133,27 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
     }
     return { ...unit, useKey };
   });
-  const page = yield* select('PAGE', 'Horní hrnek průvodce', 'discovery-mug-guide');
+  const page = yield* select(
+    'PAGE',
+    'Horní hrnek průvodce',
+    'discovery-mug-guide',
+    discoveryPrivateFacts.internalTitle,
+  );
+  const document = yield* makeDocument(discoveryPrivateFacts.draftTitle);
+  const draft = yield* act(saveAction, SaveRevisionResultSchema, (...args) =>
+    executeSaveRevisionWithAuthorization(
+      { contentId: page.contentId, document, expectedHeadRevisionId: page.revisionId, variantId: page.variantId },
+      ...args,
+    ),
+  );
+  if (
+    draft.contentId !== page.contentId ||
+    draft.variantId !== page.variantId ||
+    draft.sequence !== 2 ||
+    draft.revisionId === page.revisionId
+  ) {
+    return yield* unexpected(saveAction);
+  }
   const article = yield* select('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
   const hidden = yield* publish('PAGE', 'Horní hrnek tajný');
   const limits = yield* Effect.all(
@@ -132,5 +165,8 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
       return yield* unexpected('duplicate content identity');
     }
   }
-  return { article, hidden, limits: Object.freeze(limits), page };
+  if (units.some((unit) => unit.revisionId === draft.revisionId)) {
+    return yield* unexpected('duplicate content identity');
+  }
+  return { article, draftRevisionId: draft.revisionId, hidden, limits: Object.freeze(limits), page };
 });

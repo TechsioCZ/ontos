@@ -11,14 +11,14 @@ import { discoveryOwnerActionLayer } from '../integration/support/commerce-searc
 const compositionRevision = 'b'.repeat(64);
 const target = { kind: 'TENANT' };
 const language = 'cs-CZ';
-const unit = (kind: string, title: string, position: number, useKey?: string) => {
+const unit = (kind: string, title: string, position: number, useKey?: string, internalName = title) => {
   const contentId = randomUUID();
   const variantId = randomUUID();
   const revisionId = randomUUID();
   const ids = { contentId, revisionId, variantId };
   const document = { blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], type: 'paragraph' }], title };
   const steps = [
-    { action: 'create-content', body: { internalName: title, kind }, reply: { contentId, version: 1 } },
+    { action: 'create-content', body: { internalName, kind }, reply: { contentId, version: 1 } },
     {
       action: 'create-variant',
       body: { contentId, language, scope: target },
@@ -42,13 +42,33 @@ const unit = (kind: string, title: string, position: number, useKey?: string) =>
   ];
   return { expected: useKey === undefined ? ids : { ...ids, useKey }, steps };
 };
-const page = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide');
+const page = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide', 'Redakčníkartotéka');
+const draftRevisionId = randomUUID();
+const draftTitle = 'Rozpracovaná zirkonelka';
+const draft = {
+  action: 'save-revision',
+  body: {
+    contentId: page.expected.contentId,
+    document: {
+      blocks: [{ blockId: 'body', spans: [{ text: draftTitle, type: 'text' }], type: 'paragraph' }],
+      title: draftTitle,
+    },
+    expectedHeadRevisionId: page.expected.revisionId,
+    variantId: page.expected.variantId,
+  },
+  reply: {
+    contentId: page.expected.contentId,
+    revisionId: draftRevisionId,
+    sequence: 2,
+    variantId: page.expected.variantId,
+  },
+};
 const article = unit('ARTICLE', 'Horní hrnek novinky', 3, 'discovery-mug-news');
 const hidden = unit('PAGE', 'Horní hrnek tajný', 5);
 const limits = discoveryLimitCorpus.content.map(({ title, useKey }, index) =>
   unit('PAGE', title, 6 + index * 2, useKey),
 );
-const steps = [...page.steps, ...article.steps, ...hidden.steps, ...limits.flatMap((limit) => limit.steps)];
+const steps = [...page.steps, draft, ...article.steps, ...hidden.steps, ...limits.flatMap((limit) => limit.steps)];
 const exercise = (
   override?: { at: number; patch: object },
   receipts: readonly { readonly reply: object }[] = steps,
@@ -81,6 +101,7 @@ describe('Guest Czech mug Content setup', () => {
       const { calls, seed } = exercise();
       expect(yield* seed).toStrictEqual({
         article: article.expected,
+        draftRevisionId,
         hidden: hidden.expected,
         limits: limits.map(({ expected }) => expected),
         page: page.expected,
@@ -101,6 +122,12 @@ describe('Guest Czech mug Content setup', () => {
         expect(values.has(null)).toBe(false);
         expect(values.size).toBe(calls.length);
       }
+    }),
+  );
+  it.effect('rejects a draft sharing a revision with another publication', () =>
+    Effect.gen(function* duplicateDraft() {
+      const { seed } = exercise({ at: 5, patch: { revisionId: article.expected.revisionId } });
+      expect((yield* Effect.flip(seed)).message).toContain('duplicate content identity');
     }),
   );
   it.effect('rejects a limit page reusing an identity from the hidden page even when its receipts agree', () =>
@@ -130,7 +157,11 @@ describe('Guest Czech mug Content setup', () => {
         [3, { changePosition: 0 }],
         [4, { version: 2 }],
         [4, { changePosition: 0 }],
-        [13, { extra: true }],
+        [5, { contentId: randomUUID() }],
+        [5, { variantId: randomUUID() }],
+        [5, { sequence: 1 }],
+        [5, { revisionId: page.expected.revisionId }],
+        [14, { extra: true }],
       ] as const) {
         const { calls, seed } = exercise({ at, patch });
         expect((yield* Effect.flip(seed)).message).toContain(`Discovery fixture ${steps[at]?.action}:`);

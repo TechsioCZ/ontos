@@ -9,9 +9,14 @@ import { StorefrontNotFoundProblemSchema } from '../../../packages/commerce-stor
 import { StorefrontContentSchema } from '../../../packages/commerce-storefront-api-contracts/src/product-content.ts';
 import type { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 
+import { discoveryPrivateFacts } from './commerce-search-discovery-expected.mts';
+
 interface ContentDetailInput {
   readonly bearer: Redacted.Redacted;
-  readonly content: Pick<Effect.Success<ReturnType<typeof seedDiscoveryContent>>, 'article' | 'hidden' | 'page'>;
+  readonly content: Pick<
+    Effect.Success<ReturnType<typeof seedDiscoveryContent>>,
+    'article' | 'draftRevisionId' | 'hidden' | 'page'
+  >;
   readonly d24BaseUrl: string;
   readonly hits: readonly {
     readonly contentId: string;
@@ -42,9 +47,21 @@ const read = Effect.fnUntraced(function* read(
   }).pipe(Effect.withTracerEnabled(false), Effect.mapError(failure));
   const { headers, status } = response;
   const body = yield* response.text.pipe(Effect.flatMap(Schema.decodeUnknownEffect(json)), Effect.mapError(failure));
-  const fields = [...Object.values(headers), yield* Schema.encodeEffect(json)(body).pipe(Effect.mapError(failure))];
+  const fields = [
+    ...Object.keys(headers),
+    ...Object.values(headers),
+    yield* Schema.encodeEffect(json)(body).pipe(Effect.mapError(failure)),
+  ];
   const { hidden } = input.content;
-  const privateValues = [token, hidden.contentId, hidden.variantId, hidden.revisionId, 'Horní hrnek tajný'];
+  const privateValues = [
+    token,
+    ...Object.values(discoveryPrivateFacts),
+    input.content.draftRevisionId,
+    hidden.contentId,
+    hidden.variantId,
+    hidden.revisionId,
+    'Horní hrnek tajný',
+  ];
   if (
     status !== expected ||
     headers['x-correlation-id'] !== correlationId ||
@@ -52,7 +69,9 @@ const read = Effect.fnUntraced(function* read(
     headers['set-cookie'] !== undefined ||
     headers['www-authenticate'] !== undefined ||
     headers['content-type']?.split(';')[0] !== (expected === 200 ? 'application/json' : 'application/problem+json') ||
-    privateValues.some((value) => fields.some((field) => field.includes(value)))
+    privateValues.some((value) =>
+      fields.some((field) => field.normalize('NFC').toLowerCase().includes(value.normalize('NFC').toLowerCase())),
+    )
   ) {
     return yield* Effect.fail(failure());
   }

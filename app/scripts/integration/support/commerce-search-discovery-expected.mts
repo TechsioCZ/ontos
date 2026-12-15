@@ -56,3 +56,10 @@ export const discoveryLimitCorpus = Object.freeze({
   ] as const),
   query: 'Kameninová sada',
 });
+
+export const discoveryPrivateFacts = Object.freeze({
+  draftQuery: 'zirkonelka',
+  draftTitle: 'Rozpracovaná zirkonelka',
+  historicalSku: 'ARCHIVEX92741',
+  internalTitle: 'Redakčníkartotéka',
+});

@@ -94,6 +94,14 @@ const journey = (
   };
 };
 
+const privateValues = [
+  'ARCHIVEX92741',
+  'Redakčníkartotéka',
+  'Rozpracovaná zirkonelka',
+  'zirkonelka',
+  input.content.draftRevisionId,
+];
+
 describe('D24 Guest Current Category and selected Content', () => {
   it.effect('asks both public routes without customer selectors', () =>
     Effect.gen(function* routes() {
@@ -196,11 +204,12 @@ describe('D24 Guest Current Category and selected Content', () => {
         ['set-cookie', 'session=opaque'],
         ['x-debug', token],
         ['x-debug', hidden.categoryId],
+        ...privateValues.filter((fact) => fact !== 'Redakčníkartotéka').map((fact) => ['x-debug', fact] as const),
       ] as const) {
         const error = yield* Effect.flip(journey(undefined, undefined, (headers) => headers.set(key, value)).run);
         expect(error.message).not.toContain(value);
       }
-      for (const name of [hidden.name, hidden.categoryId, token]) {
+      for (const name of [hidden.name, hidden.categoryId, token, ...privateValues]) {
         const products = { items: [{ matches: [], name, productId: randomUUID() }] };
         const error = yield* Effect.flip(journey({ ...full([current]), products }).run);
         expect(error.message).not.toContain(name);

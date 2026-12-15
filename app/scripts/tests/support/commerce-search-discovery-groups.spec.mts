@@ -23,7 +23,7 @@ const limits = [
 export const groupFixture = {
   bearer: Redacted.make(token),
   catalog,
-  content: { article, hidden, limits, page },
+  content: { article, draftRevisionId: randomUUID(), hidden, limits, page },
   d24BaseUrl: 'https://storefront.invalid',
   hiddenCategory: randomUUID(),
   limitCategoryIds,

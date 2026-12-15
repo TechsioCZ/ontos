@@ -1329,45 +1329,30 @@ jobs:
         # Same commands as `pnpm test:integration`, with separate Rstest shards for the root and large packages.
         run: bash scripts/ci/run-integration-suites.sh
 
-      - name: Verify the native discovery and revoked-detail evidence against this checkout
+      - name: Verify the native discovery and disclosure isolation evidence against this checkout
         id: discovery-proof
         if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-discovery.test.mts') }}
         working-directory: app
         run: |
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/guest-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-01.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-03.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/retail-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-02-retail.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/gtin-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-04.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/groups-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-05.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/default-groups-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-06-default-groups.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/products-only-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-06-products-only.jsonl" > /dev/null
-          mise exec -- pnpm search:acceptance --native --proof \
-            --scenario 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' \
-            --manifest "$RUNNER_TEMP/commerce-search-evidence/detail-manifest.json" \
-            --evidence "$RUNNER_TEMP/commerce-search-evidence/h1-07.jsonl" > /dev/null
+          verify_discovery() {
+            mise exec -- pnpm search:acceptance --native --proof \
+              --scenario "$1" \
+              --manifest "$RUNNER_TEMP/commerce-search-evidence/$2" \
+              --evidence "$RUNNER_TEMP/commerce-search-evidence/$3" > /dev/null
+          }
+          verify_discovery 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION' guest-manifest.json h1-01.jsonl
+          verify_discovery 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION' manifest.json h1-03.jsonl
+          verify_discovery 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION' retail-manifest.json h1-02-retail.jsonl
+          verify_discovery 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION' gtin-manifest.json h1-04.jsonl
+          verify_discovery 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION' groups-manifest.json h1-05.jsonl
+          verify_discovery 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION' default-groups-manifest.json h1-06-default-groups.jsonl
+          verify_discovery 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION' products-only-manifest.json h1-06-products-only.jsonl
+          verify_discovery 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' detail-manifest.json h1-07.jsonl
+          verify_discovery 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION' private-facts-manifest.json h2-06.jsonl
+          verify_discovery 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION' staff-refusal-manifest.json h2-07.jsonl
+          verify_discovery 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION' cursor-manifest.json h2-10.jsonl
 
-      - name: Upload the verified native discovery and revoked-detail evidence
+      - name: Upload the verified native discovery and disclosure isolation evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1389,6 +1374,12 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h1-06-products-only.jsonl
             ${{ runner.temp }}/commerce-search-evidence/detail-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/private-facts-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-06.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/staff-refusal-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/cursor-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-10.jsonl
           if-no-files-found: error
           retention-days: 90
 

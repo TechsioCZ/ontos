@@ -16,7 +16,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 
 it.live(
-  'H1: Guest and Retail discovery, exact SKU, GTIN packaging, Category and Content groups, revoked Product detail',
+  'H1/H2: Current Guest and Retail discovery, disclosure isolation, cursor restart and revoked detail',
   () =>
     Effect.scoped(runDiscoveryHost).pipe(
       Effect.flatMap(verifyDiscoveryJourney),

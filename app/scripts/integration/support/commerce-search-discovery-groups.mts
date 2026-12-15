@@ -11,7 +11,11 @@ import {
 
 import { verifyDiscoveryContentDetails } from './commerce-search-discovery-content-detail.mts';
 import type { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+  discoveryPrivateFacts,
+} from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
@@ -248,9 +252,13 @@ const ask = Effect.fnUntraced(function* ask(
       input.catalog.hidden,
       input.catalog.hiddenVariant,
       facts.intent.hiddenTitle,
+      input.content.draftRevisionId,
+      ...Object.values(discoveryPrivateFacts),
       input.content.hidden.contentId,
       'Horní hrnek tajný',
-    ].some((value) => fields.some((field) => field.includes(value)))
+    ].some((value) =>
+      fields.some((field) => field.normalize('NFC').toLowerCase().includes(value.normalize('NFC').toLowerCase())),
+    )
   ) {
     return yield* Effect.fail(new Error(`D24 ${route}: private data in public response`));
   }

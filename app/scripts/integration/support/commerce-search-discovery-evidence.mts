@@ -25,6 +25,12 @@ import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-eviden
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
+import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
+import { isDiscoveryStaffRefusalProof } from './commerce-search-discovery-staff-refusal.mts';
+import type { DiscoveryStaffRefusalProof } from './commerce-search-discovery-staff-refusal.mts';
+import { isDiscoveryCursorProof } from './commerce-search-discovery-cursor.mts';
+import type { DiscoveryCursorProof } from './commerce-search-discovery-cursor.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 
@@ -36,15 +42,21 @@ export const groupsScenarioKey = 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION';
 export const defaultGroupsScenarioKey = 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION';
 export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION';
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
+export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION';
+export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
+export const cursorScenarioKey = 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION';
 const scenarios = {
+  cursor: { key: cursorScenarioKey, subject: 'guest' },
   defaultGroups: { key: defaultGroupsScenarioKey, subject: 'guest' },
   detail: { key: detailScenarioKey, subject: 'guest' },
   groups: { key: groupsScenarioKey, subject: 'guest' },
   guest: { key: guestScenarioKey, subject: 'guest' },
   packaging: { key: gtinScenarioKey, subject: 'guest' },
+  privateFacts: { key: privateFactsScenarioKey, subject: 'guest' },
   productsOnly: { key: productsOnlyScenarioKey, subject: 'guest' },
   retail: { key: retailScenarioKey, subject: 'retail' },
   sku: { key: discoveryScenarioKey, subject: 'guest' },
+  staffRefusal: { key: staffRefusalScenarioKey, subject: 'guest' },
 } as const;
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
@@ -92,13 +104,33 @@ interface ProductsOnlyObservation {
 }
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   ProductsOnlyObservation & {
+    readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly privateFactsProof: DiscoveryPrivateFactsProof;
     readonly retailProof: DiscoveryRetailProof;
+    readonly staffRefusalProof: DiscoveryStaffRefusalProof;
   };
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
+    | {
+        readonly groupsProof: DiscoveryGroupsProof;
+        readonly privateFactsProof: DiscoveryPrivateFactsProof;
+        readonly scenario: 'privateFacts';
+      }
+    | {
+        readonly groupsProof: DiscoveryGroupsProof;
+        readonly guestProof: DiscoveryGuestProof;
+        readonly scenario: 'staffRefusal';
+        readonly staffRefusalProof: DiscoveryStaffRefusalProof;
+      }
+    | {
+        readonly configurationProof: DiscoveryConfigurationProof;
+        readonly cursorProof: DiscoveryCursorProof;
+        readonly groupsProof: DiscoveryGroupsProof;
+        readonly scenario: 'cursor';
+      }
     | (ProductsOnlyObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
@@ -109,6 +141,33 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | { readonly retailProof: DiscoveryRetailProof; readonly scenario: 'retail' }
   );
 type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
+
+const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
+  if (scenario === 'privateFacts') {
+    return ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku'];
+  }
+  if (scenario === 'staffRefusal') {
+    return ['permitted', 'operator', 'absentOperator'];
+  }
+  if (scenario === 'cursor') {
+    return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
+  }
+  const labels: string[] = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
+  if (scenario === 'packaging') {
+    labels.push('permittedPackage');
+  }
+  if (scenario === 'productsOnly' || scenario === 'defaultGroups' || scenario === 'groups') {
+    labels.push('permittedCategory', 'selectedPage', 'selectedArticle');
+  }
+  if (scenario === 'productsOnly' || scenario === 'defaultGroups') {
+    labels.push(
+      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
+      ...discoveryLimitCorpus.categories.map((_, index) => `setCategory${index + 1}`),
+      ...discoveryLimitCorpus.content.map((_, index) => `setPublication${index + 1}`),
+    );
+  }
+  return labels;
+};
 
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
@@ -125,8 +184,10 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     return yield* rejected();
   }
   yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
+  const isolation =
+    input.scenario === 'privateFacts' || input.scenario === 'staffRefusal' || input.scenario === 'cursor';
   if (
-    entry.fixtureId !== 'd24-owner-journey' ||
+    entry.fixtureId !== (isolation ? 'disclosure-isolation' : 'd24-owner-journey') ||
     entry.scopedFixtureRefs.locale !== facts.intent.languageTag ||
     entry.scopedFixtureRefs.subjectClass !== subject ||
     composition.modules.length !== owners.size ||
@@ -141,23 +202,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
       `${publicContract.version}:${publicContract.sha256}`,
     ]),
   );
-  const records = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
-  const labels: string[] = [...records];
-  if (input.scenario === 'packaging') {
-    labels.push('permittedPackage');
-  }
-  if (input.scenario === 'productsOnly' || input.scenario === 'defaultGroups' || input.scenario === 'groups') {
-    labels.push('permittedCategory', 'selectedPage', 'selectedArticle');
-  }
-  if (input.scenario === 'productsOnly' || input.scenario === 'defaultGroups') {
-    labels.push(
-      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
-      ...discoveryLimitCorpus.categories.map((_, index) => `setCategory${index + 1}`),
-      ...discoveryLimitCorpus.content.map((_, index) => `setPublication${index + 1}`),
-    );
-  }
   const configRevision =
-    input.scenario === 'productsOnly' || input.scenario === 'detail'
+    input.scenario === 'productsOnly' || input.scenario === 'detail' || input.scenario === 'cursor'
       ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, composition.revision)
       : composition.revision;
   if (configRevision === null) {
@@ -166,7 +212,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   const fixture = yield* decodeSearchEvidenceFixtureManifest({
     fixtureId: entry.fixtureId,
     fixtureRevision: entry.fixtureRevision,
-    recordRefs: labels.map((label) => `fixture:${oracle.id}:${oracle.revision}:${label}`),
+    recordRefs: fixtureLabels(input.scenario).map((label) => `fixture:${oracle.id}:${oracle.revision}:${label}`),
   });
   const pins = { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions };
   const manifest = {
@@ -176,6 +222,52 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     scenarios: { [scenarioKey]: pins },
   };
   return { entry, fixture, manifest, pins };
+});
+
+const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
+  input: Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>,
+) {
+  if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  // All negative probes require the positive enabled-group control on this same publication.
+  if (input.scenario === 'privateFacts') {
+    if (!isDiscoveryPrivateFactsProof(input.privateFactsProof, input.catalog, input.projectionRevision)) {
+      return yield* rejected();
+    }
+    return { caseCount: 6, observations: { httpStatus: 200 } };
+  }
+  if (input.scenario === 'staffRefusal') {
+    if (
+      !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
+      !isDiscoveryStaffRefusalProof(input.staffRefusalProof, input.catalog, input.projectionRevision)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: 6, observations: { httpStatus: 400 } };
+  }
+  if (input.scenario === 'cursor') {
+    if (!isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof)) {
+      return yield* rejected();
+    }
+    return { caseCount: 6, observations: {} };
+  }
+  if (input.scenario === 'defaultGroups' || input.scenario === 'groups') {
+    // Defaults: all three queries on both routes. Current opens: two queries on both, two GETs and one refusal.
+    return { caseCount: input.scenario === 'defaultGroups' ? 6 : 7, observations: {} };
+  }
+  if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'productsOnly') {
+    // Three questions on two surfaces, before and after the activation.
+    return { caseCount: 12, observations: {} };
+  }
+  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  // The same Product opens once, then refuses after Assortment replaces its allow decision.
+  return { caseCount: 2, observations: { total: facts.exactSku.visibleProducts.length } };
 });
 
 const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {
@@ -202,25 +294,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     // Both questions with no session, signed in, after revocation, and as unaffected Guest.
     return { caseCount: questions.length * 4, observations: { total } };
   }
-  if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  if (input.scenario === 'defaultGroups' || input.scenario === 'groups') {
-    // Defaults: all three queries on both routes. Current opens: two queries on both, two GETs and one refusal.
-    return { caseCount: input.scenario === 'defaultGroups' ? 6 : 7, observations: {} };
-  }
-  if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  if (input.scenario === 'productsOnly') {
-    // Three questions on two surfaces, before and after the activation.
-    return { caseCount: 12, observations: {} };
-  }
-  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  // The same Product opens once, then refuses after Assortment replaces its allow decision.
-  return { caseCount: 2, observations: { total } };
+  return yield* verifyGroupAnswers(input);
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
@@ -276,6 +350,9 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
     ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
     ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
+    ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
+    ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
+    ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (

@@ -15,6 +15,7 @@ import {
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
+const reason = 'D24 Guest Czech Mug discovery';
 const createProductAction = 'create-product';
 const authorityAction = 'govern-discovery-authority';
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -164,7 +165,7 @@ describe('Guest Czech mug Catalog setup', () => {
         expect(calls[index + 1]?.body).toStrictEqual({
           classification: { kind: 'INDEPENDENT_PRODUCT' },
           name: item.name,
-          reason: 'D24 Guest Czech Mug discovery',
+          reason,
         });
         const start = 3 + index * 4;
         const { productRef, variantRef } = item;
@@ -306,21 +307,44 @@ describe('Guest Czech result limit', () => {
   );
   const replies = [
     ...products.map(({ created }) => [createProductAction, created] as const),
-    ...products.flatMap(activation),
+    ...products.slice(0, 1).flatMap(activation),
+    ['assign-sku', { revision: 1 }] as const,
+    ...products.slice(1).flatMap(activation),
   ];
 
-  it.effect('returns six ordered Product IDs after localizing and activating each without codes', () =>
-    Effect.gen(function* seedLimit() {
-      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies);
-      expect(products).toHaveLength(6);
-      expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
-      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
-      for (const [index, { name, productRef }] of products.entries()) {
-        expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-        const start = products.length + index * 4;
-        expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
-        expect(calls[start + 3]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
-      }
+  it.effect(
+    'returns six ordered Product IDs and assigns only the first Variant a SKU without granting disclosure',
+    () =>
+      Effect.gen(function* seedLimit() {
+        const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies);
+        expect(products).toHaveLength(6);
+        expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
+        expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
+        expect(calls[10]?.body).toStrictEqual({
+          code: 'ARCHIVEX92741',
+          evidenceRefs: ['fixture:guest-czech-mug:1'],
+          expectedRevision: 0,
+          reason,
+          target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
+        });
+        expect(calls[10]?.headers.get('authorization')).toBe('Bearer catalog-tenant-11');
+        for (const [index, { name, productRef }] of products.entries()) {
+          expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
+          const start = products.length + index * 4 + (index === 0 ? 0 : 1);
+          expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
+          expect(calls[start + 3]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
+        }
+      }),
+  );
+
+  it.effect('stops before activating the next control on a noninitial SKU receipt', () =>
+    Effect.gen(function* rejectControlSku() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
+        at: 10,
+        reply: Response.json({ revision: 2 }),
+      });
+      expect((yield* Effect.flip(seed)).message).toBe('Discovery fixture assign-sku: unexpected owner receipt');
+      expect(calls).toHaveLength(11);
     }),
   );
 
@@ -509,7 +533,6 @@ describe('Guest Czech categories', () => {
         ...Array.from({ length: 5 }, () => createAction),
         authorityAction,
       ]);
-      const reason = 'D24 Guest Czech Mug discovery';
       const resourceType = 'commerce.catalog.product-category';
       const locale = 'cs-CZ';
       const approve = (resourceId: string, label: string) => ({

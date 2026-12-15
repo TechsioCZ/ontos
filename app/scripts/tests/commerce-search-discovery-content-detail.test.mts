@@ -19,7 +19,7 @@ const hits = [
 const token = 'offline-content-bearer';
 const input = {
   bearer: Redacted.make(token),
-  content: { article, hidden, page },
+  content: { article, draftRevisionId: randomUUID(), hidden, page },
   d24BaseUrl: 'https://edge.invalid/api',
   hits,
 };
@@ -79,6 +79,14 @@ const journey = (
   };
 };
 
+const privateValues = [
+  'ARCHIVEX92741',
+  'Redakčníkartotéka',
+  'Rozpracovaná zirkonelka',
+  'zirkonelka',
+  input.content.draftRevisionId,
+];
+
 describe('D24 Guest Content detail', () => {
   it.effect('matches unordered hits and checks the hidden Page against a selected use', () =>
     Effect.gen(function* verify() {
@@ -119,6 +127,12 @@ describe('D24 Guest Content detail', () => {
   it.effect('rejects unsafe exchanges without exposing credentials or hidden identities', () =>
     Effect.gen(function* rejectHeaders() {
       for (const stage of [0, 1, 2]) {
+        for (const value of privateValues) {
+          yield* Effect.flip(journey(stage, { title: value }).run);
+          if (value !== 'Redakčníkartotéka') {
+            yield* Effect.flip(journey(stage, {}, ['x-debug', value]).run);
+          }
+        }
         for (const header of Object.entries({
           'cache-control': 'public',
           'set-cookie': 'session=opaque',
