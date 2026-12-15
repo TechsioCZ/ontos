@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Match, Redacted, Schema } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { Effect, Match, Redacted, Schema, Stream } from 'effect';
+import { Statement } from 'effect/sql';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
+import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-gtin-evidence.mts';
 import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
@@ -42,6 +45,7 @@ export const exactSku = {
   exactTarget: { kind: 'variant', variantId: catalog.permittedVariant },
   matches: [{ code: 'SKU', historical: false, kind: 'code' }],
 };
+const packageGtin = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 export const page = (item: Schema.JsonObject) => ({ items: [item], sort: 'RELEVANCE', state: 'results' });
 const questionOf = (request: HttpClientRequest.HttpClientRequest) =>
   Match.value(request.body).pipe(
@@ -69,6 +73,8 @@ export interface Reply {
   readonly headers: Headers;
   readonly status: number;
 }
+
+const unexpected = () => Effect.die('Unexpected statement');
 
 /** Only the network is scripted. Identify requests by what crossed the wire, not by their position. */
 export const journey = (
@@ -113,7 +119,11 @@ export const journey = (
       expect(headers['authorization']).toBe('Bearer offline-storefront');
       expect(headers['ontos-channel']).toBe('B2C');
       expect(headers['origin']).toBeUndefined();
-      const question = payload['query'] === facts.title.query ? 'title' : 'exactSku';
+      const question = Match.value(payload['query']).pipe(
+        Match.when(facts.title.query, () => 'title' as const),
+        Match.when(facts.packageGtin.query, () => 'packageGtin' as const),
+        Match.orElse(() => 'exactSku' as const),
+      );
       const query = { locale: facts.intent.languageTag, query: facts[question].query };
       const signed = Object.hasOwn(payload, 'retail');
       const session = headers['ontos-customer-session'];
@@ -131,7 +141,7 @@ export const journey = (
         expect(payload).toStrictEqual(query);
       }
       return yield* send(`${signed ? 'retail' : 'guest'}:${question}`, {
-        body: page(question === 'title' ? title : exactSku),
+        body: page({ exactSku, packageGtin, title }[question]),
         headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
         status: 200,
       });
@@ -145,9 +155,47 @@ export const journey = (
     retail: { ...retail, revokeAccess: step('revoke') },
     verifyDisclosure: step('disclosure'),
   };
+  const packaging = (projectionRevision: string, refused?: 'before' | 'after') => {
+    const admin = Statement.make(
+      Effect.succeed({
+        execute: (_sql, params) =>
+          Effect.sync(() => {
+            const stage = events.includes('guest:packageGtin') ? 'after' : 'before';
+            expect(params).toContain(projectionRevision);
+            expect(params).toContain(catalog.permitted);
+            expect(params).toContain(facts.packageGtin.query);
+            events.push(stage);
+            return [{ attributed: stage !== refused }];
+          }),
+        executeRaw: unexpected,
+        executeStream: () => Stream.die('Unexpected stream'),
+        executeUnprepared: unexpected,
+        executeValues: unexpected,
+        executeValuesUnprepared: unexpected,
+      }),
+      PgClient.makeCompiler(),
+      [],
+      (rows) => rows,
+    );
+    return runDiscoveryPackage({
+      ...storefront,
+      admin,
+      catalog,
+      contentRevision: 2,
+      gtin: '4006381333931',
+      languageTag: facts.intent.languageTag,
+      legalEntityId: randomUUID(),
+      marketId,
+      packageDefinitionId: randomUUID(),
+      projectionRevision,
+      storefrontAppId: randomUUID(),
+      tenantId: randomUUID(),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+  };
   return {
     events,
     guest: readDiscoveryGuest(storefront).pipe(Effect.provideService(HttpClient.HttpClient, client)),
+    packaging,
     run: runDiscoveryRetail(input).pipe(Effect.provideService(HttpClient.HttpClient, client)),
   };
 };

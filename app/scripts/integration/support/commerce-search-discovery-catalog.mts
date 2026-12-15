@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  executeActivatePackageDefinitionWithAuthorization,
+  executeConfirmGtinWithAuthorization,
+  executeCreatePackageDefinitionWithAuthorization,
+  executeCreateProductUnitWithAuthorization,
   executeAssignSkuWithAuthorization,
   executeConfirmVariantCombinationWithAuthorization,
   executeCreateProductCategoryWithAuthorization,
@@ -11,9 +15,14 @@ import {
   executeUpdateProductWithAuthorization,
 } from '@app/catalog/api/client';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
+import { ActivatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/activate-package-definition.ts';
+import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import { CreatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-package-definition.ts';
+import { CreateProductUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-product-unit.ts';
 import { AssignSkuResultSchema } from '../../../verticals/catalog/shared/actions/assign-sku.ts';
 import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
 import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
@@ -189,6 +198,61 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   return product;
 });
 
+const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
+  act: ReturnType<typeof catalogActions>,
+  {
+    resourceId,
+    resourceType,
+    tenantId,
+  }: {
+    resourceId: string;
+    resourceType: 'commerce.catalog.variant' | 'commerce.catalog.package-definition';
+    tenantId: string;
+  },
+  variantId: string,
+) {
+  const effectiveFrom = yield* DateTime.now;
+  const grant = (field: 'SKU' | 'VARIANT_IDENTITY' | 'GTIN' | 'PACKAGE_ROLE', use: 'DISPLAY' | 'LOOKUP' | 'MATCH') =>
+    ({
+      decision: {
+        effectiveFrom,
+        revision: 1,
+        state: 'GRANTED',
+        target: {
+          field,
+          memberVariantId: variantId,
+          resourceId,
+          resourceType,
+          scope: 'B2C_GUEST_DISCOVERY',
+          tenantId,
+        },
+        use,
+      },
+      evidenceRefs,
+      expectedRevision: 0,
+      kind: 'FIELD_GRANT',
+    }) as const;
+  const isPackage = resourceType === 'commerce.catalog.package-definition';
+  const field = isPackage ? 'GTIN' : 'SKU';
+  const changes = [
+    grant(field, 'LOOKUP'),
+    grant(field, 'MATCH'),
+    grant(field, 'DISPLAY'),
+    grant(isPackage ? 'PACKAGE_ROLE' : 'VARIANT_IDENTITY', 'DISPLAY'),
+  ] as const;
+  const granted = yield* act('govern-discovery-authority', GovernDiscoveryAuthorityResultSchema, (...args) =>
+    executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
+  );
+  if (
+    granted.changes.length !== changes.length ||
+    new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
+    granted.changes.some(({ kind, revision }) => kind !== 'FIELD_GRANT' || revision !== 1)
+  ) {
+    return yield* unexpected('govern-discovery-authority');
+  }
+  return granted;
+});
+
 const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assignCurrentSku(
   act: ReturnType<typeof catalogActions>,
   { resourceId: variantId, resourceType, tenantId }: Mug['variantRef'],
@@ -208,45 +272,7 @@ const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assig
   if (assigned.revision !== 1) {
     return yield* unexpected('assign-sku');
   }
-  const effectiveFrom = yield* DateTime.now;
-  const grant = (field: 'SKU' | 'VARIANT_IDENTITY', use: 'DISPLAY' | 'LOOKUP' | 'MATCH') =>
-    ({
-      decision: {
-        effectiveFrom,
-        revision: 1,
-        state: 'GRANTED',
-        target: {
-          field,
-          memberVariantId: variantId,
-          resourceId: variantId,
-          resourceType,
-          scope: 'B2C_GUEST_DISCOVERY',
-          tenantId,
-        },
-        use,
-      },
-      evidenceRefs,
-      expectedRevision: 0,
-      kind: 'FIELD_GRANT',
-    }) as const;
-  // Lookup, explanation, code display and navigation to the Variant require separate Catalog authority.
-  const changes = [
-    grant('SKU', 'LOOKUP'),
-    grant('SKU', 'MATCH'),
-    grant('SKU', 'DISPLAY'),
-    grant('VARIANT_IDENTITY', 'DISPLAY'),
-  ] as const;
-  const granted = yield* act('govern-discovery-authority', GovernDiscoveryAuthorityResultSchema, (...args) =>
-    executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
-  );
-  if (
-    granted.changes.length !== changes.length ||
-    new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
-    granted.changes.some(({ kind, revision }) => kind !== 'FIELD_GRANT' || revision !== 1)
-  ) {
-    return yield* unexpected('govern-discovery-authority');
-  }
-  return granted;
+  return yield* grantCode(act, { resourceId: variantId, resourceType, tenantId }, variantId);
 });
 
 export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
@@ -280,4 +306,84 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   yield* activateMug(act, hidden);
   yield* assignCurrentSku(act, permitted.variantRef);
   return ids;
+});
+
+export const discoveryPackageGtin = '4006381333931';
+const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
+
+export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function* seedPackage(
+  access: DiscoveryCatalogAccess,
+  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
+) {
+  const act = catalogActions(access);
+  const { tenantId } = access;
+  const scope = { moduleId: 'commerce.catalog', tenantId } as const;
+  const unitRef = { ...scope, resourceId: randomUUID(), resourceType: 'commerce.catalog.product-unit' } as const;
+  const rule = { rounding: 'UP', step: '1' } as const;
+  const unit = yield* act('create-product-unit', CreateProductUnitResultSchema, (...args) =>
+    executeCreateProductUnitWithAuthorization(
+      { code: 'D24-PCS', evidenceRefs, label: 'Kus', reason, rule, unitRef },
+      ...args,
+    ),
+  );
+  if (
+    !sameResource(unit.unit, unitRef) ||
+    !sameResource(unit.ruleRevision.unit, unitRef) ||
+    unit.ruleRevision.revision !== 1 ||
+    unit.ruleRevision.step !== rule.step ||
+    unit.ruleRevision.rounding !== rule.rounding ||
+    unit.targetDivisibility !== undefined
+  ) {
+    return yield* unexpected('create-product-unit');
+  }
+  const definitionRef = {
+    ...scope,
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.package-definition',
+  } as const;
+  const form = {
+    productRef: { ...scope, resourceId: catalog.permitted, resourceType: 'commerce.catalog.product' },
+    variantRef: { ...scope, resourceId: catalog.permittedVariant, resourceType: 'commerce.catalog.variant' },
+  } as const;
+  const content = { amount: '6', effectiveAt: DateTime.formatIso(yield* DateTime.now), form, unitRef: unit.unit };
+  const draft = yield* act('create-package-definition', CreatePackageDefinitionResultSchema, (...args) =>
+    executeCreatePackageDefinitionWithAuthorization({ content, definitionRef, evidenceRefs, reason }, ...args),
+  );
+  const matches = (receipt: typeof draft, revision: number) =>
+    sameResource(receipt.definitionRef, definitionRef) &&
+    sameResource(receipt.contentRevision.resourceRef, definitionRef) &&
+    receipt.contentRevision.revision === revision &&
+    receipt.contentRevision.revisionId === undefined;
+  if (!matches(draft, 1)) {
+    return yield* unexpected('create-package-definition');
+  }
+  const active = yield* act('activate-package-definition', ActivatePackageDefinitionResultSchema, (...args) =>
+    executeActivatePackageDefinitionWithAuthorization(
+      { evidenceRefs, expectedCurrent: draft.contentRevision, reason },
+      ...args,
+    ),
+  );
+  if (!matches(active, 2)) {
+    return yield* unexpected('activate-package-definition');
+  }
+  const packageDefinitionId = active.definitionRef.resourceId;
+  const effectiveAt = DateTime.formatIso(yield* DateTime.now);
+  const confirmed = yield* act('confirm-gtin', ConfirmGtinResultSchema, (...args) =>
+    executeConfirmGtinWithAuthorization(
+      {
+        attributionEvidenceRef: evidenceRefs[0],
+        code: discoveryPackageGtin,
+        effectiveAt,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId },
+      },
+      ...args,
+    ),
+  );
+  if (confirmed.revision !== 1) {
+    return yield* unexpected('confirm-gtin');
+  }
+  yield* grantCode(act, active.definitionRef, catalog.permittedVariant);
+  return { contentRevision: active.contentRevision.revision, packageDefinitionId };
 });

@@ -19,6 +19,13 @@ export const discoveryExpectedFacts = Object.freeze({
         permittedSku,
         permittedTitle: 'Horní hrnek - viditelný',
       }),
+      packageGtin: Object.freeze({
+        codeMatches: Object.freeze([
+          Object.freeze({ code: 'GTIN', historical: false, kind: 'code' } as const),
+        ] as const),
+        query: '4006381333931',
+        visibleProducts,
+      }),
       title: Object.freeze({
         codeMatches: Object.freeze([] as const),
         query: 'Horní hrnek',

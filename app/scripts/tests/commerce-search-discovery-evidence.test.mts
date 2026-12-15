@@ -13,6 +13,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   discoveryScenarioKey,
+  gtinScenarioKey,
   produceDiscoveryEvidence,
   retailScenarioKey,
   verifyDiscoveryJourney,
@@ -26,6 +27,7 @@ import {
   exactSku,
   journey,
   offlinePassword,
+  page,
   retail,
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
@@ -33,6 +35,7 @@ import {
 const owners = {
   assortment: 'commerce.assortment',
   catalog: 'commerce.catalog',
+  'commerce-cart': 'commerce.cart',
   'commerce-customer-context': 'commerce.customer-context',
   'commerce-market-catalog': 'commerce.market-catalog',
   'commerce-search': 'commerce.search',
@@ -72,7 +75,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
     exactSku: answer(exactSku),
     projectionRevision: `${randomUUID()}:2:4:0`,
     runId: randomUUID(),
-    subject: 'guest' as const,
+    scenario: 'guest' as const,
     title: answer(title),
   };
 });
@@ -108,7 +111,7 @@ const admit = (
     }),
   );
 
-describe('H1-03 and H1-02 native D24 scenario evidence', () => {
+describe('H1-02/03/04 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
@@ -194,7 +197,7 @@ describe('H1-03 and H1-02 native D24 scenario evidence', () => {
     Effect.gen(function* signed() {
       const { exactSku: _sku, title: _title, ...host } = yield* input();
       const retailProof = yield* journey().run;
-      const signedInput = { ...host, artifactRef: 'h1-02-retail.jsonl', retailProof, subject: 'retail' as const };
+      const signedInput = { ...host, artifactRef: 'h1-02-retail.jsonl', retailProof, scenario: 'retail' as const };
       const { manifest, row } = yield* produceDiscoveryEvidence(signedInput);
       const result = yield* admit(manifest, JSON.stringify(row), retailScenarioKey);
       expect(result.exitCode).toBe(0);
@@ -231,9 +234,52 @@ describe('H1-03 and H1-02 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes the four proof inputs only after checking this run’s compiled Shell and seven owners', () =>
+  it.effect('admits H1-04 only for a Guest listing bracketed by the same serving package attribution', () =>
+    Effect.gen(function* packagingEvidence() {
+      const host = yield* input();
+      const { events, packaging } = journey();
+      const gtinProof = yield* packaging(host.projectionRevision);
+      expect(events).toEqual(['before', 'guest:packageGtin', 'after']);
+      const packaged = { ...host, artifactRef: 'h1-04.jsonl', gtinProof, scenario: 'packaging' as const };
+      const { manifest, row } = yield* produceDiscoveryEvidence(packaged);
+      const result = yield* admit(manifest, JSON.stringify(row), gtinScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 1,
+        observedSafeFields: { httpStatus: 200, total: 1 },
+        scopedFixtureRefs: { subjectClass: 'guest' },
+      });
+      const serialized = JSON.stringify({ manifest, row });
+      expect(serialized).toContain('fixture:guest-czech-mug:1:permittedPackage');
+      for (const text of [...Object.values(catalog), facts.packageGtin.query, 'gtinProof', 'offline-storefront']) {
+        expect(serialized).not.toContain(text);
+      }
+      yield* Effect.flip(admit(manifest, JSON.stringify(row)));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...packaged, gtinProof: { ...gtinProof } }));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...packaged, catalog: { ...catalog } }));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...packaged, projectionRevision: `${randomUUID()}:2:4:0` }));
+      for (const stage of ['before', 'after'] as const) {
+        const probe = journey();
+        yield* Effect.flip(probe.packaging(host.projectionRevision, stage));
+        expect(probe.events.at(-1)).toBe(stage);
+      }
+      const invalid = journey((_stage, reply) => ({ ...reply, body: page(exactSku) }));
+      yield* Effect.flip(invalid.packaging(host.projectionRevision));
+      expect(invalid.events).toEqual(['before', 'guest:packageGtin']);
+    }),
+  );
+
+  it.effect('publishes the six proof inputs only after checking this run’s compiled Shell and eight owners', () =>
     Effect.gen(function* published() {
-      const host = { ...(yield* input()), retailProof: yield* journey().run };
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        gtinProof: yield* journey().packaging(basis.projectionRevision),
+        retailProof: yield* journey().run,
+      };
       const writes = new Map<string, string>();
       const directory = '/run/discovery';
       const { modules, shell } = host.composition;
@@ -275,7 +321,13 @@ describe('H1-03 and H1-02 native D24 scenario evidence', () => {
         ...host,
         artifactRef: 'h1-02-retail.jsonl',
         runId: '99:2',
-        subject: 'retail',
+        scenario: 'retail',
+      });
+      const packaged = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h1-04.jsonl',
+        runId: '99:2',
+        scenario: 'packaging',
       });
       expect(writes).toEqual(
         new Map([
@@ -283,6 +335,8 @@ describe('H1-03 and H1-02 native D24 scenario evidence', () => {
           [`${directory}/h1-03.jsonl`, `${JSON.stringify(row)}\n`],
           [`${directory}/retail-manifest.json`, `${JSON.stringify(signed.manifest)}\n`],
           [`${directory}/h1-02-retail.jsonl`, `${JSON.stringify(signed.row)}\n`],
+          [`${directory}/gtin-manifest.json`, `${JSON.stringify(packaged.manifest)}\n`],
+          [`${directory}/h1-04.jsonl`, `${JSON.stringify(packaged.row)}\n`],
         ]),
       );
     }),
@@ -292,8 +346,9 @@ describe('H1-03 and H1-02 native D24 scenario evidence', () => {
     Effect.gen(function* localRun() {
       const host = yield* input();
       const proof = yield* journey().run;
+      const gtinProof = yield* journey().packaging(host.projectionRevision);
       const check = (body: string, retailProof = proof) =>
-        verifyDiscoveryJourney({ ...host, retailProof, title: { body, status: 200 } }).pipe(
+        verifyDiscoveryJourney({ ...host, gtinProof, retailProof, title: { body, status: 200 } }).pipe(
           Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown({}))]),
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );

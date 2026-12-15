@@ -28,7 +28,7 @@ describe('Discovery fixture oracle', () => {
     expect(Object.isFrozen(revisions)).toBe(true);
     expect(Object.isFrozen(facts)).toBe(true);
     expect(Object.isFrozen(facts.intent)).toBe(true);
-    for (const question of [facts.title, facts.exactSku]) {
+    for (const question of [facts.title, facts.exactSku, facts.packageGtin]) {
       expect(Object.isFrozen(question)).toBe(true);
       expect(Object.isFrozen(question.visibleProducts)).toBe(true);
       expect(Object.isFrozen(question.codeMatches)).toBe(true);
@@ -54,6 +54,18 @@ describe('Discovery fixture oracle', () => {
       visibleProducts: ['permitted'],
     });
     expect(title).toStrictEqual({ codeMatches: [], query: 'Horní hrnek', visibleProducts: ['permitted'] });
+  });
+
+  it('expects a Current packaging GTIN to identify only the permitted Product', () => {
+    const {
+      1: { packageGtin },
+    } = discoveryExpectedFacts['guest-czech-mug'];
+    expect(Object.isFrozen(packageGtin.codeMatches[0])).toBe(true);
+    expect(packageGtin).toStrictEqual({
+      codeMatches: [{ code: 'GTIN', historical: false, kind: 'code' }],
+      query: '4006381333931',
+      visibleProducts: ['permitted'],
+    });
   });
 
   it('selects by the prepared identity without falling back to revision 1', () => {

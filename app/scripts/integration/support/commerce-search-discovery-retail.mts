@@ -98,7 +98,7 @@ const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: Retail
 
 const ask = Effect.fnUntraced(function* ask(
   storefront: Storefront,
-  question: (typeof questions)[number],
+  question: Parameters<typeof verifyDiscoveryListing>[1],
   selection?: Selection,
 ) {
   const correlation = randomUUID();
@@ -180,7 +180,7 @@ const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expecte
 
 const listing = Effect.fnUntraced(function* listing(
   storefront: Storefront,
-  question: (typeof questions)[number],
+  question: Parameters<typeof verifyDiscoveryListing>[1],
   selection?: Selection,
 ) {
   const { body, headers, status } = yield* ask(storefront, question, selection);
@@ -193,6 +193,8 @@ const listing = Effect.fnUntraced(function* listing(
 export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* readGuest(storefront: Storefront) {
   return { exactSku: yield* listing(storefront, 'exactSku'), title: yield* listing(storefront, 'title') };
 });
+
+export const readDiscoveryPackage = (storefront: Storefront) => listing(storefront, 'packageGtin');
 
 /** Reuse the same Portal session after revocation: only the customer's access should have changed. */
 export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {

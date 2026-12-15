@@ -39,6 +39,7 @@ const capabilityKeys = [
   'commerce.storefront-registry.storefront-application.register',
   'commerce.storefront-registry.storefront-application.read-current',
   'commerce.storefront-registry.storefront-client-binding.register',
+  'commerce.cart.population-authority.initialize',
   'commerce.catalog.product-category.create',
   'commerce.catalog.product.create',
   'commerce.catalog.variant-axes.govern',
@@ -46,6 +47,10 @@ const capabilityKeys = [
   'commerce.catalog.product-localized-facts.set',
   'commerce.catalog.product.update',
   'commerce.catalog.sku.assign',
+  'commerce.catalog.product-unit.create',
+  'commerce.catalog.package-definition.create',
+  'commerce.catalog.package-definition.activate',
+  'commerce.catalog.gtin.confirm',
   'commerce.catalog.discovery-authority.govern',
   'commerce.catalog.assortment-product-current.read',
   'commerce.market-catalog.market.create',
@@ -228,7 +233,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       })
       .pipe(Effect.mapError(() => unavailable(`${name} key`)));
   const storefrontKey = yield* managedKey('D26 discovery storefront', clientId);
-  const bindingReaderKey = yield* managedKey('D26 Customer Context binding reader', bindingReaderId);
+  const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
   const sign = (key: Redacted.Redacted, audience: string, company: boolean) =>
     issueApiKeyGatewayContext(
       company ? { audience, compositionRevision, legalEntityId } : { audience, compositionRevision },

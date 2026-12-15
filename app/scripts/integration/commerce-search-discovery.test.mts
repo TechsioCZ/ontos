@@ -16,7 +16,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 
 it.live(
-  'H1-03 and H1-02: D24 Guest and signed Retail find only the permitted Czech mug; revocation blocks Retail but not Guest',
+  'H1-02/03/04: D24 honors Retail revocation, selects a Current SKU and retains Guest GTIN packaging without preselection',
   () =>
     Effect.scoped(runDiscoveryHost).pipe(
       Effect.flatMap(verifyDiscoveryJourney),

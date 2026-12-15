@@ -5,8 +5,11 @@ import { Effect } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
+import { ActivatePackageDefinitionResultSchema } from '../../verticals/catalog/shared/actions/activate-package-definition.ts';
+import { ConfirmGtinResultSchema } from '../../verticals/catalog/shared/actions/confirm-gtin.ts';
 import { RequestSearchProjectionWorkResultSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
 import {
+  decodeDiscoveryOwnerResponse,
   discoveryOwnerActionLayer,
   runDiscoveryOwnerAction,
 } from '../integration/support/commerce-search-discovery-owner-facts.mts';
@@ -64,6 +67,41 @@ describe('Discovery fixture governed Action receipts', () => {
       Effect.provide(discoveryOwnerActionLayer),
       Effect.provideService(FetchHttpClient.Fetch, async () => Response.json({ requestId: randomUUID() })),
     ),
+  );
+  it.effect('redacts GTIN receipts and recognizes refusals only for their declaring Action', () =>
+    Effect.gen(function* rejectGtin() {
+      const refusal = Response.json(
+        {
+          _tag: 'ConfirmGtinActionConflictProblem',
+          code: 'gtin_action_stale',
+          detail: 'private attribution evidence',
+          status: 409,
+          title: 'Conflict',
+          type: 'about:blank',
+        },
+        { status: 409 },
+      );
+      const declared = yield* decodeDiscoveryOwnerResponse(
+        'confirm-gtin',
+        refusal.clone(),
+        ConfirmGtinResultSchema,
+      ).pipe(Effect.flip);
+      expect(declared.message).toBe(
+        'Discovery fixture confirm-gtin: HTTP 409 (ConfirmGtinActionConflictProblem/gtin_action_stale)',
+      );
+      const wrongOwner = yield* decodeDiscoveryOwnerResponse(
+        'activate-package-definition',
+        refusal,
+        ActivatePackageDefinitionResultSchema,
+      ).pipe(Effect.flip);
+      expect(wrongOwner.message).toBe('Discovery fixture activate-package-definition: HTTP 409 (unknown problem)');
+      const extra = yield* decodeDiscoveryOwnerResponse(
+        'confirm-gtin',
+        Response.json({ evidence: 'private', revision: 1 }),
+        ConfirmGtinResultSchema,
+      ).pipe(Effect.flip);
+      expect(extra.message).toBe('Discovery fixture confirm-gtin: HTTP 200 (invalid success body)');
+    }),
   );
   it.effect('only reveals a declared projection refusal, without private body fields', () =>
     Effect.gen(function* rejectWorkload() {

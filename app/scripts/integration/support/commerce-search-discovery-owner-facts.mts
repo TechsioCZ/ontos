@@ -5,6 +5,10 @@ import { HttpClientResponse } from 'effect/http';
 import type { HttpApiGroup } from 'effect/http-api';
 import { HttpApi, HttpApiMiddleware, HttpApiSchema } from 'effect/http-api';
 
+import { ActivatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/activate-package-definition-action.ts';
+import { ConfirmGtinActionApi } from '../../../verticals/catalog/shared/apis/confirm-gtin-action.ts';
+import { CreatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-package-definition-action.ts';
+import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
 import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
 import { GovernVariantAxesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-axes-action.ts';
@@ -15,6 +19,7 @@ import { AssignSkuActionApi } from '../../../verticals/catalog/shared/apis/assig
 import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/shared/apis/govern-discovery-authority-action.ts';
 import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/create-rule-action.ts';
 import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
+import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
@@ -38,16 +43,21 @@ const actionContract = <Id extends string, Groups extends HttpApiGroup.Constrain
   return { errorsByStatus, observers };
 };
 const actionApis = {
+  'activate-package-definition': actionContract(ActivatePackageDefinitionActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
+  'confirm-gtin': actionContract(ConfirmGtinActionApi),
   'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
   'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
   'create-market': actionContract(CreateMarketActionApi),
+  'create-package-definition': actionContract(CreatePackageDefinitionActionApi),
   'create-product': actionContract(CreateProductActionApi),
   'create-product-category': actionContract(CreateProductCategoryActionApi),
+  'create-product-unit': actionContract(CreateProductUnitActionApi),
   'create-rule': actionContract(CreateRuleActionApi),
   'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
+  'initialize-population-authority': actionContract(InitializePopulationAuthorityActionApi),
   'register-storefront-application': actionContract(RegisterStorefrontApplicationActionApi),
   'register-storefront-client-binding': actionContract(RegisterStorefrontClientBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),

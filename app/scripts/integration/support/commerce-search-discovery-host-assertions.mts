@@ -29,7 +29,7 @@ const completeListing = (answer: StorefrontProductSearchResults, count: number) 
 /** Reject partial pages and extra fields as well as a wrong hit. Never echo a hidden result or a cursor. */
 export const verifyDiscoveryListing = Effect.fn('Discovery.verifyListing')(function* verifyListing(
   catalog: DiscoveryCatalog,
-  question: 'exactSku' | 'title',
+  question: 'exactSku' | 'packageGtin' | 'title',
   body: string,
 ) {
   const refused = (reason: string) => Effect.fail(new Error(`D24 Guest ${question}: ${reason}`));
@@ -65,6 +65,10 @@ export const verifyDiscoveryListing = Effect.fn('Discovery.verifyListing')(funct
       item.exactTarget.variantId !== catalog[expected.exactTarget.variantId]
     ) {
       return yield* refused('expected the exact Current Variant');
+    }
+  } else if (question === 'packageGtin') {
+    if (item.exactTarget !== undefined || item.matches.length !== expected.codeMatches.length) {
+      return yield* refused('expected only a Current packaging GTIN reason without preselection');
     }
   } else if (
     item.exactTarget !== undefined ||

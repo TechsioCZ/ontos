@@ -14,15 +14,24 @@ import {
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { isDiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
+import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 
 export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION';
 export const retailScenarioKey = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
+export const gtinScenarioKey = 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION';
+const scenarios = {
+  guest: { key: discoveryScenarioKey, subject: 'guest' },
+  packaging: { key: gtinScenarioKey, subject: 'guest' },
+  retail: { key: retailScenarioKey, subject: 'retail' },
+} as const;
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
   ['catalog', 'commerce.catalog'],
+  ['commerce-cart', 'commerce.cart'],
   ['commerce-customer-context', 'commerce.customer-context'],
   ['commerce-market-catalog', 'commerce.market-catalog'],
   ['commerce-search', 'commerce.search'],
@@ -61,18 +70,20 @@ interface DiscoveryBasis extends Omit<SearchEvidenceBasis, 'configRevision'> {
 type GuestAnswers = Record<(typeof questions)[number], { readonly body: string; readonly status: number }>;
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   GuestAnswers & {
+    readonly gtinProof: DiscoveryGtinProof;
     readonly retailProof: DiscoveryRetailProof;
   };
-type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog'> &
+type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
-    | ({ readonly subject: 'guest' } & GuestAnswers)
-    | { readonly retailProof: DiscoveryRetailProof; readonly subject: 'retail' }
+    | ({ readonly scenario: 'guest' } & GuestAnswers)
+    | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
+    | { readonly retailProof: DiscoveryRetailProof; readonly scenario: 'retail' }
   );
 type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
 
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
-  const scenarioKey = input.subject === 'guest' ? discoveryScenarioKey : retailScenarioKey;
+  const { key: scenarioKey, subject } = scenarios[input.scenario];
   const [scenario, duplicate] = commerceAcceptanceScenariosH.filter(
     ({ entry }) => searchEvidenceRowKey(entry) === scenarioKey,
   );
@@ -88,7 +99,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (
     entry.fixtureId !== 'd24-owner-journey' ||
     entry.scopedFixtureRefs.locale !== facts.intent.languageTag ||
-    entry.scopedFixtureRefs.subjectClass !== input.subject ||
+    entry.scopedFixtureRefs.subjectClass !== subject ||
     composition.modules.length !== owners.size ||
     composition.modules.some(({ deployment, moduleId }) => owners.get(deployment.appId) !== moduleId)
   ) {
@@ -101,12 +112,12 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
       `${publicContract.version}:${publicContract.sha256}`,
     ]),
   );
+  const records = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
+  const labels = input.scenario === 'packaging' ? [...records, 'permittedPackage'] : records;
   const fixture = yield* decodeSearchEvidenceFixtureManifest({
     fixtureId: entry.fixtureId,
     fixtureRevision: entry.fixtureRevision,
-    recordRefs: [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId].map(
-      (label) => `fixture:${oracle.id}:${oracle.revision}:${label}`,
-    ),
+    recordRefs: labels.map((label) => `fixture:${oracle.id}:${oracle.revision}:${label}`),
   });
   const pins = { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions };
   const manifest = {
@@ -122,7 +133,13 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
     return yield* rejected();
   }
-  if (input.subject === 'retail') {
+  if (input.scenario === 'packaging') {
+    if (!isDiscoveryGtinProof(input.gtinProof, input.catalog, input.projectionRevision)) {
+      return yield* rejected();
+    }
+    return { caseCount: 1, observations: { httpStatus: 200 } };
+  }
+  if (input.scenario === 'retail') {
     if (!isDiscoveryRetailProof(input.retailProof, input.catalog)) {
       return yield* rejected();
     }
@@ -179,22 +196,24 @@ const decodeBuild = Schema.decodeUnknownEffect(
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const ciNumber = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 
-/** Every native run checks both journeys. Only a pinned CI run can publish an acceptance artifact. */
+/** Every native run checks all three journeys. Only a pinned CI run can publish an acceptance artifact. */
 export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(function* verifyJourney(
   journey: DiscoveryJourney,
 ) {
   const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
   if (Option.isNone(directory)) {
-    yield* verifyAnswers({ ...journey, subject: 'guest' });
-    yield* verifyAnswers({ ...journey, subject: 'retail' });
+    yield* verifyAnswers({ ...journey, scenario: 'guest' });
+    yield* verifyAnswers({ ...journey, scenario: 'retail' });
+    yield* verifyAnswers({ ...journey, scenario: 'packaging' });
     return yield* Effect.void;
   }
   const buildSha = yield* Config.String('GITHUB_SHA');
   const run = yield* Config.schema(ciNumber, 'GITHUB_RUN_ID');
   const attempt = yield* Config.schema(ciNumber, 'GITHUB_RUN_ATTEMPT');
   const basis = { ...journey, buildSha, runId: `${run}:${attempt}` };
-  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', subject: 'guest' });
-  const retail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-02-retail.jsonl', subject: 'retail' });
+  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', scenario: 'guest' });
+  const retail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-02-retail.jsonl', scenario: 'retail' });
+  const packaging = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-04.jsonl', scenario: 'packaging' });
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
@@ -213,6 +232,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
   for (const [file, { manifest, row }] of [
     ['manifest.json', guest],
     ['retail-manifest.json', retail],
+    ['gtin-manifest.json', packaging],
   ] as const) {
     yield* fs.writeFileString(path.join(directory.value, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
     yield* fs.writeFileString(path.join(directory.value, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });

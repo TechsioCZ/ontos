@@ -30,6 +30,8 @@ const sku = {
   exactTarget: { kind: 'variant', variantId: catalog.permittedVariant },
   matches: [skuReason],
 };
+const gtinReason = { code: 'GTIN', historical: false, kind: 'code' };
+const packaging = { ...title, matches: [gtinReason] };
 const page = (item: Schema.Json, extra: Readonly<Record<string, Schema.Json>> = {}) =>
   JSON.stringify({ items: [item], sort: 'RELEVANCE', state: 'results', ...extra });
 
@@ -39,6 +41,30 @@ describe('D24 Guest listing against independently issued identities', () => {
       verifyDiscoveryListing(catalog, 'exactSku', page(sku, { total: 1 })),
       verifyDiscoveryListing(catalog, 'title', page(title)),
     ]).pipe(Effect.asVoid),
+  );
+
+  it.effect('accepts only a Current packaging GTIN on a complete Product-only page', () =>
+    Effect.gen(function* packagingListing() {
+      yield* verifyDiscoveryListing(catalog, 'packageGtin', page(packaging, { total: 1 }));
+      for (const item of [
+        { ...packaging, exactTarget: sku.exactTarget },
+        { ...packaging, exactTarget: { ...sku.exactTarget, kind: 'package', packageId: randomUUID() } },
+        { ...packaging, option: randomUUID() },
+        { ...packaging, quantity: 6 },
+        { ...packaging, matches: [{ ...gtinReason, quantity: 6 }] },
+        { ...packaging, matches: [{ ...gtinReason, historical: true }] },
+        { ...packaging, matches: [skuReason] },
+        { ...packaging, matches: [] },
+        { ...packaging, matches: [gtinReason, gtinReason] },
+        { ...packaging, matches: [gtinReason, ...title.matches] },
+        { ...packaging, productId: catalog.hidden },
+      ]) {
+        yield* Effect.flip(verifyDiscoveryListing(catalog, 'packageGtin', page(item)));
+      }
+      yield* Effect.flip(
+        verifyDiscoveryListing(catalog, 'packageGtin', page(packaging, { nextCursor: catalog.hidden })),
+      );
+    }),
   );
 
   it.effect('rejects historical, ambiguous, missing, package and wrong-Variant preselection', () =>

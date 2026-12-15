@@ -377,6 +377,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   readonly portalAuthRealm?: boolean;
   readonly prefix:
     | '/catalog-api'
+    | '/commerce-cart-api'
     | '/commerce-search-api'
     | '/symmy-integration-api'
     | '/pricing-api'

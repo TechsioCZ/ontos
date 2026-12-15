@@ -26,9 +26,16 @@ import {
   executeRegisterStorefrontApplicationWithAuthorization,
   executeRegisterStorefrontClientBindingWithAuthorization,
 } from '../../../verticals/storefront-registry/src/api/storefront-registry-client.ts';
+import { InitializePopulationAuthorityResultSchema } from '../../../verticals/commerce-cart/shared/actions/initialize-population-authority.ts';
+import { executeInitializePopulationAuthorityWithAuthorization } from '../../../verticals/commerce-cart/src/api/initialize-population-authority-action-client.ts';
 import { localStorefrontValues } from '../../local-environment-values.mts';
-import { seedDiscoveryCatalog } from './commerce-search-discovery-catalog.mts';
+import {
+  discoveryPackageGtin,
+  seedDiscoveryCatalog,
+  seedDiscoveryPackage,
+} from './commerce-search-discovery-catalog.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { runDiscoveryPackage } from './commerce-search-discovery-gtin-evidence.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -48,7 +55,17 @@ const registry = 'storefront-registry';
 const search = 'commerce-search';
 const edge = 'commerce-storefront-api';
 const customerContext = 'commerce-customer-context';
-const owners = [registry, 'catalog', 'commerce-market-catalog', customerContext, 'assortment', search, edge] as const;
+const cart = 'commerce-cart';
+const owners = [
+  registry,
+  cart,
+  'catalog',
+  'commerce-market-catalog',
+  customerContext,
+  'assortment',
+  search,
+  edge,
+] as const;
 type Owner = (typeof owners)[number];
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const { languageTag } = facts.intent;
@@ -76,7 +93,8 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
     const contract = contracts.find(({ deployment }) => deployment.appId === owner);
     const port = ports.get(owner);
     const key = authority.credentials.get(owner);
-    if (contract === undefined || port === undefined || (owner !== registry && key === undefined)) {
+    // Cart and Registry only receive requests here. Neither needs an outbound relay credential.
+    if (contract === undefined || port === undefined || (owner !== registry && owner !== cart && key === undefined)) {
       return yield* Effect.fail(new Error(`Discovery fixture: incomplete deployment for ${owner}`));
     }
     const issuer =
@@ -201,7 +219,26 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId, worker } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
   const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host);
+  // Catalog must check Cart's complete open-selection population even for non-selectable packaging.
+  const population = yield* runDiscoveryOwnerAction(
+    'initialize-population-authority',
+    InitializePopulationAuthorityResultSchema,
+    executeInitializePopulationAuthorityWithAuthorization(
+      {},
+      Redacted.value(yield* signBuyer(cart, false)),
+      randomUUID(),
+      {
+        baseUrl: ownerBaseUrl(cart),
+        compositionRevision,
+        idempotencyKey: randomUUID(),
+      },
+    ),
+  );
+  if (population.tenantId !== tenantId || population.generation !== '0') {
+    return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
+  }
   const catalog = yield* seedDiscoveryCatalog(access);
+  const packaging = yield* seedDiscoveryPackage(access, catalog);
   const { marketId } = yield* seedDiscoveryPolicy({
     ...access,
     hiddenProductId: catalog.hidden,
@@ -234,6 +271,17 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const client = { bearer: yield* issueStorefrontBearer(host), d24BaseUrl: ownerBaseUrl(edge) };
   const guest = yield* readDiscoveryGuest(client);
+  const gtinProof = yield* runDiscoveryPackage({
+    ...client,
+    ...packaging,
+    ...slice,
+    admin,
+    catalog,
+    gtin: discoveryPackageGtin,
+    legalEntityId,
+    projectionRevision,
+    tenantId,
+  });
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
   const retailProof = yield* runDiscoveryRetail({
     ...client,
@@ -255,5 +303,5 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
-  return { catalog, composition: host.composition, projectionRevision, retailProof, ...guest };
+  return { catalog, composition: host.composition, gtinProof, projectionRevision, retailProof, ...guest };
 });

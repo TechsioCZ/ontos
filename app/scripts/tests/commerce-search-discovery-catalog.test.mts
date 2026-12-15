@@ -2,7 +2,11 @@ import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
-import { seedDiscoveryCatalog } from '../integration/support/commerce-search-discovery-catalog.mts';
+import {
+  seedDiscoveryCatalog,
+  seedDiscoveryPackage,
+  discoveryPackageGtin,
+} from '../integration/support/commerce-search-discovery-catalog.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
@@ -275,4 +279,126 @@ describe('Guest Czech mug Catalog setup', () => {
       expect(calls).toHaveLength(12);
     }),
   );
+});
+
+const createDefinition = 'create-package-definition';
+const packageRequest = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
+const exercisePackage = (fault?: string) => {
+  const calls: { action: string; body: typeof packageRequest.Type }[] = [];
+  const send: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const action = request.url.slice(request.url.lastIndexOf('/') + 1);
+    const body = Schema.decodeUnknownSync(packageRequest)(await request.text());
+    calls.push({ action, body });
+    if (action === 'create-product-unit') {
+      const unit = body['unitRef'];
+      const other = ref('product-unit', hidden.variantRef.resourceId);
+      return Response.json({
+        ruleRevision: { revision: 1, rounding: 'UP', step: '1', unit: fault === 'rule' ? other : unit },
+        unit: fault === 'unit' ? other : unit,
+      });
+    }
+    if (action === createDefinition || action === 'activate-package-definition') {
+      const definitionRef = calls[1]?.body['definitionRef'];
+      const other = ref('package-definition', hidden.variantRef.resourceId);
+      const stage = action === createDefinition ? 'draft' : 'active';
+      return Response.json({
+        contentRevision: {
+          resourceRef: fault === `${stage} content` ? other : definitionRef,
+          revision: stage === 'draft' || fault === 'stale' ? 1 : 2,
+        },
+        definitionRef: fault === stage ? other : definitionRef,
+      });
+    }
+    if (action === 'confirm-gtin') {
+      return Response.json({ revision: fault === 'gtin' ? 2 : 1 });
+    }
+    return Response.json({ changes: fault === 'partial' ? changes.slice(1) : changes });
+  };
+  const seed = seedDiscoveryPackage(
+    {
+      compositionRevision,
+      ownerBaseUrl,
+      signBuyer: () => Effect.succeed(Redacted.make('Bearer catalog-tenant')),
+      tenantId,
+    },
+    {
+      hidden: hidden.productRef.resourceId,
+      hiddenVariant: hidden.variantRef.resourceId,
+      permitted: permitted.productRef.resourceId,
+      permittedVariant: permitted.variantRef.resourceId,
+    },
+  ).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  return { calls, seed };
+};
+
+describe('Guest package GTIN', () => {
+  it.effect('activates the permitted Variant package before confirming and granting its code', () =>
+    Effect.gen(function* seedPackage() {
+      const { calls, seed } = exercisePackage();
+      const { contentRevision, packageDefinitionId } = yield* seed;
+      expect(contentRevision).toBe(2);
+      expect(calls.map(({ action }) => action)).toEqual([
+        'create-product-unit',
+        createDefinition,
+        'activate-package-definition',
+        'confirm-gtin',
+        'govern-discovery-authority',
+      ]);
+      const definitionRef = ref('package-definition', packageDefinitionId);
+      expect(calls[1]?.body).toMatchObject({
+        content: {
+          form: { productRef: permitted.productRef, variantRef: permitted.variantRef },
+          unitRef: calls[0]?.body['unitRef'],
+        },
+        definitionRef,
+      });
+      expect(calls[2]?.body['expectedCurrent']).toStrictEqual({ resourceRef: definitionRef, revision: 1 });
+      expect(discoveryPackageGtin).toBe('4006381333931');
+      expect(calls[3]?.body).toMatchObject({ code: discoveryPackageGtin, expectedRevision: 0 });
+      expect(calls[3]?.body['target']).toStrictEqual({ kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
+      const grant = (field: string, use: string) => ({
+        decision: {
+          revision: 1,
+          state: 'GRANTED',
+          target: {
+            field,
+            memberVariantId: permitted.variantRef.resourceId,
+            resourceId: packageDefinitionId,
+            resourceType: definitionRef.resourceType,
+            scope: 'B2C_GUEST_DISCOVERY',
+            tenantId,
+          },
+          use,
+        },
+        expectedRevision: 0,
+        kind: 'FIELD_GRANT',
+      });
+      expect(calls[4]?.body['changes']).toMatchObject([
+        grant('GTIN', 'LOOKUP'),
+        grant('GTIN', 'MATCH'),
+        grant('GTIN', 'DISPLAY'),
+        grant('PACKAGE_ROLE', 'DISPLAY'),
+      ]);
+    }),
+  );
+  for (const [fault, count] of [
+    ['unit', 1],
+    ['rule', 1],
+    ['draft', 2],
+    ['draft content', 2],
+    ['active', 3],
+    ['active content', 3],
+    ['stale', 3],
+    ['gtin', 4],
+    ['partial', 5],
+  ] as const) {
+    it.effect(`rejects a mismatched ${fault} receipt`, () =>
+      Effect.gen(function* rejectPackage() {
+        const { calls, seed } = exercisePackage(fault);
+        expect((yield* Effect.flip(seed)).message).toContain('unexpected owner receipt');
+        expect(calls).toHaveLength(count);
+      }),
+    );
+  }
 });
