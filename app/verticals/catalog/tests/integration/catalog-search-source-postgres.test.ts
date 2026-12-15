@@ -51,6 +51,7 @@ import { readCatalogSearchSource } from '../../src/persistence/catalog-search-so
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
+import { observeGuestClassificationFence } from '../../src/persistence/guest-product-classification.ts';
 import { localizedFactsReadsForScope } from '../../src/persistence/localized-facts-reads.ts';
 import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
 import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
@@ -241,7 +242,28 @@ const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* add
       inOrder,
     ),
   );
+  return grant;
 });
+
+const revokeGrant = (admin: Client, tenant: string, grant: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `update catalog.discovery_field_grants set current_revision = 2
+          where tenant_id = $1 and grant_id = $2 and current_revision = 1`,
+          [tenant, grant],
+        ),
+        admin.unsafe(
+          `insert into catalog.discovery_field_grant_revisions
+          (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, 2, 'REVOKED', $3::timestamptz, 'Withdraw publication', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, grant, pastInstant],
+        ),
+      ],
+      inOrder,
+    ),
+  );
 
 const categoryGrant = (category: string): GrantTarget => ({
   field: 'CATEGORY_IDENTITY',
@@ -666,6 +688,87 @@ const seedPublicCategory = Effect.fn('CatalogSearchSourcePostgres.seedPublicCate
   }
   return id;
 });
+
+it.live(
+  'Guest catch-up drops only the Category authority subtree and refuses ambiguous or time-changing suffixes',
+  () =>
+    Effect.gen(function* categoryAuthorityFence() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const [parent, child] = [yield* uuid, yield* uuid];
+      const [direct, descendant, other] = [yield* uuid, yield* uuid, yield* uuid];
+      const presented = [direct, descendant, other];
+      yield* addClassificationFence(admin, tenant);
+      yield* addCategory(admin, tenant, parent, null);
+      yield* addCategory(admin, tenant, child, parent);
+      yield* Effect.forEach(presented, (id) => addTitledProduct(admin, tenant, id, 'Product'), inOrder);
+      yield* assignCategory(admin, tenant, direct, parent);
+      yield* assignCategory(admin, tenant, descendant, child);
+      const variant = yield* addVariant(admin, tenant, other);
+
+      const basis = inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
+      const dropsSince = (before: CatalogSearchBasis) =>
+        inTenant(runtime, scope, (tx) => observeGuestClassificationFence(tx, before, presented)).pipe(
+          Effect.map((verdict) => {
+            expect(verdict.searchBasis).toBe('STALE');
+            return 'catchUp' in verdict ? verdict.catchUp?.productIds.toSorted() : undefined;
+          }),
+        );
+
+      const bumpHierarchy = admin.unsafe(
+        `update catalog.product_category_hierarchy_revisions set hierarchy_revision = hierarchy_revision + 1
+        where tenant_id = $1`,
+        [tenant],
+      );
+      const beforeApproval = yield* basis;
+      const unused = yield* seedPublicCategory(admin, tenant, 'Unassigned', 'none');
+      const retire = admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, unused],
+      );
+      yield* admin.withTransaction(Effect.all([retire, bumpHierarchy], inOrder));
+      expect(yield* dropsSince(beforeApproval)).toEqual([]);
+
+      const subtree = [direct, descendant].toSorted();
+      const beforeChild = yield* basis;
+      yield* addGrant(admin, tenant, categoryGrant(child));
+      expect(yield* dropsSince(beforeChild)).toEqual([descendant]);
+      const beforeParent = yield* basis;
+      const identity = yield* addGrant(admin, tenant, categoryGrant(parent));
+      expect(yield* dropsSince(beforeParent)).toEqual(subtree);
+      const beforeLabel = yield* basis;
+      yield* addCategoryLabel(admin, tenant, parent, [['Public', 'APPROVED']]);
+      expect(yield* dropsSince(beforeLabel)).toEqual(subtree);
+      const beforeLabelGrant = yield* basis;
+      yield* addGrant(admin, tenant, { ...categoryGrant(parent), field: 'CATEGORY_LABEL', language: locale });
+      expect(yield* dropsSince(beforeLabelGrant)).toEqual(subtree);
+      const beforeRevocation = yield* basis;
+      yield* revokeGrant(admin, tenant, identity);
+      expect(yield* dropsSince(beforeRevocation)).toEqual(subtree);
+
+      // The former descendant left the revoked subtree, but the move itself still names the child.
+      const detach = admin.unsafe(
+        `update catalog.product_categories set parent_category_id = null, current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, child],
+      );
+      yield* admin.withTransaction(Effect.all([detach, bumpHierarchy], inOrder));
+      expect(yield* dropsSince(beforeRevocation)).toEqual(subtree);
+
+      // One unrelated authority marker defeats the entire suffix, even alongside a keyed revocation.
+      yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display));
+      expect(yield* dropsSince(beforeRevocation)).toBeUndefined();
+      const beforeAmbiguous = yield* basis;
+      yield* addGrant(admin, tenant, { ...categoryGrant(parent), memberVariantId: variant });
+      expect(yield* dropsSince(beforeAmbiguous)).toBeUndefined();
+      const beforeEdge = yield* basis;
+      yield* addGrant(admin, tenant, { ...categoryGrant(child), use: 'FACET' }, subMillisecondEdge);
+      expect(yield* dropsSince(beforeEdge)).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
 
 it.live(
   'the public_category_search routine ranks and limits public categories after all three grants and the current label',

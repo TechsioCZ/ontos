@@ -802,6 +802,9 @@ it('names the changed Category, Brand or Attribute Definition on its shared mark
     brands: { column: 'brand_id', kind: 'BRAND' },
     controlled_attribute_value_revisions: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
     controlled_attribute_values: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    discovery_field_grant_revisions: { kind: 'CATEGORY_AUTHORITY', source: 'GRANT_REVISION' },
+    discovery_field_grants: { kind: 'CATEGORY_AUTHORITY', source: 'GRANT' },
+    discovery_localized_labels: { kind: 'CATEGORY_AUTHORITY', source: 'LABEL' },
     product_categories: { column: 'category_id', kind: 'CATEGORY' },
     product_category_hierarchy_revisions: { kind: 'CLASSIFICATION' },
   });
@@ -814,6 +817,41 @@ it('names the changed Category, Brand or Attribute Definition on its shared mark
   expect(branchesOf('product_category_hierarchy_revisions').updated).toContain(
     `NULL::uuid AS "product_id", NULL::uuid AS "shared_id"`,
   );
-  // Tenant-wide vocabulary and authority stay unkeyed: their markers still name nothing.
-  expect(branchesOf('discovery_field_grants').updated).not.toContain('shared_id');
+  expect(branchesOf('discovery_unit_bindings').updated).not.toContain('shared_id');
+});
+
+it('keys only Category authority per transition image, retaining an unkeyed marker for every other target', () => {
+  const marker = `CASE WHEN changed."shared_id" IS NOT NULL THEN 'CATEGORY' END, changed."shared_id"`;
+  const join =
+    'LEFT JOIN "catalog"."discovery_field_grants" AS head ON head."tenant_id" = src."tenant_id" AND head."grant_id" = src."grant_id"';
+  for (const [table, alias] of [
+    ['discovery_field_grant_revisions', 'head'],
+    ['discovery_field_grants', 'src'],
+    ['discovery_localized_labels', 'src'],
+  ] as const) {
+    const { deleted, inserted, updated } = branchesOf(table);
+    expect(inserted).not.toContain('WHERE');
+    expect(deleted).not.toContain('WHERE');
+    for (const branch of [inserted, deleted, updated]) {
+      expect(branch, table).toContain(marker);
+      expect(branch).not.toMatch(/"state"|"use"/u);
+    }
+    const images = [inserted, deleted, ...updated.split('UNION ALL')];
+    expect(images).toHaveLength(4);
+    for (const image of images) {
+      expect(image).toContain(`CASE WHEN ${alias}."resource_type" = 'commerce.catalog.product-category'`);
+      expect(image).toContain(`THEN ${alias}."resource_id" END AS "shared_id"`);
+      if (alias === 'head') {
+        expect(image).toContain(join);
+      }
+      if (table !== 'discovery_localized_labels') {
+        expect(image).toContain(`AND ${alias}."scope" = 'B2C_GUEST_DISCOVERY'`);
+        expect(image).toContain(
+          `AND ${alias}."member_variant_id" IS NULL AND ${alias}."attribute_definition_id" IS NULL`,
+        );
+        expect(image).toContain(`AND ((${alias}."field" = 'CATEGORY_IDENTITY' AND ${alias}."language" IS NULL)`);
+        expect(image).toContain(`OR (${alias}."field" = 'CATEGORY_LABEL' AND ${alias}."language" IS NOT NULL))`);
+      }
+    }
+  }
 });
