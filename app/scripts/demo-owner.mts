@@ -21,6 +21,7 @@ export const demoOwnerFile = Effect.gen(function* demoOwnerFile() {
     accounts: [account],
     defaultLocale: 'cs',
     displayName: 'OntOS Main',
+    installDeployedModules: true,
     legalEntity: {
       legalEntityId: id('company'),
       legalName: 'OntOS Main',
