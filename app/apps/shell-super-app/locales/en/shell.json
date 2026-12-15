@@ -564,7 +564,9 @@
         "label": "Dashboard navigation"
       },
       "sidebar": {
-        "label": "Dashboard sidebar"
+        "close": "Close navigation",
+        "label": "Dashboard sidebar",
+        "toggle": "Toggle navigation"
       },
       "tenant": {
         "accessibleLabel": "Current tenant",

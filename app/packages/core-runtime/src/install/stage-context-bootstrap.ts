@@ -76,6 +76,7 @@ export const STAGE_MODULE_KEY = 'party.registry';
 export interface StageTenantIdentity {
   readonly defaultLocale: string;
   readonly displayName: string;
+  readonly installDeployedModules?: boolean;
   readonly legalEntity: {
     readonly legalEntityId: string;
     readonly legalName: string;
@@ -248,6 +249,7 @@ export const stageTenantsFromAccountsFile = Effect.fn('StageContextBootstrap.sta
       const tenantIdentity: StageTenantIdentity = {
         defaultLocale: tenant.defaultLocale,
         displayName: tenant.displayName,
+        installDeployedModules: tenant.installDeployedModules === true,
         legalEntity: {
           legalEntityId: tenant.legalEntity.legalEntityId,
           legalName: tenant.legalEntity.legalName,
@@ -555,6 +557,15 @@ const runTenantTransaction = (
     Effect.catchTag('SqlError', (sqlFailure) => Effect.fail(bootstrapFailureFromCause(sqlFailure))),
   );
 
+/** Only an opted-in tenant installs the live contracts, never every declaration in the repository. */
+export const stageModuleKeys = (tenant: StageTenantIdentity, options: StageContextBootstrapOptions) =>
+  installedModuleKeysOf(
+    tenant.installDeployedModules === true
+      ? options.composition.contracts.map(({ manifest }) => manifest.module.id)
+      : [tenant.moduleKey],
+    options.modules,
+  );
+
 /** Every refusal a stage run decides before it writes anything, or `undefined` when it may run. */
 export const stageBootstrapRefusal = (
   input: { readonly retiredTenants: readonly StageRetiredTenant[]; readonly tenants: readonly StageTenantBootstrap[] },
@@ -821,7 +832,7 @@ export const reconcileStageContextBootstraps = Effect.fn('StageContextBootstrap.
         reconcileTenant(
           executor,
           {
-            installedModuleKeys: installedModuleKeysOf([tenant.tenant.moduleKey], options.modules),
+            installedModuleKeys: stageModuleKeys(tenant.tenant, options),
             tenant,
           },
           options,
