@@ -26,16 +26,13 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingCommercialTotalSafeProjectionSchema } from '@app/pricing-contracts/domain/commercial-total';
-import {
-  PricingCustomerContextPurchaseFenceSourceSchema,
-  PricingSetBackedMaterialEvidenceFenceSourceSchema,
-} from '@app/pricing-contracts/domain/material-evidence';
+import { PricingOwnerMaterialEvidenceFenceGatewayRequestSchema } from '@app/pricing-contracts/domain/material-evidence';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -185,6 +182,50 @@ const relabel = <A extends { readonly occurrenceId: string }>(lines: readonly A[
 const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
 );
+type CatalogObservation = ReturnType<
+  typeof makeIssue788MaterialEvidence
+>['externalOwnerEvidence']['catalogSelections'][number]['sourceEvidence'];
+const catalogProof = (
+  original: Extract<CatalogObservation, { readonly _tag: 'VERIFIED_PRESENT' }>,
+  handoff: PricingLine['catalog'],
+  boundary: string,
+  sourcePredicate: string,
+) => {
+  const { observedAt, ownerRevision } = handoff.completeness;
+  const temporal = {
+    ...original.completeness.temporal,
+    nextMaterialBoundary: boundary,
+    observedAt,
+  };
+
+  const ownerScope = { ...original.request.ownerScope, predicateRef: sourcePredicate };
+  const verification = {
+    kind: 'OWNER_VERIFIABLE_OPAQUE_REFERENCE' as const,
+    verificationRef: `proof:${sourcePredicate}`,
+  };
+  return {
+    ...original,
+    completeness: {
+      ...original.completeness,
+      completenessEvidence: {
+        ...handoff.completeness,
+        scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: sourcePredicate },
+      },
+      ownerScope,
+      ownerSetRevisionRef: ownerRevision,
+      temporal,
+      verification,
+    },
+    currentFacts: original.currentFacts.map((fact) => ({
+      ...fact,
+      ownerScope,
+      temporal,
+      verification,
+    })),
+    request: { ...original.request, ownerScope },
+  };
+};
+
 const unexpected = () => Effect.die('Unexpected unscoped evaluation or owner SQL');
 
 it.live(
@@ -246,7 +287,7 @@ it.live(
               .setJti(jti)
               .sign(privateKey),
           );
-        const redeemed = new Set<string>();
+        const redeemed = yield* Ref.make<ReadonlySet<string>>(new Set());
         const requests: (typeof PricingPurchaseContextVerificationRequestSchema.Type)[] = [];
         const events: string[] = [];
         const answer: typeof globalThis.fetch = (input, init) => {
@@ -305,13 +346,11 @@ it.live(
           pricingExternalOwnerEvidenceValidationService,
           Layer.succeed(GatewayAssertionRedemptionService, {
             consume: ({ jti }) =>
-              Effect.suspend(() => {
-                if (redeemed.has(jti)) {
-                  return Effect.fail(new GatewayAssertionReplayError({ reason: 'Already redeemed' }));
-                }
-                redeemed.add(jti);
-                return Effect.void;
-              }),
+              Ref.modify(redeemed, (seen) => (seen.has(jti) ? [false, seen] : [true, new Set([...seen, jti])])).pipe(
+                Effect.flatMap((fresh) =>
+                  fresh ? Effect.void : Effect.fail(new GatewayAssertionReplayError({ reason: 'Already redeemed' })),
+                ),
+              ),
           }),
           Layer.succeed(FetchHttpClient.Fetch, answer),
           Layer.succeed(CurrentPricingDecisionCustomerContextGatewayIssuer, {
@@ -359,41 +398,195 @@ it.live(
                         publishedLines: relabel(total.publishedLines, occurrenceId),
                       };
                       const material = makeIssue788MaterialEvidence(commercialTotal);
-                      const externalOwnerEvidence = { ...material.externalOwnerEvidence, decision, subject };
-                      const [selection] = externalOwnerEvidence.catalogSelections;
-                      assert(selection !== undefined);
+                      const [selection] = material.externalOwnerEvidence.catalogSelections;
+                      const group = material.externalOwnerEvidence.priceGroupAssignment;
+                      assert(
+                        selection !== undefined && Predicate.isTagged(selection.sourceEvidence, 'VERIFIED_PRESENT'),
+                      );
+                      assert(Predicate.isTagged(group, 'VERIFIED_PRESENT') && subject.kind === 'PROFILE');
+                      const { commercialScope, currencyCode, operationTime: effectiveAt } = decision;
+                      const handoff = line.catalog;
+                      const {
+                        observedAt,
+                        ownerRevision,
+                        scope: { predicateRef },
+                      } = handoff.completeness;
+                      const original = selection.sourceEvidence;
+                      const catalogEvidence = catalogProof(original, handoff, boundary, predicateRef);
+                      const equivalencePredicate = `equivalence:${occurrenceId}`;
+                      const equivalenceEvidence = catalogProof(original, handoff, boundary, equivalencePredicate);
+                      const priceGroupAssignment = {
+                        _tag: 'VERIFIED_ABSENT' as const,
+                        completeness: group.completeness,
+                        request: group.request,
+                      };
+                      const externalOwnerEvidence = {
+                        ...material.externalOwnerEvidence,
+                        catalogSelections: [{ occurrenceId, sourceEvidence: catalogEvidence }],
+                        decision,
+                        priceGroupAssignment,
+                        subject,
+                      };
+                      const profile = { ...subject.profileRef, kind: subject.authorizationSubject.kind };
+                      const assignmentRequest = {
+                        authorizationSubject: subject.authorizationSubject,
+                        effectiveAt,
+                        profile,
+                      };
+                      const basis = {
+                        catalogSelection: handoff.selection,
+                        commercialScope,
+                        currencyCode,
+                        unitBasis: line.pricingBasis,
+                      };
+                      const resolution = { _tag: 'NONE' };
+                      const groupProof = {
+                        generation: 'group:1696',
+                        ownerRevision: group.completeness.ownerSetRevisionRef,
+                        predicateRef: group.completeness.ownerScope.predicateRef,
+                      };
+                      const target = {
+                        quantityBasis: handoff.quantityBasis,
+                        requestedQuantity: handoff.quantity.requested,
+                        selection: handoff.selection,
+                      };
+                      const anchorSelection = handoff.selection;
+                      const generation = 'equivalence:1696';
                       const quantityBasis = attempts[occurrenceId === 'A' ? 0 : 1]?.quantityBasis;
                       assert(quantityBasis?.outcome === 'NO_CONVERSION_REQUIRED');
                       const compatibility = quantityBasis.evidence;
-                      const handoff = line.catalog;
-                      const catalogSource = yield* Schema.decodeUnknownEffect(
-                        PricingSetBackedMaterialEvidenceFenceSourceSchema,
+                      const ownerFenceRequest = yield* Schema.decodeUnknownEffect(
+                        PricingOwnerMaterialEvidenceFenceGatewayRequestSchema,
                       )({
-                        sourceEvidence: selection.sourceEvidence,
-                        verificationMaterial: {
-                          compatibilityRequest: {
-                            effectiveAt: handoff.evidence.assessedAt,
-                            handoff,
-                            price: {
-                              quantity: line.pricingBasis.quantity,
-                              quantityBasis: { ...handoff.quantityBasis, unitRef: line.pricingBasis.unitRef },
+                        candidateRef: total.candidateRef,
+                        decision,
+                        effectiveAt,
+                        evaluatedAt: material.validatedAt,
+                        requestedAt: effectiveAt,
+                        sources: [
+                          {
+                            sourceEvidence: catalogEvidence,
+                            verificationMaterial: {
+                              compatibilityRequest: {
+                                effectiveAt: handoff.evidence.assessedAt,
+                                handoff,
+                                price: {
+                                  quantity: line.pricingBasis.quantity,
+                                  quantityBasis: { ...handoff.quantityBasis, unitRef: line.pricingBasis.unitRef },
+                                },
+                              },
+                              compatibilityResponse: {
+                                ...compatibility,
+                                completeness: handoff.completeness,
+                                currentness: { ...compatibility.currentness, validUntil: boundary },
+                                currentnessEvidence: { ...compatibility.currentnessEvidence, validUntil: boundary },
+                              },
+                              handoff,
+                              kind: 'CATALOG_LINE_AUTHORITY',
+                              line,
+                              request: {
+                                amount: handoff.quantity.requested,
+                                purpose: 'PRICING',
+                                selection: handoff.selection,
+                              },
                             },
                           },
-                          compatibilityResponse: {
-                            ...compatibility,
-                            completeness: handoff.completeness,
-                            currentness: { ...compatibility.currentness, validUntil: boundary },
-                            currentnessEvidence: { ...compatibility.currentnessEvidence, validUntil: boundary },
+                          {
+                            sourceEvidence: equivalenceEvidence,
+                            verificationMaterial: {
+                              kind: 'CATALOG_EQUIVALENCE_AUTHORITY',
+                              request: { anchorSelection, effectiveAt, members: [{ handoff, occurrenceId }] },
+                              response: {
+                                assessments: [
+                                  { handoff, role: 'ANCHOR' },
+                                  { handoff, occurrenceId, role: 'MEMBER' },
+                                ],
+                                currentness: { effectiveAt, observedAt, status: 'CURRENT', validThrough: boundary },
+                                currentnessEvidence: {
+                                  effectiveAt,
+                                  generation,
+                                  observedAt,
+                                  predicateRef: equivalencePredicate,
+                                  revalidatedAt: observedAt,
+                                  validThrough: boundary,
+                                  verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
+                                },
+                                evidence: {
+                                  anchorSelection,
+                                  assessmentId: `assessment:${occurrenceId}`,
+                                  effectiveAt,
+                                  members: [{ occurrenceId, selection: anchorSelection }],
+                                  observedAt,
+                                  ownerModuleId: 'commerce.catalog',
+                                  ownerRevision,
+                                  purpose: 'PRICING',
+                                  status: 'CONFIRMED',
+                                  validThrough: boundary,
+                                },
+                                generation,
+                                outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+                                verificationReceipt: {
+                                  generation,
+                                  issuedAt: observedAt,
+                                  ownerModuleId: 'commerce.catalog',
+                                  ownerRevision,
+                                  predicate: {
+                                    anchor: target,
+                                    effectiveAt,
+                                    members: [{ ...target, occurrenceId }],
+                                    purpose: 'PRICING',
+                                  },
+                                  predicateRef: equivalencePredicate,
+                                  verificationRef: equivalenceEvidence.completeness.verification.verificationRef,
+                                },
+                              },
+                            },
                           },
-                          handoff,
-                          kind: 'CATALOG_LINE_AUTHORITY',
-                          line,
-                          request: {
-                            amount: handoff.quantity.requested,
-                            purpose: 'PRICING',
-                            selection: handoff.selection,
+                          {
+                            verificationMaterial: {
+                              evidence: trusted.purchaseContextEvidence,
+                              kind: 'CUSTOMER_CONTEXT_PURCHASE_AUTHORITY',
+                              request,
+                            },
                           },
-                        },
+                          {
+                            sourceEvidence: priceGroupAssignment,
+                            verificationMaterial: {
+                              input: { assignmentRequest, basis },
+                              interpretation: {
+                                _tag: 'NONE',
+                                assignmentResolution: resolution,
+                                basis,
+                                discountAudience: { kind: 'NONE' },
+                                priceSelector: { kind: 'NO_GROUP' },
+                              },
+                              kind: 'CUSTOMER_CONTEXT_GROUP_AUTHORITY',
+                              request: assignmentRequest,
+                              response: {
+                                completenessEvidence: group.completeness.completenessEvidence,
+                                currentnessEvidence: {
+                                  ...groupProof,
+                                  evaluatedAt: effectiveAt,
+                                  observedAt,
+                                  revalidatedAt: observedAt,
+                                  verificationMode: 'OWNER_CURRENT_SET_REVALIDATED',
+                                },
+                                effectiveAt,
+                                generation: groupProof.generation,
+                                observedAt,
+                                profile,
+                                resolution,
+                                verificationReceipt: {
+                                  ...groupProof,
+                                  issuedAt: observedAt,
+                                  ownerModuleId: 'commerce.customer-context',
+                                  verificationRef: group.completeness.verification.verificationRef,
+                                },
+                              },
+                            },
+                          },
+                        ],
+                        subject,
                       });
                       const projection = yield* Schema.decodeEffect(PricingCommercialTotalSafeProjectionSchema)({
                         candidateRef: total.candidateRef,
@@ -411,24 +604,7 @@ it.live(
                           sourceEvidence: {
                             ...material.sourceEvidence,
                             externalOwnerEvidence,
-                            ownerFenceRequest: {
-                              candidateRef: total.candidateRef,
-                              decision,
-                              effectiveAt: decision.operationTime,
-                              evaluatedAt: material.validatedAt,
-                              requestedAt: decision.operationTime,
-                              sources: [
-                                catalogSource,
-                                yield* Schema.decodeUnknownEffect(PricingCustomerContextPurchaseFenceSourceSchema)({
-                                  verificationMaterial: {
-                                    evidence: trusted.purchaseContextEvidence,
-                                    kind: 'CUSTOMER_CONTEXT_PURCHASE_AUTHORITY' as const,
-                                    request,
-                                  },
-                                }),
-                              ],
-                              subject,
-                            },
+                            ownerFenceRequest,
                           },
                         },
                         projection,
