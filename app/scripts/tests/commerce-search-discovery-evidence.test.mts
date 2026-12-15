@@ -42,6 +42,7 @@ import {
   readAuditScenarioKey,
   diagnosticsScenarioKey,
   detailScenarioKey,
+  foreignContextScenarioKey,
   discoveryScenarioKey,
   groupsScenarioKey,
   gtinScenarioKey,
@@ -116,6 +117,7 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 
 const guestTitle = 'guest:title';
+const axisSku = 'GLAZE-RED-671';
 const compatibilityArtifactRef = 'h3-08.jsonl';
 const cursorArtifactRef = 'h2-10.jsonl';
 const operationsFixture = 'd24-operations';
@@ -604,7 +606,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
       }
       const serialized = JSON.stringify({ manifest, row });
-      for (const value of [...Object.values({ ...axis }), 'GLAZE-RED-671', offlineStorefront]) {
+      for (const value of [...Object.values({ ...axis }), axisSku, offlineStorefront]) {
         expect(serialized).not.toContain(value);
       }
     }),
@@ -705,7 +707,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
           ...host.limitProductIds,
           browseCategory,
           browseChild,
-          'GLAZE-RED-671',
+          axisSku,
           offlineStorefront,
           'compatibilityProof',
           'policyIsolationProof',
@@ -820,7 +822,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('binds tenant and guest rows to the same activation, scopes and four projection lanes', () =>
+  it.effect('binds foreign context, tenant and guest rows to one activation and four scoped lanes', () =>
     Effect.gen(function* tenantIsolation() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -846,8 +848,19 @@ describe('H1–H6 native D24 scenario evidence', () => {
         'sharedSku',
         'sharedApp',
       ];
+      const foreignLabels = [
+        ...tenantLabels,
+        'setProduct6',
+        'redVariant',
+        'blueVariant',
+        'colorAxis',
+        'redValue',
+        'blueValue',
+        'redSku',
+      ];
       const guestLabels = ['permitted', 'hidden', 'denied', 'secondProduct1', 'secondProduct2'];
       const scenarios = [
+        ['foreignContext', foreignContextScenarioKey, 'a', 'cs-CZ', 'h1-08', 'owner', 42, foreignLabels],
         ['tenantA', tenantAScenarioKey, 'a', 'cs-CZ', 'h2-01', 'tenant', 18, tenantLabels],
         ['tenantB', tenantBScenarioKey, 'b', 'en-US', 'h2-01', 'tenant', 18, tenantLabels],
         ['guestA', guestAScenarioKey, 'a', 'cs-CZ', 'h2-02', 'guest', 6, guestLabels],
@@ -855,19 +868,23 @@ describe('H1–H6 native D24 scenario evidence', () => {
       ] as const;
       for (const [scenario, key, suffix, locale, requirement, family, caseCount, labels] of scenarios) {
         const fixtureRecordRefs = labels.map((label) => `fixture:guest-czech-mug:1:${label}`);
-        const request = { ...host, artifactRef: `${requirement}-${family}-${suffix}.jsonl`, scenario };
+        const foreign = scenario === 'foreignContext';
+        const artifactRef = foreign ? 'h1-08.jsonl' : `${requirement}-${family}-${suffix}.jsonl`;
+        const request = { ...host, artifactRef, scenario };
         const { manifest, row } = yield* produceDiscoveryEvidence(request);
         const result = yield* admit(manifest, JSON.stringify(row), key);
         expect(result.exitCode).toBe(0);
         expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
-          `commerce/#1705/${requirement.toUpperCase()}/d24-${family}-${suffix}/NATIVE_COMPOSITION`,
+          foreign
+            ? 'commerce/#1704/H1-08/d24/NATIVE_COMPOSITION'
+            : `commerce/#1705/${requirement.toUpperCase()}/d24-${family}-${suffix}/NATIVE_COMPOSITION`,
         ]);
         expect(manifest.basis).toMatchObject({ configRevision, projectionRevision });
         expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
         expect(row).toMatchObject({
           caseCount,
           configRevision,
-          fixtureId: 'disclosure-isolation',
+          fixtureId: foreign ? 'd24-owner-journey' : 'disclosure-isolation',
           projectionRevision,
           scopedFixtureRefs: {
             legalEntity: `synthetic-le-${suffix}`,
@@ -898,6 +915,27 @@ describe('H1–H6 native D24 scenario evidence', () => {
           'tenantsProof',
         ]) {
           expect(serialized).not.toContain(value);
+        }
+        if (foreign) {
+          for (const value of [...Object.values({ ...axis }), 'compatibilityProof', 'policyIsolationProof', axisSku]) {
+            expect(serialized).not.toContain(value);
+          }
+          for (const otherKey of [detailScenarioKey, policyIsolationScenarioKey, discoveryScenarioKey]) {
+            yield* Effect.flip(admit(manifest, JSON.stringify(row), otherKey));
+          }
+          for (const patch of [
+            { compatibilityProof: { ...host.compatibilityProof } },
+            { compatibilityProof: other.compatibilityProof },
+            { policyIsolationProof: { ...host.policyIsolationProof } },
+            { policyIsolationProof: other.policyIsolationProof },
+            { axis: { ...axis, redVariantId: randomUUID() } },
+            { axis: { ...axis, foreignUnitId: randomUUID() } },
+            { configurationProof: { ...host.configurationProof } },
+            { productsOnlyProof: { ...host.productsOnlyProof } },
+            { groupsProof: { ...host.groupsProof } },
+          ]) {
+            yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+          }
         }
         for (const [, otherKey] of scenarios) {
           if (otherKey !== key) {
@@ -2068,7 +2106,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 106 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 108 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -2124,6 +2162,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
         [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
         [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+        [{ scenario: 'foreignContext' }, 'foreign-context-manifest.json', 'h1-08.jsonl'],
         [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
         [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
         [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
@@ -2174,7 +2213,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(106);
+      expect(writes.size).toBe(108);
       expect([...writes]).toEqual([...expected]);
     }),
   );

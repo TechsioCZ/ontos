@@ -1348,6 +1348,7 @@ jobs:
           verify_discovery 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION' default-groups-manifest.json h1-06-default-groups.jsonl
           verify_discovery 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION' products-only-manifest.json h1-06-products-only.jsonl
           verify_discovery 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' detail-manifest.json h1-07.jsonl
+          verify_discovery 'commerce/#1704/H1-08/d24/NATIVE_COMPOSITION' foreign-context-manifest.json h1-08.jsonl
           verify_discovery 'commerce/#1705/H2-01/d24-tenant-a/NATIVE_COMPOSITION' tenant-a-manifest.json h2-01-tenant-a.jsonl
           verify_discovery 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION' tenant-b-manifest.json h2-01-tenant-b.jsonl
           verify_discovery 'commerce/#1705/H2-02/d24-guest-a/NATIVE_COMPOSITION' guest-a-manifest.json h2-02-guest-a.jsonl
@@ -1416,6 +1417,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h1-06-products-only.jsonl
             ${{ runner.temp }}/commerce-search-evidence/detail-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/foreign-context-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-08.jsonl
             ${{ runner.temp }}/commerce-search-evidence/tenant-a-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-01-tenant-a.jsonl
             ${{ runner.temp }}/commerce-search-evidence/tenant-b-manifest.json

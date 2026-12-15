@@ -106,6 +106,7 @@ export const groupsScenarioKey = 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION';
 export const defaultGroupsScenarioKey = 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION';
 export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION';
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
+export const foreignContextScenarioKey = 'commerce/#1704/H1-08/d24/NATIVE_COMPOSITION';
 export const tenantAScenarioKey = 'commerce/#1705/H2-01/d24-tenant-a/NATIVE_COMPOSITION';
 export const tenantBScenarioKey = 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION';
 export const guestAScenarioKey = 'commerce/#1705/H2-02/d24-guest-a/NATIVE_COMPOSITION';
@@ -175,6 +176,7 @@ const scenarios = {
   englishSlots: { ...correctness, key: englishSlotsScenarioKey },
   facetRelevance: { ...correctness, key: facetRelevanceScenarioKey },
   facets: { ...correctness, key: facetsScenarioKey },
+  foreignContext: { ...ownerJourney, key: foreignContextScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
   guestA: { ...isolation, key: guestAScenarioKey },
@@ -419,6 +421,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
                 | { readonly scenario: 'tenantB' }
                 | { readonly scenario: 'guestA' }
                 | { readonly scenario: 'guestB' }
+                | (CompatibilityObservation & { readonly scenario: 'foreignContext' })
                 | (RelevanceObservation &
                     Pick<
                       DiscoveryJourney,
@@ -526,6 +529,7 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['tenantB', tenantLabels],
   ['guestA', guestLabels],
   ['guestB', guestLabels],
+  ['foreignContext', [...tenantLabels, 'setProduct6', ...colorControls]],
   ['compatibility', compatibilityLabels],
   ['czechLexical', czechLabels],
   ['czechSlots', czechLabels],
@@ -627,6 +631,7 @@ const isTenantAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'tenantA' ||
   input.scenario === 'tenantB' ||
   isGuestTenantAnswer(input) ||
+  input.scenario === 'foreignContext' ||
   input.scenario === 'safeRelevance';
 
 const isLexicalAnswer = (input: DiscoveryAnswers) =>
@@ -992,6 +997,17 @@ const verifyTenantAnswers = Effect.fnUntraced(function* verifyTenantAnswers(
   if (input.scenario === 'safeRelevance') {
     return yield* verifySafeRelevance(input);
   }
+  if (input.scenario === 'foreignContext') {
+    if (
+      !isDiscoveryCompatibilityProof(input.compatibilityProof, input) ||
+      !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
+    ) {
+      return yield* rejected();
+    }
+    // Both tenants before and after the same activation: 36 isolation and cursor probes,
+    // plus browse, compatible SKU and conflicting SKU under each matching policy.
+    return { caseCount: 42, observations: {} };
+  }
   return { caseCount: isGuestTenantAnswer(input) ? 6 : 18, observations: {} };
 });
 
@@ -1277,6 +1293,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
     [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
     [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+    [{ scenario: 'foreignContext' }, 'foreign-context-manifest.json', 'h1-08.jsonl'],
     [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
     [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
     [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
