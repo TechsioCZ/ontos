@@ -138,12 +138,15 @@ export const assembleProducts: (
       observation.page.hits,
       (hit) => {
         const { reasons, undisclosed } = publicReasons(hit, slots);
-        // Broad code matching admits sibling paths. Only an attribute filter makes them filter witnesses;
-        // competing text and code witnesses are checked separately by discoveryExactTarget.
+        // Broad code matching admits code-only siblings. A sibling with its own text can compete
+        // even when a Product field won the displayed lexical path on the exact-code member.
         const competingMember =
           observation.hasAttributeFilters &&
           hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
-        const exactTarget = undisclosed || competingMember ? undefined : discoveryExactTarget(reasons);
+        const exactTarget =
+          undisclosed || competingMember || hit.hasCompetingMemberText === true
+            ? undefined
+            : discoveryExactTarget(reasons);
         const product = {
           identity: { kind: 'product', productRef: hit.document.ref },
           matchReasons: reasons,
