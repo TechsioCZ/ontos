@@ -1079,14 +1079,14 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
   const until = DateTime.add(now, { minutes: 1 });
-  // The Category and Content owners' routines, read in Search's own transaction: what each was asked, in order.
-  const routineSteps: (readonly [string, readonly unknown[]])[] = [];
+  // Capture the order across Search's transactions and the intervening Assortment call.
+  const releaseSteps: (readonly [string, readonly unknown[]])[] = [];
   const groups = storefrontGroupRoutineReads({
     invoke: <RowSchema extends Schema.ConstraintDecoder<object>>(
       routine: { readonly name: string; readonly resultSchema: RowSchema },
       values: readonly unknown[],
     ) =>
-      Effect.sync(() => routineSteps.push([routine.name, values])).pipe(
+      Effect.sync(() => releaseSteps.push([routine.name, values])).pipe(
         Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(pipelineRowsOf(routine.name))),
         Effect.orDie,
       ),
@@ -1311,8 +1311,9 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     discoveryQueryCalls(entrypointKey),
     {
       answers: {
-        coverage: () =>
-          Effect.succeed({
+        coverage: () => {
+          releaseSteps.push(['coverage', []]);
+          return Effect.succeed({
             _tag: 'Ok',
             value: (
               {
@@ -1321,7 +1322,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                 STALE: { status: 'STALE' },
               } as const
             )[coverage],
-          }),
+          });
+        },
         guest: () =>
           Effect.succeed({
             _tag: 'Ok',
@@ -1384,6 +1386,15 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             ),
         },
         groups,
+        storefrontFence: {
+          catalogStamp: () =>
+            Effect.sync(() => {
+              releaseSteps.push(['catalogStamp', []]);
+              return Option.some(`${catalogBasis.incarnation}:${catalogBasis.sourceEpoch}`);
+            }),
+          generations: () => Effect.die('Unexpected memoized admission'),
+          observe: () => Effect.die('Unexpected fast-path release'),
+        },
       }),
     },
   );
@@ -1404,8 +1415,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         ),
         Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
       ),
-    routineInputs: (name: string) => routineSteps.flatMap(([asked, values]) => (asked === name ? [values] : [])),
-    routines: () => routineSteps.map(([name]) => name),
+    releaseReads: () => releaseSteps.map(([name]) => name),
+    routineInputs: (name: string) => releaseSteps.flatMap(([asked, values]) => (asked === name ? [values] : [])),
   };
 });
 
@@ -1413,6 +1424,13 @@ const listingKey = 'commerce.search.api.storefront-product-search';
 const fullSearchKey = 'commerce.search.api.storefront-search';
 const suggestionsKey = 'commerce.search.api.storefront-search-suggestions';
 const pipelineCalls = ['coverage'];
+const groupedReleaseReads = [
+  'catalogStamp',
+  'coverage',
+  'public_category_search',
+  'published_content_search',
+  'catalogStamp',
+];
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
 
@@ -1718,6 +1736,7 @@ describe('storefront reads on the discovery pipeline', () => {
       });
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
       expect(pipeline.calls()).toEqual(pipelineCalls);
+      expect(pipeline.releaseReads()).toEqual(['coverage']);
     }),
   );
 
@@ -1749,9 +1768,8 @@ describe('storefront reads on the discovery pipeline', () => {
         state: 'results',
       });
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
-      // The group owners' routines are read in Search's own transaction, ahead of Assortment's coverage call.
       expect(pipeline.calls()).toEqual(['coverage']);
-      expect(pipeline.routines()).toEqual(['public_category_search', 'published_content_search']);
+      expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
     }),
   );
 
@@ -1766,7 +1784,7 @@ describe('storefront reads on the discovery pipeline', () => {
         expect(pipeline.routineInputs('public_category_search')).toEqual([[pipelineLanguage, 'table', false, 24]]);
         expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
         expect(pipeline.calls()).toEqual(['coverage']);
-        expect(pipeline.routines()).toEqual(['public_category_search']);
+        expect(pipeline.releaseReads()).toEqual(['catalogStamp', 'coverage', 'public_category_search', 'catalogStamp']);
       }),
   );
 
@@ -1782,7 +1800,7 @@ describe('storefront reads on the discovery pipeline', () => {
         ],
       });
       expect(pipeline.calls()).toEqual(['coverage']);
-      expect(pipeline.routines()).toEqual(['public_category_search', 'published_content_search']);
+      expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
     }),
   );
 
