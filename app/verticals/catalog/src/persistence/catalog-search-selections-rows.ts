@@ -11,6 +11,7 @@ import {
   discoveryFieldGrants,
   packageDefinitions,
   packageUnitDivisibility,
+  packageUnitDivisibilityRevisions,
   productConfigurationDefinitions,
   productInventoryEpochs,
   productTypeUntypedDecisions,
@@ -19,6 +20,7 @@ import {
   products,
   setCompositions,
   variantUnitDivisibility,
+  variantUnitDivisibilityRevisions,
 } from '../database/schema.ts';
 import {
   CatalogSearchBasisUnavailable,
@@ -114,22 +116,31 @@ export const readSelectionRows = Effect.fn('Catalog.readSearchSelectionRows')(fu
   return { heads: heads.map(({ row }) => row), members, profile };
 });
 
+type ReleaseQuantity = CatalogQuantityBasis & { readonly divisible?: boolean };
+
 /** Unit rule and divisibility heads are not part of the discovery epoch. Compare both for every exact target. */
-const quantitiesCurrent = (tenantId: string, quantities: readonly CatalogQuantityBasis[]) => sql<boolean>`not exists (
+const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantity[]) => sql<boolean>`not exists (
   select 1 from unnest(
     ${sql.param(quantities.map(({ targetRef }) => targetRef.resourceId))}::uuid[],
     ${sql.param(quantities.map(({ targetRef }) => targetRef.resourceType === 'commerce.catalog.package-definition'))}::boolean[],
     ${sql.param(quantities.map(({ targetDivisibilityRevision }) => targetDivisibilityRevision))}::integer[],
     ${sql.param(quantities.map(({ unitRef }) => unitRef.resourceId))}::uuid[],
-    ${sql.param(quantities.map(({ unitRuleRevision }) => unitRuleRevision))}::integer[]
-  ) q(target_id, is_package, target_revision, unit_id, rule_revision)
+    ${sql.param(quantities.map(({ unitRuleRevision }) => unitRuleRevision))}::integer[],
+    ${sql.param(quantities.map(({ divisible }) => divisible ?? null))}::boolean[]
+  ) q(target_id, is_package, target_revision, unit_id, rule_revision, divisible)
   left join ${productUnits} u on (u.tenant_id, u.unit_id, u.current_rule_revision) =
     (${tenantId}::uuid, q.unit_id, q.rule_revision) and u.lifecycle_state = ${active}
   left join ${variantUnitDivisibility} v on not q.is_package and (v.tenant_id, v.variant_id, v.unit_id, v.current_revision) =
     (u.tenant_id, q.target_id, q.unit_id, q.target_revision)
   left join ${packageUnitDivisibility} d on q.is_package and (d.tenant_id, d.package_definition_id, d.unit_id, d.current_revision) =
     (u.tenant_id, q.target_id, q.unit_id, q.target_revision)
-  where v.variant_id is null and d.package_definition_id is null
+  left join ${variantUnitDivisibilityRevisions} vr on (vr.tenant_id, vr.variant_id, vr.unit_id, vr.revision) =
+    (v.tenant_id, v.variant_id, v.unit_id, v.current_revision)
+  left join ${packageUnitDivisibilityRevisions} dr on (dr.tenant_id, dr.package_definition_id, dr.unit_id, dr.revision) =
+    (d.tenant_id, d.package_definition_id, d.unit_id, d.current_revision)
+  where (vr.variant_id is null and dr.package_definition_id is null)
+    or v.divisible is distinct from vr.divisible or d.divisible is distinct from dr.divisible
+    or (q.divisible is not null and q.divisible is distinct from coalesce(v.divisible, d.divisible))
 )`;
 
 /**
@@ -140,7 +151,7 @@ export const selectionSourcesCurrent = Effect.fn('Catalog.searchSelectionSources
   executor: CatalogSearchBasisExecutor,
   basis: CatalogSearchBasis,
   productIds: readonly string[],
-  quantities: readonly CatalogQuantityBasis[],
+  quantities: readonly ReleaseQuantity[],
   untyped: ReadonlyMap<string, number>,
   window: { readonly earliestExpiry: string | null; readonly latestObservation: string },
 ) {

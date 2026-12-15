@@ -247,7 +247,7 @@ const read = (script: Script = {}) => {
                 ],
           productRevision: 3,
           unit: {
-            divisible: false,
+            divisible: packageOption?.optionRef.resourceId !== optionRef.resourceId,
             id: unitRef.resourceId,
             rounding: 'UP',
             ruleRevision: 6,
@@ -519,6 +519,8 @@ it.effect('prepares exact Pricing handoffs including uncoded options before one 
       handoffs: [{ status: 'READY' }, { status: 'READY' }, { status: 'READY' }],
       kind: 'verified',
     });
+    expect(releases).toHaveLength(1);
+    expect(releases[0]).toContainEqual([true, false, true]);
     expect(releases[0]).toContain('2026-12-10T09:01:00.000Z');
     expect((yield* read({ pricing: 'exact', releaseCurrent: false })).result).toStrictEqual({ kind: 'incomplete' });
   }),

@@ -45,6 +45,7 @@ import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/t
 import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 
 import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
+import { selectionSourcesCurrent } from '../../src/persistence/catalog-search-selections-rows.ts';
 import { readCatalogSearchPricing } from '../../src/persistence/catalog-search-selections.ts';
 import { productTypeUntypedDecisionPersistenceForScope } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
 import { productUnitPersistenceForScope } from '../../src/persistence/product-unit-persistence.ts';
@@ -2154,6 +2155,27 @@ it.live(
         status: 'READY',
         unitRef,
       });
+
+      // Keep the owner ledger intact: vary only the prepared value, never its target or revision.
+      yield* inTenant(runtime, scope, (tx) =>
+        Effect.gen(function* checkRelease() {
+          const pin = yield* clockBasis(tx, tenant);
+          const quantities = priced.handoffs.map(({ divisible, quantityBasis }) => ({ ...quantityBasis, divisible }));
+          const release = (prepared: typeof quantities) =>
+            selectionSourcesCurrent(tx, pin, [product], prepared, new Map([[product, 1]]), {
+              earliestExpiry: successor,
+              latestObservation: pastInstant,
+            });
+          expect(yield* release(quantities)).toBe(true);
+          for (const target of [variant, definition]) {
+            const mismatched = quantities.map((quantity) =>
+              quantity.targetRef.resourceId === target ? { ...quantity, divisible: !quantity.divisible } : quantity,
+            );
+            expect(yield* release(mismatched)).toBe(false);
+          }
+          expect(yield* release(quantities)).toBe(true);
+        }),
+      );
     }).pipe(Effect.provide(services)),
   heavy,
 );

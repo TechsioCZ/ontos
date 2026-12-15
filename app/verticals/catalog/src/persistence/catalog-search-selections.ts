@@ -332,7 +332,9 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
       executor,
       pin,
       productIds,
-      choices.map(({ quantityBasis }) => quantityBasis),
+      prepared === undefined
+        ? choices.map(({ quantityBasis }) => quantityBasis)
+        : prepared.handoffs.map(({ divisible, quantityBasis }) => ({ ...quantityBasis, divisible })),
       untyped,
       prepared?.window ?? window,
     );
