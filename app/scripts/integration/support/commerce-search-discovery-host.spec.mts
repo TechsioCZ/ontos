@@ -29,7 +29,7 @@ import {
 import { localStorefrontValues } from '../../local-environment-values.mts';
 import { seedDiscoveryCatalog } from './commerce-search-discovery-catalog.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
-import { discoveryCatalogBasis, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
@@ -108,7 +108,7 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
       yield* start(owner);
     }
   }
-  return { ...authority, ownerBaseUrl, worker };
+  return { ...authority, composition: snapshot.composition, ownerBaseUrl, worker };
 });
 type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
 
@@ -176,10 +176,7 @@ const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
     }),
   );
 
-const verifyGuest = Effect.fn('Discovery.verifyGuest')(function* verifyGuest(
-  host: Host,
-  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
-) {
+const readGuest = Effect.fn('Discovery.readGuest')(function* readGuest(host: Host) {
   const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
     baseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader('x-forwarded-for', '203.0.113.7')),
@@ -193,7 +190,7 @@ const verifyGuest = Effect.fn('Discovery.verifyGuest')(function* verifyGuest(
     })
     .pipe(Effect.mapError(() => new Error('D24: Storefront Client token unavailable')));
   const endpoint = `${host.ownerBaseUrl(edge)}/storefront/v1/product-searches`;
-  for (const question of ['exactSku', 'title'] as const) {
+  const ask = Effect.fnUntraced(function* ask(question: 'exactSku' | 'title') {
     const unavailable = () => new Error(`D24 Guest ${question}: transport failure`);
     const response = yield* HttpClient.post(endpoint, {
       body: yield* HttpBody.json({ locale: languageTag, query: facts[question].query }),
@@ -206,9 +203,9 @@ const verifyGuest = Effect.fn('Discovery.verifyGuest')(function* verifyGuest(
     if (response.status !== 200) {
       return yield* Effect.fail(new Error(`D24 Guest ${question}: HTTP ${response.status}`));
     }
-    yield* verifyDiscoveryListing(catalog, question, yield* response.text.pipe(Effect.mapError(unavailable)));
-  }
-  return yield* Effect.void;
+    return { body: yield* response.text.pipe(Effect.mapError(unavailable)), status: response.status };
+  });
+  return { exactSku: yield* ask('exactSku'), title: yield* ask('title') };
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
@@ -238,7 +235,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
     ),
   );
-  yield* runDiscoveryRunnerCycle({
+  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
     ...worker,
     ...slice,
     admin,
@@ -247,5 +244,5 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     requestId,
     tenantId,
   });
-  yield* verifyGuest(host, catalog);
+  return { catalog, composition: host.composition, projectionRevision, ...(yield* readGuest(host)) };
 });

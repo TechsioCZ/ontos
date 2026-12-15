@@ -77,8 +77,19 @@ const pendingDelivery = {
   lease_delivery_id: 'fixture-lease-holder',
   lease_settlement: 'failed',
   lease_status: 'pending',
+  projection_revision: '00000000-0000-4000-8000-000000000005:1:3:0',
   request_settlement: 'completed',
   request_status: 'done',
+};
+const deferredDelivery = {
+  ...pendingDelivery,
+  idle: true,
+  lease_settlement: 'deferred',
+  projection_revision: '00000000-0000-4000-8000-000000000005:2:4:0',
+};
+const idleObservation = {
+  deliveryId: deferredDelivery.lease_delivery_id,
+  projectionRevision: deferredDelivery.projection_revision,
 };
 
 describe('native Discovery runner observation', () => {
@@ -98,13 +109,11 @@ describe('native Discovery runner observation', () => {
     Effect.gen(function* waitForFreshDeferral() {
       const start = yield* Clock.currentTimeMillis;
       const read = Clock.currentTimeMillis.pipe(
-        Effect.map((now) => [
-          now - start >= 46_000 ? { ...pendingDelivery, idle: true, lease_settlement: 'deferred' } : pendingDelivery,
-        ]),
+        Effect.map((now) => [now - start >= 46_000 ? deferredDelivery : pendingDelivery]),
       );
       const running = yield* observeDiscoveryIdle(read, 55_000).pipe(Effect.forkChild);
       yield* TestClock.adjust('46 seconds');
-      expect(yield* Fiber.join(running)).toBe('fixture-lease-holder');
+      expect(yield* Fiber.join(running)).toStrictEqual(idleObservation);
     }),
   );
 
@@ -135,12 +144,10 @@ describe('native Discovery runner observation', () => {
                 });
           }),
       ).pipe(Effect.forkChild);
-      const read = Effect.sync(() => [
-        polls > 1 ? { ...pendingDelivery, idle: true, lease_settlement: 'deferred' } : pendingDelivery,
-      ]);
+      const read = Effect.sync(() => [polls > 1 ? deferredDelivery : pendingDelivery]);
       const observer = yield* observeDiscoveryIdle(read, 500).pipe(Effect.forkChild);
       yield* TestClock.adjust('200 millis');
-      expect(yield* Fiber.join(observer)).toBe(pendingDelivery.lease_delivery_id);
+      expect(yield* Fiber.join(observer)).toStrictEqual(idleObservation);
       yield* Fiber.interrupt(worker);
     }),
   );

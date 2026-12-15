@@ -14,7 +14,7 @@ import {
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
 
-it.effect('joins each governed wake by its published payload, and the lease by its ordered runner key', () =>
+it.effect('joins the governed wake, ordered lease and serving lane revision in one observation', () =>
   Effect.gen(function* checkObservationStatement() {
     const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
     const basis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
@@ -46,6 +46,11 @@ it.effect('joins each governed wake by its published payload, and the lease by i
     expect(sql).toContain("m.payload_json->>'sellingLegalEntityId' = i.legal_entity_id::text");
     expect(sql).toContain("lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text");
     expect(sql).toContain('h.runner_key = r.lease_owner');
+    expect(sql).toContain('l.lane_id = s.serving_lane_id');
+    expect(sql).toContain('lane.projection_revision');
+    expect(sql.replaceAll(/\s+/gu, ' ')).toContain(
+      "l.lane_id::text || ':' || l.seal_revision::text || ':' || l.core_active_revision::text || ':' || l.core_invalidation_revision::text as projection_revision",
+    );
     for (const [field, value] of Object.entries({
       language_tag: basis.locale,
       market_id: 'cz',
@@ -56,11 +61,13 @@ it.effect('joins each governed wake by its published payload, and the lease by i
   }),
 );
 
+const laneId = 'c0ffee00-0000-4000-8000-000000000001';
 const deferred = {
   idle: true,
   lease_delivery_id: 'holder',
   lease_settlement: 'deferred',
   lease_status: 'pending',
+  projection_revision: `${laneId}:2:9007199254740993:0`,
   request_settlement: 'completed',
   request_status: 'done',
 };
@@ -89,7 +96,38 @@ it.effect('spaces reads while waiting for the lease holder, then reaps the worke
     expect(reads).toBe(1);
     expect(yield* worker.isRunning).toBe(true);
     yield* TestClock.adjust('1 milli');
-    expect(yield* Fiber.join(cycle)).toBe('holder');
+    expect(yield* Fiber.join(cycle)).toStrictEqual({
+      deliveryId: 'holder',
+      projectionRevision: deferred.projection_revision,
+    });
+    expect(yield* worker.isRunning).toBe(false);
+  }),
+);
+
+it.effect('requires a complete serving revision and lease holder on the same idle row', () =>
+  Effect.gen(function* incompleteObservation() {
+    const worker = yield* controlledWorker;
+    const rows = [
+      { ...deferred, lease_delivery_id: null },
+      { ...deferred, projection_revision: null },
+      { ...deferred, projection_revision: laneId },
+      { ...deferred, projection_revision: 'holder:2:4:0' },
+      { ...deferred, projection_revision: `${laneId.toUpperCase()}:2:4:0` },
+      { ...deferred, projection_revision: `${laneId}:2:4` },
+      { ...deferred, projection_revision: `${laneId}:2:04:0` },
+      { ...deferred, projection_revision: `${laneId}:2:4:-1` },
+    ];
+    const waitMs = rows.length * 100 - 1;
+    const idle = observeDiscoveryIdle(
+      Effect.sync(() => rows.splice(0, 1)),
+      waitMs,
+    );
+    const cycle = yield* waitForDiscoveryWorker(worker, idle).pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust(waitMs);
+    expect(rows).toHaveLength(0);
+    expect((yield* Fiber.join(cycle)).message).toBe(
+      'Discovery runner deadline: request=done/completed, lease=pending/deferred',
+    );
     expect(yield* worker.isRunning).toBe(false);
   }),
 );

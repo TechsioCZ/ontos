@@ -62,7 +62,7 @@ export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(fun
 type Worker = Pick<ChildProcessSpawner.ChildProcessHandle, 'exitCode' | 'isRunning' | 'kill'>;
 
 /** Even a clean exit before the observation is a failure. The enclosing scope owns the child on interruption. */
-export const waitForDiscoveryWorker = <E, R>(child: Worker, idle: Effect.Effect<string, E, R>) =>
+export const waitForDiscoveryWorker = <A, E, R>(child: Worker, idle: Effect.Effect<A, E, R>) =>
   Effect.gen(function* waitForWorker() {
     const earlyExit = new Error('Discovery worker exited before idle');
     const result = yield* Effect.exit(

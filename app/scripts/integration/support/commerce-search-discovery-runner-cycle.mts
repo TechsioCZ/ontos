@@ -4,6 +4,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import type { Statement } from 'effect/sql';
 
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
+import { servingRevision } from './commerce-search-discovery-evidence.mts';
 import { startDiscoveryWorker, waitForDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 interface DiscoveryDeliveryInput {
@@ -48,6 +49,7 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
     readonly lease_settlement: string | null;
     readonly lease_status: string | null;
     readonly observed_at_ms: number;
+    readonly projection_revision: string | null;
     readonly request_settlement: string | null;
     readonly request_status: string;
   }>`
@@ -88,7 +90,7 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
     )
     select q.status as request_status, q.settlement as request_settlement,
       h.outbox_delivery_id as lease_delivery_id, h.status as lease_status, h.settlement as lease_settlement,
-      lane.catalog_basis,
+      lane.catalog_basis, lane.projection_revision,
       (extract(epoch from date_trunc('milliseconds', o.observed_at)) * 1000)::float8 as observed_at_ms,
       coalesce(
         h.status = 'pending' and h.available_at > o.observed_at
@@ -110,7 +112,10 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
       and r.selling_legal_entity_id = ${input.legalEntityId}
     left join settlements h on h.runner_key = r.lease_owner
     left join lateral (
-      select l.catalog_basis from commerce_search.discovery_slices s
+      select l.catalog_basis,
+        l.lane_id::text || ':' || l.seal_revision::text || ':' ||
+          l.core_active_revision::text || ':' || l.core_invalidation_revision::text as projection_revision
+      from commerce_search.discovery_slices s
       join commerce_search.slice_lanes l
         on l.tenant_id = s.tenant_id and l.slice_id = s.slice_id and l.lane_id = s.serving_lane_id
       where s.tenant_id = r.tenant_id and s.selling_legal_entity_id = r.selling_legal_entity_id
@@ -188,13 +193,17 @@ export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery
       if (terminalStatus(delivery?.request_status) || terminalStatus(delivery?.lease_status)) {
         return yield* Effect.fail(runnerFailure('terminal', delivery));
       }
-      if (delivery?.idle === true && delivery.lease_delivery_id !== null) {
-        return delivery.lease_delivery_id;
+      if (
+        delivery?.idle === true &&
+        delivery.lease_delivery_id !== null &&
+        servingRevision(delivery.projection_revision)
+      ) {
+        return { deliveryId: delivery.lease_delivery_id, projectionRevision: delivery.projection_revision };
       }
       yield* Effect.sleep('100 millis');
       return null;
     }).pipe(
-      Effect.repeat({ until: (deliveryId) => deliveryId !== null }),
+      Effect.repeat({ until: (observation) => observation !== null }),
       Effect.timeoutOrElse({
         duration: waitMs,
         orElse: () => Effect.fail(runnerFailure('deadline', latest)),
