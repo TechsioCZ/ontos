@@ -82,17 +82,21 @@ const businessBuyerOrderChain = Effect.gen(function* businessBuyerOrderChain() {
 
   // The very next staff pages after the commit: no rebuild or catch-up runs in between.
   const search = yield* staffSearch(world);
-  for (const query of [number, number.slice(0, 8), word]) {
-    const page = yield* search('ordersAndParties', query);
-    expect(page.hits, query).toContain(orderId);
-  }
   const nothing = { hits: [], total: 0 };
+  for (const query of [number, number.slice(0, 8)]) {
+    expect((yield* search('ordersAndParties', query)).hits, query).toContain(orderId);
+    expect((yield* search('ordersOnly', query)).hits, query).toContain(orderId);
+    expect(yield* search('partiesOnly', query), query).toEqual(nothing);
+  }
+  const byBuyer = yield* search('ordersAndParties', word);
+  expect(byBuyer.hits).toContain(world.buyerPartyId);
+  expect(byBuyer.hits).toContain(orderId);
+  expect(yield* search('ordersOnly', word)).toEqual(nothing);
+  expect(yield* search('partiesOnly', word)).toEqual({ hits: [world.buyerPartyId], total: 1 });
   for (const query of [number, number.slice(0, 8), word]) {
     expect(yield* search('nothing', query), query).toEqual(nothing);
     expect(yield* search('otherCompany', query), query).toEqual(nothing);
-    expect((yield* search('partiesOnly', query)).hits, query).not.toContain(orderId);
   }
-  expect(yield* search('partiesOnly', number)).toEqual(nothing);
 });
 
 /** The run that clones the schema and starts the child (`runStandalonePreproposalNativeTest`). */

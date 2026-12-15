@@ -15,6 +15,7 @@ import {
   OntosShellRuntimeContractSchema,
   OutboxRepositoryLive,
   OutboxRuntime,
+  PARTY_REGISTRY_WORKER_IDENTITY,
   TenantModuleStateServiceLive,
   getVerticalRuntimeOutboxWorkers,
   makeActionRuntimeLive,
@@ -2277,6 +2278,9 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         ),
       ),
     );
+    const partyWorkerConnectionString = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(
+      ownerDatabaseEnvironment[PARTY_REGISTRY_WORKER_IDENTITY.urlKey],
+    );
     const baseEnvironment = {
       ...allocatedPermissionEnvironment,
       ...ownerDatabaseEnvironment,
@@ -3744,12 +3748,14 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       /** The world the Order chain continues in; present only for a fixture made with `orderChain`. */
       orderChain: whenOrdered(orderTerms, (terms) => ({
         adminConnectionString: owned.connections.admin.connectionString,
+        buyerPartyId: party.partyRef.resourceId,
         buyerPrincipalId: core.manager.principalId,
         compositionRevision,
         counterpartyRef: counterparty.counterpartyRef,
         cycle: () => cycle().pipe(Effect.mapError(() => safeFailure('order-chain-cycle'))),
         legalEntityId: core.legalEntityId,
         ownerBaseUrl,
+        partyWorkerConnectionString: Redacted.make(partyWorkerConnectionString),
         runtimeConnectionString: owned.connections.runtime.connectionString,
         signBuyer: (audience: string, legalEntity: boolean) => signBuyer(audience, legalEntity, false),
         snapshot,

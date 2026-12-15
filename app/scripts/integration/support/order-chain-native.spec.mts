@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { DateTime, Duration, Effect, Exit, Layer, Redacted, Schedule, Schema, Scope } from 'effect';
+import { DateTime, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';
 import { sql } from 'drizzle-orm';
 
 import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../../../packages/core-runtime/src/db/client.ts';
@@ -263,6 +263,7 @@ export interface OrderChainWorld extends OwnerAccess {
   readonly counterpartyRef: { readonly resourceId: string };
   readonly cycle: () => Effect.Effect<unknown, unknown>;
   readonly legalEntityId: string;
+  readonly partyWorkerConnectionString: Redacted.Redacted;
   readonly runtimeConnectionString: string;
   readonly storefrontId: string;
   readonly tenantId: string;
@@ -566,19 +567,22 @@ export const probePricingContext = Effect.fn('OrderChain.probePricingContext')(f
 const ServingSchema = Schema.Array(Schema.Struct({ serving: Schema.Boolean }));
 
 /**
- * The first builds the deployed Party worker and Commerce Order API run for every Tenant Core provisioned their
- * staff units in (their `staffFirstBuildSweep`), until both units serve: an Order committed after this is served in
- * its own commit, and so is its buyer's Party.
+ * Run the deployed first builds under their own database identities. Epoch zero is provisioned but not serving;
+ * Party also finishes its Counterparty aliases after the first flip. Stop both sweeps before the Order commit.
  */
 export const serveStaffUnits = Effect.fn('OrderChain.serveStaffUnits')(function* serveStaffUnits(
   world: OrderChainWorld,
 ) {
-  const runtime = yield* makeCoreDatabase(
-    yield* parseDatabaseConfig({ DATABASE_URL: world.runtimeConnectionString }),
+  const partyWorker = yield* makeCoreDatabase(
+    { connectionString: Redacted.value(world.partyWorkerConnectionString) },
     DATABASE_POOLS.worker,
   );
+  const runtime = yield* makeCoreDatabase({ connectionString: world.runtimeConnectionString }, DATABASE_POOLS.worker);
   const sweeps = Layer.mergeAll(
-    PartyStaffFirstBuildLive.pipe(Layer.provide(partyStaffFirstBuildWritersLive)),
+    PartyStaffFirstBuildLive.pipe(
+      Layer.provide(partyStaffFirstBuildWritersLive),
+      Layer.provide(Layer.succeed(CoreDatabase, partyWorker)),
+    ),
     OrderStaffFirstBuildLive.pipe(
       Layer.provide(
         CoreSearchStaffWritersLive({
@@ -586,17 +590,19 @@ export const serveStaffUnits = Effect.fn('OrderChain.serveStaffUnits')(function*
           writerModuleKey: orderStaffIndexUnit.writerModuleKey,
         }),
       ),
+      Layer.provide(Layer.succeed(CoreDatabase, runtime)),
     ),
-  ).pipe(Layer.provide(Layer.succeed(CoreDatabase, runtime)));
-  const scope = yield* Scope.make();
-  yield* Layer.buildWithScope(sweeps, scope);
+  );
+  yield* Layer.build(sweeps);
   const admin = yield* makeCoreDatabase(
     yield* parseDatabaseConfig({ DATABASE_URL: world.adminConnectionString }),
     DATABASE_POOLS.operator,
   );
   const serving = admin.executor
     .execute(
-      sql`select (u.serving_epoch is not null) as serving from core.search_structured_units u
+      sql`select (u.serving_epoch > 0 and
+                  (u.source_module_key <> ${partyStaffIndexUnit.moduleId} or u.aliases_complete)) as serving
+            from core.search_structured_units u
            where u.tenant_id = ${world.tenantId}::uuid
              and (u.source_module_key, u.source_resource_type) in
                  ((${orderStaffIndexUnit.moduleId}, ${orderStaffIndexUnit.resourceType}),
@@ -612,8 +618,7 @@ export const serveStaffUnits = Effect.fn('OrderChain.serveStaffUnits')(function*
     ),
     Effect.retry({ schedule: Schedule.spaced(Duration.seconds(1)), times: 120 }),
   );
-  yield* Scope.close(scope, Exit.void);
-});
+}, Effect.scoped);
 
 /** The discovery page request of one search word, as OntOS Search asks it. */
 const pageRequest = (tenantId: string, fingerprint: string, text: string): CoreSearchStructuredPageRequestInput => ({
@@ -638,7 +643,7 @@ const pageRequest = (tenantId: string, fingerprint: string, text: string): CoreS
 });
 
 /** The staff members whose pages the proof reads, by what they are authorized for (`staffSearch`). */
-const StaffMemberSchema = Schema.Literals(['nothing', 'ordersAndParties', 'otherCompany', 'partiesOnly']);
+const StaffMemberSchema = Schema.Literals(['nothing', 'ordersAndParties', 'ordersOnly', 'otherCompany', 'partiesOnly']);
 export type StaffMember = typeof StaffMemberSchema.Type;
 
 const registration = (registrations: readonly CoreSearchStaffUnitRegistration[], resourceType: string) =>
@@ -656,7 +661,7 @@ const shown = (page: CoreSearchStaffPage): StaffPageShown => ({
 
 /**
  * OntOS Search's staff page as each staff member is authorized: `ordersAndParties` holds `commerce.order.order.read`
- * in the selling company and `party.registry.party-search-identity.read`, `partiesOnly` the Party read alone,
+ * in the selling company and `party.registry.party-search-identity.read`, `ordersOnly` and `partiesOnly` just one,
  * `nothing` neither, and `otherCompany` the Order read in another company of the Tenant.
  */
 export const staffSearch = Effect.fn('OrderChain.staffSearch')(function* staffSearch(world: OrderChainWorld) {
@@ -694,6 +699,10 @@ export const staffSearch = Effect.fn('OrderChain.staffSearch')(function* staffSe
           unit(partyRegistration, [world.legalEntityId], true),
         ],
       },
+      company: world.legalEntityId,
+    },
+    ordersOnly: {
+      authorization: { units: [unit(orderRegistration, [world.legalEntityId], false)] },
       company: world.legalEntityId,
     },
     otherCompany: {
