@@ -34,6 +34,8 @@ export type CatalogDiscoveryFenceParent =
  */
 export type CatalogDiscoveryFenceSharedKey =
   | { readonly column: string; readonly kind: 'ATTRIBUTE' | 'BRAND' | 'CATEGORY' }
+  /** Only a Category target names a subtree. All other authority rows retain an unkeyed marker. */
+  | { readonly kind: 'CATEGORY_AUTHORITY'; readonly source: 'GRANT' | 'GRANT_REVISION' | 'LABEL' }
   | { readonly kind: 'CLASSIFICATION' };
 
 export interface CatalogDiscoveryFenceDependency {
@@ -182,9 +184,24 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   }),
   keyed(FAMILY.controlledValue, 'controlled_attribute_values', ATTRIBUTE_KEY, { auditColumns: REFRESHED }),
   // A time-limited grant ends by the clock: the immutable revision carries the validity interval.
-  shared(FAMILY.fieldGrant, 'discovery_field_grant_revisions', { boundaryColumns: VALIDITY }),
-  sharedHead(FAMILY.fieldGrant, 'discovery_field_grants'),
-  sharedHead(FAMILY.localizedLabel, 'discovery_localized_labels'),
+  keyed(
+    FAMILY.fieldGrant,
+    'discovery_field_grant_revisions',
+    { kind: 'CATEGORY_AUTHORITY', source: 'GRANT_REVISION' },
+    { boundaryColumns: VALIDITY },
+  ),
+  keyed(
+    FAMILY.fieldGrant,
+    'discovery_field_grants',
+    { kind: 'CATEGORY_AUTHORITY', source: 'GRANT' },
+    { auditColumns: REFRESHED },
+  ),
+  keyed(
+    FAMILY.localizedLabel,
+    'discovery_localized_labels',
+    { kind: 'CATEGORY_AUTHORITY', source: 'LABEL' },
+    { auditColumns: REFRESHED },
+  ),
   sharedHead(FAMILY.unitBinding, 'discovery_unit_bindings'),
   byProduct(FAMILY.packageDefinition, 'package_content_revisions', [EFFECTIVE_AT]),
   headByProduct(FAMILY.packageDefinition, 'package_definitions'),

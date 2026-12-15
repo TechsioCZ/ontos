@@ -700,6 +700,59 @@ it.live('fences already referenced localized revisions and actual category membe
   }).pipe(Effect.provide(services)),
 );
 
+it.live('keeps unrelated guest results available when a parent Category receives a disclosure grant', () =>
+  Effect.gen(function* categoryDisclosure() {
+    const { a, admin, b, runtime, tenant } = yield* setup();
+    const parent = yield* uuid;
+    const child = yield* uuid;
+    const grant = yield* uuid;
+    yield* addProduct(admin, tenant, b);
+    yield* admin.unsafe(
+      `insert into catalog.product_categories
+      (tenant_id, category_id, parent_category_id, name, created_by_action_invocation_id, created_by_principal_id)
+      values ($1,$2,null,'Parent',gen_random_uuid(),gen_random_uuid()), ($1,$3,$2,'Child',gen_random_uuid(),gen_random_uuid())`,
+      [tenant, parent, child],
+    );
+    yield* admin.unsafe(
+      `insert into catalog.product_category_assignments
+      (tenant_id, product_id, category_id, assigned_by_action_invocation_id, assigned_by_principal_id)
+      values ($1,$2,$3,gen_random_uuid(),gen_random_uuid())`,
+      [tenant, a, child],
+    );
+    const before = yield* basis(runtime, tenant);
+    yield* admin.withTransaction(
+      admin
+        .unsafe(
+          `insert into catalog.discovery_field_grants
+          (tenant_id, grant_id, scope, field, resource_type, resource_id, "use", current_revision)
+          values ($1,$2,'B2C_GUEST_DISCOVERY','CATEGORY_IDENTITY','commerce.catalog.product-category',$3,'DISPLAY',1)`,
+          [tenant, grant, parent],
+        )
+        .pipe(
+          Effect.andThen(
+            admin.unsafe(
+              `insert into catalog.discovery_field_grant_revisions
+              (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
+              values ($1,$2,1,'GRANTED',$3::timestamptz,'Category disclosure',array[]::text[],gen_random_uuid(),gen_random_uuid())`,
+              [tenant, grant, optionStart],
+            ),
+          ),
+        ),
+    );
+    const impacts = yield* runtime.withTransaction(
+      defineScope(runtime, tenant).pipe(
+        Effect.andThen(
+          runtime.unsafe(
+            `select catalog.guest_search_fence($1::bigint, array[$2::uuid,$3::uuid])->'impacts'->'productIds' as dropped`,
+            [before?.epoch, a, b],
+          ),
+        ),
+      ),
+    );
+    expect(impacts).toEqual([{ dropped: [a] }]);
+  }).pipe(Effect.provide(services)),
+);
+
 it.live('fences the matching Variant revision alone and rejects owner truncation', () =>
   Effect.gen(function* variantRevision() {
     const { a, admin, runtime, tenant } = yield* setup();
