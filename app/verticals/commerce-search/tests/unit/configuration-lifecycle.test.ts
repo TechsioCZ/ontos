@@ -414,7 +414,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     if (sql === 'select current_user::text as role') {
       return [{ role: runtimeRole }];
     }
-    if (sql.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
+    if (sql.includes("set_config('ontos.tenant_id'")) {
       return [{ legal_entity_id: '', role: runtimeRole, tenant_id: tenantId }];
     }
     const name = routineName(sql);

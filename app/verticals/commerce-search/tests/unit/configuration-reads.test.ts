@@ -91,7 +91,7 @@ const harness = Effect.fn('CommerceSearch.configurationReadsHarness')(function* 
     if (sql === 'select current_user::text as role') {
       return Effect.succeed([{ role: runtimeRole }]);
     }
-    if (sql.includes("current_setting('ontos.tenant_id'")) {
+    if (sql.includes("set_config('ontos.tenant_id'")) {
       return Effect.succeed([{ legal_entity_id: legalEntityId ?? '', role: runtimeRole, tenant_id: tenantId }]);
     }
     return Effect.succeed(sql.includes(`"${schemaName}"`) ? respond({ params, sql }) : []);

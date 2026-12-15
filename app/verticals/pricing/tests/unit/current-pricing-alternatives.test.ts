@@ -246,7 +246,7 @@ const owners = Layer.mergeAll(
 const connection = testSqlConnection((sql) => {
   if (sql.includes('current_user')) {
     return Effect.succeed([
-      { legal_entity_id: sellingLegalEntityId, role: 'pricing_test_admin', tenant_id: scope.tenantId },
+      { legal_entity_id: sellingLegalEntityId, role: 'ontos_runtime', tenant_id: scope.tenantId },
     ]);
   }
   return sql.includes('set_config') || /^(?:begin|commit|rollback)/iu.test(sql) ? Effect.succeed([]) : unexpected();

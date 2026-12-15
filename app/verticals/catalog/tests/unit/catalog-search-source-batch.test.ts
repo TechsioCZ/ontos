@@ -53,7 +53,7 @@ const product = (suffix: number) => uuid('e1111111', suffix);
 const instant = '2026-12-04T10:11:12.345Z';
 const boundary = '2027-01-01T00:00:00.123456Z';
 const laterBoundary = '2027-01-01T00:00:00.123457Z';
-const role = 'catalog_test_admin';
+const role = 'ontos_runtime';
 const productType = 'commerce.catalog.product';
 const activeLifecycle = 'ACTIVE';
 const injectedFault = 'Injected persistence fault';
@@ -126,7 +126,7 @@ interface Script {
 const normalized = (text: string) => text.replaceAll(/\s+/gu, ' ');
 const positional = (values: readonly unknown[]) => Object.fromEntries(values.map((value, index) => [index, value]));
 const scopedRows = (sql: string) => {
-  if (sql.includes('current_setting')) {
+  if (sql.includes("set_config('ontos.tenant_id'")) {
     return [{ legal_entity_id: '', role, tenant_id: tenantId }];
   }
   return sql.includes('current_user') ? [{ role }] : [];

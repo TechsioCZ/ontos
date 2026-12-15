@@ -187,7 +187,7 @@ interface Script {
 }
 const statements = catalogSearchMemberStatements(page);
 const dialect = new PgDialect();
-const role = 'catalog_test_admin';
+const role = 'ontos_runtime';
 const row = <Value>(value: Value) => ({ row: value });
 const fields = (...values: readonly unknown[]) => Object.fromEntries(values.map((value, index) => [index, value]));
 const basisResponse = (script: Script, release: boolean) => {
@@ -289,7 +289,7 @@ const read = (script: Script = {}) => {
   const releases: (readonly unknown[])[] = [];
   const owned: string[] = [];
   const execute = (text: string, params: readonly unknown[]) => {
-    if (text.includes('current_setting')) {
+    if (text.includes("set_config('ontos.tenant_id'")) {
       return Effect.succeed([{ legal_entity_id: '', role, tenant_id: tenantId }]);
     }
     if (!text.includes('"catalog"') && !text.includes('clock_timestamp')) {

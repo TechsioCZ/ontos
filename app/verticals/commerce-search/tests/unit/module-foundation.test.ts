@@ -23,7 +23,7 @@ import { CoreDatabase } from '@app/core-runtime/db/client';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { bindActionTestServices, getActionHandler, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
@@ -785,8 +785,15 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
   useAttestedEvidence: boolean,
 ) {
   const { services } = harness.context(invocationId);
+  const { applicationComposition, expectedDeployment, snapshot } = yield* makeOwnerApplicationCompositionFixture({
+    appId: ultramodernApiMarker.appId,
+    buildMarker: ultramodernApiMarker.buildMarker,
+    ownerRegistration: commerceSearchRegistration,
+  });
   const actions = yield* makeActionTestHarness({
     access: 'allowed',
+    applicationComposition,
+    expectedDeployment,
     ownerRegistration: commerceSearchRegistration,
     services: [
       bindActionTestServices(validateAction, services),
@@ -794,11 +801,6 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
       bindActionTestServices(tenantAction, services),
     ],
   });
-  const composition = makeApplicationCompositionSnapshotFixture(
-    [ultramodernApiMarker.appId],
-    ultramodernApiMarker.buildMarker,
-  );
-  const snapshot = yield* composition;
   const compositionText = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
     snapshot,
   );
