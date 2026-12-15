@@ -7,7 +7,7 @@ import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationScopeFacts } from '../configuration/lifecycle/operations.ts';
 import type { LexiconBoundsSchema } from '../configuration/lexicon/validate.ts';
-import { CURSOR_KEY_DERIVATION_INFO, moduleCursorKeyring } from '../query/cursor-keyring.ts';
+import { CURSOR_KEY_DERIVATION_INFO, CursorKeyring, moduleCursorKeyring } from '../query/cursor-keyring.ts';
 
 interface ScopeIdentity {
   readonly languageTag: string;
@@ -255,20 +255,25 @@ export const commerceSearchCapabilitiesLayer = (
 /** The keyring is installed exactly when the host derived one from its provisioned module credential. */
 const cursorKeyringInstalled: CapabilityState = { adapterRevision: CURSOR_KEY_DERIVATION_INFO, kind: installedKind };
 
-/**
- * The capabilities of this host. `cursor.keyring` reports the same installation the host's storefront reads use
- * (`moduleCursorKeyring`), never a static claim.
- */
-export const CommerceSearchCapabilitiesLive = Layer.unwrap(
-  moduleCursorKeyring.pipe(
-    Effect.map((keyring) =>
-      commerceSearchCapabilitiesLayer(
-        Option.isSome(keyring)
-          ? { ...commerceSearchCapabilityStates, 'cursor.keyring': cursorKeyringInstalled }
-          : commerceSearchCapabilityStates,
-        [],
-        catalogSearchSourceAttestation,
-      ),
-    ),
-  ),
+/** Static owner evidence lives for the host's lifetime; the gateway credential does not. */
+export const CommerceSearchCapabilitiesLive = commerceSearchCapabilitiesLayer(
+  commerceSearchCapabilityStates,
+  [],
+  catalogSearchSourceAttestation,
 );
+
+/** Pin cursor use and capability reporting to one credential read, including late delivery and rotation. */
+export const commerceSearchRequestContext = Effect.gen(function* commerceSearchRequestContext() {
+  const service = yield* CommerceSearchCapabilities;
+  const keyring = yield* moduleCursorKeyring;
+  const states = {
+    ...(yield* service.read),
+    'cursor.keyring': Option.isSome(keyring) ? cursorKeyringInstalled : notInstalled,
+  };
+  const context = Context.make(CommerceSearchCapabilities, {
+    ...service,
+    read: Effect.succeed(states),
+    revision: capabilitiesRevisionOf(states),
+  });
+  return Option.isSome(keyring) ? Context.add(context, CursorKeyring, keyring.value) : context;
+});

@@ -31,19 +31,23 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
+import { GatewaySearchCursorKeys, GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { FetchHttpClient, HttpRouter } from 'effect/http';
+import { FetchHttpClient, HttpRouter, HttpServerResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, References, Tracer } from 'effect';
+import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 
-import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../src/capabilities/registry.ts';
+import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  commerceSearchRequestContext,
+} from '../src/capabilities/registry.ts';
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../src/query/fast-path.ts';
 import { commerceSearchApi } from '../shared/api.ts';
-import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
 import {
   DiscoveryGenerationRegistrationsLive,
   DiscoveryGenerationStoreLive,
@@ -144,25 +148,36 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
   Effect.all(
     [
       CommerceSearchCapabilities,
+      GatewaySearchCursorKeys,
       EffectiveConfigurationCache,
       StorefrontFastPathMemo,
       DiscoveryReadStores,
       CoreSearchProjectionStore,
-      moduleCursorKeyring,
     ],
     { concurrency: 6 },
   ).pipe(
-    Effect.map(([service, configurationCache, fastPathMemo, readStores, generations, keyring]) => (request) => {
-      const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
-        Effect.provideService(EffectiveConfigurationCache, configurationCache),
-        Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
-        Effect.provideService(DiscoveryReadStores, readStores),
-        Effect.provideService(CoreSearchProjectionStore, generations),
-      );
-      return Option.isSome(keyring)
-        ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
-        : withCapabilities;
-    }),
+    Effect.map(
+      ([service, cursorKeys, configurationCache, fastPathMemo, readStores, generations]) =>
+        (request) =>
+          commerceSearchRequestContext.pipe(
+            Effect.provideService(CommerceSearchCapabilities, service),
+            Effect.provideService(GatewaySearchCursorKeys, cursorKeys),
+            Effect.catchTag('CursorKeyringUnavailable', () =>
+              Effect.succeed(HttpServerResponse.empty({ status: 503 })),
+            ),
+            Effect.flatMap((context) =>
+              HttpServerResponse.isHttpServerResponse(context)
+                ? Effect.succeed(context)
+                : request.pipe(
+                    Effect.provideContext(context),
+                    Effect.provideService(EffectiveConfigurationCache, configurationCache),
+                    Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
+                    Effect.provideService(DiscoveryReadStores, readStores),
+                    Effect.provideService(CoreSearchProjectionStore, generations),
+                  ),
+            ),
+          ),
+    ),
   ),
   { global: true },
 );
@@ -248,6 +263,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
         Layer.provide(
           Layer.mergeAll(
             capabilities,
+            GatewaySearchCursorKeysLive,
             EffectiveConfigurationCacheLive,
             // The storefront fast path's per-process memo of Guest admissions and serving lanes.
             StorefrontFastPathMemoLive,

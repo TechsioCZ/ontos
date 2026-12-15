@@ -1,6 +1,7 @@
+import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
 import { describe, expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Option, Result, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Option, Result, Schema } from 'effect';
 
 import {
   CapabilityKeySchema,
@@ -14,11 +15,12 @@ import {
   commerceSearchCapabilitiesRevision,
   commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
+  commerceSearchRequestContext,
 } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
 import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
-import { moduleCursorKeyring } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
 const seedLexicon = { coverage: 'seed', version: '2026-11-20.0a1b2c3d' } as const;
@@ -234,10 +236,16 @@ const withCredential = (credential?: string) =>
 
 const installation = (credential?: string) =>
   Effect.gen(function* readInstallation() {
-    const keyring = yield* moduleCursorKeyring;
-    const states = yield* (yield* CommerceSearchCapabilities).read;
+    const context = yield* commerceSearchRequestContext;
+    const keyring = Context.getOption(context, CursorKeyring);
+    const registry = Context.get(context, CommerceSearchCapabilities);
+    const states = yield* registry.read;
+    expect(registry.revision).toBe(capabilitiesRevisionOf(states));
     return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
-  }).pipe(Effect.provide(CommerceSearchCapabilitiesLive), Effect.provide(withCredential(credential)));
+  }).pipe(
+    Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive]),
+    Effect.provide(withCredential(credential)),
+  );
 
 describe('module cursor keyring', () => {
   it.effect('installs the keyring of the provisioned module credential and reports it installed', () =>
