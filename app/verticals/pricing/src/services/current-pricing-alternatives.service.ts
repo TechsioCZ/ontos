@@ -19,7 +19,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationForScope } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
 import { currentPricingDecisionCustomerContextSubjectAuthorityForIssuer } from '../integrations/customer-context-subject-authority.ts';
-import { currentPricingDecisionRequirements } from '../integrations/pricing-operation-requirements.ts';
+import { currentPricingAlternativesRequirements } from '../integrations/pricing-operation-requirements.ts';
 import type {
   CurrentPricingDecisionEvaluationFactoryService,
   CurrentPricingDecisionResolvedEvaluation,
@@ -204,7 +204,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
       const purchases = yield* Effect.forEach(
         requests.value,
         (request) =>
-          readModuleOperationRequirement(currentPricingDecisionRequirements.purchaseContext, scope).pipe(
+          readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope).pipe(
             Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
           ),
         { concurrency: 1 },
@@ -215,7 +215,12 @@ export const makeCurrentPricingAlternativesEvaluator = (
       const { gateway, source } = yield* Effect.all(
         {
           gateway: pricingOwnerFinalFenceForScope(transaction, scope, compositionRevision),
-          source: wholeEvaluationForScope(transaction, scope, compositionRevision, currentPricingDecisionRequirements),
+          source: wholeEvaluationForScope(
+            transaction,
+            scope,
+            compositionRevision,
+            currentPricingAlternativesRequirements,
+          ),
         },
         { concurrency: 2 },
       );
@@ -224,7 +229,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
         gateway,
         compositionRevision,
         scope,
-        currentPricingDecisionRequirements,
+        currentPricingAlternativesRequirements,
       );
       const results = yield* Effect.forEach(
         purchases,

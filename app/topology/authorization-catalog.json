@@ -15024,6 +15024,32 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "commerce.pricing.alternatives.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "pricing-decisions",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.pricing.api.current-pricing-alternatives",
+            "moduleKey": "commerce.pricing",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "amountInput": "derived.configuredAmount",
             "key": "commerce.pricing.commercial-fee.define",
             "kind": "action",

@@ -11,6 +11,7 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { CurrentPricingAlternativesResponseSchema } from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { sumQuantityTierNormalizedQuantities } from '@app/pricing-contracts/domain/quantity-tier-aggregation';
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
@@ -24,6 +25,7 @@ import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
+import { currentPricingAlternativesRead } from '../../src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
@@ -44,7 +46,7 @@ import {
   PricingPromotionMaterialEvidenceFenceGateway,
   pricingOrdinaryCurrentPublicationLive,
 } from '../../src/integrations/material-evidence-owner-final-fence.ts';
-import { currentPricingDecisionRequirements } from '../../src/integrations/pricing-operation-requirements.ts';
+import { currentPricingAlternativesRequirements } from '../../src/integrations/pricing-operation-requirements.ts';
 import {
   makeCurrentPricingAlternativesEvaluator,
   evaluateCurrentPricingAlternatives,
@@ -130,7 +132,7 @@ const execution = {
   loadCatalog: Effect.succeed(catalog),
   ownerRegistration: pricingRegistration,
   phase: 'execution' as const,
-  registration: currentPricingDecisionRead,
+  registration: currentPricingAlternativesRead,
   revision: testCompositionRevision,
   scope,
 };
@@ -394,7 +396,7 @@ const compareTiers = withTransaction((transaction) =>
         expect(tx).toBe(transaction);
         expect(principal).toBe(scope);
         expect(revision).toBe(testCompositionRevision);
-        expect(requirements).toBe(currentPricingDecisionRequirements);
+        expect(requirements).toBe(currentPricingAlternativesRequirements);
         constructions.push('source');
         return Effect.succeed({
           loadFresh: (...args: Parameters<typeof whole.loadFresh>) => {
@@ -457,7 +459,13 @@ const compareTiers = withTransaction((transaction) =>
       scope,
       testCompositionRevision,
     );
-    const evaluation = factory.make(whole, fence, testCompositionRevision, scope, currentPricingDecisionRequirements);
+    const evaluation = factory.make(
+      whole,
+      fence,
+      testCompositionRevision,
+      scope,
+      currentPricingAlternativesRequirements,
+    );
     const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
       customerOwner.issuer,
       scope.correlationId,
@@ -494,6 +502,27 @@ const compareTiers = withTransaction((transaction) =>
   }),
 );
 
+it('publishes only distinct pre-tax alternatives through a sensitive legal-entity read', () => {
+  expect(currentPricingAlternativesRead.descriptor.accessActor).toBeUndefined();
+  expect(currentPricingAlternativesRead.descriptor).toMatchObject({
+    accessDeclaration: { key: 'commerce.pricing.alternatives.read', risk: 'sensitive' },
+    evidencePolicy: { captureMode: 'metadata_only' },
+    legalEntityScope: 'required',
+    readKey: 'commerce.pricing.api.current-pricing-alternatives',
+  });
+  const price = {
+    amount: '100',
+    currencyCode: 'CZK',
+    monetaryBoundary: 'PRE_TAX',
+    observedAt: '2026-01-01T00:00:00.000Z',
+    occurrenceId: 'A',
+  };
+  const decode = Schema.decodeUnknownSync(CurrentPricingAlternativesResponseSchema, { onExcessProperty: 'error' });
+  expect(decode({ kind: 'verified', prices: [price] })).toEqual({ kind: 'verified', prices: [price] });
+  expect(() => decode({ kind: 'verified', prices: [price, price] })).toThrow();
+  expect(() => decode({ kind: 'unavailable', prices: [price] })).toThrow();
+});
+
 it.layer(services)('Current Pricing alternatives', (suite) => {
   suite.effect('rejects a missing lease, another verified scope or different composition before asking CCC', () => {
     const owner = customerContext();
@@ -512,6 +541,12 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         ).toEqual({ kind: 'unavailable' });
         expect(
           yield* evaluateCurrentPricingAlternatives([purchase], transaction, scope, testCompositionRevision),
+        ).toEqual({ kind: 'unavailable' });
+        expect(
+          yield* withModuleOperationExecution(
+            { ...execution, registration: currentPricingDecisionRead },
+            evaluateCurrentPricingAlternatives([purchase], transaction, scope, testCompositionRevision),
+          ),
         ).toEqual({ kind: 'unavailable' });
         const otherScope = verifiedTestScope({ ...scope, legalEntityId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
         for (const [principal, revision] of [

@@ -13,6 +13,7 @@ describe('Pricing module contract', () => {
       'commitment-confirmation-verification',
       'contractual-discount-result-lookup',
       'currency-support-result-lookup',
+      'current-pricing-alternatives',
       'current-pricing-decision',
       'current-supported-currencies',
       'define-price-action',
