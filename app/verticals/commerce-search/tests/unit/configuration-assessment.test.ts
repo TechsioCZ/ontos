@@ -129,6 +129,28 @@ it.effect('blocks on an unavailable required capability and never treats an empt
   }),
 );
 
+it.effect('does not activate semantic membership on lexical lanes from adapter declarations alone', () =>
+  Effect.gen(function* missingExecutionPath() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const capabilities = {
+      ...input.capabilities,
+      'representation.text': installed,
+      'semantic.rerank': installed,
+      'semantic.text-embedding': installed,
+    };
+    for (const membershipMode of ['RANK_ONLY', 'EXPAND'] as const) {
+      const result = yield* assessConfigurationReadiness({
+        ...verified,
+        capabilities,
+        policy: policyWith({ membershipMode, semanticEnabled: true }),
+      });
+      expect(result.outcome).toBe('BLOCKED');
+      expect(result.problems).toEqual(['CAPABILITY_NOT_INSTALLED']);
+    }
+  }),
+);
+
 it.effect('requires a newly verified profile for every affected slice, but not for changed class weights', () =>
   Effect.gen(function* requiresEveryLane() {
     const input = yield* fixture();

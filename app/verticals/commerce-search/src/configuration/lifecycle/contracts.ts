@@ -38,6 +38,7 @@ export const ReadinessBasisSchema = Schema.Struct({
               laneId: ReadinessLaneIdSchema,
             }),
           ),
+          priceMetric: Schema.optionalKey(stamp),
           profileFingerprint: Schema.optionalKey(stamp),
           sliceId: ReadinessSliceIdSchema,
           state: ReadinessSliceStateSchema,

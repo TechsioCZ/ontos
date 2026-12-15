@@ -9,6 +9,7 @@ import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -23,7 +24,11 @@ import {
 } from '../../shared/configuration/policy.ts';
 import type { ConfigurationTarget, SearchOptionsPatchSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
-import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import {
+  catalogSearchSourceAttestation,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
 import type { ActivationOperation } from '../../src/configuration/lifecycle/activate.ts';
 import {
   ConfigurationPersistenceUnavailable,
@@ -472,7 +477,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
       return Option.some(facts);
     },
   };
-  const run = <A, E>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E>) =>
+  const run = <A, E, R>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E, R>) =>
     db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(
         Effect.flatMap((executor) => makeConfigurationCommands(executor, scope, 'composition-revision')),
@@ -532,6 +537,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     inputs,
     readyValidation,
     refusedPromotions,
+    run,
     save,
     since,
     statements,
@@ -612,6 +618,8 @@ const servingOf = (store: Store, sliceId: string) =>
 const activationRow = (store: Store, activationId: string) =>
   store.rows.activations.find((row) => row['activationId'] === activationId);
 
+const priceLayout = (price: string) => ({ metricBindings: { price }, metrics: ['amount', 'other'] });
+
 describe('configuration lifecycle commands', () => {
   it.effect('refuses stale drafts, generations, validations and readiness changed since validation', () =>
     Effect.gen(function* staleConflicts() {
@@ -663,6 +671,63 @@ describe('configuration lifecycle commands', () => {
       expect(attempt.at(-1)?.sql).toBe('ROLLBACK');
       expect(h.generation()).toBe(2);
     }),
+  );
+
+  it.effect('requires fresh validation when a slice rebinds the price sort within an unchanged profile', () =>
+    Effect.gen(function* staleMetricMeaning() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const { revisionId } = yield* h.save(tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'] }), tenant);
+      const validate = () =>
+        h.run((commands) =>
+          commands.validateWithLocalAssessment({
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: 1,
+            revisionId,
+            target: tenant,
+          }),
+        );
+      const activate = (validationId: RecordId) =>
+        h.run((commands) =>
+          commands.activateWithLocalAssessment({
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: 1,
+            operation: { kind: 'ACTIVATE', revisionId, validationId },
+            target: tenant,
+          }),
+        );
+      for (const slice of h.store().slices) {
+        slice.metricLayout = priceLayout('amount');
+      }
+      expect((yield* validate()).problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+      yield* h.verifyLanes();
+      const ready = yield* validate();
+      expect(ready.outcome).toBe('READY');
+      for (const slice of h.store().slices) {
+        if (slice.sliceId === sliceB1) {
+          slice.metricLayout = priceLayout('other');
+        }
+      }
+      expect(yield* Effect.flip(activate(ready.validationId))).toBeInstanceOf(StaleValidation);
+      expect(h.generation()).toBe(1);
+      expect(promotions(lastTransaction(h.statements))).toEqual([]);
+      const current = yield* validate();
+      expect(current.outcome).toBe('READY');
+      expect(yield* activate(current.validationId)).toMatchObject({ generation: 2, revisionId });
+    }).pipe(
+      Effect.provide([
+        SecureRandom.layerWebCrypto,
+        commerceSearchCapabilitiesLayer(
+          {
+            ...commerceSearchCapabilityStates,
+            'pricing.listing-price': { adapterRevision: 'test-price', kind: 'installed' },
+          },
+          [],
+          catalogSearchSourceAttestation,
+        ),
+      ]),
+    ),
   );
 
   it.effect('replays a recorded validation and a stored activation without reassessing', () =>
@@ -770,6 +835,28 @@ describe('configuration lifecycle commands', () => {
         ConfigurationPersistenceUnavailable,
       );
       expect(h.store().rows.validations).toEqual([]);
+    }),
+  );
+
+  it.effect('records a rejected draft without requesting projection work for ungranted uses', () =>
+    Effect.gen(function* refusedPreparation() {
+      const h = yield* harness();
+      const draft = yield* h.save(tenantOptions(profileChange), tenant);
+      const assessmentInputs: ConfigurationAssessmentInputs = {
+        ...h.inputs,
+        scopeFacts: (requestedScope) =>
+          Option.map(h.inputs.scopeFacts(requestedScope), (facts) => ({
+            ...facts,
+            catalog: { grants: [], protectedIdentityTerms: [], revision: 'revoked' },
+          })),
+      };
+      const blocked = yield* h.validate(draft.revisionId, tenant, { assessmentInputs });
+      expect(blocked.outcome).toBe('BLOCKED');
+      expect(blocked.problems).toContain('CATALOG_USE_NOT_GRANTED');
+      expect(h.store().rows.validations).toHaveLength(1);
+      expect(routineCalls(h.statements, REQUEST)).toEqual([]);
+      expect(h.counters.lanes).toBe(0);
+      expect(h.generation()).toBe(0);
     }),
   );
 
