@@ -9,16 +9,12 @@ import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
  * directly, or another module calling for them, is refused.
  */
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
-import {
-  canonicalizeApplicationComposition,
-  loadDatabaseConnectionPair,
-  validateActiveApplicationCompositionSnapshot,
-} from '@app/core-runtime';
+import { loadDatabaseConnectionPair, validateActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   makeApplicationCompositionSnapshotFixture,
-  makeOwnerApplicationCompositionFixture,
+  sealApplicationCompositionFixture,
 } from '@app/core-runtime/testing/module-contract';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import {
@@ -28,8 +24,6 @@ import {
 } from '@app/shared-contracts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
   Config,
   ConfigProvider,
@@ -57,7 +51,7 @@ import { executeCreateTaxRuleWithAuthorization } from '../../src/api/create-tax-
 import { executeDeclareSellerVatRegimeWithAuthorization } from '../../src/api/declare-seller-vat-regime-action-client.ts';
 import { executeSellerVatRegimeAtInstantWithAuthorization } from '../../src/api/seller-vat-regime-at-instant-client.ts';
 import { executeTaxRuleHistoryWithAuthorization } from '../../src/api/tax-rule-history-client.ts';
-import { taxRegistration } from '../../vertical.registration.ts';
+import { publishedTaxComposition } from '../support/published-tax-composition.ts';
 import { bootstrapScopesOf } from '../../../../packages/core-runtime/src/access/bootstrap/persistence.ts';
 
 const TAX_APP = 'tax';
@@ -77,28 +71,22 @@ const AUTHORITY_LOCK = "hashtextextended('ontos.application-composition-authorit
  */
 const FIXTURE_LOCK = "hashtextextended('ontos.search-test-authority', 0)";
 
-const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
 const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** Tax's real registration plus the two calling apps the Shell knows, all in one validated release. */
 const compositionSnapshot = Effect.gen(function* compositionSnapshot() {
-  const { snapshot } = yield* makeOwnerApplicationCompositionFixture({
-    appId: TAX_APP,
-    buildMarker: ultramodernApiMarker.buildMarker,
-    ownerRegistration: taxRegistration,
-  });
+  // The operation-only fixture omits the staff-search unit that Tax writes when creating a rule.
+  const { snapshot } = yield* publishedTaxComposition;
   const callers = yield* makeApplicationCompositionSnapshotFixture(
     [MERCHANDISE_APP, UNDECLARED_APP],
     ultramodernApiMarker.buildMarker,
   );
-  const composition = {
-    ...snapshot.composition,
-    modules: [...snapshot.composition.modules, ...callers.composition.modules],
-    revision: '0'.repeat(64),
-  };
   return yield* validateActiveApplicationCompositionSnapshot({
     ...snapshot,
-    composition: { ...composition, revision: digest(canonicalizeApplicationComposition(composition)) },
+    composition: sealApplicationCompositionFixture({
+      ...snapshot.composition,
+      modules: [...snapshot.composition.modules, ...callers.composition.modules],
+    }),
   });
 });
 

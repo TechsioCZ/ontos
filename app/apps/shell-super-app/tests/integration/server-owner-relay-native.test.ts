@@ -1484,11 +1484,10 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
         compositionRevision: input.compositionRevision,
       },
     );
-    expect(response.eligibleMarketResponse.outcome).toBe('ELIGIBLE_MARKET_TUPLES');
-    if (response.eligibleMarketResponse.outcome !== 'ELIGIBLE_MARKET_TUPLES') {
-      return yield* new PackagedOwnerStartupError({ reason: 'Actual Market eligibility was unavailable' });
-    }
     const eligible = response.eligibleMarketResponse;
+    if (eligible.outcome !== 'ELIGIBLE_MARKET_TUPLES') {
+      return yield* new RelayOwnerRefusal({ message: `${eligible.outcome}: ${eligible.reason}` });
+    }
     expect(eligible.tuples).toHaveLength(0);
     expect(DateTime.toEpochMillis(eligible.effectiveAt)).toBe(DateTime.toEpochMillis(response.evaluatedAt));
     expect(eligible.completenessEvidence.ownerRevision.length).toBeGreaterThan(0);
@@ -1500,7 +1499,8 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
         storefrontId,
         'B2C',
         DateTime.formatIso(response.evaluatedAt),
-        'all-sellers',
+        // With no explicit restriction the API-key relay is still scoped to the signed seller.
+        core.legalEntityId,
         'guest-or-unrestricted',
         'none',
         'none',
@@ -5332,6 +5332,10 @@ it.live(
               relativeDirectory: '../../verticals/commerce-market-catalog',
             });
             children.push(market.child);
+            // These two owners call each other. Without ONTOS_PROCESS_REPLICA they listen only on their shared
+            // ports; serve-units routes 127.0.0.1 unit calls to replica ports, but leaves localhost unchanged.
+            const customerContextBackend = `http://localhost:${new URL(customerContext.origin).port}/`;
+            const marketBackend = `http://localhost:${new URL(market.origin).port}/`;
             const client = yield* HttpClient.HttpClient;
             const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
               function* observeCompositionArtifact(url: string) {
@@ -5365,7 +5369,7 @@ it.live(
                 },
                 {
                   appId: 'commerce-customer-context',
-                  backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
+                  backend: { baseUrl: customerContextBackend, transport: 'node-http' },
                   contract: yield* observe(`${customerContext.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
                 },
                 {
@@ -5375,7 +5379,7 @@ it.live(
                 },
                 {
                   appId: 'commerce-market-catalog',
-                  backend: { baseUrl: `${market.origin}/`, transport: 'node-http' },
+                  backend: { baseUrl: marketBackend, transport: 'node-http' },
                   contract: yield* observe(`${market.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
                   federationManifest: yield* observe(`${market.origin}/mf-manifest.json`),
                 },
@@ -5475,7 +5479,7 @@ it.live(
                   moduleId: 'party.registry',
                 }),
                 expect.objectContaining({
-                  backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
+                  backend: { baseUrl: customerContextBackend, transport: 'node-http' },
                   deployment: { appId: 'commerce-customer-context', buildMarker: customerContext.compiled.buildMarker },
                   federation: expect.objectContaining({ execution: 'server' }),
                   moduleId: 'commerce.customer-context',
@@ -5486,7 +5490,7 @@ it.live(
                   moduleId: 'pricing.price-group-catalog',
                 }),
                 expect.objectContaining({
-                  backend: { baseUrl: `${market.origin}/`, transport: 'node-http' },
+                  backend: { baseUrl: marketBackend, transport: 'node-http' },
                   deployment: { appId: 'commerce-market-catalog', buildMarker: market.compiled.buildMarker },
                   federation: expect.objectContaining({ execution: 'browser' }),
                   moduleId: 'commerce.market-catalog',
