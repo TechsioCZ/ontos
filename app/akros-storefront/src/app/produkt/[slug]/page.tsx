@@ -705,7 +705,12 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
   } = data;
   return (
     hasMultipleVariants && (
-      <section aria-label={cs.product.variantsTitle} id="product-variants" tabIndex={-1}>
+      <section
+        aria-label={cs.product.variantsTitle}
+        className="group/variant-section outline-hidden"
+        id="product-variants"
+        tabIndex={-1}
+      >
         {sharedIds.length > 0 && (
           <div className="sf-shared-selection" data-shared-variant-selection>
             <p>

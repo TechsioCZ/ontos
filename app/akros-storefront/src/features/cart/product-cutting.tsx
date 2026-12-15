@@ -1,10 +1,12 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { formatVariantLabel } from "@/lib/product-variant-table";
+import { readCutPreset } from "@/lib/product-variant-links";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
@@ -372,7 +374,29 @@ export const ProductCutting = ({
   const { adding, addItem, purchaseError } = useCart();
   const cs = useDictionary();
   const cuttingTrigger = useRef<HTMLButtonElement>(null);
-  const [form, dispatch] = useReducer(cutFormReducer, initialForm);
+  const cutPreset = readCutPreset(useSearchParams(), variant.id);
+  const maxCutLength =
+    cutting.minimumLengthMm +
+    Math.floor((cutting.productionLengthMm - cutting.minimumLengthMm) / cutting.stepMm) *
+      cutting.stepMm;
+  const isValidLength = (length: number) =>
+    Number.isSafeInteger(length) &&
+    length >= cutting.minimumLengthMm &&
+    length <= maxCutLength &&
+    (length - cutting.minimumLengthMm) % cutting.stepMm === 0;
+  const [form, dispatch] = useReducer(cutFormReducer, cutPreset, (preset) =>
+    preset === undefined
+      ? initialForm
+      : {
+          ...initialForm,
+          lastValidCutLength: isValidLength(preset.length)
+            ? preset.length
+            : cutting.minimumLengthMm,
+          length: preset.length,
+          open: true,
+          pieces: preset.pieces,
+        },
+  );
   const [cutOffer, setCutOffer] = useState<CutOffer>();
   const {
     attempt,
@@ -385,10 +409,6 @@ export const ProductCutting = ({
     Number.isSafeInteger(cutPieces) &&
     cutPieces > 0 &&
     cutPieces <= (cutting.maximumPieces ?? Infinity);
-  const maxCutLength =
-    cutting.minimumLengthMm +
-    Math.floor((cutting.productionLengthMm - cutting.minimumLengthMm) / cutting.stepMm) *
-      cutting.stepMm;
   const validCutLength = cutLength > 0 && cutLength === lastValidCutLength;
   const cutKey = `${cartItem.productId}:${variant.id}:${cutLength}:${cutPieces}:${attempt}`;
   const hasCheckout = cutting.maximumPieces !== undefined;
@@ -425,11 +445,7 @@ export const ProductCutting = ({
     dispatch({
       length,
       type: "length",
-      valid:
-        Number.isSafeInteger(length) &&
-        length >= cutting.minimumLengthMm &&
-        length <= maxCutLength &&
-        (length - cutting.minimumLengthMm) % cutting.stepMm === 0,
+      valid: isValidLength(length),
     });
   const close = () => dispatch({ type: "close" });
   const addCut = async () => {

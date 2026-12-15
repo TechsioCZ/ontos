@@ -50,10 +50,10 @@ const market = (locale: "cs" | "sk"): ClientMarket => ({
   locale,
   marketCode: locale === "sk" ? "AKROS-SK" : "AKROS-CZ",
 });
-const renderIn = (locale: "cs" | "sk", latest?: CustomerOrder | null) =>
+const renderIn = (locale: "cs" | "sk", latest?: CustomerOrder | null, displayName?: string) =>
   render(
     <MarketProvider market={market(locale)}>
-      <AccountOverview account={account} latest={latest} />
+      <AccountOverview account={account} displayName={displayName} latest={latest} />
     </MarketProvider>,
   );
 
@@ -86,6 +86,16 @@ describe("account overview (Kai's layout on OntOS data)", () => {
       "/cs/muj-ucet",
       "/cs/muj-ucet/reklamace",
     ]);
+  });
+
+  it("shows the current profile name and keeps the sign-in email", () => {
+    renderIn("cs", order, "Jana Aktualizovaná");
+
+    expect(screen.getByRole("heading", { name: /Jana Aktualizovaná/u })).toBeTruthy();
+    expect(screen.getByText("Jana Aktualizovaná")).toBeTruthy();
+    expect(screen.queryByText(account.name)).toBeNull();
+    expect(screen.getByText(account.email)).toBeTruthy();
+    expect(screen.getByText(order.number)).toBeTruthy();
   });
 
   it("speaks Slovak on /sk without Czech copy", () => {

@@ -49,3 +49,38 @@ export const buildVariantDetailHref = (slug: string, id: string | null, search =
   const searchSuffix = query === "" ? "" : `?${query}`;
   return `/produkt/${encodeURIComponent(slug)}${searchSuffix}#product-variants`;
 };
+
+export interface CutPreset {
+  length: number;
+  pieces: number;
+}
+
+export const buildVariantCutHref = (slug: string, variantId: string, cut: CutPreset): string => {
+  const params = new URLSearchParams({
+    cutLength: String(cut.length),
+    cutPieces: String(cut.pieces),
+    cutVariant: variantId,
+    variantIds: variantId,
+  });
+  return `/produkt/${encodeURIComponent(slug)}?${params}#product-variants`;
+};
+
+export const readCutPreset = (
+  query: Pick<URLSearchParams, "get"> | null,
+  variantId: string,
+): CutPreset | undefined => {
+  if (query?.get("cutVariant") !== variantId) {
+    return undefined;
+  }
+  const length = Number(query.get("cutLength"));
+  const pieces = Number(query.get("cutPieces"));
+  if (
+    !Number.isSafeInteger(length) ||
+    length <= 0 ||
+    !Number.isSafeInteger(pieces) ||
+    pieces <= 0
+  ) {
+    return undefined;
+  }
+  return { length, pieces };
+};

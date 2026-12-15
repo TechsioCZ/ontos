@@ -43,6 +43,10 @@
 
 .sf-variant-data-table {
   --border-width-data-table: 0;
+  --sf-variant-table-purchase-column-with-cutting-width: calc(
+    var(--sf-variant-table-purchase-column-width) + var(--height-form-control-sm) +
+      var(--dimension-8)
+  );
   --color-data-table-border: transparent;
   --color-data-table-header-bg: var(--sf-variant-table-header-bg);
   --color-data-table-pagination-bg: var(--color-base);
@@ -90,13 +94,11 @@
     --text-numeric-input-sm: var(--text-base);
   }
 
-  .sf-variant-table__buy-button {
-    --height-form-control-sm: auto;
-    --padding-button-sm: var(--dimension-6);
-  }
-
+  .sf-variant-table__buy-button,
   .sf-variant-table__buy-button--package {
     --height-form-control-sm: var(--dimension-48);
     --padding-button-sm: var(--dimension-2) var(--dimension-6);
+    --text-button-sm: var(--text-sm);
+    --font-weight-button: var(--font-weight-semibold);
   }
 }
