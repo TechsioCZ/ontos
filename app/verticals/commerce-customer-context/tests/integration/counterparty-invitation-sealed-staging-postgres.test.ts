@@ -53,21 +53,17 @@ const stageAgain = (
   row: typeof ProofRowSchema.Type,
   change: { readonly digest?: string; readonly invocation?: string; readonly material: string },
 ) =>
-  scenario.fixture.admin.transaction((transaction) =>
+  scenario.fixture.runRequestScoped((execute) =>
     Effect.gen(function* stage() {
-      yield* transaction.execute(
-        sql`select set_config('ontos.tenant_id', ${scenario.realm.tenantId}, true),
-              set_config('ontos.legal_entity_id', ${scenario.realm.legalEntityId}, true)`,
-        'objects',
-      );
-      const [outcome] = yield* transaction.execute<{ readonly operation_outcome: string }>(
+      // The request fixture installs the Tenant; the invitation also belongs to one selling company.
+      yield* execute(sql`select set_config('ontos.legal_entity_id', ${scenario.realm.legalEntityId}, true)`);
+      const [outcome] = yield* execute(
         sql`select operation_outcome from commerce_customer_context.stage_invitation_claim_proof_delivery(
               ${scenario.realm.tenantId}::uuid, ${scenario.realm.legalEntityId}::uuid, ${row.invitation_id}::uuid,
               ${row.proof_reference}, ${change.invocation ?? row.issue_action_invocation_id}::uuid,
               ${change.digest ?? row.secret_digest}, ${change.material}, 'COMPANY_TIE')`,
-        'objects',
       );
-      return outcome?.operation_outcome;
+      return Schema.decodeUnknownSync(Schema.Struct({ operation_outcome: Schema.String }))(outcome).operation_outcome;
     }),
   );
 

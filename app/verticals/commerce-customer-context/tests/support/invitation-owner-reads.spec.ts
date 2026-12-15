@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   ActiveApplicationCompositionService,
+  DatabaseIdentityEnrollmentContext,
   loadDatabaseConnectionPair,
   makeActiveApplicationCompositionService,
   ReadRuntime,
@@ -23,6 +24,7 @@ import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty
 import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
 import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { asWorkload, readRuntimeOver } from './communications-owner-read-caller.spec.ts';
+import { invitationReaderDecisions } from './invitation-reader-access.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
 import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
@@ -136,7 +138,13 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
-        { deployment: approvedOwner.deployment },
+        {
+          decisions: invitationReaderDecisions({
+            enrollment: yield* DatabaseIdentityEnrollmentContext,
+            executor: runtimeExecutor,
+          }),
+          deployment: approvedOwner.deployment,
+        },
       ),
       CommerceAuthenticationNamespaceRegistryLive,
       commerceAuthSha256Live.pipe(Layer.provideMerge(NodeCrypto.layer)),
