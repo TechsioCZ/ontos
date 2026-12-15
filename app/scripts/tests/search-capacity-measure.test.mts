@@ -56,8 +56,14 @@ describe('search capacity verdicts', () => {
     expect(verdict?.pass).toBe(false);
   });
 
-  it('compares unrounded p99s against inclusive staff limits and the strict operator limit', () => {
+  it('compares unrounded percentiles against inclusive D24 and staff limits and the strict operator limit', () => {
     for (const [capacityClass, elapsedMs, pass] of [
+      [LISTING, 800, true],
+      [LISTING, 800.01, false],
+      ['storefront.full', 800, true],
+      ['storefront.full', 800.01, false],
+      ['storefront.suggestions', 300, true],
+      ['storefront.suggestions', 300.01, false],
       [STAFF, 800, true],
       [STAFF, 800.01, false],
       ['staff.suggestions', 300, true],
@@ -71,6 +77,7 @@ describe('search capacity verdicts', () => {
         elapsedMs,
       }));
       const verdict = judgeAll(records).find((entry) => entry.capacityClass === capacityClass);
+      expect(verdict?.overall.p95).toBe(elapsedMs);
       expect(verdict?.overall.p99).toBe(elapsedMs);
       expect(verdict?.pass).toBe(pass);
     }
@@ -112,7 +119,14 @@ describe('search capacity verdicts', () => {
 });
 
 describe('search capacity schedule', () => {
-  it('runs every class mixed, then each class alone at 50 in flight, in each of the three windows', () => {
+  it('reserves the sustained listing segment for real filters with facets, never plain Product lookups', () => {
+    const filtered: CapacityQuestion = {
+      class: LISTING,
+      cohort: ORDINARY,
+      expect: { facets: 'present', state: 'results' },
+      id: 'filtered',
+      request: { facets: true, filters: { categoryIds: ['00000000-0000-4000-8000-000000000001'] }, locale: 'cs-CZ' },
+    };
     const schedule = buildCapacitySchedule({
       attemptsPerClass: {
         [LISTING]: 10,
@@ -123,7 +137,17 @@ describe('search capacity schedule', () => {
         'storefront.suggestions': 0,
       },
       interleaveSeed: 1599,
-      questions: [questionOf(STAFF), questionOf(LISTING)],
+      questions: [
+        questionOf(STAFF),
+        questionOf(LISTING),
+        {
+          ...filtered,
+          id: 'empty-filter',
+          request: { facets: true, filters: { brandIds: [] }, locale: 'cs', query: 'nov' },
+        },
+        { ...filtered, id: 'no-facets', request: { ...filtered.request, facets: false } },
+        filtered,
+      ],
       sustainedAttemptsPerClass: 7,
     });
     expect(schedule.windows).toHaveLength(3);
@@ -134,6 +158,8 @@ describe('search capacity schedule', () => {
         [LISTING, 7],
       ]);
       expect(new Set(segments[1]?.attempts.map(({ question: asked }) => asked.class))).toEqual(new Set([STAFF]));
+      expect(segments[0]?.attempts.some(({ question }) => question.id === 'listing')).toBe(true);
+      expect(new Set(segments[2]?.attempts.map(({ question }) => question.id))).toEqual(new Set(['filtered']));
     }
   });
 });

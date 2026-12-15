@@ -83,6 +83,7 @@ export interface CapacitySeedFacts {
     readonly codes: WorstCaseMemberCodes;
     readonly members: number;
     readonly productId: string;
+    readonly variantId: string;
   };
 }
 
@@ -212,7 +213,7 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
         total: { exact: products.length },
       },
       id: 'sf.listing.ordinary.category-browse',
-      request: { facets: true, filters: { categoryIds: [facts.rootCategoryId] }, locale },
+      request: { facets: true, filters: { categoryIds: [facts.rootCategoryId] }, locale, sort: 'TITLE_ASC' },
     },
     {
       class: SUGGESTIONS,
@@ -242,6 +243,16 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
       id: `sf.listing.variants.${name}`,
       request: { locale, query },
     })),
+    ...(['SKU', 'GTIN'] as const).map((code): Question => ({
+      class: FULL,
+      cohort: VARIANTS,
+      expect: {
+        products: { firstCode: { code, variantId: facts.worstCase.variantId }, firstProductId: worstId },
+        state: RESULTS,
+      },
+      id: `sf.full.variants.${code.toLowerCase()}-current`,
+      request: { locale, query: code === 'SKU' ? codes.currentSku : codes.currentGtin },
+    })),
     // Catalog keeps a renamed SKU as a historical code but drops a retired GTIN: it no longer finds the Product.
     {
       class: LISTING,
@@ -265,11 +276,23 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
       request: { locale, query: codes.currentSku.slice(0, -2) },
     },
     {
+      class: SUGGESTIONS,
+      cohort: VARIANTS,
+      expect: { ...required(worstId), state: SUGGESTED },
+      id: 'sf.suggestions.variants.sku-current',
+      request: { locale, query: codes.currentSku },
+    },
+    {
       class: LISTING,
       cohort: DEEP,
       expect: { facets: 'present', ...required(deepId), state: RESULTS, total: { exact: 1 } },
       id: 'sf.listing.deep.root-browse',
-      request: { facets: true, filters: { categoryIds: [facts.deep.categoryIds[0] ?? facts.rootCategoryId] }, locale },
+      request: {
+        facets: true,
+        filters: { categoryIds: [facts.deep.categoryIds[0] ?? facts.rootCategoryId] },
+        locale,
+        sort: 'TITLE_DESC',
+      },
     },
     {
       class: LISTING,
@@ -416,7 +439,7 @@ const operatorQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
       class: OPERATOR,
       cohort: ORDINARY,
       id: 'operator.projection-status',
-      operation: { kind: 'projection-status', minServingSlices: 1 },
+      operation: { kind: 'projection-status', languageTag: facts.languageTag, storefrontAppId: facts.storefrontAppId },
     },
     {
       account: OWNER,

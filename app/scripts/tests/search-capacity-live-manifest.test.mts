@@ -1,13 +1,9 @@
 import { Effect } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
-import {
-  readStaffProof,
-  receiptQuestions,
-  sampleStaffReceipts,
-  verifyStaffSession,
-} from '../bench/search-foundation/live-manifest.mts';
+import { readStaffProof, receiptQuestions, sampleStaffReceipts } from '../bench/search-foundation/live-manifest.mts';
 import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
+import { verifyStaffSession } from '../bench/search-foundation/targets.mts';
 
 const owner = { email: 'owner@example.test', key: 'owner', purpose: 'owner' };
 const caller = { email: 'sales@example.test', key: 'sales', purpose: 'sales' };
@@ -83,7 +79,7 @@ describe('live fixture receipts', () => {
         principalId: 'principal',
         tenantId: 'tenant',
       };
-      const check = (patch: Partial<typeof identity>, status = 200) =>
+      const check = (patch: Partial<typeof identity> & { readonly impersonating?: true }, status = 200) =>
         verifyStaffSession(
           HttpClient.make((request) =>
             Effect.succeed(
@@ -102,9 +98,10 @@ describe('live fixture receipts', () => {
       expect(yield* Effect.isFailure(check({}, 403))).toBe(true);
       for (const patch of [
         { email: caller.email },
+        { impersonating: true },
         { tenantId: 'another' },
         { legalEntityId: '00000000-0000-4000-8000-000000000002' },
-      ]) {
+      ] as const) {
         expect(yield* Effect.isFailure(check(patch))).toBe(true);
       }
     }),

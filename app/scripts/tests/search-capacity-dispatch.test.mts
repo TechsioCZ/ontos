@@ -8,7 +8,7 @@ import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
 import { runWindows } from '../bench/search-foundation/run.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
-import { capacityDispatcher } from '../bench/search-foundation/targets.mts';
+import { capacityDispatcher, runAttempt } from '../bench/search-foundation/targets.mts';
 
 const question: CapacityQuestion = {
   account: 'staff',
@@ -44,6 +44,22 @@ const clientsFor = (http: HttpClient.HttpClient) =>
       storefrontToken: yield* Ref.make(Redacted.make('unused')),
     };
   });
+
+it.effect('does not count a partial 206 as a complete answer even with a matching body', () =>
+  Effect.gen(function* partial() {
+    const http = HttpClient.make((request) =>
+      Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ suggestions: [] }, { status: 206 }))),
+    );
+    const attempt = yield* runAttempt(target, yield* clientsFor(http), {
+      cohort: question.cohort,
+      phase: 'mixed',
+      question,
+      sequence: 0,
+      window: 0,
+    });
+    expect(attempt.outcome.kind).toBe('wrong-answer');
+  }),
+);
 
 it.effect('observes timed sends, refills freed slots and drains the segment before resetting the peak', () =>
   Effect.gen(function* overlap() {
@@ -148,8 +164,11 @@ it.effect(
       expect(sentAtStop).toBeGreaterThanOrEqual(50);
       expect(sentAtStop).toBeLessThanOrEqual(52);
       yield* TestClock.adjust('2 seconds');
-      const { records, stop } = yield* Fiber.join(fiber);
+      const { records, stop, throughput } = yield* Fiber.join(fiber);
       expect(sent).toBe(sentAtStop);
+      expect(throughput).toHaveLength(1);
+      expect(throughput[0]?.answeredPerSecond).toBe(0);
+      expect(throughput[0]?.attemptsPerSecond).toBeGreaterThan(0);
       expect(stop).toMatchObject({ failureCount: 3, label: 'mixed', outcome: 'refused', window: 0 });
       expect(records).toHaveLength(sent);
       expect(records.filter(({ outcome }) => outcome.kind === 'refused')).toHaveLength(3);
@@ -172,6 +191,7 @@ it.effect(
         schedule,
         records,
         stop,
+        { catalog: null, failedTokenRenewals: 0 },
       );
       expect(result.outcome).toBe('FAIL');
       expect(result.windows[0]).toMatchObject({ complete: false, completed: sent, omitted: 170 - sent, planned: 170 });

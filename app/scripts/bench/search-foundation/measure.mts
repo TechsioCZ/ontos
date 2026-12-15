@@ -211,7 +211,7 @@ const bound = ({ boundMs, comparison }: Pick<ClassVerdict, 'boundMs' | 'comparis
 const summaryCells = (summary: LatencySummary) => [
   String(summary.attempts),
   ms(summary.p50),
-  ms(summary.p95),
+  String(summary.p95 ?? '–'),
   String(summary.p99 ?? '–'),
   ms(summary.max),
   String(summary.failures.correctness),
@@ -262,13 +262,13 @@ export const verdictMarkdown = (verdicts: readonly ClassVerdict[]) => {
   return [
     '### Per class',
     '',
-    `| phase | class | ${SUMMARY_HEADER} | bound | verdict |`,
+    `| phase | class | ${SUMMARY_HEADER} | p99 bound | verdict |`,
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |',
     ...classRows.map((cells) => `| ${cells} |`),
     '',
     '### Per route',
     '',
-    `| phase | class | route | ${SUMMARY_HEADER} | bound |`,
+    `| phase | class | route | ${SUMMARY_HEADER} | p99 bound |`,
     '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |',
     ...routeRows.map((cells) => `| ${cells} |`),
     ...(detailRows.length === 0

@@ -340,7 +340,7 @@ const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted)
       Option.isNone(setup) ||
       Option.isNone(deep) ||
       Option.isNone(restricted) ||
-      Option.isNone(seeded.worstCaseProductId)
+      Option.isNone(seeded.worstCase)
     ) {
       return yield* new CapacityTargetError({
         reason: `${String(failures.length)} seeding steps did not pass; see the table above`,
@@ -373,7 +373,8 @@ const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted)
       worstCase: {
         codes: worstCaseCodes(token, 0, tokenSeed(token) % 10_000),
         members: options.worstCaseMembers,
-        productId: seeded.worstCaseProductId.value,
+        productId: seeded.worstCase.value.productId,
+        variantId: seeded.worstCase.value.variantId,
       },
     } satisfies CapacitySeedFacts;
   });
@@ -430,6 +431,7 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
       codes: worstCaseCodes(token, 0, tokenSeed(token) % 10_000),
       members: options.worstCaseMembers,
       productId: syntheticId('worst-case'),
+      variantId: syntheticId('worst-case-variant'),
     },
   };
 };

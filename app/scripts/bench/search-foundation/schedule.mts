@@ -88,6 +88,26 @@ const classAttempts = (
   }).filter((question) => question !== undefined);
 };
 
+// Plain Product lookups share the filter route, not its cost. Keep those probes in the mixed workload.
+const sustainedQuestion = (question: CapacityQuestion) => {
+  if (question.class === 'storefront.suggestions') {
+    return question.expect.state === 'suggestions';
+  }
+  if (question.class === 'storefront.full') {
+    return question.expect.state === 'results';
+  }
+  if (question.class !== 'storefront.listing') {
+    return true;
+  }
+  const { facets, filters } = question.request;
+  return (
+    facets === true &&
+    filters !== undefined &&
+    Object.values(filters).some((values) => values.length > 0) &&
+    question.expect.state === 'results'
+  );
+};
+
 const segment = (
   questions: readonly CapacityQuestion[],
   seed: number,
@@ -117,8 +137,9 @@ export const buildCapacitySchedule = (input: {
   const mixed = capacityClasses.flatMap((capacityClass) =>
     classAttempts(input.questions, capacityClass, input.attemptsPerClass[capacityClass]),
   );
+  const sustainedQuestions = input.questions.filter(sustainedQuestion);
   const sustained = capacityClasses.flatMap((capacityClass) => {
-    const asked = classAttempts(input.questions, capacityClass, input.sustainedAttemptsPerClass);
+    const asked = classAttempts(sustainedQuestions, capacityClass, input.sustainedAttemptsPerClass);
     return asked.length === 0 ? [] : [{ asked, capacityClass }];
   });
   const windows = Array.from({ length: CAPACITY_WINDOWS }, (_, window) => [

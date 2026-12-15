@@ -3,7 +3,11 @@ import type { Duration } from 'effect';
 import { Headers, HttpClient, HttpClientRequest } from 'effect/http';
 import type { Cookies, HttpClientError, HttpClientResponse } from 'effect/http';
 
-import { OntosSearchRequestSchema, ShellCompositionSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  AuthenticatedSessionSchema,
+  OntosSearchRequestSchema,
+  ShellCompositionSchema,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontSearchRequestSchema,
@@ -83,24 +87,46 @@ const urlOf = (target: CapacityTarget, path: string) => new URL(path, target.ori
 const setupFailure = (what: string) => (error: { readonly _tag: string }) =>
   new CapacityTargetError({ reason: `${what} failed (${error._tag})` });
 
-/** Reads a setup answer: 2xx and the schema, or a typed failure naming the step and the status only. */
+/** Reads a setup answer: 200 and the schema, or a typed failure naming the step and the status only. */
 const setupAnswer =
   <A, I>(what: string, schema: Schema.Codec<A, I>) =>
   (response: HttpClientResponse.HttpClientResponse) =>
-    response.status < 200 || response.status > 299
-      ? Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }))
-      : response.text.pipe(
+    response.status === 200
+      ? response.text.pipe(
           Effect.mapError(setupFailure(what)),
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
           Effect.mapError(() => new CapacityTargetError({ reason: `${what} answered outside its schema` })),
-        );
+        )
+      : Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }));
 
 const requireOk = (what: string) => (response: HttpClientResponse.HttpClientResponse) =>
   response.status === 200
     ? Effect.void
     : Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }));
 
-const SessionSchema = Schema.Struct({ state: Schema.String });
+/** Verify the selected session on each run, not only when the fixture was prepared. */
+export const verifyStaffSession = (
+  http: HttpClient.HttpClient,
+  origin: URL,
+  email: string,
+  legalEntityId: string | undefined,
+  tenantId: string,
+) =>
+  Effect.gen(function* verifySession() {
+    const step = 'staff session';
+    const { identity } = yield* http
+      .execute(HttpClientRequest.get(new URL(`${shellApi}/auth/session`, origin).toString()))
+      .pipe(Effect.mapError(setupFailure(step)), Effect.flatMap(setupAnswer(step, AuthenticatedSessionSchema)));
+    if (
+      identity.email !== email ||
+      (legalEntityId !== undefined && String(identity.legalEntityId) !== legalEntityId) ||
+      String(identity.tenantId) !== tenantId ||
+      identity.impersonating
+    ) {
+      return yield* new CapacityTargetError({ reason: 'staff identity or company does not match fixture' });
+    }
+    return yield* Effect.void;
+  });
 
 const availableRevision = (account: StaffAccount, composition: typeof ShellCompositionSchema.Type) =>
   composition.state === 'available'
@@ -115,6 +141,7 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
   target: CapacityTarget,
   account: StaffAccount,
   password: Redacted.Redacted,
+  tenantId: string,
 ) {
   const jar = yield* Ref.make<readonly Cookies.Cookie[]>([]);
   const client = (yield* HttpClient.HttpClient).pipe(
@@ -129,13 +156,6 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
       ),
     )
     .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(requireOk(signInStep)));
-  const sessionStep = `session of ${account.key}`;
-  const session = yield* client
-    .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/auth/session`)))
-    .pipe(Effect.mapError(setupFailure(sessionStep)), Effect.flatMap(setupAnswer(sessionStep, SessionSchema)));
-  if (session.state !== 'authenticated') {
-    return yield* new CapacityTargetError({ reason: `session of ${account.key} is ${session.state}` });
-  }
   if (account.legalEntityId !== undefined) {
     const switchStep = `company selection of ${account.key}`;
     yield* client
@@ -146,6 +166,7 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
       )
       .pipe(Effect.mapError(setupFailure(switchStep)), Effect.flatMap(requireOk(switchStep)));
   }
+  yield* verifyStaffSession(client, target.origin, account.email, account.legalEntityId, tenantId);
   const compositionStep = `composition of ${account.key}`;
   const composition = yield* client
     .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/shell/composition`)))
@@ -290,6 +311,9 @@ const outcomeOf = (attempt: ScheduledAttempt, completed: Exchange): AttemptOutco
   if (completed.status < 200 || completed.status > 299) {
     return refusal(completed);
   }
+  if (completed.status !== 200) {
+    return { kind: 'wrong-answer', reason: `expected HTTP 200, got ${String(completed.status)}` };
+  }
   return judgeAnswer(attempt.question, completed.body);
 };
 
@@ -355,7 +379,7 @@ const governedRead = (session: StaffSession, target: CapacityTarget, attempt: Sc
     ),
   ).pipe(
     Effect.flatMap((minted) => {
-      if (minted.status !== 200) {
+      if (minted.status !== 200 || minted.cacheHeader !== null) {
         return Effect.succeed(minted);
       }
       const context = decodeGatewayContext(minted.body);

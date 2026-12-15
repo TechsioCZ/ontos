@@ -17,17 +17,16 @@ import {
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type {
   StorefrontProductSearchResponse,
+  StorefrontSearchProduct,
   StorefrontSearchResponse,
   StorefrontSearchSuggestionsResponse,
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { SearchConfigurationCurrentResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
 import { SearchProjectionStatusResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-projection-status.ts';
-import type { ProjectionStatus } from '../../../verticals/commerce-search/shared/configuration-contracts.ts';
 import type {
   CapacityQuestion,
   FullExpectation,
-  ListingExpectation,
   OperatorOperation,
   ProductPageExpectation,
   StaffExpectation,
@@ -82,11 +81,21 @@ const firstMismatch = (checks: readonly (() => Mismatch)[]): Mismatch => {
 };
 
 interface ProductPage {
-  readonly items: readonly { readonly productId: string }[];
+  readonly items: readonly StorefrontSearchProduct[];
   readonly total?: number;
 }
 
 const productPageMismatch = (expected: ProductPageExpectation, page: ProductPage): Mismatch => {
+  const { firstCode } = expected;
+  const [first] = page.items;
+  if (
+    firstCode !== undefined &&
+    (first?.exactTarget?.kind !== 'variant' ||
+      first.exactTarget.variantId !== firstCode.variantId ||
+      !first.matches.some((match) => match.kind === 'code' && match.code === firstCode.code && !match.historical))
+  ) {
+    return 'first Product did not match the current code and its exact Variant';
+  }
   const ids = page.items.map(({ productId }) => productId);
   const excluded = new Set<string>(expected.excludedProductIds);
   return firstMismatch([
@@ -100,9 +109,18 @@ const productPageMismatch = (expected: ProductPageExpectation, page: ProductPage
   ]);
 };
 
-const checkListing = (expected: ListingExpectation, answer: StorefrontProductSearchResponse): Mismatch => {
+const checkListing = (
+  { expect: expected, request }: Extract<CapacityQuestion, { readonly class: 'storefront.listing' }>,
+  answer: StorefrontProductSearchResponse,
+): Mismatch => {
   if (expected.state === 'empty_query' || answer.state === 'empty_query') {
     return expected.state === answer.state ? null : `state ${answer.state} instead of ${expected.state}`;
+  }
+  if (answer.facets?.state === 'unavailable' || (request.facets === true && answer.facets === undefined)) {
+    return 'requested facets are not ready';
+  }
+  if (request.sort !== undefined && answer.sort !== request.sort) {
+    return 'the requested sort was not applied';
   }
   const facetsAnswered = answer.facets === undefined ? 'absent' : 'present';
   return firstMismatch([
@@ -192,9 +210,6 @@ const checkStaffSuggestions = (
     () => countMismatch('returned', expected.returned, answer.suggestions.length),
   ]);
 
-const servingSlices = (status: ProjectionStatus) =>
-  status.slices.filter((slice) => slice.state === 'ACTIVE' && slice.servingLaneId !== undefined).length;
-
 /** Decodes an answer with its contract's schema and applies the oracle; a body outside the schema is a wrong answer. */
 const judge = <A, I>(schema: Schema.Codec<A, I>, body: string, oracle: (answer: A) => Mismatch): AttemptOutcome =>
   Result.match(Schema.decodeUnknownResult(Schema.fromJsonString(schema))(body), {
@@ -205,6 +220,21 @@ const judge = <A, I>(schema: Schema.Codec<A, I>, body: string, oracle: (answer: 
     },
   });
 
+const checkProjection = (
+  { languageTag, storefrontAppId }: Extract<OperatorOperation, { readonly kind: 'projection-status' }>,
+  { slices }: typeof SearchProjectionStatusResponseSchema.Type,
+): Mismatch =>
+  slices.some(
+    (slice) =>
+      slice.storefrontAppId === storefrontAppId &&
+      slice.languageTag === languageTag &&
+      slice.state === 'ACTIVE' &&
+      slice.freshness === 'READY' &&
+      slice.lanes.some((lane) => lane.laneId === slice.servingLaneId && lane.state === 'SERVING'),
+  )
+    ? null
+    : 'the measured storefront and locale have no ready serving lane';
+
 const operatorOracle = (operation: OperatorOperation, body: string): AttemptOutcome =>
   Match.value(operation).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -214,11 +244,8 @@ const operatorOracle = (operation: OperatorOperation, body: string): AttemptOutc
         judge(ShellResourceResponseSchema, body, (answer) =>
           refKey(answer.ref) === refKey(ref) ? null : 'another record was opened',
         ),
-      'projection-status': ({ minServingSlices }) =>
-        judge(SearchProjectionStatusResponseSchema, body, (answer) => {
-          const serving = servingSlices(answer);
-          return serving >= minServingSlices ? null : `${String(serving)} slices are serving`;
-        }),
+      'projection-status': (projection) =>
+        judge(SearchProjectionStatusResponseSchema, body, (answer) => checkProjection(projection, answer)),
     }),
   );
 
@@ -232,8 +259,8 @@ export const judgeAnswer = (question: CapacityQuestion, body: string): AttemptOu
         judge(OntosSearchSuggestionsResponseSchema, body, (answer) => checkStaffSuggestions(expect, answer)),
       'storefront.full': ({ expect }) =>
         judge(StorefrontSearchResponseSchema, body, (answer) => checkFull(expect, answer)),
-      'storefront.listing': ({ expect }) =>
-        judge(StorefrontProductSearchResponseSchema, body, (answer) => checkListing(expect, answer)),
+      'storefront.listing': (listing) =>
+        judge(StorefrontProductSearchResponseSchema, body, (answer) => checkListing(listing, answer)),
       'storefront.suggestions': ({ expect }) =>
         judge(StorefrontSearchSuggestionsResponseSchema, body, (answer) => checkSuggestions(expect, answer)),
     }),

@@ -1,5 +1,5 @@
 import { capacityClasses, capacityCohorts } from './manifest.mts';
-import type { CapacityFixtureManifest } from './manifest.mts';
+import type { CapacityFixtureManifest, CatalogEvidence } from './manifest.mts';
 import { judgeAll, withinBudget } from './measure.mts';
 import type { CapacityStop, MeasuredAttempt } from './measure.mts';
 import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, capacityPhases } from './schedule.mts';
@@ -13,17 +13,24 @@ const segmentEvidence = (segment: ScheduleSegment, records: readonly MeasuredAtt
       (segment.label === 'mixed' || record.capacityClass === segment.label),
   );
   const planned = segment.attempts.length;
+  const completed = new Set<number>();
   let peakInFlight = 0;
-  for (const { inFlightAtStart } of own) {
+  for (const { capacityClass, cohort, inFlightAtStart, questionId, sequence } of own) {
+    const attempt = segment.attempts[sequence];
+    if (attempt?.question.id !== questionId || attempt.question.class !== capacityClass || attempt.cohort !== cohort) {
+      continue;
+    }
+    completed.add(sequence);
     peakInFlight = Math.max(peakInFlight, inFlightAtStart);
   }
   const observed = own.every(({ inFlightAtStart }) => Number.isSafeInteger(inFlightAtStart) && inFlightAtStart > 0);
   return {
-    completed: own.length,
+    completed: completed.size,
     label: segment.label,
-    omitted: planned - own.length,
+    omitted: planned - completed.size,
     peakInFlight: observed ? peakInFlight : null,
     planned,
+    unexpected: own.length - completed.size,
   };
 };
 
@@ -36,7 +43,10 @@ const windowEvidence = (schedule: CapacitySchedule, records: readonly MeasuredAt
     const complete =
       (stop === null || window < stop.window) &&
       measured.length === capacityClasses.length + 1 &&
-      measured.every(({ omitted, peakInFlight }) => omitted === 0 && peakInFlight === CAPACITY_IN_FLIGHT);
+      measured.every(
+        ({ omitted, peakInFlight, unexpected }) =>
+          omitted === 0 && unexpected === 0 && peakInFlight === CAPACITY_IN_FLIGHT,
+      );
     return { complete, completed, omitted: planned - completed, planned, segments: measured, window };
   });
 
@@ -57,6 +67,9 @@ const missingWindowEvidence = (windows: ReturnType<typeof windowEvidence>, stop:
       );
     }
     for (const segment of window.segments) {
+      if (segment.unexpected > 0) {
+        missing.push(`Window ${String(window.window + 1)} ${segment.label}: duplicate or off-schedule attempts`);
+      }
       if (segment.peakInFlight !== CAPACITY_IN_FLIGHT) {
         missing.push(
           `Window ${String(window.window + 1)} ${segment.label}: observed peak ${String(segment.peakInFlight ?? 'unknown')}, required ${String(CAPACITY_IN_FLIGHT)}`,
@@ -67,12 +80,35 @@ const missingWindowEvidence = (windows: ReturnType<typeof windowEvidence>, stop:
   return missing;
 };
 
+const missingPopulationEvidence = (
+  population: CapacityFixtureManifest['population'],
+  catalog: CatalogEvidence | null,
+) => {
+  const missing: string[] = [];
+  if (population.products < 100_000 || population.variants < 500_000) {
+    missing.push('100,000 Products and 500,000 Variants');
+  }
+  if (
+    catalog === null ||
+    catalog.products !== population.products ||
+    catalog.variants !== population.variants ||
+    catalog.maxVariantsPerProduct !== population.maxVariantsPerProduct
+  ) {
+    missing.push('Matching Catalog owner readback for the measured tenant (--catalog-proof)');
+  }
+  if (population.maxVariantsPerProduct < 1000 || population.maxCodesPerProduct < 4000) {
+    missing.push('1,000 Variants and 4,000 codes per Product');
+  }
+  return missing;
+};
+
 /** A small live fixture can diagnose a route, but it cannot prove the D26 capacity profile. */
 export const judgeCapacity = (
   { population, questions, unmeasured }: Pick<CapacityFixtureManifest, 'population' | 'questions' | 'unmeasured'>,
   schedule: CapacitySchedule,
   records: readonly MeasuredAttempt[],
   stop: CapacityStop | null,
+  { catalog, failedTokenRenewals }: { readonly catalog: CatalogEvidence | null; readonly failedTokenRenewals: number },
 ) => {
   const windows = windowEvidence(schedule, records, stop);
   const verdicts = judgeAll(records).map((verdict) => {
@@ -82,14 +118,11 @@ export const judgeCapacity = (
     }));
     return { ...verdict, pass: verdict.pass && samples.every(({ pass }) => pass), windows: samples };
   });
-  const missing = unmeasured.map(({ gate, reason }) => `${gate}: ${reason}`);
-  missing.push(...missingWindowEvidence(windows, stop));
-  if (population.products < 100_000 || population.variants < 500_000) {
-    missing.push('100,000 Products and 500,000 Variants');
-  }
-  if (population.maxVariantsPerProduct < 1000 || population.maxCodesPerProduct < 4000) {
-    missing.push('1,000 Variants and 4,000 codes per Product');
-  }
+  const missing = [
+    ...unmeasured.map(({ gate, reason }) => `${gate}: ${reason}`),
+    ...missingWindowEvidence(windows, stop),
+    ...missingPopulationEvidence(population, catalog),
+  ];
   const operations = new Map(
     questions.flatMap((question) =>
       question.class === 'operator' ? [[question.id, question.operation.kind] as const] : [],
@@ -143,7 +176,7 @@ export const judgeCapacity = (
       ...routes.map(({ summary }) => summary),
     ].some((summary) => summary.attempts > 0 && !withinBudget(capacityClass, summary)),
   );
-  if (failed || stop !== null) {
+  if (failed || stop !== null || failedTokenRenewals > 0) {
     return { missing, outcome: 'FAIL', stop, verdicts, windows } as const;
   }
   const outcome = missing.length > 0 ? 'BLOCKED' : 'PASS';

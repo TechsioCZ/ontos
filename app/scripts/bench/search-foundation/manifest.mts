@@ -1,6 +1,10 @@
-import { Schema } from 'effect';
+import { createHash } from 'node:crypto';
+
+import { Effect, Schema } from 'effect';
 
 import { OntosSearchRequestSchema, ResourceRefSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import { ProductRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/product.ts';
+import { VariantRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/variant.ts';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontSearchRequestSchema,
@@ -49,6 +53,7 @@ const accountKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 /** The public identifiers of the Storefront API: a Product and a Category are never interchangeable here. */
 const CapacityProductIdSchema = uuid.pipe(Schema.brand('CapacityProductId'));
+const CapacityVariantIdSchema = uuid.pipe(Schema.brand('CapacityVariantId'));
 const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
 const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
 const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
@@ -81,6 +86,9 @@ export type TotalExpectation = typeof TotalExpectationSchema.Type;
 /** What one page of Products must show: the oracle the seeding recorded, never derived from a response. */
 const ProductPageExpectationFields = {
   excludedProductIds: Schema.optionalKey(productIds),
+  firstCode: Schema.optionalKey(
+    Schema.Struct({ code: Schema.Literals(['SKU', 'GTIN']), variantId: CapacityVariantIdSchema }),
+  ),
   firstProductId: Schema.optionalKey(CapacityProductIdSchema),
   requiredProductIds: Schema.optionalKey(productIds),
   total: Schema.optionalKey(TotalExpectationSchema),
@@ -206,8 +214,8 @@ const OperatorOperationSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('open-hit'), ref: StaffRefSchema }),
   Schema.Struct({
     kind: Schema.Literal('projection-status'),
-    /** The slices that must be ACTIVE with a serving lane: a lane that stopped serving is a wrong answer. */
-    minServingSlices: count,
+    languageTag: text,
+    storefrontAppId: CapacityStorefrontAppIdSchema,
   }),
   Schema.Struct({ kind: Schema.Literal('configuration-current'), request: SearchConfigurationCurrentRequestSchema }),
   Schema.Struct({
@@ -318,3 +326,72 @@ export type CapacityFixtureManifestJson = typeof CapacityFixtureManifestSchema.E
 export const decodeCapacityFixtureManifest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CapacityFixtureManifestSchema),
 );
+
+// Identity/revision projection of the independent staff readback (BenchmarkOwnerSnapshot), not seed counters.
+const revision = Schema.Int.check(Schema.isGreaterThan(0));
+const catalogReadback = Schema.Struct({
+  products: Schema.NonEmptyArray(
+    Schema.Struct({
+      productRef: ProductRefSchema,
+      revision,
+      variants: Schema.NonEmptyArray(Schema.Struct({ revision, variantRef: VariantRefSchema })),
+    }),
+  ),
+  tenantId: CapacityTenantIdSchema,
+});
+
+/** Pin only counts and a digest. The owner readback is private and never enters a capacity report. */
+export const catalogEvidence = (json: string, manifest: Pick<CapacityFixtureManifest, 'questions' | 'storefront'>) => {
+  const check = Schema.makeFilter(({ products, tenantId }: typeof catalogReadback.Type) => {
+    if (tenantId !== manifest.storefront.tenantId) {
+      return 'wrong capacity tenant';
+    }
+    const parents = new Set<string>();
+    const members = new Map<string, string>();
+    for (const { productRef, variants } of products) {
+      if (productRef.tenantId !== tenantId || parents.has(productRef.resourceId.toLowerCase())) {
+        return 'foreign or duplicate Product';
+      }
+      parents.add(productRef.resourceId.toLowerCase());
+      for (const { variantRef } of variants) {
+        if (variantRef.tenantId !== tenantId || members.has(variantRef.resourceId.toLowerCase())) {
+          return 'foreign or duplicate Variant';
+        }
+        members.set(variantRef.resourceId.toLowerCase(), productRef.resourceId.toLowerCase());
+      }
+    }
+    for (const question of manifest.questions) {
+      if ('account' in question) {
+        continue;
+      }
+      const expected = 'products' in question.expect ? question.expect.products : question.expect;
+      if (
+        ('firstCode' in expected &&
+          (expected.firstProductId === undefined ||
+            members.get(expected.firstCode.variantId) !== expected.firstProductId)) ||
+        ('firstProductId' in expected && !parents.has(expected.firstProductId)) ||
+        ('requiredProductIds' in expected && expected.requiredProductIds.some((id) => !parents.has(id)))
+      ) {
+        return 'fixture Product or Variant absent from owner readback';
+      }
+    }
+    return true;
+  });
+  return Schema.decodeUnknownEffect(Schema.fromJsonString(catalogReadback.check(check)))(json).pipe(
+    Effect.map(({ products }) => {
+      let maxVariantsPerProduct = 0;
+      let variants = 0;
+      for (const product of products) {
+        maxVariantsPerProduct = Math.max(maxVariantsPerProduct, product.variants.length);
+        variants += product.variants.length;
+      }
+      return {
+        digest: createHash('sha256').update(json).digest('hex'),
+        maxVariantsPerProduct,
+        products: products.length,
+        variants,
+      };
+    }),
+  );
+};
+export type CatalogEvidence = Effect.Success<ReturnType<typeof catalogEvidence>>;

@@ -8,7 +8,6 @@ import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
-  AuthenticatedSessionSchema,
   OntosSearchRequestSchema,
   OntosSearchResponseSchema,
   ResourceRefSchema,
@@ -338,6 +337,7 @@ export const receiptQuestions = (
 const staffQuestions = (
   options: LiveOptions,
   target: CapacityTarget,
+  storefrontAppId: string,
   owner: StaffCaller,
   restricted: readonly StaffCaller[],
   proof: Proof,
@@ -380,7 +380,17 @@ const staffQuestions = (
         class: OPERATOR,
         cohort: ORDINARY,
         id: 'operator.projection-status',
-        operation: { kind: 'projection-status', minServingSlices: 1 },
+        operation: { kind: 'projection-status', languageTag: options.locale, storefrontAppId },
+      },
+      {
+        account: ownerKey,
+        class: OPERATOR,
+        cohort: ORDINARY,
+        id: 'operator.configuration-current',
+        operation: {
+          kind: 'configuration-current',
+          request: { languageTag: options.locale, target: { kind: 'STOREFRONT', storefrontAppId } },
+        },
       },
       {
         account: ownerKey,
@@ -548,30 +558,6 @@ const storefrontQuestions = (
     };
   });
 
-export const verifyStaffSession = (
-  http: HttpClient.HttpClient,
-  origin: URL,
-  email: string,
-  legalEntityId: string,
-  tenantId: string,
-) =>
-  Effect.gen(function* verifySession() {
-    const { identity } = yield* answerOf(
-      http,
-      HttpClientRequest.get(new URL(`${SHELL_API}/auth/session`, origin).toString()),
-      AuthenticatedSessionSchema,
-    );
-    if (
-      identity.email !== email ||
-      String(identity.legalEntityId) !== legalEntityId ||
-      String(identity.tenantId) !== tenantId ||
-      identity.impersonating
-    ) {
-      return yield* failure('staff identity or company does not match fixture');
-    }
-    return yield* Effect.void;
-  });
-
 const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* buildLiveManifest(options: LiveOptions) {
   if (
     !options.locale.trim() ||
@@ -599,8 +585,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       if (password === undefined) {
         return yield* failure(`missing password for ${account.key}`);
       }
-      const session = yield* signInStaff(target, account, password);
-      yield* verifyStaffSession(session.client, target.origin, account.email, proof.legalEntityId, client.tenantId);
+      const session = yield* signInStaff(target, account, password, client.tenantId);
       return { account, session };
     });
   const owner = yield* signIn({
@@ -617,7 +602,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       purpose: `restricted: ${accountKeyOf(email)}`,
     }),
   )(emails);
-  const staff = yield* staffQuestions(options, target, owner, restricted, proof);
+  const staff = yield* staffQuestions(options, target, client.storefrontAppId, owner, restricted, proof);
   const credentials = { clientId: client.clientId, legalEntityId: client.legalEntityId, secret: client.secret };
   const token = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const http = yield* HttpClient.HttpClient;

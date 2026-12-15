@@ -1,15 +1,23 @@
+import { createHash } from 'node:crypto';
+
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AccessPersonSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
+import type { StorefrontSearchProduct } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
 import type { MeasuredAttempt } from '../bench/search-foundation/measure.mts';
 import { buildCapacityManifest } from '../bench/search-foundation/fixture.mts';
 import type { CapacitySeedFacts, SeededRecord } from '../bench/search-foundation/fixture.mts';
-import { capacityCohorts, decodeCapacityFixtureManifest } from '../bench/search-foundation/manifest.mts';
+import {
+  capacityCohorts,
+  catalogEvidence,
+  decodeCapacityFixtureManifest,
+} from '../bench/search-foundation/manifest.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
+import { judgeAnswer } from '../bench/search-foundation/oracles.mts';
 import { categoryDiscoveryBatches, heldAccess } from '../bench/search-foundation/seed.mts';
 
 const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
@@ -60,6 +68,7 @@ const facts: CapacitySeedFacts = {
     },
     members: 1000,
     productId: id(40),
+    variantId: id(103),
   },
 };
 
@@ -72,6 +81,119 @@ const questionOf = (questions: readonly CapacityQuestion[], questionId: string) 
   questions.find((question) => question.id === questionId);
 
 describe('Search capacity fixture manifest', () => {
+  it.effect('rejects a stale projection or a serving lane for a different storefront or locale', () =>
+    Effect.gen(function* projection() {
+      const { questions } = yield* decodedManifest;
+      const question = yield* Effect.fromNullishOr(questionOf(questions, 'operator.projection-status'));
+      const slice = {
+        freshness: 'READY',
+        lanes: [{ laneId: id(1), profileFingerprint: 'profile', state: 'SERVING' }],
+        languageTag: facts.languageTag,
+        marketId: 'market',
+        runs: [],
+        servingLaneId: id(1),
+        sliceId: id(2),
+        state: 'ACTIVE',
+        storefrontAppId: facts.storefrontAppId,
+      };
+      const check = (patch: Partial<typeof slice>) =>
+        judgeAnswer(question, JSON.stringify({ reconciliationIntervalMs: 1000, slices: [{ ...slice, ...patch }] }))
+          .kind;
+      expect(check({})).toBe('answered');
+      for (const patch of [
+        { storefrontAppId: id(10) },
+        { languageTag: 'en' },
+        { freshness: 'STALE' },
+        { servingLaneId: id(3) },
+      ]) {
+        expect(check(patch)).toBe('wrong-answer');
+      }
+    }),
+  );
+
+  it.effect('checks the current code and exact Variant, not just the first Product identity', () =>
+    Effect.gen(function* exactCode() {
+      const { questions } = yield* decodedManifest;
+      const { productId, variantId } = facts.worstCase;
+      const exactTarget = { kind: 'variant', variantId } as const;
+      for (const code of ['SKU', 'GTIN'] as const) {
+        const question = yield* Effect.fromNullishOr(
+          questionOf(questions, `sf.full.variants.${code.toLowerCase()}-current`),
+        );
+        const answer = (patch: Partial<StorefrontSearchProduct>) =>
+          judgeAnswer(
+            question,
+            JSON.stringify({
+              categories: { items: [], state: 'ready' },
+              content: { items: [], state: 'ready' },
+              products: {
+                items: [
+                  {
+                    exactTarget,
+                    matches: [{ code, historical: false, kind: 'code' }],
+                    name: 'Test',
+                    productId,
+                    ...patch,
+                  },
+                ],
+              },
+              state: 'results',
+            }),
+          ).kind;
+        expect(answer({})).toBe('answered');
+        for (const patch of [
+          { exactTarget: { ...exactTarget, variantId: id(105) } },
+          { matches: [{ code, historical: true, kind: 'code' }] },
+        ] as const) {
+          expect(answer(patch)).toBe('wrong-answer');
+        }
+      }
+    }),
+  );
+
+  it.effect('counts distinct tenant-scoped owner identities, not supplied totals or unrelated Catalog records', () =>
+    Effect.gen(function* readback() {
+      const fixture = yield* decodedManifest;
+      const { tenantId } = facts;
+      const parent = (resourceId: string, member: number) => ({
+        productRef: { moduleId: CATALOG, resourceId, resourceType: 'commerce.catalog.product', tenantId },
+        revision: 1,
+        variants: [
+          {
+            revision: 1,
+            variantRef: {
+              moduleId: CATALOG,
+              resourceId: id(member),
+              resourceType: 'commerce.catalog.variant',
+              tenantId,
+            },
+          },
+        ],
+      });
+      const ordinary = parent(product.resourceId, 101);
+      const deep = parent(facts.deep.product.productId, 102);
+      const worst = parent(facts.worstCase.productId, 103);
+      const products = [ordinary, deep, worst];
+      const json = JSON.stringify({ products, tenantId });
+      expect(yield* catalogEvidence(json, fixture)).toEqual({
+        digest: createHash('sha256').update(json).digest('hex'),
+        maxVariantsPerProduct: 1,
+        products: 3,
+        variants: 3,
+      });
+      for (const invalid of [
+        { products: 100_000, tenantId, variants: 500_000 },
+        { products, tenantId: id(1) },
+        { products: [ordinary, deep, parent(id(99), 103)], tenantId },
+        { products: [...products, ordinary], tenantId },
+        { products: [ordinary, deep, { ...worst, variants: deep.variants }], tenantId },
+        { products: [ordinary, deep, { ...worst, productRef: { ...worst.productRef, tenantId: id(1) } }], tenantId },
+      ]) {
+        expect(yield* Effect.isFailure(catalogEvidence(JSON.stringify(invalid), fixture))).toBe(true);
+      }
+    }),
+  );
+
   it.effect('expects the retired GTIN to leave the storefront while the historical SKU still finds its Product', () =>
     Effect.gen(function* retiredGtin() {
       const { questions } = yield* decodedManifest;
@@ -229,8 +351,17 @@ it.effect('requires a complete population, measured opens and sustained windows 
         window,
       })),
     );
-    const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null);
+    const catalog = { digest: 'offline', maxVariantsPerProduct: 1000, products: 100_000, variants: 500_000 };
+    const evidence = { catalog, failedTokenRenewals: 0 };
+    const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
+    for (const receipt of [null, { ...catalog, products: 99_999 }, { ...catalog, variants: 499_999 }]) {
+      expect(judgeCapacity(complete, schedule, records, null, { ...evidence, catalog: receipt }).outcome).toBe(
+        'BLOCKED',
+      );
+    }
+    expect(judgeCapacity(complete, schedule, records, null, { catalog, failedTokenRenewals: 1 }).outcome).toBe('FAIL');
+    expect(judge([...records.slice(1, 2), ...records.slice(1)]).outcome).toBe('BLOCKED');
     expect(judge(records.map((sample) => ({ ...sample, inFlightAtStart: 1 }))).outcome).toBe('BLOCKED');
     for (const phase of ['mixed', 'sustained'] as const) {
       const short = judge(
@@ -251,12 +382,12 @@ it.effect('requires a complete population, measured opens and sustained windows 
     const truncated = judge(records.slice(1));
     expect(truncated.outcome).toBe('BLOCKED');
     expect(truncated.windows[0]).toMatchObject({ complete: false, omitted: 1 });
-    expect(judgeCapacity({ ...complete, population: fixture.population }, schedule, records, null).outcome).toBe(
-      'BLOCKED',
-    );
-    expect(judgeCapacity({ ...complete, unmeasured: fixture.unmeasured }, schedule, records, null).outcome).toBe(
-      'BLOCKED',
-    );
+    expect(
+      judgeCapacity({ ...complete, population: fixture.population }, schedule, records, null, evidence).outcome,
+    ).toBe('BLOCKED');
+    expect(
+      judgeCapacity({ ...complete, unmeasured: fixture.unmeasured }, schedule, records, null, evidence).outcome,
+    ).toBe('BLOCKED');
     const noOpens = records.map((attempt) =>
       attempt.questionId.startsWith('operator.open-hit.')
         ? { ...attempt, questionId: 'operator.projection-status' }
@@ -270,6 +401,7 @@ it.effect('requires a complete population, measured opens and sustained windows 
         schedule,
         records.map((attempt) => ({ ...attempt, elapsedMs: 2000 })),
         null,
+        evidence,
       ).outcome,
     ).toBe('FAIL');
   }),
