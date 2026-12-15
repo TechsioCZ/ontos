@@ -83,6 +83,8 @@ import { isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts
 import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
+import { isDiscoveryTenantsProof } from './commerce-search-discovery-tenants.mts';
+import type { DiscoveryTenantPair, DiscoveryTenantsProof } from './commerce-search-discovery-tenants.mts';
 
 export const guestScenarioKey = 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION';
 export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION';
@@ -92,6 +94,8 @@ export const groupsScenarioKey = 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION';
 export const defaultGroupsScenarioKey = 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION';
 export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION';
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
+export const tenantAScenarioKey = 'commerce/#1705/H2-01/d24-tenant-a/NATIVE_COMPOSITION';
+export const tenantBScenarioKey = 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION';
 export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION';
 export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
 export const policyIsolationScenarioKey = 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION';
@@ -170,6 +174,8 @@ const scenarios = {
   sku: { ...ownerJourney, key: discoveryScenarioKey },
   staffRefusal: { ...isolation, key: staffRefusalScenarioKey },
   subtree: { ...correctness, key: subtreeScenarioKey },
+  tenantA: { ...isolation, key: tenantAScenarioKey },
+  tenantB: { ...isolation, key: tenantBScenarioKey },
   unavailable: { ...outcomes, key: unavailableScenarioKey },
 } as const;
 const owners = new Map([
@@ -245,7 +251,13 @@ interface RankingObservation {
   readonly rankingProductIds: readonly string[];
   readonly rankingProof: DiscoveryRankingProof;
 }
-type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
+interface TenantObservation {
+  readonly tenants: DiscoveryTenantPair;
+  readonly tenantsProof: DiscoveryTenantsProof;
+}
+
+type DiscoveryJourney = TenantObservation &
+  Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
   InventoryObservation &
   LossObservation &
@@ -353,6 +365,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         ))
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
+          | (TenantObservation & { readonly englishProjectionRevision: string } & (
+                | { readonly scenario: 'tenantA' }
+                | { readonly scenario: 'tenantB' }
+              ))
           | ({ readonly englishProjectionRevision: string; readonly lexicalProof: DiscoveryLexicalProof } & (
               | { readonly scenario: 'czechLexical' }
               | { readonly scenario: 'czechSlots' }
@@ -381,7 +397,22 @@ const englishLabels = ['setProduct4', 'setProduct5', 'permitted', 'englishRule']
 const compatibilityLabels = ['setProduct6', ...colorControls, 'sizeAxis', 'smallValue', 'largeValue'];
 const facetLabels = [...compatibilityLabels, 'capacityAxis', 'mlUnit', 'incompatibleUnit'];
 const subtreeLabels = ['browseCategory', 'browseChild', 'permitted', 'hidden', ...setProducts];
+const tenantLabels = [
+  'permitted',
+  'permittedVariant',
+  'setProduct1',
+  'setProduct3',
+  'setProduct5',
+  'englishRule',
+  'secondProduct1',
+  'secondVariant1',
+  'secondProduct2',
+  'sharedSku',
+  'sharedApp',
+];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
+  ['tenantA', tenantLabels],
+  ['tenantB', tenantLabels],
   ['compatibility', compatibilityLabels],
   ['czechLexical', czechLabels],
   ['czechSlots', czechLabels],
@@ -456,6 +487,8 @@ const lexicalCounts = {
   englishSlots: discoveryLexicalCounts.englishLexical,
 };
 
+const isTenantAnswer = (input: DiscoveryAnswers) => input.scenario === 'tenantA' || input.scenario === 'tenantB';
+
 const isLexicalAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'czechLexical' ||
   input.scenario === 'czechSlots' ||
@@ -480,6 +513,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   }
   return input.scenario === 'productsOnly' ||
     input.scenario === 'ranking' ||
+    isTenantAnswer(input) ||
     isLexicalAnswer(input) ||
     input.scenario === 'unavailable' ||
     input.scenario === 'policyIsolation' ||
@@ -496,6 +530,9 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
 };
 
 const projectionPin = (input: DiscoveryEvidenceInput) => {
+  if (isTenantAnswer(input)) {
+    return `a:cs-CZ:${input.projectionRevision}:en-US:${input.englishProjectionRevision}:b:cs-CZ:${input.tenants.second.projectionRevision}:en-US:${input.tenants.second.englishProjectionRevision}`;
+  }
   if (input.scenario === 'inventory') {
     return `before:${input.inventoryStartRevision}:after:${input.initialProjectionRevision}`;
   }
@@ -513,6 +550,14 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   return input.projectionRevision;
 };
 
+const scenarioLocale = (input: DiscoveryAnswers) =>
+  input.scenario === 'tenantB' ||
+  input.scenario === 'englishLexical' ||
+  input.scenario === 'englishSlots' ||
+  input.scenario === 'localeChanged'
+    ? discoveryEnglish.languageTag
+    : facts.intent.languageTag;
+
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
   const { fixtureId, key: scenarioKey, subject } = scenarios[input.scenario];
@@ -527,15 +572,22 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  const locale =
-    input.scenario === 'englishLexical' || input.scenario === 'englishSlots' || input.scenario === 'localeChanged'
-      ? discoveryEnglish.languageTag
-      : facts.intent.languageTag;
+  if (isTenantAnswer(input)) {
+    const suffix = input.scenario === 'tenantA' ? 'a' : 'b';
+    const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
+    if (
+      tenant !== `synthetic-tenant-${suffix}` ||
+      storefront !== `synthetic-storefront-${suffix}` ||
+      legalEntity !== `synthetic-le-${suffix}`
+    ) {
+      return yield* rejected();
+    }
+  }
   const projectionRevision = projectionPin(input);
   yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
   if (
     entry.fixtureId !== fixtureId ||
-    entry.scopedFixtureRefs.locale !== locale ||
+    entry.scopedFixtureRefs.locale !== scenarioLocale(input) ||
     entry.scopedFixtureRefs.subjectClass !== subject ||
     composition.modules.length !== owners.size ||
     composition.modules.some(({ deployment, moduleId }) => owners.get(deployment.appId) !== moduleId)
@@ -745,6 +797,17 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
+  if (isTenantAnswer(input)) {
+    if (
+      !servingRevision(input.englishProjectionRevision) ||
+      !servingRevision(input.tenants.second.projectionRevision) ||
+      !servingRevision(input.tenants.second.englishProjectionRevision) ||
+      !isDiscoveryTenantsProof(input.tenantsProof, input)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: 18, observations: {} };
+  }
   if (
     input.scenario === 'ranking' ||
     isLexicalAnswer(input) ||
@@ -952,6 +1015,8 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
     [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
     [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+    [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
+    [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
     [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
     [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
     [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],

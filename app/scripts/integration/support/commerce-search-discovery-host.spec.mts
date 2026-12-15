@@ -34,6 +34,7 @@ import {
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
   seedDiscoveryRankingProducts,
+  seedDiscoverySecondCatalog,
 } from './commerce-search-discovery-catalog.mts';
 import {
   activateDiscoveryProductsOnly,
@@ -64,7 +65,7 @@ import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
-import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
+import { seedDiscoveryPolicy, seedDiscoverySecondPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
@@ -72,6 +73,7 @@ import { verifyDiscoveryRanking } from './commerce-search-discovery-ranking.mts'
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
+import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
@@ -165,7 +167,10 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
 });
 type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
 
-const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* registerStorefront(host: Host) {
+const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* registerStorefront(
+  host: Host,
+  appId: string,
+) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, storefront, tenantId } = host;
   const authorization = Effect.gen(function* authorize() {
     const bearer = yield* signBuyer(registry, false);
@@ -182,7 +187,7 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
     effectiveInterval: { effectiveFrom: DateTime.formatIso(yield* DateTime.now) },
     lifecycle: 'ACTIVE',
     reason,
-    storefrontAppId: randomUUID(),
+    storefrontAppId: appId,
   });
   const result = yield* runDiscoveryOwnerAction(
     'register-storefront-application',
@@ -270,11 +275,8 @@ const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   return { expectedCatalogBasis, projectionRevision };
 });
 
-export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
-  const host = yield* startDiscoveryHost();
-  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
-  const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
-  const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host);
+const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(host: Host) {
+  const { compositionRevision, ownerBaseUrl, signBuyer, tenantId } = host;
   // Catalog must check Cart's complete open-selection population even for non-selectable packaging.
   const population = yield* runDiscoveryOwnerAction(
     'initialize-population-authority',
@@ -293,6 +295,79 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   if (population.tenantId !== tenantId || population.generation !== '0') {
     return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
   }
+  return population;
+});
+
+// Keep the deployment and the public app identifier fixed. Enroll a different operator, client and seller.
+const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(function* prepareSecondStorefront(
+  primary: Host,
+  storefrontAppId: string,
+) {
+  const host = { ...primary, ...(yield* primary.second) };
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, storefront, tenantId } = host;
+  if (
+    tenantId === primary.tenantId ||
+    legalEntityId === primary.legalEntityId ||
+    host.staffPrincipalId === primary.staffPrincipalId ||
+    storefront.principalId === primary.storefront.principalId
+  ) {
+    return yield* Effect.fail(new Error('Discovery fixture: second storefront requires independent authority'));
+  }
+  const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
+  const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
+  yield* initializePopulation(host);
+  const { productIds, variantIds } = yield* seedDiscoverySecondCatalog(access);
+  const { marketId } = yield* seedDiscoverySecondPolicy({
+    ...access,
+    legalEntityId,
+    productIds,
+    storefrontAppId,
+    storefrontRegistrationId,
+  });
+  const slice = { marketId, storefrontAppId };
+  const publish = Effect.fnUntraced(function* publish(
+    locale: typeof languageTag | typeof discoveryEnglish.languageTag,
+  ) {
+    const lane = { ...slice, languageTag: locale };
+    const { expectedCatalogBasis, projectionRevision } = yield* publishSlice(host, 'ENROLL', lane);
+    const verify = verifyDiscoveryCodeAttribution({
+      ...lane,
+      admin,
+      catalogBasis: expectedCatalogBasis,
+      kind: 'currentSku',
+      legalEntityId,
+      productId: productIds[0],
+      projectionRevision,
+      tenantId,
+      variantId: variantIds[0],
+    });
+    return { projectionRevision, verify };
+  });
+  const cs = yield* publish(languageTag);
+  const en = yield* publish(discoveryEnglish.languageTag);
+  return {
+    second: {
+      ...slice,
+      clientId: storefront.principalId,
+      englishProjectionRevision: en.projectionRevision,
+      legalEntityId,
+      productIds,
+      projectionRevision: cs.projectionRevision,
+      storefrontRegistrationId,
+      tenantId,
+      variantIds,
+    },
+    storefront,
+    verify: cs.verify.pipe(Effect.andThen(en.verify)),
+  };
+});
+
+export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
+  const host = yield* startDiscoveryHost();
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
+  const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
+  const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host, randomUUID());
+  const population = yield* initializePopulation(host);
   const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
   const { axis, dualVariantId, gtinVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
@@ -379,7 +454,19 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ...slice,
     languageTag: discoveryEnglish.languageTag,
   });
-  // The seller-wide English enrollment must not change the reconciled Czech publication.
+  const other = yield* prepareSecondStorefront(host, storefrontAppId);
+  const tenants = {
+    first: {
+      clientId: host.storefront.principalId,
+      legalEntityId,
+      marketId,
+      storefrontAppId,
+      storefrontRegistrationId,
+      tenantId,
+    },
+    second: other.second,
+  };
+  // Neither the English enrollment nor the other seller may change the reconciled Czech publication.
   yield* verifyDiscoveryCodeAttribution({
     ...slice,
     admin,
@@ -475,6 +562,19 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
+  const { bearer: secondBearer } = yield* mintDiscoveryGuestClient({
+    d24BaseUrl: guest.d24BaseUrl,
+    shellBaseUrl: guest.shellBaseUrl,
+    storefront: other.storefront,
+  });
+  yield* other.verify;
+  const finishTenants = yield* startDiscoveryTenants({
+    ...groups,
+    englishProjectionRevision,
+    groupsProof,
+    secondBearer,
+    tenants,
+  });
   const finishCompatibility = yield* startDiscoveryCompatibility({ ...groups, axis, groupsProof });
   const cursor = yield* startDiscoveryCursor({ ...groups, axis });
   const configuration = { ...access, groupsProof, storefrontAppId };
@@ -484,6 +584,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
   const lexicalProof = yield* finishLexical({ configurationProof, productsOnlyProof });
+  const tenantsProof = yield* finishTenants({ configurationProof, productsOnlyProof });
+  yield* other.verify;
   const rankingProof = yield* verifyDiscoveryRanking({
     ...groups,
     configurationProof,
@@ -567,5 +669,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     retailProof,
     revocationProof,
     staffRefusalProof,
+    tenants,
+    tenantsProof,
   };
 });

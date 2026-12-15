@@ -50,6 +50,16 @@ export const isDiscoveryActivationFor = (proof: DiscoveryConfigurationProof, gro
   return receipt !== undefined && receipt.groupsProof === groupsProof;
 };
 
+export const isDiscoveryStorefrontActivation = (
+  proof: DiscoveryConfigurationProof,
+  scope: Pick<DiscoveryConfigurationAccess, 'tenantId' | 'storefrontAppId'>,
+) => {
+  const receipt = receipts.get(proof);
+  return (
+    receipt !== undefined && receipt.tenantId === scope.tenantId && receipt.storefrontAppId === scope.storefrontAppId
+  );
+};
+
 /** A successful activation belongs to this deployment and to the preceding enabled-group observation. */
 export const discoveryConfigurationRevision = (
   proof: typeof Schema.Unknown.Type,

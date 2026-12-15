@@ -25,7 +25,9 @@ export const isDiscoveryGuestProof = (proof: typeof Schema.Unknown.Type, catalog
 };
 
 /** Start with the enrolled machine credential, never an existing bearer or shopper session. */
-export const mintDiscoveryGuestClient = Effect.fnUntraced(function* mintDiscoveryGuestClient(input: GuestInput) {
+export const mintDiscoveryGuestClient = Effect.fnUntraced(function* mintDiscoveryGuestClient(
+  input: Omit<GuestInput, 'catalog'>,
+) {
   const { d24BaseUrl, shellBaseUrl, storefront } = input;
   const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
     baseUrl: shellBaseUrl,

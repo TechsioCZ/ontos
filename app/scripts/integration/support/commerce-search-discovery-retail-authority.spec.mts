@@ -20,6 +20,16 @@ import type { CoreDatabaseExecutor } from '../../../packages/core-runtime/src/db
 import { grantCommercePortalAuthRuntimePrivileges } from '../../../verticals/commerce-customer-context/scripts/bootstrap-portal-auth-runtime-role.mts';
 import { parseCommercePortalAuthDatabaseConfig } from '../../../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
 
+export const seedDiscoveryClient = Effect.fn('Discovery.seedClient')(function* seedClient(
+  admin: PgClient.PgClient,
+  tenantId: string,
+) {
+  const clientId = PrincipalIdSchema.make(randomUUID());
+  yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+    values (${clientId}, ${tenantId}, 'service', 'D26 discovery storefront', 'active')`;
+  return clientId;
+});
+
 /** Shell fixes its workload grants at startup. The client's token-only key cannot recheck a Core binding for CCC. */
 export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(function* prepareRetail(input: {
   readonly admin: PgClient.PgClient;
@@ -53,11 +63,10 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
     }),
   );
 
-  const clientId = PrincipalIdSchema.make(randomUUID());
+  const clientId = yield* seedDiscoveryClient(admin, tenantId);
   const bindingReaderId = PrincipalIdSchema.make(randomUUID());
   yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-    values (${clientId}, ${tenantId}, 'service', 'D26 discovery storefront', 'active'),
-           (${bindingReaderId}, ${tenantId}, 'service', 'D26 Customer Context binding reader', 'active')`;
+    values (${bindingReaderId}, ${tenantId}, 'service', 'D26 Customer Context binding reader', 'active')`;
   const workloads = [{ principalId: clientId, tenantId }];
   const company = { legalEntityId, tenantId };
   const customer = yield* seedPortalIdentity({ admin }, company);

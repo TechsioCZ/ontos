@@ -44,6 +44,8 @@ import {
   groupsScenarioKey,
   gtinScenarioKey,
   guestScenarioKey,
+  tenantAScenarioKey,
+  tenantBScenarioKey,
   localeChangedScenarioKey,
   inventoryScenarioKey,
   lossScenarioKey,
@@ -64,6 +66,7 @@ import { runSearchAcceptance } from '../search-acceptance.mts';
 import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
+import { runTenants, tenants } from './support/commerce-search-discovery-tenants.spec.mts';
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
@@ -155,6 +158,7 @@ const input = Effect.fnUntraced(function* nativeFixture(
 });
 
 // Exercise the real CLI proof reader and selection without writing an artifact or running a suite.
+const czechLexicalArtifactRef = 'h5-r03.jsonl';
 const manifestFile = 'manifest.json';
 const admit = (
   manifest: Effect.Success<ReturnType<typeof produceDiscoveryEvidence>>['manifest'],
@@ -188,7 +192,9 @@ const admit = (
 const lossAfterInventory = (revision: string) => runLoss(revision, undefined, `${revision.split(':')[0]}:2:4:0`);
 
 const observations = Effect.fnUntraced(function* observations(host: Effect.Success<ReturnType<typeof input>>) {
-  const groups = yield* exerciseRefusal(host.composition.revision, host.projectionRevision).run;
+  const refusal = exerciseRefusal(host.composition.revision, host.projectionRevision);
+  const groups = yield* refusal.run;
+  const pair = { ...tenants, first: { ...tenants.first, tenantId: refusal.definitionRef.tenantId } };
   const controls = yield* isolationObservations(host.projectionRevision, groups.configurationProof);
   const loss = yield* lossAfterInventory(host.projectionRevision);
   return {
@@ -202,6 +208,8 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
     rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
+    tenants: pair,
+    tenantsProof: yield* runTenants({ ...host, ...groups, ...controls, tenants: pair }),
   };
 });
 
@@ -783,6 +791,113 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('binds both tenant rows to the same activation, scopes and four projection lanes', () =>
+    Effect.gen(function* tenantIsolation() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)) };
+      const other = yield* observations(basis);
+      const { first, second } = host.tenants;
+      const lexical = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: czechLexicalArtifactRef,
+        scenario: 'czechLexical',
+      });
+      const { configRevision } = lexical.row;
+      const projectionRevision = `a:cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}:b:cs-CZ:${second.projectionRevision}:en-US:${second.englishProjectionRevision}`;
+      const fixtureRecordRefs = [
+        'permitted',
+        'permittedVariant',
+        'setProduct1',
+        'setProduct3',
+        'setProduct5',
+        'englishRule',
+        'secondProduct1',
+        'secondVariant1',
+        'secondProduct2',
+        'sharedSku',
+        'sharedApp',
+      ].map((label) => `fixture:guest-czech-mug:1:${label}`);
+      for (const [scenario, key, opposite, suffix, locale] of [
+        ['tenantA', tenantAScenarioKey, tenantBScenarioKey, 'a', 'cs-CZ'],
+        ['tenantB', tenantBScenarioKey, tenantAScenarioKey, 'b', 'en-US'],
+      ] as const) {
+        const request = { ...host, artifactRef: `h2-01-tenant-${suffix}.jsonl`, scenario };
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        const result = yield* admit(manifest, JSON.stringify(row), key);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+          `commerce/#1705/H2-01/d24-tenant-${suffix}/NATIVE_COMPOSITION`,
+        ]);
+        expect(manifest.basis).toMatchObject({ configRevision, projectionRevision });
+        expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+        expect(row).toMatchObject({
+          caseCount: 18,
+          configRevision,
+          fixtureId: 'disclosure-isolation',
+          projectionRevision,
+          scopedFixtureRefs: {
+            legalEntity: `synthetic-le-${suffix}`,
+            locale,
+            storefront: `synthetic-storefront-${suffix}`,
+            subjectClass: 'guest',
+            tenant: `synthetic-tenant-${suffix}`,
+          },
+        });
+        expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+        const serialized = JSON.stringify({ manifest, row }).replaceAll(projectionRevision, '');
+        for (const value of [
+          ...Object.values(first),
+          ...Object.values(catalog),
+          ...host.limitProductIds,
+          ...second.productIds,
+          ...second.variantIds,
+          second.tenantId,
+          second.clientId,
+          second.marketId,
+          second.legalEntityId,
+          second.storefrontRegistrationId,
+          facts.intent.permittedSku,
+          'offline-category-bearer',
+          'offline-second-bearer',
+          'v1.fixture.',
+          'Kameninová sada jantarová',
+          'tenantsProof',
+        ]) {
+          expect(serialized).not.toContain(value);
+        }
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), opposite));
+        const mixed = { ...row.scopedFixtureRefs, tenant: `synthetic-tenant-${suffix === 'a' ? 'b' : 'a'}` };
+        yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, scopedFixtureRefs: mixed }), key));
+        for (const lane of [
+          host.projectionRevision,
+          host.englishProjectionRevision,
+          second.projectionRevision,
+          second.englishProjectionRevision,
+        ]) {
+          expect(serialized).not.toContain(lane.split(':')[0]);
+          const forged = projectionRevision.replace(lane, `${randomUUID()}:2:4:0`);
+          yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, projectionRevision: forged }), key));
+        }
+        for (const patch of [
+          { tenantsProof: { ...host.tenantsProof } },
+          { tenantsProof: other.tenantsProof },
+          { productsOnlyProof: other.productsOnlyProof },
+          { tenants: other.tenants },
+          { tenants: { first, second: { ...second, legalEntityId: first.legalEntityId } } },
+          { configurationProof: other.configurationProof },
+          { groupsProof: other.groupsProof },
+          { limitProductIds: host.limitProductIds.toReversed() },
+          { projectionRevision: `${randomUUID()}:3:6:0` },
+          { englishProjectionRevision: second.englishProjectionRevision },
+          { tenants: { first, second: { ...second, projectionRevision: `${randomUUID()}:2:4:0` } } },
+          { tenants: { first, second: { ...second, englishProjectionRevision: `${randomUUID()}:2:4:0` } } },
+        ]) {
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+        }
+      }
+    }),
+  );
+
   it.effect('admits only the English locale change bound to the activated Czech cursor and both projections', () =>
     Effect.gen(function* localeChange() {
       const basis = yield* input();
@@ -1233,7 +1348,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [
           'czechLexical',
           czechLexicalScenarioKey,
-          'h5-r03.jsonl',
+          czechLexicalArtifactRef,
           'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION',
           'cs-CZ',
           45,
@@ -1413,7 +1528,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 82 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 86 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1469,6 +1584,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
         [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
         [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+        [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
+        [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
         [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
         [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
@@ -1496,7 +1613,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
         [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
-        [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
+        [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', czechLexicalArtifactRef],
         [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
         [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
@@ -1507,7 +1624,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(82);
+      expect(writes.size).toBe(86);
       expect(writes).toEqual(expected);
     }),
   );
