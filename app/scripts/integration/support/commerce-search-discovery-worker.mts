@@ -61,13 +61,8 @@ export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(fun
 
 type Worker = Pick<ChildProcessSpawner.ChildProcessHandle, 'exitCode' | 'isRunning' | 'kill'>;
 
-/** Even a clean exit before the observation is a failure. The enclosing scope owns the child on interruption. */
-export const waitForDiscoveryWorker = <A, E, R>(child: Worker, idle: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* waitForWorker() {
-    const earlyExit = new Error('Discovery worker exited before idle');
-    const result = yield* Effect.exit(
-      Effect.raceFirst(idle, child.exitCode.pipe(Effect.exit, Effect.andThen(Effect.fail(earlyExit)))),
-    );
+const stopDiscoveryWorker = (child: Worker, earlyExit: Error) =>
+  Effect.gen(function* stopWorker() {
     if (!(yield* child.isRunning)) {
       return yield* Effect.fail(earlyExit);
     }
@@ -75,5 +70,13 @@ export const waitForDiscoveryWorker = <A, E, R>(child: Worker, idle: Effect.Effe
     if ((yield* child.exitCode) !== 0) {
       return yield* Effect.fail(new Error('Discovery worker did not shut down cleanly'));
     }
-    return yield* result;
+    return yield* Effect.void;
   });
+
+/** Even a clean exit before the observation is a failure. */
+export const waitForDiscoveryWorker = <A, E, R>(child: Worker, idle: Effect.Effect<A, E, R>) => {
+  const earlyExit = new Error('Discovery worker exited before idle');
+  return Effect.raceFirst(idle, child.exitCode.pipe(Effect.andThen(Effect.fail(earlyExit)))).pipe(
+    Effect.onExit(() => stopDiscoveryWorker(child, earlyExit)),
+  );
+};

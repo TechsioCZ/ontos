@@ -1,7 +1,7 @@
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { OutboxPayloadSchema } from '@app/commerce-search/outbox/commerce-search-projection-work-requested-v1';
 import { PgClient } from '@effect/sql-pg';
-import { Deferred, Effect, Fiber, Schema } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Schema } from 'effect';
 import { ChildProcessSpawner } from 'effect/process';
 import { Statement } from 'effect/sql';
 import { TestClock } from 'effect/testing';
@@ -13,6 +13,7 @@ import {
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
+import { hostProofTeardown } from '../outbox-worker-host-proof-teardown.mts';
 
 it.effect('joins the governed wake, ordered lease and serving lane revision in one observation', () =>
   Effect.gen(function* checkObservationStatement() {
@@ -157,5 +158,36 @@ it.effect('rejects duplicate evidence and still stops the worker', () =>
     const error = yield* waitForDiscoveryWorker(worker, idle).pipe(Effect.flip);
     expect(error.message).toContain('Discovery runner duplicate');
     expect(yield* worker.isRunning).toBe(false);
+  }),
+);
+
+it('accepts interruption only when worker finalizers did not fail or die', () => {
+  const interrupt = Cause.interrupt();
+  const codes: number[] = [];
+  for (const cause of [
+    interrupt,
+    Cause.combine(interrupt, Cause.fail(new Error('failed'))),
+    Cause.combine(interrupt, Cause.die(new Error('defect'))),
+  ]) {
+    hostProofTeardown(Exit.failCause(cause), (code) => {
+      codes.push(code);
+    });
+  }
+  expect(codes).toEqual([0, 1, 1]);
+});
+
+it.effect('retains the observation failure when shutdown also fails', () =>
+  Effect.gen(function* failedObservationAndShutdown() {
+    const worker = yield* controlledWorker;
+    const cause = yield* Effect.flip(
+      Effect.sandbox(
+        waitForDiscoveryWorker(
+          { ...worker, kill: () => worker.stop(130) },
+          Effect.fail(new Error('observation failed')),
+        ),
+      ),
+    );
+    expect(Cause.pretty(cause)).toContain('observation failed');
+    expect(Cause.pretty(cause)).toContain('Discovery worker did not shut down cleanly');
   }),
 );
