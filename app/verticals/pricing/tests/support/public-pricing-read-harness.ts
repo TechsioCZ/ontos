@@ -75,7 +75,7 @@ import {
   makeActiveApplicationCompositionLayer,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -2071,6 +2071,13 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
       }),
       (value) => value.close().pipe(Effect.orDie),
     );
+    // Product Actions use the real staff writers, which require Core's normal corpus provisioning.
+    yield* provisionFixtureStaffSearch({
+      principalId: fixture.manager.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot: composition,
+      tenantId: fixture.tenantId,
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));
     const runtimeIdentityMatches = yield* fixture.prepareOwner(
       (_transaction, scope) =>
         Effect.succeed(scope.tenantId === fixture.tenantId && scope.principalId === fixture.manager.principalId),
