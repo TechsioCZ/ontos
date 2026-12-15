@@ -915,8 +915,15 @@ it.live(
               )
               .pipe(
                 Stream.fromEffectRepeat,
+                Stream.take(500),
                 Stream.filter((rows) => rows.length > 0),
                 Stream.runHead,
+                Effect.flatMap(
+                  Option.match({
+                    onNone: () => Effect.die('PostgreSQL never observed the profile grant waiting for suspension'),
+                    onSome: () => Effect.void,
+                  }),
+                ),
               );
           }),
         );
