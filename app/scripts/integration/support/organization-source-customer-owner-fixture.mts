@@ -208,6 +208,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
         sourceWrite,
         SOURCE_READ_WORKLOAD,
         'commerce.customer-context.source-profile-proof',
+        'privacy.core.source-processing-check',
         businessRead,
         PROFILE_ICO_WORKLOAD,
         'integration.symmy.source-organization-facts.read',
@@ -221,10 +222,6 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
           values(${randomUUID()},${randomUUID()},${tenantId},${bindingId},${legalEntityId},'active')`;
       }
     }
-    const privacyBindingId = randomUUID();
-    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${privacyBindingId},${randomUUID()},${tenantId},${integration.principalId},'privacy.core.source-processing-check','active')`;
-    yield* admin`insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
-      values(${randomUUID()},${randomUUID()},${tenantId},${privacyBindingId},${legalEntityId},'active')`;
     const key = yield* shell.issueFixtureProviderKey(integration);
     yield* bindCustomerFixtureProviderKey(admin, integration, key.providerKeyId);
     yield* key.acknowledgeBinding;

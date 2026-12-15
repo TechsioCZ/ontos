@@ -12,21 +12,8 @@ interface Decision {
   readonly reasonCodes: readonly string[];
 }
 
-// The command creates an unassigned task. The gate decides its exact record key, not a module-wide grant.
-export const taskProof = (
-  { legalEntityId, tenantId }: { readonly legalEntityId: string; readonly tenantId: string },
-  task: Pick<Task, 'ref' | 'title' | 'ownerPrincipalRef' | 'archivedAt'>,
-  query: string,
-  decisions: readonly Decision[],
-) => {
-  const { moduleId, resourceId, resourceType } = task.ref;
-  if (
-    task.ref.tenantId !== tenantId ||
-    task.ownerPrincipalRef !== undefined ||
-    task.archivedAt !== undefined ||
-    task.title !== `Proof ${query}` ||
-    decisions.length !== witnesses.length
-  ) {
+const observedVisibility = (legalEntityId: string, decisions: readonly Decision[]) => {
+  if (decisions.length !== witnesses.length) {
     return Option.none();
   }
   const visibility = new Map<string, 'allow' | 'deny'>();
@@ -55,7 +42,42 @@ export const taskProof = (
       return Option.none();
     }
   }
-  if (![...visibility.values()].includes('deny')) {
+  return Option.some(Object.fromEntries(visibility));
+};
+
+const terms = (query: string, resourceId: string) => [
+  { query, typed: query.slice(0, -2) },
+  { query: resourceId, typed: null },
+];
+
+// The command creates an unassigned task. The gate decides its exact record key, not a module-wide grant.
+export const taskProof = (
+  { legalEntityId, tenantId }: { readonly legalEntityId: string; readonly tenantId: string },
+  task: Pick<Task, 'ref' | 'title' | 'ownerPrincipalRef' | 'archivedAt'>,
+  query: string,
+  decisions: readonly Decision[],
+  tag: { readonly decisions: readonly Decision[]; readonly query: string; readonly tagId: string },
+) => {
+  const { moduleId, resourceId, resourceType } = task.ref;
+  if (
+    task.ref.tenantId !== tenantId ||
+    task.ownerPrincipalRef !== undefined ||
+    task.archivedAt !== undefined ||
+    task.title !== `Proof ${query}` ||
+    query === tag.query ||
+    witnesses.some(
+      (key) => decisions.find((d) => d.key === key)?.email !== tag.decisions.find((d) => d.key === key)?.email,
+    )
+  ) {
+    return Option.none();
+  }
+  const taskVisibility = observedVisibility(legalEntityId, decisions);
+  const tagVisibility = observedVisibility(legalEntityId, tag.decisions);
+  if (
+    Option.isNone(taskVisibility) ||
+    Option.isNone(tagVisibility) ||
+    ![...Object.values(taskVisibility.value), ...Object.values(tagVisibility.value)].includes('deny')
+  ) {
     return Option.none();
   }
   return Option.some({
@@ -63,13 +85,15 @@ export const taskProof = (
     records: [
       {
         ref: { moduleId, resourceId, resourceType },
-        terms: [
-          { query, typed: query.slice(0, -2) },
-          { query: resourceId, typed: null },
-        ],
-        visibility: Object.fromEntries(visibility),
+        terms: terms(query, resourceId),
+        visibility: taskVisibility.value,
       },
-    ],
+      {
+        ref: { moduleId: 'demo.tagging', resourceId: tag.tagId, resourceType: 'demo.tagging.tag' },
+        terms: terms(tag.query, tag.tagId),
+        visibility: tagVisibility.value,
+      },
+    ] as const,
   });
 };
 

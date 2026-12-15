@@ -26,6 +26,7 @@ import {
 import {
   delegationNamespaceRegistryEffect,
   delegationNamespaceRegistryOf,
+  privacyDispatchOriginatorNamespaces,
 } from './auth/gateway-delegation-namespaces.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
@@ -125,6 +126,7 @@ import {
   API_KEY_GATEWAY_CONTEXT_HEADER,
   GATEWAY_MODULE_NOT_INSTALLED_TYPE,
   GatewayContextResponseSchema,
+  GatewayPrivacyDispatchSubjectSchema,
 } from '@app/shared-contracts';
 import type { ApiKeyGatewayContextRequest, GatewayContextProblem, GatewayRefusalReason } from '@app/shared-contracts';
 import {
@@ -3598,7 +3600,13 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             }),
           );
           yield* refuseStorefrontClientCaller(verified.providerKeyId);
-          const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
+          // Only the finite Privacy dispatch resolves the original human at Privacy. The issuer
+          // independently checks the authenticated module binding and the native dispatch evidence.
+          const delegationNamespaceRegistry = yield* (
+            Schema.is(GatewayPrivacyDispatchSubjectSchema)(payload.subject)
+              ? privacyDispatchOriginatorNamespaces
+              : delegationNamespaceRegistryOf(verified.providerKeyId)
+          ).pipe(
             Effect.catchTag('GatewayDelegationError', (error) =>
               refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
             ),

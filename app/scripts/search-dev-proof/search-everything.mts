@@ -590,6 +590,25 @@ const createTaskReceipt = (session: StaffSession, taskWord: string) =>
 const createTask = (session: StaffSession, taskWord: string) =>
   createTaskReceipt(session, taskWord).pipe(Effect.map((task) => task.ref.resourceId));
 
+const createTagReceipt = (session: StaffSession, tagWord: string) =>
+  Effect.gen(function* createTag() {
+    const tag = yield* governedAction({
+      audience: 'tagging',
+      candidate: {
+        command: { _tag: 'CreateTag', color: 'blue', name: `Proof ${tagWord}`, subjectKinds: ['customer'] },
+        expectedRevision: yield* currentRevision(session, 'tagging', executeTaggingRecords),
+      },
+      execute: executeTaggingCommand,
+      idempotencyKey: `search-everything-${tagWord}`,
+      phase: SEED,
+      schema: TagCreatePayloadSchema,
+      session,
+      step: 'create tag',
+    });
+    yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    return tag;
+  });
+
 const exportTaskProof = (path: string, { config, session, signed, word }: ProofRun) =>
   Effect.gen(function* exportFixture() {
     const { legalEntityId, tenantId } = config.demoTenant;
@@ -624,14 +643,17 @@ const exportTaskProof = (path: string, { config, session, signed, word }: ProofR
       ),
     );
     const task = yield* createTaskReceipt(session, query);
-    const decisions = yield* Effect.all(
-      callers.map(({ principalId, ...caller }) =>
-        Effect.gen(function* explainTask() {
+    const tagQuery = word('stitek');
+    const tag = yield* createTagReceipt(session, tagQuery);
+    const explain = (moduleKey: string, resourceType: string, recordKey: string) =>
+      Effect.forEach(
+        callers,
+        Effect.fnUntraced(function* explainRecord({ principalId, ...caller }: (typeof callers)[number]) {
           const question = {
-            capabilityKey: 'work.tasks.task.read',
+            capabilityKey: `${resourceType}.read`,
             mode: 'run',
             scope: { kind: 'company', legalEntityId },
-            target: { moduleKey: task.ref.moduleId, recordKey: task.ref.resourceId },
+            target: { moduleKey, recordKey },
           };
           const answer = yield* shellPost(
             owner.browser,
@@ -640,15 +662,25 @@ const exportTaskProof = (path: string, { config, session, signed, word }: ProofR
           );
           const { outcome, reasonCodes } = yield* required(
             decodeAnswer(ExplainAccessResponseSchema, answer),
-            `${caller.key} Task access`,
+            `${caller.key} ${resourceType} access`,
           );
           return { ...caller, outcome, reasonCodes };
         }),
-      ),
-    );
+        { concurrency: 1 },
+      );
     const proof = yield* required(
-      taskProof(config.demoTenant, task, query, decisions),
-      'unassigned Task with verified owner access and restricted denial',
+      taskProof(
+        config.demoTenant,
+        task,
+        query,
+        yield* explain(task.ref.moduleId, task.ref.resourceType, task.ref.resourceId),
+        {
+          decisions: yield* explain('demo.tagging', 'demo.tagging.tag', tag.tagId),
+          query: tagQuery,
+          tagId: tag.tagId,
+        },
+      ),
+      'Task and Tag with verified owner access and a restricted denial',
     );
     yield* writeTaskProof(path, proof);
   });
@@ -937,20 +969,7 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
 
     // A tag, found by name and by id.
     const tagWord = word('stitek');
-    const tag = yield* governedAction({
-      audience: 'tagging',
-      candidate: {
-        command: { _tag: 'CreateTag', color: 'blue', name: `Proof ${tagWord}`, subjectKinds: ['customer'] },
-        expectedRevision: yield* currentRevision(session, 'tagging', executeTaggingRecords),
-      },
-      execute: executeTaggingCommand,
-      idempotencyKey: `search-everything-${tagWord}`,
-      phase: SEED,
-      schema: TagCreatePayloadSchema,
-      session,
-      step: 'create tag',
-    });
-    yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    const tag = yield* createTagReceipt(session, tagWord);
     const tagging = yield* readersOf(config, signed, 'demo.tagging.tag', tag.tagId);
     yield* visibility(signed, fallback, 'Tag', tagWord, byId(tag.tagId), tagging);
     yield* visibility(signed, fallback, 'Tag by id', tag.tagId, byId(tag.tagId), tagging, tag.tagId, true);
@@ -1810,6 +1829,12 @@ export const proofRun = Effect.gen(function* prepare() {
     'the DEV proof configuration',
   );
   const signed = yield* signInAll(config);
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(Object.values(signed), ({ browser }) => shellPost(browser, '/auth/sign-out', {}), {
+      concurrency: 1,
+      discard: true,
+    }),
+  );
   const fallback = yield* required(
     Option.flatMap(Option.fromUndefinedOr(signed.owner), ({ compositionRevision }) => compositionRevision),
     OWNER_SIGNED_IN,
@@ -1819,6 +1844,7 @@ export const proofRun = Effect.gen(function* prepare() {
     legalEntityId: config.demoTenant.legalEntityId,
     password: config.accounts.owner.password,
   });
+  yield* Effect.addFinalizer(() => session.client.authentication.signOut({}).pipe(Effect.ignore));
   const token = runToken(yield* newId).slice(2);
   yield* Console.log(`run ${token}`);
   const run: ProofRun = { config, fallback, session, signed, word: (prefix) => `${prefix}${token}` };

@@ -29,9 +29,12 @@ const decisions = witnesses.map((key) => ({
   token: 'never-export',
 }));
 
+const allowed = decisions.map((answer) => ({ ...answer, outcome: 'ALLOWED', reasonCodes: ['allow.granted'] }));
+const tag = { decisions, query: 'stitekabcdefgh', tagId: '191eca12-a5d4-4d60-817e-84b6822aba41' };
+
 it.effect('the receipt produces paired full and prefix checks and an exact-only id without caller secrets', () =>
   Effect.gen(function* checkProof() {
-    const fixture = Option.getOrThrow(taskProof(scope, task, query, decisions));
+    const fixture = Option.getOrThrow(taskProof(scope, task, query, allowed, tag));
     expect(JSON.stringify(fixture)).not.toContain('never-export');
     const proof = yield* decodeStaffProof(fixture);
     const accounts = decisions.map(({ email, key }) => ({
@@ -41,8 +44,15 @@ it.effect('the receipt produces paired full and prefix checks and an exact-only 
       purpose: key,
     }));
     const { questions } = yield* staffOracle(proof, accounts, 1599, 1);
-    expect(questions.length).toBe(12);
-    expect(proof.records[0].visibility).toEqual({
+    expect(questions.length).toBe(24);
+    expect(Object.values(proof.records[0].visibility)).toEqual(['allow', 'allow', 'allow', 'allow']);
+    expect(proof.records[1]?.ref).toEqual({
+      moduleId: 'demo.tagging',
+      resourceId: tag.tagId,
+      resourceType: 'demo.tagging.tag',
+    });
+    expect(proof.records[1]?.terms.map((term) => term.query)).toEqual([tag.query, tag.tagId]);
+    expect(proof.records[1]?.visibility).toEqual({
       'finance@example.test': 'deny',
       'owner@example.test': 'allow',
       'sales@example.test': 'deny',
@@ -55,7 +65,7 @@ it.effect('creates a private file and never replaces an existing proof', () =>
   Effect.gen(function* privateFile() {
     const fs = yield* FileSystem.FileSystem;
     const path = `${yield* fs.makeTempDirectoryScoped()}/proof.json`;
-    const fixture = Option.getOrThrow(taskProof(scope, task, query, decisions));
+    const fixture = Option.getOrThrow(taskProof(scope, task, query, allowed, tag));
     yield* writeTaskProof(path, fixture);
     expect((yield* fs.stat(path)).mode % 0o1000).toBe(0o600);
     expect(yield* Effect.isFailure(writeTaskProof(path, fixture))).toBe(true);
@@ -68,9 +78,24 @@ it('no proof for missing, uncertain, cross-company or all-positive access', () =
     decisions.slice(1),
     decisions.map((answer) => ({ ...answer, legalEntityId: scope.tenantId })),
     decisions.map((answer) => ({ ...answer, reasonCodes: ['unavailable.engine'] })),
-    decisions.map((answer) => ({ ...answer, outcome: 'ALLOWED', reasonCodes: ['allow.granted'] })),
+    allowed,
   ]) {
-    expect(Option.isNone(taskProof(scope, task, query, answers))).toBe(true);
+    expect(Option.isNone(taskProof(scope, task, query, allowed, { ...tag, decisions: answers }))).toBe(true);
   }
-  expect(Option.isNone(taskProof(scope, task, 'different', decisions))).toBe(true);
+  expect(Option.isNone(taskProof(scope, task, 'different', allowed, tag))).toBe(true);
+});
+
+it('keeps mixed decisions per record and rejects a changed witness even with a real denial', () => {
+  const mixed = decisions.map((answer) =>
+    answer.key === 'sales' ? { ...answer, outcome: 'ALLOWED', reasonCodes: ['allow.granted'] } : answer,
+  );
+  const fixture = Option.getOrThrow(taskProof(scope, task, query, mixed, { ...tag, decisions: allowed }));
+  expect(fixture.records[0].visibility['sales@example.test']).toBe('allow');
+  expect(fixture.records[0].visibility['finance@example.test']).toBe('deny');
+  expect(fixture.records[1].visibility['finance@example.test']).toBe('allow');
+  const changed = decisions.map((answer) =>
+    answer.key === 'sales' ? { ...answer, email: 'other@example.test' } : answer,
+  );
+  expect(Option.isNone(taskProof(scope, task, query, mixed, { ...tag, decisions: changed }))).toBe(true);
+  expect(Option.isNone(taskProof(scope, task, query, mixed.slice(1), tag))).toBe(true);
 });
