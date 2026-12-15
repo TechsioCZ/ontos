@@ -70,6 +70,34 @@ const reminder: RentReminderInput = {
   tenantId: '70000000-0000-4000-8000-000000000001',
 };
 
+describe('AKROS order e-mail', () => {
+  test('uses the AKROS brand and the saved quantity and price of a cut', () => {
+    const [line] = baseOrder.lines;
+    if (line === undefined) {
+      throw new Error('Missing fixture order line.');
+    }
+    const [created] = planAkrosOrderEmails(
+      {
+        ...baseOrder,
+        lines: [
+          { ...line, cut: { cutLengthMm: 2000, cuttingGrossMinor: 2400, materialNetMinor: 24_000, pieceCount: 3 } },
+        ],
+      },
+      {
+        enabledSince: '2026-10-01T00:00:00.000Z',
+        legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
+        storefrontUrl: 'https://akros.example.test',
+        tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
+      },
+    );
+    expect(created?.subject).toBe('AKROS – přijali jsme vaši objednávku OBJ-2026-0030');
+    expect(created?.text).toContain(`3 × ${(2000).toLocaleString('cs-CZ')} mm`);
+    expect(created?.text).toContain('314,40 Kč');
+    expect(created?.html).toContain('https://akros.example.test');
+    expect(created?.html).not.toContain('Tým e-shopu ŠroubShop');
+  });
+});
+
 describe('ŠroubShop order e-mail planning', () => {
   test('uses the pseudonym in every subject, signature and HTML header for the fixed demo company', () => {
     for (const event of ['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const) {

@@ -8,12 +8,16 @@ import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
-import { RentReminderInputSchema } from '../../src/dispatcher/contract.ts';
+import {
+  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+  AKROS_CUSTOMER_TENANT_ID,
+  RentReminderInputSchema,
+} from '../../src/dispatcher/contract.ts';
 import { dispatchEmailBatchWith } from '../../src/dispatcher/dispatch.ts';
 import { listDeliveries } from '../../src/dispatcher/ledger.ts';
 import { inDeliveryScope } from '../../src/dispatcher/scope.ts';
 import type { DeliveryScope } from '../../src/dispatcher/scope.ts';
-import { readRentReminders } from '../../src/dispatcher/sources.ts';
+import { readPendingDeliveries, readRentReminders } from '../../src/dispatcher/sources.ts';
 
 const withDatabase = (url: string, name: string) => {
   const parsed = new URL(url);
@@ -122,6 +126,8 @@ const DeliveryTestLive = Layer.effectContext(
       [
         'create schema core',
         'create table core.legal_entities (tenant_id uuid not null, legal_entity_id uuid not null, legal_name text, primary key (tenant_id, legal_entity_id))',
+        'create schema demo_merchandise',
+        'create table demo_merchandise.orders (tenant_id uuid not null, legal_entity_id uuid not null, id text not null, channel text not null, created_at timestamptz not null, document jsonb not null)',
         'create schema finance_billing',
         'create table finance_billing.finance_states (tenant_id uuid not null, legal_entity_id uuid not null, state jsonb not null, primary key (tenant_id, legal_entity_id))',
         'alter table finance_billing.finance_states enable row level security',
@@ -188,6 +194,31 @@ const DeliveryTestLive = Layer.effectContext(
 );
 
 it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch under RLS', (test) => {
+  test.effect('discovers AKROS customer orders only when explicitly configured', () =>
+    Effect.gen(function* verifyCustomerOrderDiscovery() {
+      const { admin } = yield* DeliveryTestFixture;
+      const timestamp = '2026-10-22T06:00:00.000Z';
+      const order = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+        contact: { email: 'test@example.test' },
+        createdAt: timestamp,
+        status: 'NEW',
+      });
+      yield* admin.unsafe('insert into demo_merchandise.orders values ($1, $2, $3, $4, $5, $6::jsonb)', [
+        AKROS_CUSTOMER_TENANT_ID,
+        AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+        'akros-test',
+        'STOREFRONT',
+        timestamp,
+        order,
+      ]);
+      const deliveryId = 'akros-order:akros-test:ORDER_CREATED';
+      expect((yield* readPendingDeliveries(false)).some((row) => row.deliveryId === deliveryId)).toBe(false);
+      expect((yield* readPendingDeliveries(true)).filter((row) => row.deliveryId === deliveryId)).toEqual([
+        { deliveryId, legalEntityId: AKROS_CUSTOMER_LEGAL_ENTITY_ID, tenantId: AKROS_CUSTOMER_TENANT_ID },
+      ]);
+    }),
+  );
+
   test.effect('the runtime role sees no tenant rows without a scope', () =>
     Effect.gen(function* verifyTenantDispatch() {
       const sql = yield* PgClient.PgClient;

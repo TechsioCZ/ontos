@@ -4,6 +4,7 @@ import { EmailDeliveryService } from '@app/email-delivery/server';
 import { emailEnvironment, emailTransport } from '../transport.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';
+import { AKROS_CUSTOMER_LEGAL_ENTITY_ID } from './contract.ts';
 import {
   claim,
   finish,
@@ -153,16 +154,24 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
 ) {
   const { scope } = work;
   const appUrl = environment.ONTOS_PUBLIC_URL ?? 'http://localhost:3020';
-  const orders = yield* readAkrosOrders(scope, work.subjects['akros-order']);
+  const customerOrders = scope.legalEntityId === AKROS_CUSTOMER_LEGAL_ENTITY_ID;
+  const customerStorefrontUrl = environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL;
+  const storefrontUrl = customerOrders
+    ? customerStorefrontUrl
+    : (environment.AKROS_STOREFRONT_PUBLIC_URL ?? 'http://localhost:3070');
+  const orders =
+    storefrontUrl === undefined
+      ? []
+      : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((order) => ({ order, storefrontUrl }));
   const orderEmails = yield* Effect.forEach(
     orders,
-    (order) =>
-      senderFor(scope, 'AKROS', environment, transport.kind).pipe(
+    ({ order, storefrontUrl: orderStorefrontUrl }) =>
+      senderFor(scope, customerOrders ? 'AKROS' : 'ŠroubShop', environment, transport.kind).pipe(
         Effect.map((from) =>
           planAkrosOrderEmails(order, {
             enabledSince,
             legalEntityId: scope.legalEntityId,
-            storefrontUrl: environment.AKROS_STOREFRONT_PUBLIC_URL ?? 'http://localhost:3070',
+            storefrontUrl: orderStorefrontUrl,
             tenantId: scope.tenantId,
           }).map((email) => ({ ...email, from })),
         ),
@@ -221,7 +230,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
         }
         return [];
       }
-      const from = yield* senderFor(scope, 'AKROS', environment, transport.kind);
+      const from = yield* senderFor(scope, customerOrders ? 'AKROS' : 'ŠroubShop', environment, transport.kind);
       return [{ ...plan.email, from }];
     }),
     { concurrency: 1 },
@@ -315,7 +324,8 @@ export const dispatchEmailBatchWith = Effect.fn('EmailDispatch.dispatchEmailBatc
     return { configured: false, processed: 0, skipped: 0 };
   }
   const enabledSince = yield* readEnabledSince;
-  const work = scheduleScopes(yield* readPendingDeliveries, DISPATCH_BATCH_SIZE);
+  const akrosCustomerOrders = environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL !== undefined;
+  const work = scheduleScopes(yield* readPendingDeliveries(akrosCustomerOrders), DISPATCH_BATCH_SIZE);
   const counts = yield* Effect.forEach(work, (item) => dispatchScope(item, enabledSince, transport, environment), {
     concurrency: 1,
   });

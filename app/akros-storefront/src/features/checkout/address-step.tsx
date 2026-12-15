@@ -10,19 +10,23 @@ import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { FormInput } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
 import { AddressFields } from "./address-fields";
+import { SavedCheckoutAddress } from "./saved-checkout-address";
+import type { CheckoutSavedAddress } from "@/ontos/address-book";
 import { validateAddresses } from "@/features/checkout/checkout-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
-export const AddressStep = () => {
+export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedAddress[] }) => {
   const { accountEmail, draft, updateDraft } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { checkout } = useDictionary();
   const copy = checkout.address;
+  const signedIn = (accountEmail ?? "") !== "";
+  const addressBook = signedIn ? addresses : undefined;
   const formRef = useRef<HTMLFormElement>(null);
   const [editing, setEditing] = useState(
     () =>
-      (accountEmail ?? "") === "" ||
+      !signedIn ||
       Object.keys(
         validateAddresses({ ...draft, differentDeliveryAddress: false }, checkout.validation),
       ).length > 0,
@@ -80,7 +84,7 @@ export const AddressStep = () => {
             {checkout.steps.address}
           </h1>
           <StatusText className="sf-checkout-address-intro" size="sm">
-            {(accountEmail ?? "") === "" ? copy.guestIntro : copy.accountIntro}
+            {signedIn ? copy.accountIntro : copy.guestIntro}
           </StatusText>
           {editing ? (
             <div className="sf-checkout-address-fields">
@@ -147,12 +151,20 @@ export const AddressStep = () => {
             {copy.billingAddress}
           </h2>
           {editing ? (
-            <AddressFields
-              address={draft.billing}
-              errors={errors}
+            <SavedCheckoutAddress
+              addresses={addressBook}
+              draft={draft.billing}
+              key={accountEmail}
               onChange={(billing) => updateDraft((current) => ({ ...current, billing }))}
-              prefix="billing"
-            />
+              purpose="BILLING"
+            >
+              <AddressFields
+                address={draft.billing}
+                errors={errors}
+                onChange={(billing) => updateDraft((current) => ({ ...current, billing }))}
+                prefix="billing"
+              />
+            </SavedCheckoutAddress>
           ) : (
             <div className="sf-checkout-address-copy">
               <p>{draft.billing.street}</p>
@@ -188,12 +200,20 @@ export const AddressStep = () => {
             size="sm"
           />
           {draft.differentDeliveryAddress && (
-            <AddressFields
-              address={draft.delivery}
-              errors={errors}
+            <SavedCheckoutAddress
+              addresses={addressBook}
+              draft={draft.delivery}
+              key={accountEmail}
               onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
-              prefix="delivery"
-            />
+              purpose="DELIVERY"
+            >
+              <AddressFields
+                address={draft.delivery}
+                errors={errors}
+                onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
+                prefix="delivery"
+              />
+            </SavedCheckoutAddress>
           )}
         </div>
       </section>

@@ -4,6 +4,8 @@ import { PgClient } from '@effect/sql-pg';
 import { Effect, Match, Schema } from 'effect';
 import type { AgendaRecipientInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
 import {
+  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+  AKROS_CUSTOMER_TENANT_ID,
   AKROS_LEGAL_ENTITY_ID,
   DEMO_TENANT_ID,
   StorefrontInquiryTaskSchema,
@@ -40,11 +42,22 @@ export interface PendingDelivery extends DeliveryScope {
   readonly deliveryId: string;
 }
 
-export const readPendingDeliveries = Effect.gen(function* readPendingDeliveries() {
+export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveries')(function* pendingDeliveries(
+  akrosCustomerOrders: boolean,
+) {
   const sql = yield* PgClient.PgClient;
   return yield* sql<PendingDelivery>`
     select tenant_id::text as "tenantId", legal_entity_id::text as "legalEntityId", delivery_id as "deliveryId"
-    from demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${DEMO_TENANT_ID}::uuid, ${AKROS_LEGAL_ENTITY_ID}::uuid)`;
+    from demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${DEMO_TENANT_ID}::uuid, ${AKROS_LEGAL_ENTITY_ID}::uuid)
+    union
+    select pending.tenant_id::text, pending.legal_entity_id::text, pending.delivery_id
+    from (select 1 where ${akrosCustomerOrders}) enabled
+    cross join lateral demo_email.pending_deliveries(
+      ${PENDING_PAGE_SIZE}, ${AKROS_CUSTOMER_TENANT_ID}::uuid, ${AKROS_CUSTOMER_LEGAL_ENTITY_ID}::uuid
+    ) pending
+    where pending.tenant_id = ${AKROS_CUSTOMER_TENANT_ID}::uuid
+      and pending.legal_entity_id = ${AKROS_CUSTOMER_LEGAL_ENTITY_ID}::uuid
+      and pending.delivery_id like 'akros-order:%'`;
 });
 
 export interface ParsedDeliveryId {

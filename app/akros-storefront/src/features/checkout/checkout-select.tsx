@@ -8,6 +8,7 @@ export const CheckoutSelect = ({
   items,
   label,
   onChange,
+  required = true,
   value,
 }: {
   error?: string;
@@ -15,6 +16,7 @@ export const CheckoutSelect = ({
   items: { label: string; value: string }[];
   label: string;
   onChange: (value: string) => void;
+  required?: boolean;
   value: string;
 }) => {
   const { selectPlaceholder } = useDictionary().checkout.fields;
@@ -25,7 +27,7 @@ export const CheckoutSelect = ({
       id={id}
       items={items}
       onValueChange={({ value: next }) => onChange(next[0] ?? "")}
-      required
+      required={required}
       size="sm"
       validateStatus={hasError ? "error" : "default"}
       value={value ? [value] : []}

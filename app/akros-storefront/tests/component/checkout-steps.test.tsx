@@ -15,12 +15,14 @@ import { browserAt, serveHttp } from "../support/http";
 import { NextRouter } from "../support/router";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
+let signedIn = false;
 afterEach(async () => {
   cleanup();
   await network.idle();
   await network.close();
 });
 beforeEach(async () => {
+  signedIn = false;
   localStorage.clear();
   sessionStorage.clear();
   network = await serveHttp((request) => {
@@ -31,7 +33,7 @@ beforeEach(async () => {
       });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
-      return Response.json({ account: null });
+      return Response.json({ account: signedIn ? { email: "customer@example.test" } : null });
     }
     if (request.method === "GET" && pathname === "/kosik/dodaci-udaje") {
       return new Response("<!doctype html><title>Dodací údaje</title>", {
@@ -95,4 +97,51 @@ it("shows initially empty editable addresses and blocks incomplete delivery data
   expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.email).toBe(
     "entered@example.test",
   );
+});
+
+it("applies the selected saved billing address to the checkout form", async () => {
+  signedIn = true;
+  const user = userEvent.setup();
+  await renderStep(
+    <AppRouterContext.Provider value={publicAppRouterInstance}>
+      <AddressStep
+        addresses={[
+          {
+            city: "Praha",
+            country: "CZ",
+            id: "billing-prague",
+            postalCode: "102 00",
+            purposes: ["BILLING"],
+            street: "Javorová 18",
+          },
+          {
+            city: "Brno",
+            country: "CZ",
+            id: "billing-brno",
+            postalCode: "602 00",
+            purposes: ["BILLING"],
+            street: "Smetanova 22",
+          },
+          {
+            city: "Most",
+            country: "CZ",
+            id: "delivery-only",
+            postalCode: "434 01",
+            purposes: ["DELIVERY"],
+            street: "Dlouhá 7",
+          },
+        ]}
+      />
+    </AppRouterContext.Provider>,
+  );
+  const select = await screen.findByRole("combobox", { name: /Uložená fakturační adresa/u });
+  await user.click(select);
+  expect(screen.queryByRole("option", { name: /Dlouhá 7/u })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "Smetanova 22, 602 00 Brno" }));
+  expect(screen.getByRole("combobox", { name: /^Ulice, č.p./u })).toHaveProperty(
+    "value",
+    "Smetanova 22",
+  );
+  expect(screen.getByLabelText(/^Město/u)).toHaveProperty("value", "Brno");
+  expect(screen.getByLabelText(/^PSČ/u)).toHaveProperty("value", "602 00");
 });

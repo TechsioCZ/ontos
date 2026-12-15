@@ -3,7 +3,12 @@ import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 
 import type { EmailEnvironment } from '../transport-runtime.ts';
 import type { AgendaRecipientInput, PlannedEmail } from './contract.ts';
-import { AKROS_LEGAL_ENTITY_ID, OBCHODNI_FIRMA_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
+import {
+  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+  AKROS_LEGAL_ENTITY_ID,
+  OBCHODNI_FIRMA_LEGAL_ENTITY_ID,
+  SIAMPARK_LEGAL_ENTITY_ID,
+} from './contract.ts';
 import { companyDisplayName } from './templates.ts';
 
 const SenderOverrideKeySchema = Schema.Literals([
@@ -17,6 +22,10 @@ interface KnownSender {
   readonly envKey: typeof SenderOverrideKeySchema.Type;
 }
 const knownSenders = new Map<string, KnownSender>([
+  [
+    AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+    { defaultAddress: 'eshop@akros.demo', displayName: 'AKROS e-shop', envKey: 'AKROS_EMAIL_FROM' },
+  ],
   [
     AKROS_LEGAL_ENTITY_ID,
     { defaultAddress: 'eshop@sroubarna.demo', displayName: 'ŠroubShop e-shop', envKey: 'AKROS_EMAIL_FROM' },

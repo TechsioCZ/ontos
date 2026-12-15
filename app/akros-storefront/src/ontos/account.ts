@@ -41,6 +41,12 @@ const decodeAccount = Schema.decodeUnknownOption(
  */
 const portalRoutes = {
   account: { change: false, method: "GET", path: "/portal-account" },
+  addressBookChange: {
+    change: true,
+    method: "POST",
+    path: "/portal-account/address-book/commands",
+  },
+  addresses: { change: false, method: "GET", path: "/portal-account/addresses" },
   consent: { change: false, method: "GET", path: "/portal-account/consent" },
   consentChange: { change: true, method: "PUT", path: "/portal-account/consent" },
   enrollment: { change: false, method: "GET", path: "/portal-account/enrollment" },
