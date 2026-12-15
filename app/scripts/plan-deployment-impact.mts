@@ -1053,8 +1053,6 @@ export const CONSERVATIVE_FULL_DEPLOY_PATHS: ReadonlySet<string> = new Set([
   'scripts/active-application-composition.mts',
   'scripts/configure-runtime-composition-source.mts',
   'scripts/application-composition-legacy-owners.mts',
-  'scripts/greenfield-composition.mts',
-  'scripts/greenfield-inventory.mts',
   'scripts/initial-composition-cutover-provider.mts',
   'scripts/initial-composition-cutover.mts',
   'scripts/observe-application-composition-backend.mts',
