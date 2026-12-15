@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 
-import { Array as Arr, ConfigProvider, Effect, Order, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Array as Arr, ConfigProvider, Effect, Order, Predicate, Schema } from 'effect';
+import { assert, expect, it } from 'effect-rstest';
 import { isMap, isScalar, isSeq, parse, parseDocument, YAMLMap, YAMLSeq } from 'yaml';
 
 import {
@@ -866,7 +866,7 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
 
   // Storefront-only plans skip the whole block: only a join that allocated state can trigger cleanup.
   const provisioning = steps.slice(mark + 1, push);
-  expect(provisioning).toHaveLength(5);
+  assert(Predicate.isTupleOf(provisioning, 5), 'Expected install, tools, VPN, logins and cleanup before push');
   const [install, tools, vpn, logins, clear] = provisioning;
   for (const step of provisioning) {
     expect(step['continue-on-error'], step.name).toBeUndefined();
@@ -875,32 +875,32 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
     }
   }
   expect(steps.filter(({ uses }) => uses === INSTALL_APP)).toEqual([install]);
-  expect(install?.with).toEqual({ 'install-args': '--trust-lockfile --filter app' });
-  expect(install?.env).toBeUndefined();
-  expect(tools?.run).toContain('npm install --global @zerops/zcli@1.1.3');
-  expect(tools?.env).toBeUndefined();
+  expect(install.with).toEqual({ 'install-args': '--trust-lockfile --filter app' });
+  expect(install.env).toBeUndefined();
+  expect(tools.run).toContain('npm install --global @zerops/zcli@1.1.3');
+  expect(tools.env).toBeUndefined();
   const token = `\${{ secrets.ZEROPS_TOKEN }}`;
-  expect(vpn?.id).toBe('vpn');
-  expect(vpn?.env).toEqual({ ZEROPS_TOKEN: token });
-  expect(vpn?.run).toContain('mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX"');
-  expect(vpn?.run).toMatch(/state-directory=.*cli-path=.*GITHUB_OUTPUT.*vpn up/su);
-  expect(vpn?.run).toContain('vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350');
+  expect(vpn.id).toBe('vpn');
+  expect(vpn.env).toEqual({ ZEROPS_TOKEN: token });
+  expect(vpn.run).toContain('mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX"');
+  expect(vpn.run).toMatch(/state-directory=.*cli-path=.*GITHUB_OUTPUT.*vpn up/su);
+  expect(vpn.run).toContain('vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350');
   expect(deliverApp.env['ZEROPS_PROJECT_ID']).toBe(`\${{ vars.ZEROPS_PROJECT_ID }}`);
   expect(deliverApp.env['ZEROPS_APP_SERVICE_ID']).toBe(`\${{ vars.ZEROPS_APP_SERVICE_ID }}`);
   expect(JSON.stringify(deliverApp.env)).not.toContain('secrets.');
-  expect(logins?.run).toBe('node ops/zerops-stable/stage-logins.mjs');
-  expect(logins?.env).toEqual({ DATABASE_ADMIN_URL: `\${{ secrets.DATABASE_ADMIN_URL }}`, ZEROPS_TOKEN: token });
+  expect(logins.run).toBe('node ops/zerops-stable/stage-logins.mjs');
+  expect(logins.env).toEqual({ DATABASE_ADMIN_URL: `\${{ secrets.DATABASE_ADMIN_URL }}`, ZEROPS_TOKEN: token });
   expect(steps.filter((step) => JSON.stringify(step).includes('secrets.DATABASE_ADMIN_URL'))).toEqual([logins]);
-  expect(clear?.if).toBe("always() && steps.vpn.outputs.state-directory != ''");
-  expect(clear?.env).toEqual({
+  expect(clear.if).toBe("always() && steps.vpn.outputs.state-directory != ''");
+  expect(clear.env).toEqual({
     VPN_CLI_PATH: `\${{ steps.vpn.outputs.cli-path }}`,
     VPN_STATE_DIRECTORY: `\${{ steps.vpn.outputs.state-directory }}`,
     ZEROPS_TOKEN: token,
   });
-  expect(clear?.run).toContain('[[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.*');
-  expect(clear?.run).toContain('vpn clear --project-id "$ZEROPS_PROJECT_ID"');
-  expect(clear?.run).toContain('sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY"');
-  expect(clear?.run).toContain('exit "$cleanup_status"');
+  expect(clear.run).toContain('[[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.*');
+  expect(clear.run).toContain('vpn clear --project-id "$ZEROPS_PROJECT_ID"');
+  expect(clear.run).toContain('sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY"');
+  expect(clear.run).toContain('exit "$cleanup_status"');
   expect(delivery(deliver)).toBe(-1);
   expect(deliver.steps.findIndex(({ uses }) => uses === INSTALL_APP)).toBeGreaterThanOrEqual(0);
 });
