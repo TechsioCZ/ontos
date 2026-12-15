@@ -68,7 +68,7 @@ const routine: ChangeItemView = {
   widening: false,
 };
 const sensitive: ChangeItemView = { ...routine, batchEligible: false, id: 'sensitive', risk: 'sensitive' };
-const widening: ChangeItemView = { ...routine, id: 'widening', widening: true };
+const widening: ChangeItemView = { ...routine, id: 'widening', kind: 'declaration_changed', widening: true };
 const another: ChangeItemView = { ...routine, capabilityKey: 'core.shell.other.read', id: 'another' };
 const previewFor = (
   items: readonly ChangeItemView[],
@@ -587,3 +587,219 @@ it.effect('does not query protected data for anonymous sessions and distinguishe
     }
   }),
 );
+
+it.effect('chooses a role, mode and record scope without a suggestion and reconsiders a tenant decline', () =>
+  Effect.gen(function* reconsider() {
+    const user = userEvent.setup();
+    const after = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({
+      capabilityKey: routine.capabilityKey,
+      kind: 'read',
+      modes: ['run', 'propose'],
+      risk: 'routine',
+      selectors: ['all', 'assigned'],
+    });
+    const item: ChangeItemView = {
+      ...routine,
+      declaration: { after },
+      history: [{ decision: 'decline', id: 'decline-id', roles: [] }],
+      roleNames: { readers: 'Readers' },
+      status: 'declined',
+      suggestedRoleIds: [],
+      suggestedRoles: [],
+    };
+    const preview = rstest.fn(makeClient([item]).preview);
+    show([item], { ...makeClient([item]), preview });
+    const button = screen.getByRole('button', { name: key('reconsider') });
+    expect(button.hasAttribute('disabled')).toBe(true);
+    for (const name of ['Readers', 'shell.accessAdmin.mode.run', 'shell.accessAdmin.role.scopeAssigned']) {
+      yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name })));
+    }
+    yield* Effect.promise(() => user.click(button));
+    expect(preview.mock.calls.map((call) => call[2])).toEqual([
+      [
+        {
+          itemId: item.id,
+          modes: ['run'],
+          reconsiderDeclineId: 'decline-id',
+          roleIds: ['readers'],
+          selector: 'assigned',
+        },
+      ],
+    ]);
+    expect(screen.getByRole('button', { name: key('adopt') })).toBeTruthy();
+  }),
+);
+
+it('offers a server-approved new routine batch even when it adds cells', () => {
+  expect(
+    canPreviewDecision(
+      [
+        { ...routine, widening: true },
+        { ...another, widening: true },
+      ],
+      'adopt',
+    ),
+  ).toBe(true);
+});
+
+it('does not present an unavailable backlog as an empty list', () => {
+  render(
+    <ChangesFeature client={makeClient([])} initial={{ items: [], nextCursor: null }} initialNotice="unavailable" />,
+    { wrapper: ShellCopy },
+  );
+  expect(screen.queryByText(key('empty'))).toBeNull();
+});
+
+it.effect('previews a prior release item against the current head and echoes the exact choice when confirming', () => {
+  const itemId = '10000000-0000-4000-8000-000000000002';
+  const roleId = '10000000-0000-4000-8000-000000000003';
+  const catalogSnapshotId = '10000000-0000-4000-8000-000000000001';
+  const current = '10000000-0000-4000-8000-000000000004';
+  const prior = '10000000-0000-4000-8000-000000000005';
+  const item: ChangeItemView = {
+    ...routine,
+    catalogSnapshotId,
+    currentCatalogSnapshotId: current,
+    history: [{ decision: 'decline', id: prior, roles: [] }],
+    id: itemId,
+    status: 'declined',
+  };
+  const choices = [
+    { itemId, modes: ['run'], reconsiderDeclineId: prior, roleIds: [roleId], selector: 'assigned' },
+  ] as const;
+  const bff = makeShellBff({
+    decideAccessChanges: () =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(DecideAccessChangesResponseSchema)({
+          catalogSnapshotId: current,
+          decisionIds: [],
+          legalEntityId: null,
+          skipped: [],
+        }),
+      ),
+    previewAccessChanges: () =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(PreviewAccessChangesResponseSchema)({
+          affectedAgentCount: 0,
+          affectedHumanCount: 0,
+          individualItemIds: [],
+          items: [
+            {
+              addedCells: [],
+              affectedAgentCount: 0,
+              affectedHumanCount: 0,
+              batchEligible: false,
+              capabilityKey: item.capabilityKey,
+              catalogSnapshotId,
+              declaration: {},
+              holders: [],
+              id: itemId,
+              kind: 'new',
+              lineageFrom: [],
+              removedCells: [],
+              requiresIndividualDecision: false,
+              risk: 'routine',
+              status: 'declined',
+              suggestedRoleIds: [roleId],
+              widens: true,
+            },
+          ],
+          legalEntityId: null,
+          previewToken: 'preview-token',
+          requiresNamedEffect: false,
+          roleChanges: [],
+          skipped: [],
+        }),
+      ),
+  });
+  return Effect.gen(function* exactReconsideration() {
+    const preview = yield* liveChangesClient.preview([item], 'adopt', choices);
+    expect(previewMatchesSelection(preview, [item], 'adopt')).toBe(true);
+    yield* liveChangesClient.decide(preview, 'intent-key');
+    expect(bff.requests).toHaveLength(2);
+    for (const request of bff.requests) {
+      expect(request.body).toMatchObject({
+        catalogSnapshotId: current,
+        itemIds: [itemId],
+        legalEntityId: null,
+        roleChoices: choices,
+      });
+    }
+  }).pipe(Effect.provide(bff.layer));
+});
+
+it.effect('reads back only the recorded role effects after a lost response and never retries automatically', () =>
+  Effect.gen(function* lostResponse() {
+    const user = userEvent.setup();
+    const recorded: ChangeItemView = {
+      ...twoRoles,
+      history: [{ decision: 'adopt', id: 'decision', roles: [{ revisionId: 'revision-A', roleId: 'role-readers' }] }],
+      status: 'adopted',
+    };
+    const decide = rstest.fn(() => Effect.fail(new ChangesClientFailure({ reason: 'unavailable' })));
+    const list = rstest.fn(() => Effect.succeed({ items: [recorded], nextCursor: null }));
+    show([twoRoles], { ...makeClient([twoRoles]), decide, list });
+    yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: 'Editors' })));
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('previewAdopt') })));
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: key('adopt') })));
+    yield* Effect.promise(() => screen.findByText(key('unconfirmed')));
+    expect(screen.queryByText('shell.accessAdmin.common.saved')).toBeNull();
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'shell.accessAdmin.common.refresh' })));
+    yield* Effect.promise(() => screen.findByText(key('history.adopt')));
+    expect(screen.getByText(/revision-A/u).textContent).toContain('Readers');
+    expect(screen.getByText(/revision-A/u).textContent).not.toContain('Editors');
+    expect(screen.queryByRole('button', { name: key('previewAdopt') })).toBeNull();
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  }),
+);
+
+it('separates routine additions from routine removals in the same release', () => {
+  const removal = { ...another, kind: 'removed' as const };
+  expect(canPreviewDecision([routine, removal], 'adopt')).toBe(false);
+  expect(canPreviewDecision([{ ...removal, id: 'other' }, removal], 'adopt')).toBe(true);
+});
+
+it.effect('binds an undo with no adoption item views to the selected adopted item and its confirmation', () => {
+  const catalogSnapshotId = '10000000-0000-4000-8000-000000000001';
+  const id = '10000000-0000-4000-8000-000000000002';
+  const adopted: ChangeItemView = { ...sensitive, catalogSnapshotId, id, status: 'adopted' };
+  const bff = makeShellBff({
+    decideAccessChanges: () =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(DecideAccessChangesResponseSchema)({
+          catalogSnapshotId,
+          decisionIds: [],
+          legalEntityId: null,
+          skipped: [],
+        }),
+      ),
+    previewAccessChanges: () =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(PreviewAccessChangesResponseSchema)({
+          affectedAgentCount: 0,
+          affectedHumanCount: 0,
+          individualItemIds: [],
+          items: [],
+          legalEntityId: null,
+          previewToken: 'undo-token',
+          requiresNamedEffect: false,
+          roleChanges: [],
+          skipped: [],
+        }),
+      ),
+  });
+  return Effect.gen(function* confirmUndo() {
+    const preview = yield* liveChangesClient.preview([adopted], 'undo');
+    expect(previewMatchesSelection(preview, [adopted], 'undo')).toBe(true);
+    expect(canConfirmPreview(preview, [])).toBe(false);
+    expect(canConfirmPreview(preview, [id])).toBe(true);
+    yield* liveChangesClient.decide(preview, 'undo-key');
+    expect(bff.requests.at(-1)?.body).toMatchObject({
+      catalogSnapshotId,
+      decision: 'undo',
+      itemIds: [id],
+      previewToken: 'undo-token',
+    });
+  }).pipe(Effect.provide(bff.layer));
+});

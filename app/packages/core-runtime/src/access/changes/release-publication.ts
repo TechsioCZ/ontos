@@ -1,13 +1,13 @@
-import { Clock, DateTime, Effect, Result, Schema } from 'effect';
+import { Clock, DateTime, Effect, Result } from 'effect';
 
-import { TrustedPrincipalContextSchema } from '../../actions/principal-context.ts';
+import { publicationScope } from './publication-scope.ts';
 import type { AccessCatalogModule } from '../../authorization/access-declaration.ts';
-import type { OperationalScope } from '../../operations/context.ts';
 import { releaseRefusal } from '../catalog/errors.ts';
 import type { AccessCatalogReleaseError } from '../catalog/errors.ts';
 import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../catalog/release.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
-import { ModuleKeySchema } from '../ids.ts';
+import { withOptional } from '../decision/optional.ts';
+import { owedReleases, requireCompleteHandoff } from './handoff.ts';
 import type { CatalogSnapshotId, RoleId } from '../ids.ts';
 import type { AccessChangeItem, CatalogSnapshot } from '../model.ts';
 import { diffCatalogSnapshots, lineageParents } from './catalog-diff.ts';
@@ -23,8 +23,7 @@ import { projectionIssueOf } from './prospective-projection.ts';
 /*
  * The publication of a later release (#1553). Only the promotion job runs it, after the migrations:
  *
- *   1. the composition's declarations of every module a tenant has installed, or that the current
- *      release already carries, become the successor release when their content differs;
+ *   1. the full approved Composition becomes the successor when canonical content changes;
  *   2. every tenant gets one pending Novinky item per change of every release published after the one
  *      it started on, for the modules it has installed.
  *
@@ -35,11 +34,7 @@ import { projectionIssueOf } from './prospective-projection.ts';
  */
 
 export interface PublishAccessReleaseInput {
-  /**
-   * Tenants that may be left unable to reconcile by the release (see `frozen`), named on purpose. A tenant
-   * the release would freeze that is not named here refuses the publication.
-   */
-  readonly acceptFrozen?: readonly string[];
+  readonly approvedCompositionRevision?: string;
   /** Plans and reports without publishing or recording anything. */
   readonly check?: boolean;
   /** Every module the promoted build declares. */
@@ -64,6 +59,7 @@ export interface AccessReleaseReport {
    * every revocation recorded but not projected until its roles are repaired.
    */
   readonly frozen: readonly { readonly issue: string; readonly tenantId: string }[];
+  readonly incompleteTenants: readonly string[];
   /** `publication_required` is only reported by a check: the build differs from the current release. */
   readonly outcome: 'kept_current' | 'no_release_yet' | 'publication_required' | 'published' | 'unchanged';
   /** Items this run recorded; a repeated run records none. */
@@ -108,14 +104,8 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   input: PublishAccessReleaseInput,
   releases: readonly CatalogSnapshot[],
   current: CatalogSnapshot,
-  installedModuleKeys: ReadonlySet<string>,
 ) {
-  const moduleKeys = new Set<string>([...installedModuleKeys, ...current.entries.map(({ moduleKey }) => moduleKey)]);
-  const releasedModuleKeys = yield* Schema.decodeUnknownEffect(Schema.Array(ModuleKeySchema))(
-    [...moduleKeys].toSorted(),
-  ).pipe(Effect.mapError((issue) => releaseRefusal('access_catalog_release_declarations_refused', issue.message)));
   const built = buildAccessCatalogRelease({
-    installedModuleKeys: releasedModuleKeys,
     modules: input.modules,
     publishedAt: successorInstant(yield* Clock.currentTimeMillis, current),
   });
@@ -231,36 +221,16 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   releases: readonly CatalogSnapshot[],
 ) {
   const publication = yield* AccessReleasePublicationStore;
-  const order = new Map<string, number>(releases.map(({ id }, index) => [id, index]));
   const releasesById = new Map(releases.map((release) => [release.id, release]));
-  // A tenant without a role holds no configuration to change; its bootstrap pins the current release.
-  const started = Math.min(
-    releases.length,
-    ...tenant.revisions.map(({ catalogSnapshotId }) => order.get(catalogSnapshotId) ?? releases.length),
-  );
-  const steps = releases.slice(started + 1).flatMap((release, offset) => {
-    const previous = releases[started + offset];
-    return previous === undefined ? [] : [{ previous, release, releasesById, tenant, tenantId }];
+  const steps = owedReleases(tenant.revisions, releases);
+  if (steps === null) {
+    return yield* releaseRefusal('access_catalog_release_snapshot_refused', 'A Role pins an unavailable release');
+  }
+  const items = yield* Effect.forEach(steps, (step) => itemsOfRelease({ ...step, releasesById, tenant, tenantId }), {
+    concurrency: 1,
   });
-  const items = yield* Effect.forEach(steps, itemsOfRelease, { concurrency: 1 });
   return yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));
 });
-
-/** The identity the planner reads under; no person of any tenant. */
-const PUBLICATION_ACTOR = '00000000-0000-4000-8000-000000000a11';
-
-/** Nobody acts here: reading a tenant's intent needs a request scope, and the planner writes nothing. */
-const publicationScope = (tenantId: string) =>
-  Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-    authBindingId: PUBLICATION_ACTOR,
-    authContextRef: 'job:access-catalog-publication',
-    authMethod: 'session',
-    principalId: PUBLICATION_ACTOR,
-    tenantId,
-  }).pipe(
-    Effect.map((context) => ({ ...context, correlationId: 'access-catalog-publication' }) satisfies OperationalScope),
-    Effect.mapError((issue) => releaseRefusal('access_catalog_release_declarations_refused', issue.message)),
-  );
 
 /** Why the compiler would refuse the tenant once the successor is the newest declaration, if it would. */
 const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freezeOfEffect(
@@ -283,11 +253,14 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
   function* publishAccessCatalogReleaseEffect(input: PublishAccessReleaseInput) {
     const store = yield* AccessChangesStore;
     const publication = yield* AccessReleasePublicationStore;
-    const releases = yield* store.loadReleaseHistory().pipe(Effect.mapError(storeRefusal));
+    const releases = yield* store
+      .loadReleaseHistory(undefined, input.approvedCompositionRevision)
+      .pipe(Effect.mapError(storeRefusal));
     const current = releases.at(-1);
     if (current === undefined) {
       const empty: AccessReleaseReport = {
         frozen: [],
+        incompleteTenants: [],
         outcome: 'no_release_yet',
         recordedItems: 0,
         tenants: 0,
@@ -295,72 +268,97 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       };
       return empty;
     }
-    const tenantIds = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
-    const tenants = yield* Effect.forEach(
-      tenantIds,
-      (tenantId) =>
-        publication.loadTenant(tenantId).pipe(
-          Effect.mapError(storeRefusal),
-          Effect.map((tenant) => ({ tenant, tenantId })),
-        ),
-      { concurrency: 1 },
-    );
-    const planned = yield* planSuccessor(
-      input,
-      releases,
-      current,
-      new Set(tenants.flatMap(({ tenant }) => [...tenant.installedModuleKeys])),
+    const [tenantIds, planned] = yield* Effect.all(
+      [publication.loadTenantIds().pipe(Effect.mapError(storeRefusal)), planSuccessor(input, releases, current)],
+      { concurrency: 2 },
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
     const frozen =
       successor === undefined
         ? []
         : (yield* Effect.forEach(
-            tenants,
-            ({ tenantId }) =>
+            tenantIds,
+            (tenantId) =>
               freezeOf(successor, tenantId).pipe(
                 Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
               ),
             { concurrency: 1 },
           )).flat();
     if (input.check === true) {
+      const pending = yield* Effect.forEach(
+        tenantIds,
+        (tenantId) =>
+          publication.loadTenant(tenantId).pipe(
+            Effect.flatMap((tenant) => requireCompleteHandoff(tenant, tenantId, tenant.installedModuleKeys, releases)),
+            Effect.result,
+          ),
+        { concurrency: 1 },
+      );
       const checked: AccessReleaseReport = {
         catalogSnapshotId: current.id,
         frozen,
+        incompleteTenants: tenantIds.filter((_, index) => { const result = pending[index]; return result === undefined || Result.isFailure(result); }),
         outcome: planned.outcome === 'published' ? 'publication_required' : planned.outcome,
         recordedItems: 0,
-        tenants: tenants.length,
+        tenants: tenantIds.length,
         unpublished: planned.unpublished,
       };
       return checked;
     }
-    const accepted = new Set<string>(input.acceptFrozen);
-    const refused = frozen.filter(({ tenantId }) => !accepted.has(tenantId));
-    if (refused.length > 0) {
+    if (frozen.length > 0) {
       return yield* releaseRefusal(
         'access_catalog_release_tenants_would_freeze',
-        `publishing would leave ${refused.length} tenant(s) unable to reconcile, so a revocation would stay recorded but not projected: ${refused
+        `publishing would leave ${frozen.length} tenant(s) unable to reconcile, so a revocation would stay recorded but not projected: ${frozen
           .map(({ issue, tenantId }) => `${tenantId} (${issue.slice(0, 240)})`)
-          .join('; ')}. Repair their roles first, or name them to accept it`,
+          .join('; ')}. Repair their roles before publishing`,
       );
     }
     if (successor !== undefined) {
       yield* store
-        .publishCatalog({ expectedCurrentId: current.id, snapshot: successor })
+        .publishCatalog(
+          withOptional(
+            { expectedCurrentId: current.id, snapshot: successor },
+            'approvedCompositionRevision',
+            input.approvedCompositionRevision,
+          ),
+        )
         .pipe(Effect.mapError(storeRefusal));
     }
-    const history = successor === undefined ? releases : [...releases, successor];
+    // A lost or stale global result cannot be downgraded to an isolated tenant failure.
+    const history = yield* store
+      .loadReleaseHistory(undefined, input.approvedCompositionRevision)
+      .pipe(Effect.mapError(storeRefusal));
+    const head = history.at(-1);
+    const expected = successor ?? current;
+    if (
+      head?.id !== expected.id ||
+      head.digest !== expected.digest ||
+      catalogReleaseDigest(head.entries) !== catalogReleaseDigest(expected.entries)
+    ) {
+      return yield* releaseRefusal(
+        'access_catalog_release_snapshot_refused',
+        'Published catalog readback does not match the candidate',
+      );
+    }
+    // A tenant may have bootstrapped on the predecessor while the operator was checking it.
+    const recipients = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
     const recorded = yield* Effect.forEach(
-      tenants,
-      ({ tenant, tenantId }) => recordTenantItems(tenantId, tenant, history),
+      recipients,
+      (tenantId) =>
+        publication.loadTenant(tenantId).pipe(
+          Effect.mapError(storeRefusal),
+          Effect.flatMap((tenant) => recordTenantItems(tenantId, tenant, history)),
+          Effect.result,
+        ),
       { concurrency: 1 },
     );
     const report: AccessReleaseReport = {
-      catalogSnapshotId: (successor ?? current).id,
+      catalogSnapshotId: head.id,
       frozen,
+      incompleteTenants: recipients.filter((_, index) => { const result = recorded[index]; return result === undefined || Result.isFailure(result); }),
       outcome: planned.outcome,
-      recordedItems: recorded.reduce((total, count) => total + count, 0),
-      tenants: tenants.length,
+      recordedItems: recorded.reduce((total, result) => total + (Result.isSuccess(result) ? result.success : 0), 0),
+      tenants: recipients.length,
       unpublished: planned.unpublished,
     };
     return report;

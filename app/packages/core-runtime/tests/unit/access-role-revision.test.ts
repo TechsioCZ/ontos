@@ -535,6 +535,7 @@ const projection: TenantProjectionWrite = {
 const changesOf = (roles: readonly RoleWithRevision[]): AccessChangesState => ({
   decisions: [],
   items: [],
+  releaseForGrant: () => catalog.id,
   revisions: roles.map(({ revision }) => revision),
   roles: [...roles],
 });

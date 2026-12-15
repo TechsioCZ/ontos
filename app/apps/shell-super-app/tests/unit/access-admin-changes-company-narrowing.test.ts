@@ -432,3 +432,24 @@ it.effect('answers 503 — never a shorter list — when a company’s authority
     expect(failure.status).toBe(503);
   }),
 );
+
+it.effect('refuses a hidden company role chosen for a readable item before calling Core', () =>
+  Effect.gen(function* hiddenExplicitRole() {
+    const { bff, calls } = fixture();
+    const roleChoices = [{ itemId: A_ITEM, roleIds: [B_ROLE] }] as const;
+    const failure = yield* Effect.flip(bff.preview(headers(), { ...previewPayload([A_ITEM]), roleChoices }));
+    expect(failure.status).toBe(409);
+    expectNothingOfCompanyB(JSON.stringify(failure));
+    expect(calls.preview).toBe(0);
+    const refused = yield* Effect.flip(
+      bff.decide(headers(), {
+        ...decidePayload([A_ITEM], 'adopt'),
+        decision: 'adopt',
+        previewToken: FINGERPRINT,
+        roleChoices,
+      }),
+    );
+    expect(refused.status).toBe(409);
+    expect(calls.adopt).toBe(0);
+  }),
+);

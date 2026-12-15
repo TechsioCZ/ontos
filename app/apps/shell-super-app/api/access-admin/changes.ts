@@ -263,8 +263,13 @@ const plainEntry = (entry: CatalogSnapshotEntry) =>
 /** One released declaration: the entry's own facts without where it is listed, plus what it rides on. */
 const plainDeclaration = (entry: CatalogSnapshotEntry) => {
   const { moduleKey: _moduleKey, placement: _placement, ...facts } = plainEntry(entry);
+  const paths = withOptional(facts, entry.fields === undefined ? {} : { fields: [...entry.fields] });
+  const meaning = withOptional(
+    paths,
+    entry.meaningVersion === undefined ? {} : { meaningVersion: entry.meaningVersion },
+  );
   return withOptional(
-    withOptional(facts, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
+    withOptional(meaning, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
     entry.ephemeral === undefined ? {} : { ephemeral: entry.ephemeral },
   );
 };
@@ -380,8 +385,15 @@ export const accessChangesWire = Object.freeze({
 const contractFailure = (issue: { readonly message: string }): AccessAdminProblem =>
   accessAdminInternalProblem(`the Novinky answer did not match its published contract: ${issue.message}`);
 
+interface HistoricalEffect {
+  readonly decision: AccessChangesView['decisions'][number]['decision'];
+  readonly id: string;
+  readonly roles: readonly { readonly revisionId: string; readonly roleId: string }[];
+}
+
 /** The part of the tenant's Novinky one person's company authority covers (O88). */
 interface ReadableChanges {
+  readonly history: ReadonlyMap<string, readonly HistoricalEffect[]>;
   readonly items: readonly AccessChangesItemView[];
   /** The ids of the roles shown, which bound every role id an answer may carry. */
   readonly roleIds: ReadonlySet<string>;
@@ -396,8 +408,24 @@ interface ReadableChanges {
 const readableChangesOf = (view: AccessChangesView, readable: RoleReadScope): ReadableChanges => {
   const roles = view.roles.filter((role) => roleIsReadable(readable, role.legalEntityId));
   const roleIds = new Set<string>(roles.map(({ roleId }) => roleId));
-  const items = view.items.filter(({ suggestedRoleIds }) => suggestedRoleIds.every((roleId) => roleIds.has(roleId)));
-  return { items, roleIds, roles };
+  const history = new Map<string, HistoricalEffect[]>();
+  const hidden = new Set<string>();
+  for (const decision of view.decisions) {
+    const effects = decision.roleRevisionIds.flatMap((revisionId) => {
+      const roleId = view.roleIdsByRevision?.get(revisionId);
+      return roleId !== undefined && roleIds.has(roleId) ? [{ revisionId, roleId }] : [];
+    });
+    if (effects.length !== decision.roleRevisionIds.length) {
+      hidden.add(decision.itemId);
+    }
+    const records = history.get(decision.itemId) ?? [];
+    records.push({ decision: decision.decision, id: decision.id, roles: effects });
+    history.set(decision.itemId, records);
+  }
+  const items = view.items.filter(
+    ({ id, suggestedRoleIds }) => !hidden.has(id) && suggestedRoleIds.every((roleId) => roleIds.has(roleId)),
+  );
+  return { history, items, roleIds, roles };
 };
 
 /** The companies a view's roles live in: Core's own facts, never a request's company. */
@@ -414,21 +442,20 @@ const itemsUnavailable = (itemIds: readonly string[]): AccessAdminProblem =>
     reason: `one of ${itemIds.join(', ')} is not part of this tenant's changes`,
   });
 
-/** The roles an administrator chose, in the plain arrays Core takes; absent stays absent. */
-const roleChoicesOf = (
-  choices: readonly { readonly itemId: string; readonly roleIds: readonly string[] }[] | undefined,
-): { readonly roleChoices?: readonly { readonly itemId: string; readonly roleIds: readonly string[] }[] } =>
-  choices === undefined
-    ? {}
-    : { roleChoices: choices.map(({ itemId, roleIds }) => ({ itemId, roleIds: [...roleIds] })) };
+const roleChoicesOf = (choices: PreviewAccessChangesPayload['roleChoices']) =>
+  choices === undefined ? {} : { roleChoices: choices };
 
-/** A selection names only items this person may see; anything else reads like a missing item. */
+/** A selected role can be outside the suggestions, but never outside the operation's read scope. */
 const requireReadableItems = (
   changes: ReadableChanges,
   itemIds: readonly string[],
+  choices?: PreviewAccessChangesPayload['roleChoices'],
 ): Effect.Effect<void, AccessAdminProblem> => {
   const shown = new Set<string>(changes.items.map(({ id }) => id));
-  return itemIds.every((itemId) => shown.has(itemId)) ? Effect.void : Effect.fail(itemsUnavailable(itemIds));
+  const readable = choices?.every((choice) => choice.roleIds.every((id) => changes.roleIds.has(id))) ?? true;
+  return readable && itemIds.every((itemId) => shown.has(itemId))
+    ? Effect.void
+    : Effect.fail(itemsUnavailable(itemIds));
 };
 
 /** Every role id one answer carries, so a preview can be proved to stay inside the shown roles. */
@@ -458,7 +485,9 @@ const pageOf = (
   const next = start + payload.limit;
   return Schema.decodeUnknownEffect(ListAccessChangesResponseSchema)({
     catalogSnapshotId: release?.catalogSnapshotId ?? null,
-    items: view.items.slice(start, next).map(plainChange),
+    items: view.items
+      .slice(start, next)
+      .map((item) => ({ ...plainChange(item), history: view.history.get(item.id) ?? [] })),
     nextCursor: next < view.items.length ? String(next) : null,
     roles: view.roles.map(plainRole),
     writeAvailability: accessChangesWire.writeAvailability(writeAvailability),
@@ -612,7 +641,7 @@ export const makeAccessChangesBff = (context: Context.Context<AccessChangesBffCo
     const { readable: changes, view } = yield* readable(admitted, accessChangesDeclarations.previewTenant);
     // Authority first: an item outside it is refused before Core plans it, so no Core refusal can
     // name one of its roles.
-    yield* requireReadableItems(changes, payload.itemIds);
+    yield* requireReadableItems(changes, payload.itemIds, payload.roleChoices);
     if (view.release === undefined || view.release.catalogSnapshotId !== payload.catalogSnapshotId) {
       return yield* Effect.fail(
         accessAdminConflictProblem('the published release moved since this screen was read; reload Novinky'),
@@ -668,7 +697,11 @@ export const makeAccessChangesBff = (context: Context.Context<AccessChangesBffCo
     // Core refuses a role outside the decider's configuration basis, but its refusal names that role;
     // the company authority is therefore decided here first, so such an item reads like a missing one.
     const { readable: changes } = yield* readable(admitted, accessChangesDeclarations.decideTenant);
-    yield* requireReadableItems(changes, payload.itemIds);
+    yield* requireReadableItems(
+      changes,
+      payload.itemIds,
+      payload.decision === 'decline' ? undefined : payload.roleChoices,
+    );
     const receipt = yield* decideCommand(admitted.scope, payload, idempotencyKey);
     return yield* Schema.decodeUnknownEffect(DecideAccessChangesResponseSchema)({
       catalogSnapshotId: receipt.catalogSnapshotId,

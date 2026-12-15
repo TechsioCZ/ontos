@@ -122,6 +122,7 @@ export const ApplicationCompositionSchema = Schema.Struct({
   revision: sha256,
   schemaVersion: Schema.Literal(ONTOS_APPLICATION_COMPOSITION_SCHEMA_VERSION),
   shell: Schema.Struct({
+    accessCatalogSha256: Schema.optionalKey(sha256),
     contributionAbi: ApplicationCompositionVersionedIdentitySchema,
     coreCapabilities: Schema.Array(ApplicationCompositionVersionedIdentitySchema).check(Schema.isMaxLength(128)),
     deployment: ApplicationCompositionShellDeploymentSchema,
@@ -138,6 +139,7 @@ export type ApplicationComposition = typeof ApplicationCompositionSchema.Type;
  * shared singletons are observed from the Shell's own Module Federation manifest, not restated here.
  */
 export const OntosShellRuntimeContractSchema = Schema.Struct({
+  accessCatalogSha256: Schema.optionalKey(sha256),
   contributionAbi: ApplicationCompositionVersionedIdentitySchema,
   coreCapabilities: Schema.Array(ApplicationCompositionVersionedIdentitySchema),
   deployment: ApplicationCompositionShellDeploymentSchema,
@@ -486,6 +488,7 @@ const assertObservedRuntime = Effect.fnUntraced(function* checkRuntime(
   runtime: ApplicationCompositionCandidateEvidence['runtime'],
 ) {
   if (
+    shell.accessCatalogSha256 !== runtime.accessCatalogSha256 ||
     identityKey(shell.contributionAbi) !== identityKey(runtime.contributionAbi) ||
     !sameDeployment(shell.deployment, runtime.deployment) ||
     !sameArtifact(shell.runtimeContract, runtime.runtimeContract) ||

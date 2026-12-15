@@ -6,19 +6,29 @@ import { Array as EffectArray, Config, Console, Effect, FileSystem, Layer, Optio
 import type { PlatformError } from 'effect/PlatformError';
 import { Command, Flag } from 'effect/cli';
 
-import {
-  AccessCatalogDescriptorSchema,
-  AccessCatalogModuleSchema,
+import { AccessCatalogArtifactModulesSchema } from '../packages/core-runtime/src/access/catalog/module-schema.ts';
+import type {
+  AccessCatalogArtifactDescriptor,
+  AccessCatalogArtifactModule,
 } from '../packages/core-runtime/src/access/catalog/module-schema.ts';
-import { AccessActorSchema } from '../packages/core-runtime/src/authorization/access-declaration.ts';
+
 import { loadStageAccessModules } from './stage-access-catalog.mts';
 import type { StageAccessCatalogError } from './stage-access-catalog.mts';
+
+export {
+  AccessCatalogArtifactDescriptorSchema,
+  AccessCatalogArtifactModulesSchema,
+} from '../packages/core-runtime/src/access/catalog/module-schema.ts';
+export type {
+  AccessCatalogArtifactDescriptor,
+  AccessCatalogArtifactModule,
+} from '../packages/core-runtime/src/access/catalog/module-schema.ts';
 
 /**
  * `authorization:catalog:artifact` — the pinned catalog artifact (O69).
  *
- * Core never scans source code. A stage or local bootstrap compiles a tenant's release from the
- * declarations of the installed modules, so it needs that declaration set as data. This command
+ * Core never scans source code. Each build pins its declarations from this inventory. Bootstrap and
+ * publication select only the approved Composition's pins, including retained owners. This command
  * derives it with the repository catalog scan and writes one deterministic, committed JSON document
  * that deployments ship beside the workspace; `--check` proves the committed document is current.
  *
@@ -30,31 +40,6 @@ export const ACCESS_CATALOG_ARTIFACT_SCHEMA_VERSION = 1 as const;
 
 /** The shipped document, relative to the workspace root (`app/`). */
 export const AUTHORIZATION_CATALOG_ARTIFACT_PATH = 'topology/authorization-catalog.json';
-
-/**
- * The module caller a descriptor pins (D5): core's own `accessActor` fields, so a hand-edited artifact with an
- * empty, repeated or malformed caller list is refused. Core's descriptor decoder would strip `actor`, so the
- * artifact decodes with this schema instead.
- */
-const ArtifactActorSchema = Schema.Struct({
-  callers: AccessActorSchema.fields.callers,
-  subject: AccessActorSchema.fields.subject,
-  subjectWorkloads: AccessActorSchema.fields.subjectWorkloads,
-});
-
-export const AccessCatalogArtifactDescriptorSchema = Schema.Struct({
-  ...AccessCatalogDescriptorSchema.fields,
-  actor: Schema.optionalKey(ArtifactActorSchema),
-});
-export type AccessCatalogArtifactDescriptor = typeof AccessCatalogArtifactDescriptorSchema.Type;
-
-export const AccessCatalogArtifactModulesSchema = Schema.Array(
-  Schema.Struct({
-    ...AccessCatalogModuleSchema.fields,
-    descriptors: Schema.Array(AccessCatalogArtifactDescriptorSchema),
-  }),
-);
-export type AccessCatalogArtifactModule = (typeof AccessCatalogArtifactModulesSchema.Type)[number];
 
 export const AccessCatalogArtifactSchema = Schema.Struct({
   modules: AccessCatalogArtifactModulesSchema,

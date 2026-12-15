@@ -260,7 +260,7 @@ const INFRASTRUCTURE_PHASES = {
 } as const;
 
 /** The committed declaration set a release is published from, whatever directory the repository root is. */
-const CATALOG_ARTIFACT_PATH = /(?:^|\/)topology\/authorization-catalog\.json$/u;
+const CATALOG_ARTIFACT_PATH = /(?:^|\/)topology\/authorization-catalog(?:\/[a-f0-9]{64})?\.json$/u;
 
 const GIT_EXECUTABLE = '/usr/bin/git';
 const PACKAGE_MANIFEST = 'package.json';
@@ -990,7 +990,7 @@ const isMigrationChange = (changedPath: string): boolean =>
     changedPath,
   ) ||
   // The publish step and the migrator's reminder read the catalog the migrator artifact carries.
-  changedPath === 'topology/authorization-catalog.json' ||
+  CATALOG_ARTIFACT_PATH.test(changedPath) ||
   changedPath === 'packages/core-runtime/src/install/spicedb-database-config.ts' ||
   // The migrator provisions the dedicated database identities and grants from these manifests.
   changedPath === 'packages/core-runtime/src/db/database-identities.ts' ||

@@ -1,7 +1,9 @@
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContract } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { PENDING_FIELD_GROUP_SUFFIX } from '@app/core-runtime/access/enforcement';
 import type {
+  ReleasedFieldPathsService,
   AccessDecisionService,
   ListAccessDimension,
   ListManyInput,
@@ -51,7 +53,7 @@ import type {
   InstalledModuleCatalogUnavailableError,
   ShellInstalledCatalog,
 } from '../modules/installed-module-catalog.ts';
-import { ontosSearchAdoption } from './adoption.ts';
+import { ontosSearchAdoption, releasedSearchGates } from './adoption.ts';
 import type {
   OntosSearchAdoption,
   OntosSearchAdoptionReport,
@@ -120,6 +122,7 @@ export interface OntosSearchAdmissionDependencies {
   readonly release: (
     catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
   ) => Effect.Effect<OntosSearchRelease, ShellProviderUnavailableError>;
+  readonly releasedFieldPaths: ReleasedFieldPathsService;
 }
 
 /** The governed operation one discovery runs in: its trusted scope and its trusted operation time. */
@@ -430,7 +433,10 @@ const decideQuestion = (
     return [];
   }
   const predicate = row.predicate.value;
-  const covered = carrier.fieldGates.map((_gate, index) => {
+  const covered = carrier.fieldGates.map(({ group }, index) => {
+    if (group.key.endsWith(PENDING_FIELD_GROUP_SUFFIX)) {
+      return false;
+    }
     const field = fields[index];
     return field !== undefined && coversAdmittedRows(field, predicate);
   });
@@ -685,7 +691,26 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   if (active.length === 0 && activeReports.length === 0) {
     return yield* noPopulation([]);
   }
-  const { authorized, reports } = yield* decideUnits(dependencies.access, active, activeReports, operation);
+  // Publication can advance independently of the cached composition. Rebind the
+  // field gates in this admission's transaction, keeping the owner's fingerprint.
+  const governed = yield* Effect.forEach(
+    active,
+    (indexed) => {
+      const { listRead } = indexed.registration;
+      if (listRead === undefined) {
+        return Effect.succeed([]);
+      }
+      return dependencies.releasedFieldPaths.governed(listRead.accessDeclaration.key, listRead.accessFieldGroups).pipe(
+        Effect.mapError((failure) => unavailable(failure._tag)),
+        Effect.map((groups) => {
+          const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
+          return fieldGates === undefined ? [] : [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }];
+        }),
+      );
+    },
+    { concurrency: 1 },
+  );
+  const { authorized, reports } = yield* decideUnits(dependencies.access, governed.flat(), activeReports, operation);
   if (authorized.length === 0) {
     return yield* noPopulation(reports);
   }

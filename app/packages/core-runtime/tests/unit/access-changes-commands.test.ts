@@ -29,7 +29,7 @@ import {
 /*
  * The one batch rule of Novinky (guarantee 2, D7c; P10's safety requirement): an item may be adopted
  * together with others only when it is pending in the very release being adopted, its effective risk
- * is routine, and the adoption widens no role. This is computed in Core from the cells the decision
+ * is routine, and no existing capability widens. This is computed in Core from the cells the decision
  * would write — never from the item's risk, and never in the browser.
  */
 
@@ -60,7 +60,7 @@ const withEntry = (value: CatalogSnapshotEntry): ReadonlyMap<string, CatalogSnap
   new Map([[value.key, value]]);
 
 describe('Novinky batch rule', () => {
-  test('a routine capability a role does not hold yet widens, so it is never a one-click batch', () => {
+  test('a genuinely new routine capability is explicitly batchable even when it adds a cell', () => {
     const catalogEntry = entry({ key: 'party.registry.party.read', kind: 'read', risk: 'routine' });
     const facts = itemDecisionFactsOf({
       entries: withEntry(catalogEntry),
@@ -70,7 +70,7 @@ describe('Novinky batch rule', () => {
     });
 
     expect(facts.widens).toBe(true);
-    expect(facts.batchEligible).toBe(false);
+    expect(facts.batchEligible).toBe(true);
     expect(facts.addedCells).toHaveLength(1);
     expect(facts.removedCells).toHaveLength(0);
     expect(facts.addedCells[0]?.roleId).toBe(ROLE);
@@ -141,7 +141,7 @@ describe('Novinky batch rule', () => {
     }
   });
 
-  test('a capability with several record scopes cannot be adopted blind, so it is never batchable', () => {
+  test('a new routine capability with several record scopes is eligible pending an explicit preview target', () => {
     const catalogEntry = entry({
       key: 'party.registry.party.read',
       kind: 'read',
@@ -156,7 +156,7 @@ describe('Novinky batch rule', () => {
     });
 
     expect(facts.widens).toBe(true);
-    expect(facts.batchEligible).toBe(false);
+    expect(facts.batchEligible).toBe(true);
     expect(facts.addedCells).toHaveLength(0);
   });
 

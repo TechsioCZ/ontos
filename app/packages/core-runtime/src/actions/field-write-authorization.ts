@@ -1,3 +1,4 @@
+import { individualFieldPaths } from '../access/enforcement/released-field-paths.ts';
 import { Effect, Option, Schema } from 'effect';
 
 import type { AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
@@ -139,7 +140,7 @@ const refusalOf = <Payload>(
 export const authorizeDeclaredFieldWrites = <Payload>(
   input: FieldWriteAuthorizationInput<Payload>,
 ): Effect.Effect<FieldWriteAuthorization> => {
-  const groups = input.groups.length === 0 ? NO_FIELD_WRITE_GROUPS : input.groups;
+  const groups = input.groups.length === 0 ? NO_FIELD_WRITE_GROUPS : individualFieldPaths(input.groups);
   if (groups.length === 0) {
     return Effect.succeed({ outcome: 'allowed' });
   }

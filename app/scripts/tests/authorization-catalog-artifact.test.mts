@@ -1,3 +1,7 @@
+import {
+  accessCatalogOwnerPin,
+  readApprovedAccessCatalog,
+} from '../../packages/core-runtime/src/access/catalog/approval.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -56,7 +60,9 @@ export const ${slug}Action = defineAction(
 );
 `;
 
-const ZETA_ACTION_SOURCE = actionSource('zeta.core', 'zeta.core.thing.do', 'alpha');
+const retainedOwner = 'zeta.core';
+const freshOwner = 'alpha.core';
+const ZETA_ACTION_SOURCE = actionSource(retainedOwner, 'zeta.core.thing.do', 'alpha');
 
 const modulesOf = (sources: readonly { readonly file: string; readonly source: string }[]) =>
   Effect.gen(function* modulesOfEffect() {
@@ -65,6 +71,7 @@ const modulesOf = (sources: readonly { readonly file: string; readonly source: s
     return yield* Schema.decodeUnknownEffect(AccessCatalogArtifactModulesSchema)(catalog.modules);
   });
 
+const MODULE_CALLERS = "'commerce-order', 'catalog'";
 const ACTOR_ACTION_FILE = 'verticals/alpha/src/actions/actor.action.ts';
 const actorActionSource = (callers: string, subjectWorkloads?: string) => `
 const MODULE_KEY = 'alpha.core' as const;
@@ -118,7 +125,7 @@ const withTempRoot = <A, E, R>(use: (root: string) => Effect.Effect<A, E, R>) =>
 it.effect('orders modules and descriptors canonically regardless of scan order', () =>
   Effect.gen(function* ordersCanonically() {
     const alpha = ZETA_ACTION_SOURCE;
-    const beta = actionSource('alpha.core', 'alpha.core.thing.do', 'beta');
+    const beta = actionSource(freshOwner, 'alpha.core.thing.do', 'beta');
     const forward = yield* modulesOf([
       { file: ZETA_ACTION_FILE, source: alpha },
       { file: ALPHA_ACTION_FILE, source: beta },
@@ -127,7 +134,7 @@ it.effect('orders modules and descriptors canonically regardless of scan order',
       { file: ALPHA_ACTION_FILE, source: beta },
       { file: ZETA_ACTION_FILE, source: alpha },
     ]);
-    expect(sortAccessCatalogModules(forward).map((module) => module.moduleId)).toEqual(['alpha.core', 'zeta.core']);
+    expect(sortAccessCatalogModules(forward).map((module) => module.moduleId)).toEqual([freshOwner, retainedOwner]);
     expect(yield* renderAccessCatalogArtifact(forward)).toBe(yield* renderAccessCatalogArtifact(reversed));
   }),
 );
@@ -172,7 +179,7 @@ it.effect('refuses an artifact whose schema version is unknown', () =>
 it.effect('pins the module callers of a declared carrier with sorted callers', () =>
   Effect.gen(function* pinsCallers() {
     const rendered = yield* renderAccessCatalogArtifact(
-      yield* modulesOf([{ file: ACTOR_ACTION_FILE, source: actorActionSource("'commerce-order', 'catalog'") }]),
+      yield* modulesOf([{ file: ACTOR_ACTION_FILE, source: actorActionSource(MODULE_CALLERS) }]),
     );
     const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(rendered);
     expect(parsed.modules[0]?.descriptors[0]?.actor).toStrictEqual({
@@ -214,7 +221,7 @@ it.effect('pins declared subject workloads in canonical order and omits them whe
 it.effect('refuses a hand-edited artifact whose module callers are empty or repeated', () =>
   Effect.gen(function* refusesMalformedCallers() {
     const rendered = yield* renderAccessCatalogArtifact(
-      yield* modulesOf([{ file: ACTOR_ACTION_FILE, source: actorActionSource("'commerce-order', 'catalog'") }]),
+      yield* modulesOf([{ file: ACTOR_ACTION_FILE, source: actorActionSource(MODULE_CALLERS) }]),
     );
     for (const callers of ['[]', '["catalog", "catalog"]']) {
       yield* withTempRoot((root) =>
@@ -228,6 +235,26 @@ it.effect('refuses a hand-edited artifact whose module callers are empty or repe
         }),
       );
     }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('rejects a changed module caller even when the catalog key and declaration are unchanged', () =>
+  Effect.gen(function* verifyActorPin() {
+    const original = yield* renderAccessCatalogArtifact(
+      yield* modulesOf([{ file: ACTOR_ACTION_FILE, source: actorActionSource(MODULE_CALLERS) }]),
+    );
+    yield* withTempRoot((root) =>
+      Effect.gen(function* replaceCaller() {
+        const location = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+        yield* Effect.promise(() => writeFile(location, original));
+        const shell = yield* accessCatalogOwnerPin(root, 'shell-super-app');
+        const approved = yield* accessCatalogOwnerPin(root, freshOwner);
+        const changed = original.replace('"commerce-order"', '"inventory"');
+        expect(changed).not.toBe(original);
+        yield* Effect.promise(() => writeFile(location, changed));
+        expect((yield* Effect.flip(readApprovedAccessCatalog(root, [shell, approved]))).reason).toContain(freshOwner);
+      }),
+    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -359,5 +386,53 @@ it.effect(
       expect(`${refused.stdout}${refused.stderr}`).toContain('--application-live');
       // A refusal is the reason alone, without a stack trace.
       expect(refused.stderr).not.toContain('\n    at ');
+      const forced = spawnSync(
+        process.execPath,
+        [PUBLISH_SCRIPT, '--application-live', '--accept-frozen-tenants', 'tenant'],
+        { encoding: 'utf-8' },
+      );
+      expect(forced.status).toBe(1);
+      expect(forced.stderr + forced.stdout).toContain('--accept-frozen-tenants');
     }),
+);
+
+const writeInventory = (location: string, selected: readonly unknown[]) =>
+  Effect.promise(() => writeFile(location, JSON.stringify({ modules: selected, schemaVersion: 1 })));
+
+it.effect('uses the approved owners and retained pins, refusing missing evidence before publication', () =>
+  Effect.gen(function* selectiveRelease() {
+    const modules = yield* modulesOf([
+      { file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE },
+      { file: ALPHA_ACTION_FILE, source: actionSource(freshOwner, 'alpha.core.thing.do', 'beta') },
+    ]);
+    yield* withTempRoot((root) =>
+      Effect.gen(function* verifySelection() {
+        const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+        yield* writeInventory(current, modules);
+        const shell = yield* accessCatalogOwnerPin(root, 'shell-super-app');
+        const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
+        const fresh = yield* accessCatalogOwnerPin(root, freshOwner);
+        const receipts = [shell, retained, fresh];
+        expect((yield* readApprovedAccessCatalog(root, [shell, fresh])).map(({ moduleId }) => moduleId)).toEqual([
+          freshOwner,
+        ]);
+        yield* writeInventory(
+          current,
+          modules.filter(({ moduleId }) => moduleId === freshOwner),
+        );
+        expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).reason).toContain(retainedOwner);
+        const archive = path.join(root, 'topology', 'authorization-catalog');
+        yield* Effect.promise(() => mkdir(archive));
+        const retainedFile = path.join(archive, `${retained.accessCatalogSha256}.json`);
+        yield* writeInventory(retainedFile, []);
+        expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).reason).toContain(retainedOwner);
+        yield* writeInventory(retainedFile, modules);
+        const selected = yield* readApprovedAccessCatalog(root, receipts);
+        expect(selected.map(({ moduleId }) => moduleId).toSorted()).toEqual([freshOwner, retainedOwner]);
+        expect(
+          (yield* Effect.flip(readApprovedAccessCatalog(root, [shell, { owner: retainedOwner }]))).reason,
+        ).toContain(retainedOwner);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

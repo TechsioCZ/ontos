@@ -45,6 +45,7 @@ export const AccessActionKeySchema = Schema.String.check(Schema.isMinLength(3), 
   Schema.brand('AccessActionKey'),
 );
 const accessMode = Schema.Literals(['run', 'propose', 'approve']);
+const recordScope = Schema.Literals(['all', 'assigned', 'entrusted', 'team']);
 const accessRisk = Schema.Literals(['routine', 'sensitive', 'critical']);
 const lifecycleStatus = Schema.Literals(['active', 'revoked', 'expired']);
 const changePreviewDecision = Schema.Literals(['adopt', 'undo']);
@@ -179,7 +180,7 @@ export const AccessCatalogEntrySchema = Schema.Struct({
   moduleKey: AccessModuleKeySchema,
   placement: Schema.Struct({ group: text, level: Schema.Literals(['basic', 'extended', 'manage']) }),
   risk: accessRisk,
-  selectors: Schema.Array(Schema.Literals(['all', 'assigned', 'entrusted', 'team'])),
+  selectors: Schema.Array(recordScope),
 });
 /** One declaration as a release published it: what an administrator compares before deciding. */
 export const AccessDeclarationFactsSchema = Schema.Struct({
@@ -187,7 +188,9 @@ export const AccessDeclarationFactsSchema = Schema.Struct({
   capabilityKey: AccessCapabilityKeySchema,
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(text),
+  fields: Schema.optionalKey(Schema.Array(text)),
   kind: AccessCatalogEntrySchema.fields.kind,
+  meaningVersion: Schema.optionalKey(text),
   modes: Schema.NonEmptyArray(accessMode),
   parentKey: Schema.optionalKey(AccessCapabilityKeySchema),
   risk: accessRisk,
@@ -575,7 +578,7 @@ export const AccessChangeHolderSchema = Schema.Struct({
   roleId: AccessRoleIdSchema,
 });
 export const AccessCellChangeSchema = Schema.Struct({ cell: AccessCellSchema, roleId: AccessRoleIdSchema });
-/** batchEligible is server-computed from pending + routine + non-widening in the current release;
+/** batchEligible is computed by Core from the current release and the exact effect;
  * requiresIndividualDecision only names the risk tier and is NEVER a safe batch criterion. */
 export const AccessChangeSchema = Schema.Struct({
   addedCells: Schema.Array(AccessCellChangeSchema),
@@ -590,6 +593,15 @@ export const AccessChangeSchema = Schema.Struct({
     before: Schema.optionalKey(AccessDeclarationFactsSchema),
   }),
   entry: Schema.optionalKey(AccessCatalogEntrySchema),
+  history: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        decision: Schema.Literals(['adopt', 'decline', 'undo']),
+        id: AccessChangeDecisionIdSchema,
+        roles: Schema.Array(Schema.Struct({ revisionId: AccessRoleRevisionIdSchema, roleId: AccessRoleIdSchema })),
+      }),
+    ),
+  ),
   holders: Schema.Array(AccessChangeHolderSchema),
   id: AccessChangeItemIdSchema,
   kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed']),
@@ -608,13 +620,13 @@ export const ListAccessChangesResponseSchema = Schema.Struct({
   roles: Schema.Array(AccessRoleSchema),
   writeAvailability: Schema.Struct({ available: Schema.Boolean, reason: Schema.String }),
 });
-/**
- * The suggested roles an administrator chose to adopt one item into (D7). An item without an entry keeps
- * every suggested role; a role the item does not suggest is refused, never added.
- */
+/** A chosen Role effect, revalidated by Core at preview and commit. */
 export const AccessChangeRoleChoiceSchema = Schema.Struct({
   itemId: AccessChangeItemIdSchema,
+  modes: Schema.optionalKey(Schema.NonEmptyArray(accessMode).check(Schema.isUnique())),
+  reconsiderDeclineId: Schema.optionalKey(AccessChangeDecisionIdSchema),
   roleIds: Schema.NonEmptyArray(AccessRoleIdSchema).check(Schema.isUnique()),
+  selector: Schema.optionalKey(recordScope),
 });
 export const PreviewAccessChangesPayloadSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,

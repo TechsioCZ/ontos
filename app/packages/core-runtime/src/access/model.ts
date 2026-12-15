@@ -150,8 +150,9 @@ const catalogEntryEphemeralIssue = (entry: {
     : `${entry.key} is ephemeral and supports only run mode (O22)`;
 };
 
-export const CatalogSnapshotEntrySchema = Schema.Struct({
+const catalogEntryFields = Schema.Struct({
   amountInput: Schema.optionalKey(LabelSchema),
+  meaningVersion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u))),
   /** Present only for a short-lived proof that cannot wait for an approval (O22). */
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(LabelSchema),
@@ -176,7 +177,21 @@ export const CatalogSnapshotEntrySchema = Schema.Struct({
   placement: Schema.Struct({ group: LabelSchema, level: PlacementLevelSchema }),
   risk: AccessRiskSchema,
   selectors: Schema.Array(RecordSelectorSchema).check(Schema.isUnique()),
-}).check(Schema.makeFilter(catalogEntryParentIssue), Schema.makeFilter(catalogEntryEphemeralIssue));
+});
+export const CatalogSnapshotEntrySchema = catalogEntryFields.check(
+  Schema.makeFilter(catalogEntryParentIssue),
+  Schema.makeFilter(catalogEntryEphemeralIssue),
+);
+
+/** Old rows did not record paths. Preserve their absence as unknown, never infer paths from today's code. */
+export const StoredCatalogEntrySchema = catalogEntryFields.check(
+  Schema.makeFilter((entry) =>
+    FIELD_GROUP_KINDS.has(entry.kind) && entry.fields === undefined
+      ? catalogEntryParentIssue({ ...entry, fields: [] })
+      : catalogEntryParentIssue(entry),
+  ),
+  Schema.makeFilter(catalogEntryEphemeralIssue),
+);
 export type CatalogSnapshotEntry = typeof CatalogSnapshotEntrySchema.Type;
 
 /** The release is closed: a field group's parent is one of its own entries, never a missing key. */
@@ -199,18 +214,21 @@ const catalogParentIssue = ({ entries }: { readonly entries: readonly CatalogSna
 };
 
 /** Immutable release catalog. Role revisions pin one snapshot; new keys never join a level silently. */
-export const CatalogSnapshotSchema = Schema.Struct({
-  digest: CatalogDigestSchema,
-  entries: Schema.Array(CatalogSnapshotEntrySchema),
-  id: CatalogSnapshotIdSchema,
-  publishedAt: Schema.Date,
-}).check(
-  Schema.makeFilter(
-    (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>
-      new Set(snapshot.entries.map(({ key }) => key)).size === snapshot.entries.length || 'Catalog keys are unique',
-  ),
-  Schema.makeFilter(catalogParentIssue),
-);
+const catalogSchema = (entry: typeof CatalogSnapshotEntrySchema) =>
+  Schema.Struct({
+    digest: CatalogDigestSchema,
+    entries: Schema.Array(entry),
+    id: CatalogSnapshotIdSchema,
+    publishedAt: Schema.Date,
+  }).check(
+    Schema.makeFilter(
+      (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>
+        new Set(snapshot.entries.map(({ key }) => key)).size === snapshot.entries.length || 'Catalog keys are unique',
+    ),
+    Schema.makeFilter(catalogParentIssue),
+  );
+export const CatalogSnapshotSchema = catalogSchema(CatalogSnapshotEntrySchema);
+export const StoredCatalogSnapshotSchema = catalogSchema(StoredCatalogEntrySchema);
 export type CatalogSnapshot = typeof CatalogSnapshotSchema.Type;
 
 /** Exactly one context. A tenant context is explicit, never a missing legal entity. */

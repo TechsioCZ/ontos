@@ -414,6 +414,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       decision: text('decision').$type<AccessChangeDecisionKind>().notNull(),
       decisionId: uuid('decision_id').primaryKey(),
       itemId: uuid('item_id').notNull(),
+      receiptJson: jsonb('receipt_json'),
       roleRevisionIds: uuid('role_revision_ids').array().notNull(),
       tenantId: tenantId(),
       undoesDecisionId: uuid('undoes_decision_id'),

@@ -778,6 +778,7 @@ it.live('does not repeat already journaled SQL because an owner artifact changed
 for (const [changedPath, owed] of [
   ['topology/authorization-catalog.json', true],
   ['app/topology/authorization-catalog.json', true],
+  [`topology/authorization-catalog/${'a'.repeat(64)}.json`, true],
   [PUBLISH_COMMAND_PATH, false],
   [TOPOLOGY_PATH, false],
 ] as const) {

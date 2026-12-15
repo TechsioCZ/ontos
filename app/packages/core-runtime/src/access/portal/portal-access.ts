@@ -1,3 +1,4 @@
+import { configuredCell } from '../catalog/compatibility.ts';
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Result, Schema } from 'effect';
@@ -40,7 +41,7 @@ import type {
   AccessProvenanceExecutorKind,
   AccessProvenanceRecordKind,
 } from '../intent/write-provenance.ts';
-import { ACCESS_MODEL_PARSE_OPTIONS, CatalogSnapshotEntrySchema, CellSchema } from '../model.ts';
+import { ACCESS_MODEL_PARSE_OPTIONS, StoredCatalogEntrySchema, CellSchema } from '../model.ts';
 import type { CatalogSnapshot, CatalogSnapshotEntry, Cell } from '../model.ts';
 import type { AccessPortalRole } from './portal-role.ts';
 
@@ -301,7 +302,7 @@ const provenanceRecorder =
           )
           .pipe(Effect.asVoid, unavailable('The provenance of the portal access could not be written'));
 
-const decodeEntry = Schema.decodeUnknownResult(CatalogSnapshotEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
+const decodeEntry = Schema.decodeUnknownResult(StoredCatalogEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeCells = Schema.decodeUnknownResult(Schema.Array(CellSchema), ACCESS_MODEL_PARSE_OPTIONS);
 
 interface ReleaseEntryRow {
@@ -488,7 +489,7 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
   if (head === undefined) {
     return yield* accessPortalRefusal('access_portal_role_refused', `Portal role ${input.role.key} has no revision`);
   }
-  const cells = decodeCells(head.cellsJson);
+  const cells = decodeCells(head.cellsJson.map(configuredCell));
   if (Result.isFailure(cells)) {
     return yield* accessPortalRefusal('access_portal_role_refused', `Portal role ${input.role.key} has invalid cells`);
   }

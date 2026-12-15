@@ -1,0 +1,1 @@
+ALTER TABLE "core"."access_change_decisions" ADD COLUMN "receipt_json" jsonb;

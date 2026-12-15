@@ -461,6 +461,7 @@ export const OntosDeploymentIdentitySchema = Schema.Struct({
 });
 
 export const OntosModuleDeploymentContractSchema = Schema.Struct({
+  accessCatalogSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   deployment: OntosDeploymentIdentitySchema,
   manifest: OntosSerializedModuleManifestSchema,
   runtime: Schema.Struct({

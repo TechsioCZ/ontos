@@ -2,7 +2,12 @@ import { AccessDeclarationSchema, AccessFieldGroupSchema, ReadHandlerUnavailable
 import type { OperationalScope } from '@app/core-runtime';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
-import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
+import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
+import {
+  accessDecisionUnavailable,
+  governedFieldGroups,
+  makeTestAccessDecision,
+} from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, TestGateAnswer } from '@app/core-runtime/access/enforcement';
 import type {
   CoreSearchStaffEntryWriteInput,
@@ -416,6 +421,7 @@ interface WorldOptions {
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
   readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
+  readonly releasedFieldPaths?: OntosSearchAdmissionDependencies['releasedFieldPaths'];
 }
 
 /**
@@ -457,6 +463,7 @@ const recordingWorld = (
         }),
     },
     release: ontosSearchRelease,
+    releasedFieldPaths: options.releasedFieldPaths ?? { governed: (_parent, groups) => Effect.succeed(groups) },
   });
   const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
   const search = {
@@ -703,6 +710,54 @@ it.effect('an expired composition authority searches nothing despite granted lis
   }),
 );
 
+const publishedPartyGroup = (path: string) => ({
+  ...identityGroup,
+  fields: [path] as const,
+  key: CapabilityKeySchema.make(PARTY_IDENTITY),
+  modes: ['run'] as const,
+  parentKey: CapabilityKeySchema.make(PARTY_LIST),
+});
+
+const releasedPartyFields = (path: string): OntosSearchAdmissionDependencies['releasedFieldPaths'] => ({
+  governed: (parent, groups) =>
+    Effect.succeed(parent === PARTY_LIST ? governedFieldGroups(parent, groups, [publishedPartyGroup(path)]) : groups),
+});
+
+it.effect('a Party name still governed by the release stays out of matches, counts and suggestions after deploy', () =>
+  Effect.gen(function* droppedFieldGate() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: releasedPartyFields('name'),
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+    expect((yield* discover(world, scope, 'novak')).total).toBe(0);
+    expect((yield* world.search.suggest({ now, scope }, 'nova')).suggestions).toEqual([]);
+  }),
+);
+
+it.effect('a gate covering an exact identifier excludes only that unit from the searchable population', () =>
+  Effect.gen(function* governedIdentifier() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: releasedPartyFields('code'),
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+  }),
+);
+
+it.effect('a release lookup failure makes discovery unavailable without querying the corpus', () =>
+  Effect.gen(function* unavailableRelease() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: { governed: () => Effect.fail(accessDecisionUnavailable('catalog unavailable')) },
+    });
+    const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(world.counts.pageStatements).toBe(0);
+  }),
+);
+
 it.effect('a module without a tenant state record is hidden, not an authorization uncertainty', () =>
   Effect.gen(function* missingModuleStateIsHidden() {
     const store = yield* staffCorpus;
@@ -772,6 +827,89 @@ const PAGE_ENTRIES: readonly EntrySpec[] = Array.from({ length: 25 }, (_entry, i
   unit: partyUnit,
 }));
 const pagedCorpus = corpusOf(gatedSlots, [partyUnit], PAGE_ENTRIES);
+
+it.effect('Party search rechecks release and actor on every admission before matching or exposing a title', () =>
+  Effect.gen(function* adoptedTitle() {
+    const store = yield* pagedCorpus;
+    const allowed = { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } } as const;
+    // The deployed group now protects the title. Holding its old meaning cannot match the new name.
+    const before = recordingWorld(store, allowed, {
+      catalog: gatedCatalog,
+      releasedFieldPaths: releasedPartyFields('old'),
+    });
+    expect((yield* discover(before, scope, 'smlouva')).total).toBe(0);
+    const safe = yield* discover(before, scope, QUERY);
+    expect(safe.total).toBe(25);
+    expect(safe.results.every(({ title }) => title === undefined)).toBe(true);
+    const published = { catalog: gatedCatalog, releasedFieldPaths: releasedPartyFields('name') };
+    const pending = recordingWorld(store, allowedLists, published);
+    expect((yield* discover(pending, scope, 'smlouva')).total).toBe(0);
+    const adopted = recordingWorld(store, allowed, published);
+    expect((yield* discover(adopted, scope, 'smlouva')).total).toBe(25);
+    const revoked = recordingWorld(store, { ...allowed, [PARTY_IDENTITY]: { outcome: 'DENIED' } }, published);
+    expect((yield* revoked.search.suggest({ now, scope }, 'smlou')).suggestions).toEqual([]);
+  }),
+);
+
+it.effect('an old pin can still match the original Party name without gaining its newly gated place', () =>
+  Effect.gen(function* pinnedPartyName() {
+    const allowed = makeTestAccessDecision({ answers: { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } } });
+    const denied = makeTestAccessDecision({ answers: {} });
+    const world = recordingWorld(
+      yield* pagedCorpus,
+      {},
+      {
+        access: {
+          listMany: (inputs) =>
+            Effect.forEach(
+              inputs,
+              (input) => {
+                const group = input.carrier.accessDeclaration;
+                const held = !Schema.is(AccessFieldGroupSchema)(group) || group.fields.every((path) => path === 'name');
+                return (held ? allowed : denied).listMany([input]);
+              },
+              { concurrency: 1 },
+            ).pipe(Effect.map((answers) => answers.flat())),
+        },
+        catalog: gatedCatalog,
+        releasedFieldPaths: {
+          governed: () => Effect.succeed([{ ...identityGroup, fields: ['name', 'place'] }]),
+        },
+      },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+    expect((yield* discover(world, scope, QUERY)).total).toBe(0);
+  }),
+);
+
+it.effect('retiring paths of the same group over two releases keeps unrelated Party fields usable', () =>
+  Effect.gen(function* retiredAcrossReleases() {
+    const store = yield* corpusOf(registrations, [partyUnit, productUnit], PAGE_ENTRIES);
+    const world = recordingWorld(store, allowedLists, {
+      releasedFieldPaths: {
+        governed: (parent, groups) =>
+          Effect.succeed(
+            parent === PARTY_LIST
+              ? ['name', 'old'].flatMap((path) => governedFieldGroups(parent, [], [publishedPartyGroup(path)]))
+              : groups,
+          ),
+      },
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(answer.total).toBe(25);
+    expect(answer.results.every(({ title }) => title === undefined)).toBe(true);
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(0);
+  }),
+);
+
+it.effect('a removed field gate over a secondary class prevents inferring a Party from its place', () =>
+  Effect.gen(function* governedPlace() {
+    const store = yield* corpusOf(registrations, [partyUnit, productUnit], PAGE_ENTRIES);
+    const world = recordingWorld(store, allowedLists, { releasedFieldPaths: releasedPartyFields('place') });
+    expect((yield* discover(world, scope, QUERY)).total).toBe(0);
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+  }),
+);
 
 it.effect(
   'twenty-five authorized hits page 24 then 1 through the shared wire schema, hidden titles and coverage kept',
