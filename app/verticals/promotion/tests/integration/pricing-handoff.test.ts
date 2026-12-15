@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
+import { makeActiveApplicationCompositionService } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
@@ -34,6 +35,7 @@ import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion-con
 import { PromotionEvaluationFailure, promotionSubjectBinding } from '../../src/services/evaluation.service.ts';
 import { unownedBasisPartyFacts } from '../../src/services/external-facts.service.ts';
 import type { PromotionBasisPartyFactPort } from '../../src/services/external-facts.service.ts';
+import { promotionRegistration } from '../../vertical.registration.ts';
 import { loadPromotionTestComposition } from '../support/management.fixture.ts';
 
 /*
@@ -147,20 +149,16 @@ const setup = Effect.fnUntraced(function* setup() {
     const created = yield* makeLiveOperationFixture({
       access: 'allowed',
       additionalLegalEntity: 'same-tenant',
+      applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition.snapshot)),
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       compositionRevision: revision,
+      expectedDeployment: composition.contract.deployment,
+      moduleKeys: [promotionRegistration.moduleId],
+      ownerRegistration: promotionRegistration,
       runtimeConnectionString: Redacted.make(composition.connections.runtime.connectionString),
     });
     yield* Effect.addFinalizer(() => created.close().pipe(Effect.orDie));
     const secondary = yield* Effect.fromOption(Option.fromUndefinedOr(created.secondaryLegalEntity));
-    yield* composition.admin
-      .execute(
-        sql`insert into core.tenant_module_states (tenant_id, module_key, state)
-            values (${created.tenantId}::uuid, 'commerce.promotion', 'active')
-            on conflict (tenant_id, module_key) do update set state = excluded.state`,
-        'objects',
-      )
-      .pipe(Effect.orDie);
     yield* grantTestTenantRoleAccess({
       ...(yield* environmentTestAccessTarget),
       holders: [{ capabilityKeys: CAPABILITIES, principalId: created.manager.principalId }],
