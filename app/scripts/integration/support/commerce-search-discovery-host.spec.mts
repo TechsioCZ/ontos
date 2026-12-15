@@ -235,7 +235,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const client = { bearer: yield* issueStorefrontBearer(host), d24BaseUrl: ownerBaseUrl(edge) };
   const guest = yield* readDiscoveryGuest(client);
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
-  yield* runDiscoveryRetail({
+  const retailProof = yield* runDiscoveryRetail({
     ...client,
     catalog,
     cccBaseUrl: ownerBaseUrl(customerContext),
@@ -255,6 +255,5 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
-  // Only Guest observations belong to the approved H1-03 acceptance fixture.
-  return { catalog, composition: host.composition, projectionRevision, ...guest };
+  return { catalog, composition: host.composition, projectionRevision, retailProof, ...guest };
 });

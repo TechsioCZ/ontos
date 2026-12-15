@@ -89,6 +89,8 @@ const entries = [
   ...coreAcceptanceScenariosH.map(({ entry }) => entry),
   ...acceptanceInventoryJ,
 ];
+const h1Retail = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
+const h1B2b = 'commerce/#1704/H1-02/d24-b2b/NATIVE_COMPOSITION';
 const h1Guest = 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION';
 const coreSql = 'core/#1676/CORE-SQL/runtime-role/POSTGRESQL';
 const restart = 'commerce/#1704/H1-07/restart/POSTGRESQL';
@@ -330,13 +332,43 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('requires evidence for Current Retail and admits it only for the H1 owner journey', () =>
+    runWithNode(
+      Effect.gen(function* inspectRetailProof() {
+        const unchecked = yield* invoke([proof, scenarioFlag, h1Retail]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === h1Retail)).toMatchObject({
+          reasonCode: missingEvidence,
+          scopedFixtureRefs: { subjectClass: 'retail' },
+          status: notRun,
+        });
+        const fixture = yield* proofFixture(h1Retail);
+        const result = yield* invoke(fixture.args);
+        expect(result.status, result.stderr).toBe(0);
+        const admitted = yield* readOutput(result.stdout);
+        expect(admitted.rows.filter(({ status }) => status === pass).map(searchEvidenceRowKey)).toEqual([h1Retail]);
+        expect(admitted.summaries).toContainEqual({ id: businessAcceptance, kind: 'summary', status: blocked });
+        const stale = yield* proofFixture(h1Retail, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v4',
+          ),
+        });
+        const rejected = yield* invoke(stale.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain('Invalid or missing trusted run manifest');
+      }),
+    ),
+  );
+
   it.effect('exits nonzero on selected failed, blocked or unexecuted proof', () =>
     runWithNode(
       Effect.gen(function* inspectNonPassingProofs() {
         const fixture = yield* proofFixture(h1Guest, { status: fail });
         const failed = yield* invoke(fixture.args);
         const unexecuted = yield* invoke([proof, scenarioFlag, fixture.scenario]);
-        const dependency = yield* invoke([proof, scenarioFlag, 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION']);
+        const dependency = yield* invoke([proof, scenarioFlag, h1B2b]);
         const results = [
           [failed, fail],
           [unexecuted, notRun],

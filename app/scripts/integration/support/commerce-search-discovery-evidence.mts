@@ -15,8 +15,11 @@ import {
 } from '../../search-evidence/schema.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
+import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
 
 export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION';
+export const retailScenarioKey = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
 const owners = new Map([
   ['assortment', 'commerce.assortment'],
   ['catalog', 'commerce.catalog'],
@@ -49,19 +52,29 @@ export const servingRevision = Schema.is(
 );
 const rejected = () => new SearchEvidenceDecodeError({});
 
-interface DiscoveryEvidenceInput
-  extends
-    Omit<SearchEvidenceBasis, 'configRevision'>,
-    Record<(typeof questions)[number], { readonly body: string; readonly status: number }> {
+interface DiscoveryBasis extends Omit<SearchEvidenceBasis, 'configRevision'> {
   readonly artifactRef: string;
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly composition: ApplicationComposition;
 }
 
-/** Pin the host's verified checkout, serving lane and published contracts independently of both responses. */
+type GuestAnswers = Record<(typeof questions)[number], { readonly body: string; readonly status: number }>;
+type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
+  GuestAnswers & {
+    readonly retailProof: DiscoveryRetailProof;
+  };
+type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog'> &
+  (
+    | ({ readonly subject: 'guest' } & GuestAnswers)
+    | { readonly retailProof: DiscoveryRetailProof; readonly subject: 'retail' }
+  );
+type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
+
+/** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
+  const scenarioKey = input.subject === 'guest' ? discoveryScenarioKey : retailScenarioKey;
   const [scenario, duplicate] = commerceAcceptanceScenariosH.filter(
-    ({ entry }) => searchEvidenceRowKey(entry) === discoveryScenarioKey,
+    ({ entry }) => searchEvidenceRowKey(entry) === scenarioKey,
   );
   if (scenario === undefined || duplicate !== undefined || scenario.blocker !== undefined) {
     return yield* rejected();
@@ -75,7 +88,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (
     entry.fixtureId !== 'd24-owner-journey' ||
     entry.scopedFixtureRefs.locale !== facts.intent.languageTag ||
-    entry.scopedFixtureRefs.subjectClass !== 'guest' ||
+    entry.scopedFixtureRefs.subjectClass !== input.subject ||
     composition.modules.length !== owners.size ||
     composition.modules.some(({ deployment, moduleId }) => owners.get(deployment.appId) !== moduleId)
   ) {
@@ -100,16 +113,21 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     basis: { buildSha, configRevision: composition.revision, projectionRevision, runId },
     fixtures: [fixture],
     inventoryRevision: searchAcceptanceInventoryRevision,
-    scenarios: { [discoveryScenarioKey]: pins },
+    scenarios: { [scenarioKey]: pins },
   };
   return { entry, fixture, manifest, pins };
 });
 
-type DiscoveryJourney = Omit<DiscoveryEvidenceInput, 'artifactRef' | 'buildSha' | 'runId'>;
-
-const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryJourney) {
+const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {
   if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
     return yield* rejected();
+  }
+  if (input.subject === 'retail') {
+    if (!isDiscoveryRetailProof(input.retailProof, input.catalog)) {
+      return yield* rejected();
+    }
+    // Both questions with no session, signed in, after revocation, and as unaffected Guest.
+    return { caseCount: questions.length * 4, observations: {} };
   }
   for (const question of questions) {
     const answer = input[question];
@@ -118,7 +136,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     }
     yield* verifyDiscoveryListing(input.catalog, question, answer.body);
   }
-  return yield* Effect.void;
+  return { caseCount: questions.length, observations: { httpStatus: input.exactSku.status } };
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
@@ -126,16 +144,16 @@ export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(f
   input: DiscoveryEvidenceInput,
 ) {
   const { entry, fixture, manifest, pins } = yield* discoveryManifest(input);
-  yield* verifyAnswers(input);
+  const { caseCount, observations } = yield* verifyAnswers(input);
   const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...identity } = entry;
   const row = yield* decodeSearchEvidenceRow({
     ...identity,
     ...manifest.basis,
     artifactRef: input.artifactRef,
-    caseCount: questions.length,
+    caseCount,
     observedSafeFields: {
       fixtureRecordRefs: fixture.recordRefs,
-      httpStatus: input.exactSku.status,
+      ...observations,
       total: facts.exactSku.visibleProducts.length,
     },
     ownerContractVersions: pins.ownerContractVersions,
@@ -147,7 +165,7 @@ export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(f
     rows: [row],
     scenarios: [{ ...pins, entry }],
   });
-  if (verdict.status !== 'PASS') {
+  if (row.status !== 'PASS' || verdict.status !== 'PASS') {
     return yield* rejected();
   }
   return { manifest, row };
@@ -161,24 +179,22 @@ const decodeBuild = Schema.decodeUnknownEffect(
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const ciNumber = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 
-/** Every native run checks both questions. Only a pinned CI run can publish an acceptance artifact. */
+/** Every native run checks both journeys. Only a pinned CI run can publish an acceptance artifact. */
 export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(function* verifyJourney(
   journey: DiscoveryJourney,
 ) {
   const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
   if (Option.isNone(directory)) {
-    return yield* verifyAnswers(journey);
+    yield* verifyAnswers({ ...journey, subject: 'guest' });
+    yield* verifyAnswers({ ...journey, subject: 'retail' });
+    return yield* Effect.void;
   }
   const buildSha = yield* Config.String('GITHUB_SHA');
   const run = yield* Config.schema(ciNumber, 'GITHUB_RUN_ID');
   const attempt = yield* Config.schema(ciNumber, 'GITHUB_RUN_ATTEMPT');
-  const artifactRef = 'h1-03.jsonl';
-  const { manifest, row } = yield* produceDiscoveryEvidence({
-    ...journey,
-    artifactRef,
-    buildSha,
-    runId: `${run}:${attempt}`,
-  });
+  const basis = { ...journey, buildSha, runId: `${run}:${attempt}` };
+  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', subject: 'guest' });
+  const retail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-02-retail.jsonl', subject: 'retail' });
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
@@ -194,8 +210,12 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     }
   }
   yield* fs.makeDirectory(directory.value);
-  yield* fs.writeFileString(path.join(directory.value, 'manifest.json'), `${yield* encode(manifest)}\n`, {
-    flag: 'wx',
-  });
-  return yield* fs.writeFileString(path.join(directory.value, artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });
+  for (const [file, { manifest, row }] of [
+    ['manifest.json', guest],
+    ['retail-manifest.json', retail],
+  ] as const) {
+    yield* fs.writeFileString(path.join(directory.value, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
+    yield* fs.writeFileString(path.join(directory.value, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });
+  }
+  return yield* Effect.void;
 });

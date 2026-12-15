@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v4';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v5';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -393,7 +393,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ]),
   ),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'd24-retail', retailA, [
-    ['H1-02', 'Current Retail results honor exact subject binding without Guest fallback.', retail],
+    ['H1-02', 'Current Retail results honor exact subject binding without Guest fallback.', {}],
   ]),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'd24-b2b', b2bA, [
     ['H1-02', 'Current B2B results honor exact counterparty and commercial scope without Guest fallback.', retail],

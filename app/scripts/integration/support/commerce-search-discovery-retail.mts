@@ -36,6 +36,18 @@ interface RetailInput extends Storefront {
   readonly verifyDisclosure: Effect.Effect<void, Error>;
 }
 
+const RetailProofSchema = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRetailProof'));
+export type DiscoveryRetailProof = typeof RetailProofSchema.Type;
+const verifiedCatalogs = new WeakMap<object, WeakRef<RetailInput['catalog']>>();
+
+const proofFor = (catalog: RetailInput['catalog']) =>
+  RetailProofSchema.check(Schema.makeFilter((value) => verifiedCatalogs.get(value)?.deref() === catalog));
+
+export const isDiscoveryRetailProof = (
+  proof: typeof Schema.Unknown.Type,
+  catalog: Parameters<typeof verifyDiscoveryListing>[0],
+) => Schema.is(proofFor(catalog))(proof);
+
 interface Selection {
   readonly marketId: string;
   readonly retail: Retail;
@@ -202,4 +214,7 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
   for (const question of questions) {
     yield* verifyDiscoveryListing(catalog, question, guest[question].body);
   }
+  const proof = RetailProofSchema.make(Object.freeze({}));
+  verifiedCatalogs.set(proof, new WeakRef(catalog));
+  return proof;
 });

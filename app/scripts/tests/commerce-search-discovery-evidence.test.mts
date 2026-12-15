@@ -14,11 +14,21 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   discoveryScenarioKey,
   produceDiscoveryEvidence,
+  retailScenarioKey,
   verifyDiscoveryJourney,
 } from '../integration/support/commerce-search-discovery-evidence.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { runSearchAcceptance } from '../search-acceptance.mts';
 import { searchEvidenceRowKey } from '../search-evidence/schema.mts';
+import {
+  catalog,
+  cookie,
+  exactSku,
+  journey,
+  offlinePassword,
+  retail,
+  title,
+} from './support/commerce-search-discovery-retail.spec.mts';
 
 const owners = {
   assortment: 'commerce.assortment',
@@ -30,22 +40,6 @@ const owners = {
   'storefront-registry': 'commerce.storefront-registry',
 };
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
-const catalog = {
-  hidden: randomUUID(),
-  hiddenVariant: randomUUID(),
-  permitted: randomUUID(),
-  permittedVariant: randomUUID(),
-};
-const title = {
-  matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
-  name: facts.intent.permittedTitle,
-  productId: catalog.permitted,
-};
-const exactSku = {
-  ...title,
-  exactTarget: { kind: 'variant', variantId: catalog.permittedVariant },
-  matches: [{ code: 'SKU', historical: false, kind: 'code' }],
-};
 const answer = (item: typeof exactSku | typeof title) => ({
   body: JSON.stringify({ items: [item], sort: 'RELEVANCE', state: 'results' }),
   status: 200,
@@ -78,13 +72,18 @@ const input = Effect.fnUntraced(function* nativeFixture(
     exactSku: answer(exactSku),
     projectionRevision: `${randomUUID()}:2:4:0`,
     runId: randomUUID(),
+    subject: 'guest' as const,
     title: answer(title),
   };
 });
 
 // Exercise the real CLI proof reader and selection without writing an artifact or running a suite.
 const manifestFile = 'manifest.json';
-const admit = (manifest: Effect.Success<ReturnType<typeof produceDiscoveryEvidence>>['manifest'], row: string) =>
+const admit = (
+  manifest: Effect.Success<ReturnType<typeof produceDiscoveryEvidence>>['manifest'],
+  row: string,
+  scenario = discoveryScenarioKey,
+) =>
   runSearchAcceptance({
     benchmark: false,
     commerce: false,
@@ -94,7 +93,7 @@ const admit = (manifest: Effect.Success<ReturnType<typeof produceDiscoveryEviden
     manifest: manifestFile,
     native: true,
     proof: true,
-    scenario: discoveryScenarioKey,
+    scenario,
   }).pipe(
     Effect.provide([Path.layer, TestConsole.layer]),
     Effect.provideService(
@@ -109,7 +108,7 @@ const admit = (manifest: Effect.Success<ReturnType<typeof produceDiscoveryEviden
     }),
   );
 
-describe('H1-03 native D24 scenario evidence', () => {
+describe('H1-03 and H1-02 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
@@ -191,9 +190,50 @@ describe('H1-03 native D24 scenario evidence', () => {
       }),
   );
 
-  it.effect('publishes the two proof inputs only after checking this run’s compiled Shell and seven owners', () =>
+  it.effect('admits only Retail for the complete signed journey, without exposing customer or Catalog data', () =>
+    Effect.gen(function* signed() {
+      const { exactSku: _sku, title: _title, ...host } = yield* input();
+      const retailProof = yield* journey().run;
+      const signedInput = { ...host, artifactRef: 'h1-02-retail.jsonl', retailProof, subject: 'retail' as const };
+      const { manifest, row } = yield* produceDiscoveryEvidence(signedInput);
+      const result = yield* admit(manifest, JSON.stringify(row), retailScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 8,
+        observedSafeFields: { total: 1 },
+        scopedFixtureRefs: { subjectClass: 'retail' },
+      });
+      const serialized = JSON.stringify({ manifest, row });
+      for (const text of [
+        ...Object.values(catalog),
+        retail.email,
+        retail.principalId,
+        retail.profileId,
+        retail.partyId,
+        retail.bindingId,
+        retail.authBindingId,
+        retail.trustedOrigin,
+        facts.title.query,
+        facts.exactSku.query,
+        cookie,
+        offlinePassword,
+        'offline-storefront',
+        'retailProof',
+      ]) {
+        expect(serialized).not.toContain(text);
+      }
+      yield* Effect.flip(admit(manifest, JSON.stringify(row)));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...signedInput, catalog: { ...catalog } }));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...signedInput, retailProof: { ...retailProof } }));
+    }),
+  );
+
+  it.effect('publishes the four proof inputs only after checking this run’s compiled Shell and seven owners', () =>
     Effect.gen(function* published() {
-      const host = yield* input();
+      const host = { ...(yield* input()), retailProof: yield* journey().run };
       const writes = new Map<string, string>();
       const directory = '/run/discovery';
       const { modules, shell } = host.composition;
@@ -231,10 +271,18 @@ describe('H1-03 native D24 scenario evidence', () => {
       expect(writes.size).toBe(0);
       yield* execute('none');
       const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef: 'h1-03.jsonl', runId: '99:2' });
+      const signed = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h1-02-retail.jsonl',
+        runId: '99:2',
+        subject: 'retail',
+      });
       expect(writes).toEqual(
         new Map([
           [`${directory}/manifest.json`, `${JSON.stringify(manifest)}\n`],
           [`${directory}/h1-03.jsonl`, `${JSON.stringify(row)}\n`],
+          [`${directory}/retail-manifest.json`, `${JSON.stringify(signed.manifest)}\n`],
+          [`${directory}/h1-02-retail.jsonl`, `${JSON.stringify(signed.row)}\n`],
         ]),
       );
     }),
@@ -243,13 +291,15 @@ describe('H1-03 native D24 scenario evidence', () => {
   it.effect('without an artifact destination still checks the real answers and writes nothing', () =>
     Effect.gen(function* localRun() {
       const host = yield* input();
-      const check = (body: string) =>
-        verifyDiscoveryJourney({ ...host, title: { body, status: 200 } }).pipe(
+      const proof = yield* journey().run;
+      const check = (body: string, retailProof = proof) =>
+        verifyDiscoveryJourney({ ...host, retailProof, title: { body, status: 200 } }).pipe(
           Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown({}))]),
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );
       yield* check(host.title.body);
       yield* Effect.flip(check(host.exactSku.body));
+      yield* Effect.flip(check(host.title.body, { ...proof }));
     }),
   );
 
