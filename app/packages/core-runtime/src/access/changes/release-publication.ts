@@ -8,6 +8,7 @@ import {
   buildAccessCatalogRelease,
   catalogReleaseDigest,
   catalogReleaseId,
+  publishedBeforeFields,
   verifiedRelease,
 } from '../catalog/release.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
@@ -329,13 +330,12 @@ const itemsOfRelease = Effect.fn('AccessReleasePublication.itemsOfRelease')(func
   return plan.success.items;
 });
 
-/** The items one tenant is still owed: every release after the oldest one a role of it was saved against. */
-const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems')(function* recordTenantItemsEffect(
+/** The items one tenant is owed: every release after the oldest one a role of it was saved against. */
+export const owedItemsOf = Effect.fn('AccessReleasePublication.owedItemsOf')(function* owedItemsOfEffect(
   tenantId: string,
   tenant: AccessReleaseTenant,
   releases: readonly CatalogSnapshot[],
 ) {
-  const publication = yield* AccessReleasePublicationStore;
   const releasesById = new Map(releases.map((release) => [release.id, release]));
   const steps = owedReleases(tenant.revisions, releases);
   if (steps === null) {
@@ -344,7 +344,17 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   const items = yield* Effect.forEach(steps, (step) => itemsOfRelease({ ...step, releasesById, tenant, tenantId }), {
     concurrency: 1,
   });
-  const count = yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));
+  return items.flat();
+});
+
+const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems')(function* recordTenantItemsEffect(
+  tenantId: string,
+  tenant: AccessReleaseTenant,
+  releases: readonly CatalogSnapshot[],
+) {
+  const publication = yield* AccessReleasePublicationStore;
+  const items = yield* owedItemsOf(tenantId, tenant, releases);
+  const count = yield* publication.recordItems(tenantId, items).pipe(Effect.mapError(storeRefusal));
   const persisted = yield* publication.loadTenant(tenantId);
   yield* requireCompleteHandoff(persisted, tenantId, persisted.installedModuleKeys, releases);
   return count;
@@ -499,5 +509,66 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       unpublished: planned.unpublished,
     };
     return report;
+  },
+);
+
+export interface HistoricalFieldPathReport {
+  readonly matchedReleases: readonly string[];
+  readonly recordedPaths: number;
+  /** Releases with field groups and no recorded paths: reads of their parents stay unavailable. */
+  readonly unrecordedReleases: readonly string[];
+}
+
+const fieldEntries = (release: CatalogSnapshot) =>
+  release.entries.filter(({ kind }) => kind === 'field_read' || kind === 'field_write');
+
+/**
+ * Releases published before releases carried `fields` name their field groups without saying which paths
+ * each governed, and they are immutable. The operator supplies the declarations of a build that published
+ * them; a release takes its paths only when those declarations reproduce its stored digest. Recording is
+ * additive and grants nothing: a Role pinned on such a release still needs its own Adoption.
+ */
+export const recordHistoricalFieldPaths = Effect.fn('AccessReleasePublication.recordHistoricalFieldPaths')(
+  function* recordHistoricalFieldPathsEffect(modules: readonly AccessCatalogModule[]) {
+    const store = yield* AccessChangesStore;
+    const publication = yield* AccessReleasePublicationStore;
+    const releases = yield* store.loadReleaseHistory().pipe(Effect.mapError(storeRefusal));
+    const lacking = releases.filter((release) => {
+      const groups = fieldEntries(release);
+      return groups.length > 0 && groups.every(({ fields }) => fields === undefined);
+    });
+    // The digest does not cover the publication instant, so any instant compiles the same entries.
+    const built = buildAccessCatalogRelease({ modules, publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)) });
+    if (Result.isFailure(built)) {
+      return yield* built.failure;
+    }
+    const declared = built.success.entries;
+    const matched = lacking.filter((release) => publishedBeforeFields(release, declared));
+    if (matched.length === 0) {
+      return yield* releaseRefusal(
+        'access_catalog_release_declarations_refused',
+        'These declarations did not produce any release that lacks field paths; nothing was recorded',
+      );
+    }
+    const paths = new Map(declared.map(({ fields, key }) => [key, fields ?? []]));
+    const recordedPaths = yield* publication
+      .recordFieldPaths(
+        matched.flatMap((release) =>
+          fieldEntries(release).flatMap(({ key }) =>
+            (paths.get(key) ?? []).map((fieldPath) => ({
+              capabilityKey: key,
+              catalogSnapshotId: release.id,
+              fieldPath,
+            })),
+          ),
+        ),
+      )
+      .pipe(Effect.mapError(storeRefusal));
+    const matchedReleases = new Set(matched.map(({ id }) => id));
+    return {
+      matchedReleases: [...matchedReleases],
+      recordedPaths,
+      unrecordedReleases: lacking.flatMap(({ id }) => (matchedReleases.has(id) ? [] : [id])),
+    } satisfies HistoricalFieldPathReport;
   },
 );

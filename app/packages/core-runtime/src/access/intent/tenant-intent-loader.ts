@@ -22,7 +22,7 @@ import {
   tenantModuleStates,
 } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
-import { tenantStatesAllowingAccess } from '../../modules/module-state-gate.ts';
+import { tenantStatesAllowingAccess } from '../../modules/module-state-access.ts';
 import { catalogReleaseLines } from '../catalog/release.ts';
 import { configureBasesOf } from '../changes/authority.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';

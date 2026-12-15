@@ -14,12 +14,9 @@ import { ModuleStateCheckUnavailableError, ModuleStateDeniedError } from './modu
 import type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 import { ModuleStateSnapshotValue } from './module-state-snapshot.ts';
 import type { TenantModuleState, TenantModuleStateServiceContract } from './tenant-module-state-service.ts';
-import {
-  TENANT_MODULE_STATES,
-  TenantModuleStateRecordSchema,
-  TenantModuleStateService,
-} from './tenant-module-state-service.ts';
+import { TenantModuleStateRecordSchema, TenantModuleStateService } from './tenant-module-state-service.ts';
 
+export { tenantStatesAllowingAccess } from './module-state-access.ts';
 export type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 
 const ModuleStateDecisionSchema = Schema.Literals(['allow', 'deny']);
@@ -29,11 +26,6 @@ export const decideModuleStateAccess = (
   state: TenantModuleState | null,
   access: ModuleEntrypointAccess,
 ): ModuleStateDecision => (state !== null && moduleStateAllowsAccess(state, access) ? 'allow' : 'deny');
-
-export const tenantStatesAllowingAccess = (access: ModuleEntrypointAccess): readonly TenantModuleState[] =>
-  Object.freeze(
-    TENANT_MODULE_STATES.flatMap((state) => (moduleStateAllowsAccess(state, access) ? [state] : [])).toSorted(),
-  );
 
 const ModuleStateSnapshotInvariantError = Schema.TaggedError<Error>()('ModuleStateSnapshotInvariantError', {
   reason: Schema.String,

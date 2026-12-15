@@ -3,10 +3,16 @@
  * Composition into the immutable snapshot every role revision is validated against, and it derives the
  * release identity from that content so the same declarations are the same release.
  */
-export { approvedCatalogPins, readApprovedAccessCatalog } from './approval.ts';
+export { approvedCatalogPins, readAccessCatalogArtifact, readApprovedAccessCatalog } from './approval.ts';
 export { AccessCatalogReleaseError, AccessCatalogReleaseErrorCodeSchema, releaseRefusal } from './errors.ts';
 export type { AccessCatalogReleaseErrorCode } from './errors.ts';
-export { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId, catalogReleaseLines } from './release.ts';
+export {
+  buildAccessCatalogRelease,
+  catalogReleaseDigest,
+  catalogReleaseId,
+  catalogReleaseLines,
+  publishedBeforeFields,
+} from './release.ts';
 export type { BuildAccessCatalogReleaseInput } from './release.ts';
 export {
   AccessCatalogDescriptorSchema,

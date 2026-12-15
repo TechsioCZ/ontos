@@ -5,8 +5,14 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
-import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
-import type { AccessReleaseReport } from '@app/core-runtime/access/changes/release-publication';
+import {
+  publishAccessCatalogRelease,
+  recordHistoricalFieldPaths,
+} from '@app/core-runtime/access/changes/release-publication';
+import type {
+  AccessReleaseReport,
+  HistoricalFieldPathReport,
+} from '@app/core-runtime/access/changes/release-publication';
 import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import {
   ActiveApplicationCompositionConfigLive,
@@ -21,7 +27,11 @@ import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
 
 import { FetchHttpClient } from 'effect/http';
-import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import {
+  approvedCatalogPins,
+  readAccessCatalogArtifact,
+  readApprovedAccessCatalog,
+} from '@app/core-runtime/access/catalog';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 
@@ -56,6 +66,12 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * removal; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
  * adds a capability, or changes one in a way no release has published, publishes nothing and fails, so it
  * is never silently dropped: publish without `--keep-superseded` to release it together with the removal.
+ *
+ * `--historical-declarations <authorization-catalog.json>` publishes nothing. It records, beside releases
+ * published before releases carried field paths, the paths the build that published them declared; without
+ * them every read with field groups of those parents stays unavailable. Pass the catalog file of that
+ * build, once for every build that served such a release. A release is recorded only when the file
+ * reproduces its stored digest.
  */
 
 class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishError>()('AccessCatalogPublishError', {
@@ -90,6 +106,45 @@ const approvedComposition = Effect.fn('AccessCatalogPublication.approvedComposit
   },
 );
 
+/** The publication services over the administrative identity; no request composes them. */
+const operatorStores = Effect.fn('AccessCatalogPublication.operatorStores')(function* operatorStoresEffect(
+  databaseAdminUrl: string,
+) {
+  const configuration = yield* parseDatabaseConfig({ DATABASE_URL: databaseAdminUrl }).pipe(
+    Effect.mapError((error) => publishFailure(error.reason)),
+  );
+  const database = CoreDatabaseLive.pipe(
+    Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
+  return Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive, TenantIntentLoaderLive).pipe(
+    Layer.provide(database),
+  );
+});
+
+const catalogFailures = {
+  AccessCatalogReleaseError: (error: { readonly code: string; readonly reason: string }) =>
+    publishFailure(`${error.code}: ${error.reason}`),
+  DatabaseConnectionError: (error: { readonly reason: string }) => publishFailure(error.reason),
+};
+
+const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFieldPaths')(
+  function* runHistoricalFieldPathsEffect(input: { readonly databaseAdminUrl: string; readonly file: string }) {
+    const modules = yield* readAccessCatalogArtifact(input.file).pipe(
+      Effect.mapError((error) => publishFailure(error.reason)),
+    );
+    const stores = yield* operatorStores(input.databaseAdminUrl);
+    const report = yield* Deferred.make<HistoricalFieldPathReport>();
+    yield* Layer.build(
+      Layer.effectDiscard(
+        recordHistoricalFieldPaths(modules).pipe(Effect.flatMap((recorded) => Deferred.succeed(report, recorded))),
+      ).pipe(Layer.provide(stores)),
+    ).pipe(Effect.catchTags(catalogFailures));
+    return yield* Deferred.await(report);
+  },
+  Effect.scoped,
+);
+
 const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   function* runAccessCatalogPublicationEffect(input: {
     readonly approvedSnapshot: Option.Option<string>;
@@ -109,18 +164,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
     yield* Console.log(
       `Access catalog attempt=${attempt} composition=${revision} shell=${shell.deployment.buildMarker}`,
     );
-    const configuration = yield* parseDatabaseConfig({ DATABASE_URL: input.databaseAdminUrl }).pipe(
-      Effect.mapError((error) => publishFailure(error.reason)),
-    );
-    const database = CoreDatabaseLive.pipe(
-      Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
-    );
-    const stores = Layer.mergeAll(
-      AccessChangesStoreLive,
-      AccessReleasePublicationStoreLive,
-      TenantIntentLoaderLive,
-    ).pipe(Layer.provide(database));
+    const stores = yield* operatorStores(input.databaseAdminUrl);
     const report = yield* Deferred.make<AccessReleaseReport>();
     yield* Layer.build(
       Layer.effectDiscard(
@@ -131,12 +175,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
           superseded: input.superseded,
         }).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
       ).pipe(Layer.provide(stores)),
-    ).pipe(
-      Effect.catchTags({
-        AccessCatalogReleaseError: (error) => publishFailure(`${error.code}: ${error.reason}`),
-        DatabaseConnectionError: (error) => publishFailure(error.reason),
-      }),
-    );
+    ).pipe(Effect.catchTags(catalogFailures));
     return { attempt, result: yield* Deferred.await(report), revision };
   },
   Effect.scoped,
@@ -173,12 +212,23 @@ const command = Command.make(
     applicationLive: Flag.Boolean('application-live').pipe(Flag.withDefault(false)),
     approvedSnapshot: Flag.String('approved-snapshot').pipe(Flag.optional),
     check: Flag.Boolean('check').pipe(Flag.withDefault(false)),
+    historicalDeclarations: Flag.String('historical-declarations').pipe(Flag.optional),
     keepSuperseded: Flag.Boolean('keep-superseded').pipe(Flag.withDefault(false)),
     republishSuperseded: Flag.Boolean('republish-superseded').pipe(Flag.withDefault(false)),
     root: Flag.String('root').pipe(Flag.optional),
   },
-  ({ applicationLive, approvedSnapshot, check, keepSuperseded, republishSuperseded, root }) =>
+  ({ applicationLive, approvedSnapshot, check, historicalDeclarations, keepSuperseded, republishSuperseded, root }) =>
     Effect.gen(function* accessCatalogPublishCommand() {
+      if (Option.isSome(historicalDeclarations)) {
+        const url = yield* Config.Redacted('DATABASE_ADMIN_URL');
+        const recorded = yield* runHistoricalFieldPaths({
+          databaseAdminUrl: Redacted.value(url),
+          file: historicalDeclarations.value,
+        });
+        return yield* Console.log(
+          `Recorded ${recorded.recordedPaths} field path(s) for release(s) ${recorded.matchedReleases.join(', ')}. Releases still without paths: ${recorded.unrecordedReleases.join(', ') || 'none'}.`,
+        );
+      }
       if (!check && !applicationLive) {
         return yield* refuse(
           'Publish after every instance serves this build and pass --application-live; an older instance cannot read the items a release records',
@@ -214,16 +264,21 @@ const command = Command.make(
           `Tenant ${tenantId} could not reconcile once the release is the newest declaration: ${issue}`,
         );
       }
+      // Both can hold of one run, and neither may hide the other.
+      const refusals: string[] = [];
       if (report.incompleteTenants.length > 0) {
-        return yield* refuse(
+        refusals.push(
           `${check ? 'Checked the current release only. No candidate was published.' : 'Catalog release verified.'} Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
         );
       }
       if (report.unpublished.length > 0) {
         // The build adds or changes capabilities but also lacks something released, so nothing was published.
-        return yield* refuse(
+        refusals.push(
           `The current release was kept, so these capabilities reach no tenant as this build declares them: ${report.unpublished.join(', ')}. During an application rollback, publish nothing and recover forward. To release a deliberate removal or change, run again without --keep-superseded`,
         );
+      }
+      if (refusals.length > 0) {
+        return yield* refuse(refusals.join(' '));
       }
       if (check && report.outcome === 'publication_required') {
         // A kept release with nothing unpublished passes; the verdict says it is not a match.

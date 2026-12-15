@@ -376,6 +376,7 @@
           "yes": "Yes",
           "meaningVersion": "Permission meaning version",
           "fields": "Protected fields",
+          "fieldsRemoved": "These removed fields stay hidden from everyone unless another protected field group names them: {{fields}}",
           "no": "No",
           "admitsAdminSurface": "Lets company administrators into tenant administration"
         },

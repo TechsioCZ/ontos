@@ -3,6 +3,7 @@ import { Config, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { TenantAccessBootstrap } from '../access/bootstrap/bootstrap-tenant-access.ts';
+import { recordInstallationHandoff } from '../access/changes/installation-handoff.ts';
 import { stableUuid } from '../access/catalog/stable-id.ts';
 import { LegalEntityIdSchema, PrincipalIdSchema } from '../access/ids.ts';
 import { AccessMembershipStore } from '../access/intent/memberships.ts';
@@ -487,6 +488,7 @@ const reconcileTenantIdentity = Effect.fn('StageContextBootstrap.reconcileTenant
     yield* reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: tenant.tenantId }).pipe(
       Effect.mapError(bootstrapFailureFromCause),
     );
+    yield* recordInstallationHandoff(scoped, tenant.tenantId).pipe(Effect.mapError(bootstrapFailureFromCause));
     return yield* Effect.void;
   },
 );

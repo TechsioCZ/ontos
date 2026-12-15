@@ -55,6 +55,12 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   },
   {
     privileges: ['select'],
+    reason:
+      'An operator records the field paths of releases published before releases carried them; the runtime reads them',
+    table: 'core.access_catalog_field_paths',
+  },
+  {
+    privileges: ['select'],
     reason: 'Only Catalog Product mutation triggers may advance the inventory epoch',
     table: 'catalog.product_inventory_epochs',
   },

@@ -3,7 +3,7 @@ import { Context, Effect } from 'effect';
 
 import { AccessKeySchema } from '../../authorization/access-declaration.ts';
 import type { AccessFieldGroup } from '../../authorization/access-declaration.ts';
-import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
+import { accessCatalogEntries, accessCatalogFieldPaths, accessCatalogSnapshots } from '../../db/schema.ts';
 import type { CoreDbExecutor } from '../../db/types.ts';
 import type { CatalogSnapshotEntry } from '../model.ts';
 import { accessDecisionUnavailable, AccessDecisionUnavailable } from '../decision/errors.ts';
@@ -193,6 +193,14 @@ const historicalParent = (parentKey: string) => sql`
     from releases join parents on parents.before_position is null or releases.position < parents.before_position
   )`;
 
+/** The paths an operator recorded beside an entry whose release was published before releases carried them. */
+const recordedFieldPaths = sql<CatalogSnapshotEntry['fields'] | null>`(
+  select jsonb_agg(${accessCatalogFieldPaths.fieldPath} order by ${accessCatalogFieldPaths.fieldPath})
+  from ${accessCatalogFieldPaths}
+  where ${accessCatalogFieldPaths.catalogSnapshotId} = ${accessCatalogEntries.catalogSnapshotId}
+    and ${accessCatalogFieldPaths.capabilityKey} = ${accessCatalogEntries.capabilityKey}
+)`;
+
 /** The groups to govern under this declaration, read through this executor; a release is global, so no scope is installed. */
 export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function* governByReleaseEffect(
   executor: Pick<CoreDbExecutor, 'select'>,
@@ -201,8 +209,12 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
 ) {
   // The left join keeps the newest release visible even if it removed every group of
   // this parent. A single statement gives current and historical paths one read point.
-  const rows = yield* executor
-    .select({ entry: accessCatalogEntries.entryJson, snapshot: accessCatalogSnapshots.catalogSnapshotId })
+  const stored = yield* executor
+    .select({
+      entry: accessCatalogEntries.entryJson,
+      recorded: recordedFieldPaths,
+      snapshot: accessCatalogSnapshots.catalogSnapshotId,
+    })
     .from(accessCatalogSnapshots)
     .leftJoin(
       accessCatalogEntries,
@@ -213,6 +225,13 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
     )
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
+  const rows = stored.map(({ entry, recorded, snapshot }) => ({
+    entry:
+      entry === null || entry.fields !== undefined || recorded === null || recorded === undefined
+        ? entry
+        : { ...entry, fields: recorded },
+    snapshot,
+  }));
   const newest = rows[0]?.snapshot;
   if (newest === undefined) {
     return yield* readUnavailable();

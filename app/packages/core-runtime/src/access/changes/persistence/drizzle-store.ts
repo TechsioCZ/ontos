@@ -1032,7 +1032,7 @@ const pairRoleWithRevision = Effect.fnUntraced(function* pairRoleWithRevisionEff
 
 /** One consistent snapshot of a tenant's intent, read in that tenant's own scope. */
 export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(function* readTenantChangesEffect(
-  transaction: CoreTransaction,
+  transaction: Pick<CoreTransaction, 'select'>,
   scope: Pick<OperationalScope, 'tenantId'>,
 ) {
   const [roleRows, revisionRows, itemRows, decisionRows] = yield* Effect.all(
@@ -1167,9 +1167,9 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
 });
 
 /** The releases a diff reads, in publication order. */
-const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHistory')(function* readReleaseHistoryEffect(
-  executor: CoreDbExecutor,
-  snapshotIds: readonly string[] | undefined,
+export const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHistory')(function* readReleaseHistoryEffect(
+  executor: Pick<CoreDbExecutor, 'select'>,
+  snapshotIds?: readonly string[],
 ) {
   const headers = yield* executor
     .select(snapshotHeaderColumns)
@@ -1388,7 +1388,7 @@ const writeRole = Effect.fn('AccessChangesStore.writeRole')(function* writeRoleE
  * the same change is refused (D3, guarantee 2).
  */
 export const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function* writeChangeItemEffect(
-  transaction: CoreTransaction,
+  transaction: Pick<CoreTransaction, 'insert' | 'select'>,
   item: AccessChangeItem,
 ) {
   const inserted = yield* transaction
