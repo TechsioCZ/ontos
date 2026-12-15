@@ -124,6 +124,17 @@ describe('D24 Guest Current Category and selected Content', () => {
       expect(paths).toStrictEqual([...endpoints, ...endpoints, ...endpoints]);
     }),
   );
+  it.effect('rejects a typo Product collision on the category-only probe without reporting the hit', () =>
+    Effect.gen(function* categoryCollision() {
+      const collision = {
+        ...title,
+        matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'TYPO' }],
+        name: 'Porcelánová konvice',
+      };
+      const error = yield* Effect.flip(journey({ ...full([current]), products: { items: [collision], total: 1 } }).run);
+      expect(error.message).toBe('D24 searches enabled category: unexpected group membership');
+    }),
+  );
   it.effect('requires all 6/3/3 eligible hits and the first 5/2/2 suggestions, not merely at most those limits', () =>
     Effect.gen(function* configuredBounds() {
       const bounded = {

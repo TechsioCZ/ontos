@@ -127,7 +127,7 @@ export const runInventory = Effect.fnUntraced(function* runInventory(
       return mutation === 'missing impacts' ? current : { ...current, impacts };
     });
   const old = hit(knownProductId, knownVariantId, 'Potah stolu');
-  const fresh = hit(productId, variantId, 'Porcelánová konvice');
+  const fresh = hit(productId, variantId, 'Čajník z litiny');
   const answers = [
     old,
     empty,

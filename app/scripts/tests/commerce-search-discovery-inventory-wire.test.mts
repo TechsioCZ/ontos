@@ -19,7 +19,7 @@ const hit = (productId: string, variantId: string, name: string) => ({
   productId,
 });
 const oldItem = hit(known.knownProductId, known.knownVariantId, 'Potah stolu');
-const newItem = hit(inventory.inventoryProductId, inventory.inventoryVariantId, 'Porcelánová konvice');
+const newItem = hit(inventory.inventoryProductId, inventory.inventoryVariantId, 'Čajník z litiny');
 const results = (...items: Schema.JsonObject[]) => ({
   items,
   sort: 'RELEVANCE',

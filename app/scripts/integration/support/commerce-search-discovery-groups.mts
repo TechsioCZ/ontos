@@ -222,6 +222,12 @@ const expectedGroups = (input: GroupsInput, query: string, groups: Groups, onlyP
   );
 };
 
+const probeLabels = new Map<string, string>([
+  [categoryQuery, 'category'],
+  [facts.title.query, 'title'],
+  [limitQuery, 'limits'],
+]);
+
 const ask = Effect.fnUntraced(function* ask(
   input: GroupsInput,
   query: string,
@@ -296,14 +302,20 @@ const ask = Effect.fnUntraced(function* ask(
     return yield* Effect.fail(new Error(`D24 ${route}: private data in public response`));
   }
   const groups = readGroups(answer, onlyProducts);
+  const probe = probeLabels.get(query) ?? 'private';
+  const context = `D24 ${route} ${onlyProducts ? 'products-only' : 'enabled'} ${probe}`;
+  if (groups === null) {
+    return yield* Effect.fail(new Error(`${context}: unexpected group state or pagination`));
+  }
   if (
-    groups === null ||
-    (answer.state === 'results' &&
-      query === limitQuery &&
-      answer.products.total !== discoveryLimitCorpus.products.length) ||
-    (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts))
+    answer.state === 'results' &&
+    query === limitQuery &&
+    answer.products.total !== discoveryLimitCorpus.products.length
   ) {
-    return yield* Effect.fail(new Error(`D24 ${route}: unexpected discovery groups`));
+    return yield* Effect.fail(new Error(`${context}: missing or incorrect Product total`));
+  }
+  if (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts)) {
+    return yield* Effect.fail(new Error(`${context}: unexpected group membership`));
   }
   return { answer, groups };
 });

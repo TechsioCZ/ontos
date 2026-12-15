@@ -58,7 +58,7 @@ export const lookupDiscoveryExpectedFacts = (identity: { readonly id: string; re
 
 export const discoveryInventory = Object.freeze({
   newSku: 'QUARTZ-NEW-962',
-  newTitle: 'Porcelánová konvice',
+  newTitle: 'Čajník z litiny',
   oldSku: 'QUARTZ-OLD-804',
 });
 

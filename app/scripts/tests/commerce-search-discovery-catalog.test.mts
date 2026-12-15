@@ -680,7 +680,7 @@ describe('Guest Czech ranking', () => {
       expect((yield* Effect.flip(revoke(fixtureId(99)).seed)).message).toContain(unexpectedReceipt);
     }),
   );
-  const teapot = mug('Porcelánová konvice', fixtureId(12), fixtureId(13));
+  const teapot = mug('Čajník z litiny', fixtureId(12), fixtureId(13));
   const inventoryReplies = [
     [createProductAction, teapot.created],
     ...activation(teapot),
@@ -692,7 +692,7 @@ describe('Guest Czech ranking', () => {
       const { calls, seed } = exerciseSeed(seedDiscoveryInventoryProduct, inventoryReplies);
       expect(yield* seed).toStrictEqual({ productId: fixtureId(12), variantId: fixtureId(13) });
       expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(inventoryReplies.map(([action]) => action));
-      expect(calls[3]?.body).toMatchObject({ facts: { name: 'Porcelánová konvice' }, locale: 'cs-CZ' });
+      expect(calls[3]?.body).toMatchObject({ facts: { name: 'Čajník z litiny' }, locale: 'cs-CZ' });
       expect(calls[4]?.body).toMatchObject({ facts: { name: 'Porcelain teapot' }, locale: 'en-US' });
       expect(calls[6]?.body).toStrictEqual({
         code: 'QUARTZ-NEW-962',
