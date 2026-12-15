@@ -812,6 +812,15 @@ it.effect('keeps missing, revoked, foreign and unavailable role evidence fail cl
   }),
 );
 
+it.effect('writes freshly resolved sources in the captured proposal order required by the approval routine', () =>
+  Effect.gen(function* revalidationVectorOrder() {
+    // The policy owner returns its two revisions together, unlike the interleaved captured proposal.
+    yield* currentProfileFixture().run('REVALIDATE', (frame) => {
+      expect(frame.sourceRevisions).toEqual(sourceRevisions);
+    });
+  }),
+);
+
 it.effect('retains real profile identity, state, source vector and Core/owner authorization guards', () =>
   Effect.gen(function* otherCurrentnessGuards() {
     for (const path of ['SUBMIT', 'REVALIDATE'] as const) {

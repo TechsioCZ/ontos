@@ -425,10 +425,16 @@ const currentSourceVector = (
   ) {
     return Effect.fail(currentnessRejected('Current owner source revisions no longer match the captured approval'));
   }
-  return Schema.decodeEffect(PurchaseLimitSourceRevisionVectorSchema)([
-    ...externalFacts.currentSourceRevisions,
-    ...policySources,
-  ]).pipe(Effect.mapError(mapCurrentnessError('Current source revision evidence is malformed')));
+  // The approval routine compares JSONB arrays, including order. Keep the newly observed entries,
+  // but serialize them in the captured order regardless of which owner answered first.
+  const observed = [...externalFacts.currentSourceRevisions, ...policySources];
+  const bySource = new Map(observed.map((entry) => [entry.source, entry]));
+  if (observed.length !== expected.size || bySource.size !== expected.size) {
+    return Effect.fail(currentnessRejected('The current approval source set changed'));
+  }
+  return Schema.decodeUnknownEffect(PurchaseLimitSourceRevisionVectorSchema)(
+    snapshot.sourceRevisions.map(({ source }) => bySource.get(source)),
+  ).pipe(Effect.mapError(mapCurrentnessError('Current source revision evidence is malformed')));
 };
 
 type TrustedRevalidationInput = Readonly<{
