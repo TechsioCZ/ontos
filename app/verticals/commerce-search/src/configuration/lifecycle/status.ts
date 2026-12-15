@@ -1,5 +1,5 @@
 import type { ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, asc, eq, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 
 import { CONFIGURATION_READ_PARSE_OPTIONS, ProjectionStatusSchema } from '../../../shared/configuration-contracts.ts';
@@ -13,12 +13,19 @@ export const PROJECTION_RECONCILIATION_INTERVAL_MS = 900_000;
 /** The latest runs reported per slice. */
 const RUNS_PER_SLICE = 10;
 const RUNNING = 'RUNNING';
+// Compare all seal edges at the same database instant, without rounding to JavaScript milliseconds.
+const readAt = sql`read_instant.read_at`;
+const currentSeal = and(
+  lte(sliceLanes.validFrom, readAt),
+  gt(sliceLanes.validUntil, readAt),
+  or(isNull(sliceLanes.releaseDeadline), gt(sliceLanes.releaseDeadline, readAt)),
+);
 
 const unavailable = (cause: unknown) => new ConfigurationPersistenceUnavailable({ cause });
 const decodeStatus = Schema.decodeUnknownEffect(ProjectionStatusSchema, CONFIGURATION_READ_PARSE_OPTIONS);
 type SqlInstant = typeof Schema.DateTimeUtcFromString.Encoded;
 interface LaneStatusRow {
-  readonly current: boolean;
+  readonly current: boolean | null;
   readonly laneId: string;
   readonly profileFingerprint: string;
   readonly sliceId: string;
@@ -47,9 +54,9 @@ interface RunnerStatusRow {
 }
 
 const freshnessOf = (serving: LaneStatusRow | undefined) =>
-  serving === undefined
+  serving?.state !== 'SERVING' || serving.validFrom === null
     ? { freshness: 'UNVERIFIED', lastVerifiedAt: null }
-    : { freshness: serving.current ? 'READY' : 'STALE', lastVerifiedAt: serving.validFrom };
+    : { freshness: serving.current === true ? 'READY' : 'STALE', lastVerifiedAt: serving.validFrom };
 
 const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(function* readProjectionStatus(
   transaction: ScopedTransactionExecutor,
@@ -101,7 +108,7 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
   const lanesBranch = transaction
     .select({
       entry: jsonObject({
-        current: sql`(${sliceLanes.validUntil} is null or ${sliceLanes.validUntil} > read_instant.read_at)`,
+        current: sql`${currentSeal}`,
         laneId: sliceLanes.laneId,
         profileFingerprint: sliceLanes.profileFingerprint,
         sliceId: sliceLanes.sliceId,

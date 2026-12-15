@@ -22,23 +22,28 @@ const text = { source: 'input', type: 'text' } as const;
 const json = { source: 'input', type: 'jsonb' } as const;
 const applied = 'applied boolean';
 
+const tenantOnlyGuard =
+  "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
+
 const routine = <const Inputs extends readonly ScopedRoutineParameter[]>(
   key: string,
   inputs: Inputs,
   result: string,
   body: string,
-  lock = '',
+  beforeQuery: string,
 ) => ({
-  body,
-  lock,
   name: `commerce_search_${key}`,
   parameters: [tenant, ...inputs] as const,
   result,
   routineKey: `configuration.${key}`,
+  source: `
+BEGIN
+  ${tenantOnlyGuard}${beforeQuery}
+  RETURN QUERY${body};
+END;
+`,
 });
 
-const tenantOnlyGuard =
-  "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
 const liveSlice = "s.tenant_id = $1 AND s.state <> 'RETIRED'";
 const sliceById = 's.slice_id = $2';
 const sliceByLane = `EXISTS (
@@ -53,6 +58,11 @@ const lockLiveSlice = (target: string) => `
     FOR UPDATE OF s;
     IF NOT FOUND THEN RETURN; END IF;`;
 
+// Only the owner seal authorizes preparation. Its end and any additional release edge are exclusive.
+const sealCut = '(SELECT clock_timestamp() AS checked_at) cut';
+const currentSeal = `l.valid_from <= cut.checked_at AND cut.checked_at < l.valid_until
+        AND (l.release_deadline IS NULL OR cut.checked_at < l.release_deadline)`;
+
 export const configurationLaneRoutines = {
   inventory: routine(
     'configuration_lane_inventory',
@@ -61,12 +71,16 @@ export const configurationLaneRoutines = {
     `
     SELECT s.slice_id, s.storefront_app_id, s.language_tag, s.state, s.serving_lane_id,
            l.lane_id, l.profile_fingerprint, l.state, l.attribute_role_bindings, s.planned_from -> 'metricLayout'
-    FROM ${SCHEMA}.discovery_slices s
+    FROM ${SCHEMA}.discovery_slices s CROSS JOIN ${sealCut}
     LEFT JOIN ${SCHEMA}.slice_lanes l
       ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+      AND (l.state = 'REQUESTED' OR (${currentSeal}))
     WHERE ${liveSlice}
-    ORDER BY s.slice_id, l.lane_id
-    FOR SHARE OF s`,
+    ORDER BY s.slice_id, l.lane_id`,
+    // Take the clock sample and read the child rows only after waiting for all slice writers.
+    `
+    PERFORM 1 FROM ${SCHEMA}.discovery_slices s
+    WHERE ${liveSlice} ORDER BY s.slice_id FOR SHARE OF s;`,
   ),
   promote: routine(
     'promote_configuration_lane',
@@ -77,7 +91,9 @@ export const configurationLaneRoutines = {
       SELECT s.slice_id, s.serving_lane_id, l.lane_id
       FROM ${SCHEMA}.discovery_slices s
       JOIN ${SCHEMA}.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+      CROSS JOIN ${sealCut}
       WHERE ${liveSlice} AND l.lane_id = $2 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $3
+        AND ${currentSeal}
     ), retired AS (
       UPDATE ${SCHEMA}.slice_lanes l SET state = 'RETIRED'
       FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
@@ -89,7 +105,10 @@ export const configurationLaneRoutines = {
     UPDATE ${SCHEMA}.discovery_slices s SET serving_lane_id = p.lane_id, state = 'ACTIVE'
     FROM promoted p WHERE ${liveSlice} AND s.slice_id = p.slice_id
     RETURNING true`,
-    lockLiveSlice(sliceByLane),
+    `${lockLiveSlice(sliceByLane)}
+    PERFORM 1 FROM ${SCHEMA}.slice_lanes l
+    WHERE l.tenant_id = $1 AND l.lane_id = $2 FOR UPDATE OF l;
+    IF NOT FOUND THEN RETURN; END IF;`,
   ),
   request: routine(
     'request_configuration_lane',
@@ -102,29 +121,42 @@ export const configurationLaneRoutines = {
     WHERE ${liveSlice} AND ${sliceById}
     ON CONFLICT DO NOTHING
     RETURNING true`,
-    lockLiveSlice(sliceById),
+    // The runner reseals SERVING in place on expiry. VERIFIED is not claimable: release its live key
+    // for a new run, without transferring any of the retired lane's coverage or staged successor.
+    `${lockLiveSlice(sliceById)}
+    IF EXISTS (
+      SELECT 1 FROM ${SCHEMA}.slice_lanes l WHERE l.tenant_id = $1 AND l.lane_id = $3
+    ) THEN RETURN; END IF;
+    UPDATE ${SCHEMA}.slice_lanes l SET state = 'RETIRED'
+    FROM ${sealCut}
+    WHERE l.tenant_id = $1 AND l.slice_id = $2 AND l.profile_fingerprint = $4
+      AND l.attribute_role_bindings = $5 AND l.state = 'VERIFIED'
+      AND (${currentSeal}) IS NOT TRUE;`,
   ),
 } as const;
 
-export const CONFIGURATION_LANE_ROUTINE_SQL = Object.values(configurationLaneRoutines)
-  .map((definition) => {
-    const types = definition.parameters.map(({ type }) => type).join(', ');
-    const signature = `${SCHEMA}.${definition.name}(${types})`;
-    return `CREATE FUNCTION ${signature}
+const renderRoutines = (mode: 'create' | 'replace') =>
+  Object.values(configurationLaneRoutines)
+    .map((definition) => {
+      const types = definition.parameters.map(({ type }) => type).join(', ');
+      const signature = `${SCHEMA}.${definition.name}(${types})`;
+      const sql = `CREATE${mode === 'replace' ? ' OR REPLACE' : ''} FUNCTION ${signature}
 RETURNS TABLE (${definition.result})
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $routine$
-BEGIN
-  ${tenantOnlyGuard}${definition.lock}
-  RETURN QUERY${definition.body};
-END;
-$routine$;
+AS $routine$${definition.source}$routine$;`;
+      if (mode === 'replace') {
+        return sql;
+      }
+      return `${sql}
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`;
-  })
-  .join('\n--> statement-breakpoint\n');
+    })
+    .join('\n--> statement-breakpoint\n');
+
+export const CONFIGURATION_LANE_ROUTINE_SQL = renderRoutines('create');
+export const CONFIGURATION_LANE_REPLACEMENT_SQL = renderRoutines('replace');
 
 const define = <
   Row extends Schema.ConstraintDecoder<object>,
@@ -158,7 +190,7 @@ export const SliceMetricLayoutSchema = Schema.Struct({
 );
 export type SliceMetricLayout = typeof SliceMetricLayoutSchema.Type;
 
-/** One inventory row; the lane columns are absent together for a slice without a live lane. */
+/** One inventory row; the lane columns are absent together without a pending or currently sealed lane. */
 export const ConfigurationLaneInventoryRowSchema = Schema.Struct({
   attribute_role_bindings: Schema.OptionFromNullOr(AttributeRoleBindingsSchema),
   lane_id: Schema.OptionFromNullOr(ReadinessLaneIdSchema),
@@ -186,11 +218,11 @@ const definitions = {
   request: define(configurationLaneRoutines.request, AppliedSchema),
 };
 
-/** Every live slice of the Tenant with its live lanes, share-locked for the rest of the transaction. */
+/** Every share-locked live slice with its pending requests and currently sealed lanes. */
 export const readConfigurationLaneInventory = (invoker: ScopedRoutineInvoker) =>
   invoker.invoke(definitions.inventory, []).pipe(Effect.flatMap(decodeInventory));
 
-/** Zero rows: the slice is retired or a live lane for this profile and binding already exists. */
+/** Zero rows: the slice is retired or this key is already pending, current or serving. */
 export const requestConfigurationLane = (
   invoker: ScopedRoutineInvoker,
   input: {
@@ -207,7 +239,7 @@ export const requestConfigurationLane = (
     input.attributeRoleBindings,
   ]);
 
-/** Zero rows: the lane is not VERIFIED with this binding on a live slice. */
+/** Zero rows: the lane is not currently sealed and VERIFIED with this binding on a live slice. */
 export const promoteConfigurationLane = (
   invoker: ScopedRoutineInvoker,
   input: { readonly attributeRoleBindings: Readonly<Record<string, string>>; readonly laneId: string },
