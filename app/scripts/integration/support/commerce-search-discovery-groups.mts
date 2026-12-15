@@ -9,7 +9,7 @@ import {
   StorefrontSearchSuggestionsSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 
-import { isDiscoveryRefusedPolicyProof } from './commerce-search-discovery-configuration.mts';
+import { isDiscoveryActivationFor, isDiscoveryRefusedPolicyProof } from './commerce-search-discovery-configuration.mts';
 import type {
   DiscoveryConfigurationProof,
   DiscoveryRefusedPolicyProof,
@@ -52,12 +52,30 @@ const GroupsProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryGroupsProof
 const ProductsOnlyProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryProductsOnlyProof'));
 export type DiscoveryGroupsProof = typeof GroupsProof.Type;
 export type DiscoveryProductsOnlyProof = typeof ProductsOnlyProof.Type;
+interface ActivationControls {
+  readonly configurationProof: DiscoveryConfigurationProof;
+  readonly groupsProof: DiscoveryGroupsProof;
+}
+const corpusOf = (input: GroupsInput) => ({
+  limitCategoryIds: [...input.limitCategoryIds],
+  limitProductIds: [...input.limitProductIds],
+  permittedCategory: input.permittedCategory,
+  publications: [input.content.page, input.content.article, ...input.content.limits].map(({ contentId, useKey }) => ({
+    contentId,
+    useKey,
+  })),
+});
 interface GroupObservation {
   readonly catalog: WeakRef<Catalog>;
+  readonly corpus: ReturnType<typeof corpusOf>;
+  readonly membership: readonly (readonly string[])[];
   readonly projectionRevision: string;
 }
 const enabled = new WeakMap<object, GroupObservation>();
-const productsOnly = new WeakMap<object, GroupObservation & { readonly answers: readonly GroupAnswer[] }>();
+const productsOnly = new WeakMap<
+  object,
+  GroupObservation & ActivationControls & { readonly answers: readonly GroupAnswer[] }
+>();
 
 const samePublication = (observation: GroupObservation | undefined, catalog: Catalog, revision: string) =>
   observation?.catalog.deref() === catalog && observation.projectionRevision === revision;
@@ -107,20 +125,22 @@ const readGroups = (answer: GroupAnswer, onlyProducts: boolean) => {
 };
 
 type Groups = NonNullable<ReturnType<typeof readGroups>>;
+const directTitle = (product: Groups['products'][number]) =>
+  product.exactTarget === undefined &&
+  isDeepStrictEqual(product.matches, [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }]);
 // A short suggestion list alone cannot distinguish a real bound from an exhausted group.
 const completeLimitGroups = (input: GroupsInput, groups: Groups, onlyProducts: boolean) => {
   const { categories, content, products } = groups;
   const expected = discoveryLimitCorpus;
   if (
+    new Set([...input.limitProductIds, input.catalog.permitted, input.catalog.hidden]).size !==
+      expected.products.length + 2 ||
     products.length !== expected.products.length ||
     expected.products.length !== input.limitProductIds.length ||
     !expected.products.every((name, index) =>
       products.some(
         (product) =>
-          product.productId === input.limitProductIds[index] &&
-          product.name === name &&
-          product.exactTarget === undefined &&
-          product.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE'),
+          product.productId === input.limitProductIds[index] && product.name === name && directTitle(product),
       ),
     )
   ) {
@@ -130,6 +150,8 @@ const completeLimitGroups = (input: GroupsInput, groups: Groups, onlyProducts: b
     return categories.length === 0 && content.length === 0;
   }
   return (
+    new Set(input.limitCategoryIds).size === expected.categories.length &&
+    new Set(input.content.limits.map(({ contentId }) => contentId)).size === expected.content.length &&
     categories.length === expected.categories.length &&
     expected.categories.length === input.limitCategoryIds.length &&
     expected.categories.every((name, index) =>
@@ -181,8 +203,7 @@ const expectedGroups = (input: GroupsInput, query: string, groups: Groups, onlyP
     products.length === 1 &&
     product?.productId === input.catalog.permitted &&
     product.name === facts.intent.permittedTitle &&
-    product.exactTarget === undefined &&
-    product.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE') &&
+    directTitle(product) &&
     categories.length === 0 &&
     content.length === publications.length &&
     publications.every(([unit, title]) =>
@@ -271,7 +292,13 @@ const ask = Effect.fnUntraced(function* ask(
     return yield* Effect.fail(new Error(`D24 ${route}: private data in public response`));
   }
   const groups = readGroups(answer, onlyProducts);
-  if (groups === null || (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts))) {
+  if (
+    groups === null ||
+    (answer.state === 'results' &&
+      query === limitQuery &&
+      answer.products.total !== discoveryLimitCorpus.products.length) ||
+    (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts))
+  ) {
     return yield* Effect.fail(new Error(`D24 ${route}: unexpected discovery groups`));
   }
   return { answer, groups };
@@ -279,6 +306,8 @@ const ask = Effect.fnUntraced(function* ask(
 
 const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProducts: boolean) {
   const answers: GroupAnswer[] = [];
+  const membership: string[][] = [];
+  const corpus = corpusOf(input);
   const queries = [categoryQuery, facts.title.query, limitQuery];
   if (onlyProducts) {
     queries.push(discoveryPrivateFacts.privateAttribute);
@@ -287,6 +316,9 @@ const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProd
     const { answer: fullAnswer, groups: results } = yield* ask(input, query, onlyProducts, 'searches');
     const { answer: suggestedAnswer, groups: suggested } = yield* ask(input, query, onlyProducts, 'search-suggestions');
     answers.push(fullAnswer, suggestedAnswer);
+    if (query !== discoveryPrivateFacts.privateAttribute) {
+      membership.push(results.products.map(({ productId }) => productId));
+    }
     if (
       !isDeepStrictEqual(suggested, {
         categories: results.categories.slice(0, 2),
@@ -300,7 +332,13 @@ const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProd
       yield* verifyDiscoveryContentDetails({ ...input, hits: results.content });
     }
   }
-  return { answers, catalog: new WeakRef(input.catalog), projectionRevision: input.projectionRevision };
+  return {
+    answers,
+    catalog: new WeakRef(input.catalog),
+    corpus,
+    membership,
+    projectionRevision: input.projectionRevision,
+  };
 });
 
 /** A published page without a Current selection and a labelled Category without display grants stay hidden. */
@@ -311,12 +349,46 @@ export const runDiscoveryGroups = Effect.fn('Discovery.runGroups')(function* run
   return proof;
 });
 
+type MembershipInput = Pick<GroupsInput, 'catalog' | 'projectionRevision' | 'limitProductIds'> & ActivationControls;
+const enabledFor = (input: MembershipInput) => {
+  const before = enabled.get(input.groupsProof);
+  return before !== undefined &&
+    samePublication(before, input.catalog, input.projectionRevision) &&
+    isDiscoveryActivationFor(input.configurationProof, input.groupsProof) &&
+    isDeepStrictEqual(before.corpus.limitProductIds, input.limitProductIds)
+    ? before
+    : undefined;
+};
+const sameMembership = (before: GroupObservation, after: GroupObservation) =>
+  isDeepStrictEqual(before.corpus, after.corpus) && isDeepStrictEqual(before.membership, after.membership);
+
+export const isDiscoveryMembershipProof = (input: MembershipInput & PolicyControls) => {
+  const before = enabledFor(input);
+  const after = productsOnly.get(input.productsOnlyProof);
+  return (
+    before !== undefined &&
+    after !== undefined &&
+    after.groupsProof === input.groupsProof &&
+    after.configurationProof === input.configurationProof &&
+    samePublication(after, input.catalog, input.projectionRevision) &&
+    sameMembership(before, after)
+  );
+};
+
 export const runDiscoveryProductsOnly = Effect.fn('Discovery.runProductsOnly')(function* runProductsOnly(
-  input: GroupsInput,
+  input: GroupsInput & ActivationControls,
 ) {
+  const { configurationProof, groupsProof } = input;
+  const before = enabledFor(input);
+  if (before === undefined || !isDeepStrictEqual(before.corpus, corpusOf(input))) {
+    return yield* Effect.fail(new Error('D24 groups: missing enabled corpus or paired activation'));
+  }
   const observation = yield* observe(input, true);
+  if (!sameMembership(before, observation)) {
+    return yield* Effect.fail(new Error('D24 groups: ordered Product membership changed after activation'));
+  }
   const proof = ProductsOnlyProof.make(Object.freeze({}));
-  productsOnly.set(proof, observation);
+  productsOnly.set(proof, { ...observation, configurationProof, groupsProof });
   return proof;
 });
 
@@ -344,6 +416,7 @@ export const verifyDiscoveryPolicyIsolation = Effect.fn('Discovery.verifyPolicyI
     const before = productsOnly.get(productsOnlyProof);
     if (
       before === undefined ||
+      before.configurationProof !== configurationProof ||
       !samePublication(before, input.catalog, input.projectionRevision) ||
       !isDiscoveryRefusedPolicyProof(refusedPolicyProof, configurationProof)
     ) {

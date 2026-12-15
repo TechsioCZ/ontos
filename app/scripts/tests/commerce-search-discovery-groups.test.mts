@@ -6,13 +6,18 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   isDiscoveryGroupsProof,
+  isDiscoveryMembershipProof,
   isDiscoveryProductsOnlyProof,
   runDiscoveryGroups,
   runDiscoveryProductsOnly,
   verifyDiscoveryPolicyIsolation,
 } from '../integration/support/commerce-search-discovery-groups.mts';
 
-import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
+import {
+  exercise,
+  exerciseActivation,
+  exerciseRefusal,
+} from './support/commerce-search-discovery-configuration.spec.mts';
 import { catalog, title } from './support/commerce-search-discovery-retail.spec.mts';
 
 import { groupClient, groupFixture, limitHits } from './support/commerce-search-discovery-groups.spec.mts';
@@ -91,7 +96,10 @@ const journey = (
   const provide = Effect.provideService(HttpClient.HttpClient, client);
   return {
     paths,
-    productsOnly: runDiscoveryProductsOnly(input).pipe(provide),
+    productsOnly: Effect.gen(function* activatedProducts() {
+      const { configurationProof, groupsProof } = yield* exerciseActivation(projectionRevision);
+      return yield* runDiscoveryProductsOnly({ ...input, configurationProof, groupsProof }).pipe(provide);
+    }),
     run: runDiscoveryGroups(input).pipe(provide),
   };
 };
@@ -127,7 +135,7 @@ describe('D24 Guest Current Category and selected Content', () => {
         const shorter = { ...limitHits, [key]: bounded[key] };
         const incomplete = {
           ...full(shorter.categories, shorter.content),
-          products: { items: shorter.products },
+          products: { items: shorter.products, total: shorter.products.length },
         };
         yield* Effect.flip(journey(undefined, undefined, undefined, undefined, undefined, undefined, incomplete).run);
         for (const replacement of [
@@ -147,6 +155,39 @@ describe('D24 Guest Current Category and selected Content', () => {
           };
           yield* Effect.flip(journey(undefined, undefined, undefined, undefined, undefined, ask).run);
         }
+      }
+    }),
+  );
+  it.effect('checks owners and DIRECT title matches even outside the suggestion prefixes', () =>
+    Effect.gen(function* owners() {
+      const { categories, content, products } = limitHits;
+      const last = products.slice(5);
+      for (const changed of [
+        {
+          categories: categories.map((hit, index) => (index === 2 ? { ...hit, categoryId: randomUUID() } : hit)),
+          content,
+          products,
+        },
+        {
+          categories,
+          content: content.map((hit, index) => (index === 2 ? { ...hit, contentId: randomUUID() } : hit)),
+          products,
+        },
+        ...[
+          { productId: randomUUID() },
+          { matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }] },
+        ].map((patch) => ({
+          categories,
+          content,
+          products: [...products.slice(0, 5), ...last.map((hit) => ({ ...hit, ...patch }))],
+        })),
+      ]) {
+        yield* Effect.flip(
+          journey(undefined, undefined, undefined, undefined, undefined, undefined, {
+            ...full(changed.categories, changed.content),
+            products: { items: changed.products, total: 6 },
+          }).run,
+        );
       }
     }),
   );
@@ -248,7 +289,7 @@ const productsJourney = (
   titleSuggest: Schema.JsonObject = onlySuggestions([title]),
 ) => journey(search, suggest, undefined, titleSearch, titleSuggest).productsOnly;
 
-const limited = (items: readonly Schema.JsonObject[]) =>
+const limited = (items: readonly Schema.JsonObject[], answer?: Schema.JsonObject) =>
   journey(
     onlyFull([]),
     onlySuggestions([]),
@@ -256,9 +297,54 @@ const limited = (items: readonly Schema.JsonObject[]) =>
     onlyFull([title]),
     onlySuggestions([title]),
     onlySuggestions(items),
+    answer,
   ).productsOnly;
 
 describe('D24 products-only activation', () => {
+  it.effect('binds membership to one activation, publication and ordered owner list', () =>
+    Effect.gen(function* membership() {
+      const first = yield* exercise(undefined, undefined, undefined, projectionRevision).run;
+      const second = yield* exercise(undefined, undefined, undefined, projectionRevision).run;
+      const controls = { ...input, ...first };
+      expect(isDiscoveryMembershipProof(controls)).toBe(true);
+      for (const patch of [
+        { catalog: { ...catalog } },
+        { projectionRevision: `${randomUUID()}:2:4:0` },
+        { limitProductIds: input.limitProductIds.toReversed() },
+        { groupsProof: { ...first.groupsProof } },
+        { configurationProof: { ...first.configurationProof } },
+        { productsOnlyProof: { ...first.productsOnlyProof } },
+        { groupsProof: second.groupsProof },
+        { configurationProof: second.configurationProof },
+        { productsOnlyProof: second.productsOnlyProof },
+      ]) {
+        expect(isDiscoveryMembershipProof({ ...controls, ...patch })).toBe(false);
+      }
+      yield* Effect.flip(
+        runDiscoveryProductsOnly({ ...controls, configurationProof: second.configurationProof }).pipe(
+          Effect.provideService(HttpClient.HttpClient, groupClient(true)),
+        ),
+      );
+    }),
+  );
+  it.effect('requires a numeric Full total in both policies and stable order beyond the suggestion prefix', () =>
+    Effect.gen(function* stableOrder() {
+      const { categories, content, products } = limitHits;
+      const leading = products.slice(0, 1);
+      for (const counts of [{}, { total: '6' }, { total: 5 }]) {
+        const answer = { items: products, ...counts };
+        yield* Effect.flip(
+          journey(undefined, undefined, undefined, undefined, undefined, undefined, {
+            ...full(categories, content),
+            products: answer,
+          }).run,
+        );
+        yield* Effect.flip(limited(leading, { ...onlyFull(products), products: answer }));
+      }
+      const reordered = [...leading, ...products.slice(1).toReversed()];
+      yield* Effect.flip(limited(leading, { ...onlyFull(reordered), products: { items: reordered, total: 6 } }));
+    }),
+  );
   it.effect('binds distinct opaque proofs to the original catalog after both modes check all three queries', () =>
     Effect.gen(function* proofs() {
       const before = yield* journey().run;
@@ -316,6 +402,8 @@ describe('D24 products-only activation', () => {
         [title, title],
         [{ ...title, productId: randomUUID() }],
         [{ ...title, matches: [] }],
+        [{ ...title, matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }] }],
+        [{ ...title, matches: [...title.matches, ...title.matches] }],
         [{ ...title, revision: 1 }],
         [{ ...title, exactTarget: { kind: 'variant', variantId: catalog.permittedVariant } }],
       ]) {

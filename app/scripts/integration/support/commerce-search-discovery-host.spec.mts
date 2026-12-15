@@ -452,7 +452,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const compatibilityProof = yield* finishCompatibility(configurationProof);
-  const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
+  const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
   const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision);
   const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
     ...configuration,

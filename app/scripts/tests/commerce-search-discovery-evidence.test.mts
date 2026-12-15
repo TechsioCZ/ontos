@@ -28,6 +28,8 @@ import {
   revokedScenarioKey,
   cursorScenarioKey,
   defaultGroupsScenarioKey,
+  configuredMembershipScenarioKey,
+  defaultMembershipScenarioKey,
   policyIsolationScenarioKey,
   privateFactsScenarioKey,
   staffRefusalScenarioKey,
@@ -959,6 +961,48 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect(
+    'pins both H5 membership rows to the same corpus and actual activation without swapping their policies',
+    () =>
+      Effect.gen(function* membership() {
+        const basis = yield* input();
+        const host = { ...basis, ...(yield* observations(basis)) };
+        const other = yield* observations(basis);
+        for (const [scenario, key, artifactRef] of [
+          ['defaultMembership', defaultMembershipScenarioKey, 'h5-r08-default-groups.jsonl'],
+          ['configuredMembership', configuredMembershipScenarioKey, 'h5-r08-products-only.jsonl'],
+        ] as const) {
+          const request = { ...host, artifactRef, scenario };
+          const { manifest, row } = yield* produceDiscoveryEvidence(request);
+          const admitted = yield* admit(manifest, JSON.stringify(row), key);
+          expect(admitted.exitCode).toBe(0);
+          expect(admitted.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([key]);
+          expect(row).toMatchObject({
+            caseCount: 6,
+            fixtureId: structuredCorrectness,
+            observedSafeFields: { httpStatus: 200, total: 6 },
+            projectionRevision: host.projectionRevision,
+          });
+          expect(row.configRevision === host.composition.revision).toBe(scenario === 'defaultMembership');
+          for (const patch of [
+            { groupsProof: other.groupsProof },
+            { configurationProof: other.configurationProof },
+            { productsOnlyProof: other.productsOnlyProof },
+            { limitProductIds: host.limitProductIds.toReversed() },
+          ]) {
+            yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+          }
+          yield* Effect.flip(
+            admit(
+              manifest,
+              JSON.stringify(row),
+              scenario === 'defaultMembership' ? configuredMembershipScenarioKey : defaultMembershipScenarioKey,
+            ),
+          );
+        }
+      }),
+  );
+
   it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
     Effect.gen(function* loss() {
       const basis = yield* input();
@@ -1020,7 +1064,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 62 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 66 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1098,13 +1142,15 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+        [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
+        [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(62);
+      expect(writes.size).toBe(66);
       expect(writes).toEqual(expected);
     }),
   );

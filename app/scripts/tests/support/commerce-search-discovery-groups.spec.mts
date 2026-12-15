@@ -93,7 +93,7 @@ const search = (query: ReturnType<typeof decode>['query'], suggest: boolean, onl
   return {
     categories: onlyProducts ? { state: 'disabled' } : { items: categories, state: 'ready' },
     content: onlyProducts ? { state: 'disabled' } : { items: content, state: 'ready' },
-    products: { items: products },
+    products: query === 'Kameninová sada' ? { items: products, total: products.length } : { items: products },
     state: 'results',
   };
 };

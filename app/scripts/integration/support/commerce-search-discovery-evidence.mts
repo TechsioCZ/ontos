@@ -20,6 +20,7 @@ import { discoveryConfigurationRevision } from './commerce-search-discovery-conf
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import {
   isDiscoveryGroupsProof,
+  isDiscoveryMembershipProof,
   isDiscoveryPolicyIsolationProof,
   isDiscoveryProductsOnlyProof,
 } from './commerce-search-discovery-groups.mts';
@@ -107,6 +108,8 @@ export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITI
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
 export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
+export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
+export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -117,8 +120,10 @@ const scenarios = {
   attributedGtin: { ...correctness, key: attributedGtinScenarioKey },
   blank: { ...outcomes, key: blankScenarioKey },
   compatibility: { ...correctness, key: compatibilityScenarioKey },
+  configuredMembership: { ...correctness, key: configuredMembershipScenarioKey },
   cursor: { ...isolation, key: cursorScenarioKey },
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
+  defaultMembership: { ...correctness, key: defaultMembershipScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
   dualMatch: { ...correctness, key: dualMatchScenarioKey },
   empty: { ...outcomes, key: emptyScenarioKey },
@@ -299,6 +304,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
       })
     | (ProductsOnlyObservation & CompatibilityObservation & { readonly scenario: 'compatibility' })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
+    | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
+          | { readonly scenario: 'configuredMembership' }
+          | { readonly scenario: 'defaultMembership' }
+        ))
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
@@ -350,7 +359,14 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   if (scenario === 'packaging' || scenario === 'attributedGtin') {
     labels.push('permittedPackage');
   }
-  const usesGroupLimits = ['productsOnly', 'defaultGroups', 'unavailable', 'retry'].includes(scenario);
+  const usesGroupLimits = [
+    'productsOnly',
+    'defaultGroups',
+    'unavailable',
+    'retry',
+    'defaultMembership',
+    'configuredMembership',
+  ].includes(scenario);
   if (usesGroupLimits || scenario === 'groups') {
     labels.push('permittedCategory', 'selectedPage', 'selectedArticle');
   }
@@ -364,21 +380,31 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   return labels;
 };
 
-const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
-  input.scenario === 'productsOnly' ||
-  input.scenario === 'unavailable' ||
-  input.scenario === 'policyIsolation' ||
-  input.scenario === 'detail' ||
-  input.scenario === 'cursor' ||
-  input.scenario === 'revoked' ||
-  input.scenario === 'order' ||
-  input.scenario === 'partialOmission' ||
-  input.scenario === 'allOmitted' ||
-  input.scenario === 'compatibility' ||
-  input.scenario === 'retry' ||
-  input.scenario === 'localeChanged'
+const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
+  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
+    const activated = discoveryConfigurationRevision(
+      input.configurationProof,
+      input.groupsProof,
+      input.composition.revision,
+    );
+    // The pair is one experiment, but the default half predates the configuration change.
+    return activated !== null && input.scenario === 'defaultMembership' ? input.composition.revision : activated;
+  }
+  return input.scenario === 'productsOnly' ||
+    input.scenario === 'unavailable' ||
+    input.scenario === 'policyIsolation' ||
+    input.scenario === 'detail' ||
+    input.scenario === 'cursor' ||
+    input.scenario === 'revoked' ||
+    input.scenario === 'order' ||
+    input.scenario === 'partialOmission' ||
+    input.scenario === 'allOmitted' ||
+    input.scenario === 'compatibility' ||
+    input.scenario === 'retry' ||
+    input.scenario === 'localeChanged'
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
     : input.composition.revision;
+};
 
 const projectionPin = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'loss') {
@@ -560,6 +586,13 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
 ) {
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
+  }
+  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
+    if (!isDiscoveryMembershipProof(input)) {
+      return yield* rejected();
+    }
+    // Three paired Full/Suggest questions in this policy; the other policy is the ordering control.
+    return { caseCount: 6, observations: { httpStatus: 200, total: discoveryLimitCorpus.products.length } };
   }
   if (input.scenario === 'compatibility' || input.scenario === 'retry') {
     if (
@@ -782,6 +815,8 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
     [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+    [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
+    [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {

@@ -422,7 +422,7 @@ describe('Branch J acceptance inventory', () => {
     const variants = scenarios.filter(({ entry }) => entry.scenarioId === 'H5-R08' && entry.consumer === 'commerce');
     expect(variants).toHaveLength(2);
     const defaults = variants.find(({ entry }) => entry.variant === 'j-d24-default-groups');
-    expect(defaults?.blocker).toBeDefined();
+    expect(defaults?.blocker).toBeUndefined();
     expect(defaults?.entry.expectedRef).toContain('default group limits');
     const products = variants.find(({ entry }) => entry.variant === 'j-d24-products-only');
     expect(products?.blocker).toBeUndefined();

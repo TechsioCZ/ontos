@@ -824,16 +824,23 @@ describe('Search acceptance evidence runner', () => {
         const { rows } = yield* readOutput(result.stdout);
         const defaults = rows.filter(({ variant }) => variant === 'd24-default-groups');
         expect(defaults.map(({ scenarioId }) => scenarioId)).toEqual(['H1-06', 'H3-12', 'H5-R08']);
-        expect(defaults[0]).toMatchObject({ status: notRun });
-        for (const row of defaults.slice(1)) {
-          expect(row).toMatchObject({
+        expect(defaults.map(({ status }) => status)).toEqual([notRun, blocked, notRun]);
+        for (const variant of ['d24-default-groups', 'd24-products-only']) {
+          expect(rows.find((row) => row.scenarioId === 'H3-12' && row.variant === variant)).toMatchObject({
+            dependencyIssue: 1815,
             status: blocked,
           });
-          expect(row.status === blocked ? row.dependencyOwner : undefined).toMatch(/Catalog \/ Category.*D23 Content/u);
-          expect(row.status === blocked ? row.unblocksWhen : undefined).toContain(
-            'real Full Search and suggestions relays under unmodified defaults',
-          );
+          expect(rows.find((row) => row.scenarioId === 'H5-R08' && row.variant === variant)).toMatchObject({
+            status: notRun,
+          });
         }
+        const stale = yield* proofFixture(defaultKey, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v9',
+          ),
+        });
+        expect((yield* invoke(stale.args)).stderr).toContain(invalidManifest);
         expect(rows.find(({ scenarioId, variant }) => variant === 'd25' && scenarioId === 'H1-06')).toMatchObject({
           dependencyOwner: 'D25 Storefront',
           status: blocked,

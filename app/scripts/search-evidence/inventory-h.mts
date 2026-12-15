@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v9';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v10';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -74,10 +74,10 @@ const currentContent = blocker(
   content,
   'Prove Current Selection and Publication in the actual locale through the owner boundary.',
 );
-const defaultGroups = blocker(
-  1599,
-  `${category} (catalog.category-public), ${content} (content.publication)`,
-  'Exercise the installed Category and Content readers through the real Full Search and suggestions relays under unmodified defaults.',
+const hybridGroups = blocker(
+  1815,
+  'Search capability / approved provider',
+  'Exercise Full Search and suggestions with authorized semantic candidates under EXPAND and RANK_ONLY.',
 );
 const productsOnly = 'Explicit Tenant/Storefront configuration disables Categories and Content.';
 const browser = blocker(1575, d25, 'Exercise server BFF, safe Current URL and detail recheck in an actual storefront.');
@@ -373,10 +373,10 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ] as const
   ).flatMap(([issue, fixture, id, defaults, configured]) => [
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-default-groups', guestA, [
-      [id, defaults, issue === 1704 ? {} : defaultGroups],
+      [id, defaults, id === 'H3-12' ? hybridGroups : {}],
     ]),
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-products-only', guestA, [
-      [id, `${productsOnly} ${configured}`],
+      [id, `${productsOnly} ${configured}`, id === 'H3-12' ? hybridGroups : {}],
     ]),
   ]),
   ...(
