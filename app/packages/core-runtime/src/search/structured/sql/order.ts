@@ -776,7 +776,7 @@ const detailMembersSql = (
     plan.compiled.codes === undefined
       ? SQL_FALSE
       : sql`(p.text_tier is not null and exists (select 1 from code c where c.entry_id = d.entry_id and c.member_ordinal is not null and (c.cur or c.hist)))`;
-  const member = sql`jsonb_build_object('ordinal', p.ordinal, 'key', p.member_key, 'bits', to_jsonb(p.bits), 'textLevel', p.text_tier, 'spans', to_jsonb(m.role_spans), 'vectors', ${vectors})`;
+  const member = sql`jsonb_build_object('ordinal', p.ordinal, 'key', p.member_key, 'bits', case when ${competing} then to_jsonb(p.bits) else ${SQL_EMPTY_JSON} end, 'spans', to_jsonb(m.role_spans), 'vectors', ${vectors})`;
   return sql`(select coalesce(jsonb_agg(${member} order by p.ordinal), ${SQL_EMPTY_JSON}) from paths p cross join lateral (select m.* from ${searchStructuredMembers} m where m.entry_id = p.entry_id and m.ordinal = p.ordinal offset 0) m where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and (p.ordinal = ev.ordinal or ${withOccurrences} or ${competing}))`;
 };
 

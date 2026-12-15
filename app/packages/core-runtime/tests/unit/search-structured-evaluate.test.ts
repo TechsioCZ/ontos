@@ -1567,6 +1567,9 @@ describe('exact codes', () => {
     expect(page.hits[0]?.slots?.[0]?.roles).toEqual(['brand']);
     expect(page.hits[0]?.hasCompetingMemberText).toBe(true);
     expect(run(brandAndSibling('Green'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
+    const expanded = { ...query, ...textQuery({ token: 'blue', typos: ['bleu'] }) };
+    expect(run(brandAndSibling('Bleu'), expanded).hits[0]?.hasCompetingMemberText).toBe(true);
+    expect(run(brandAndSibling('Bleu'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
     expect(
       run(brandAndSibling('Blue'), { ...query, filters: [termsFilter('color', 'red')] }).hits[0]
         ?.hasCompetingMemberText,

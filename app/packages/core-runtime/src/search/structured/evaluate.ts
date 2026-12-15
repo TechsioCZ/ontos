@@ -971,11 +971,13 @@ const edgeEvidence = (
 /** Track complete slot covers with member evidence, including alternatives to the displayed cover. */
 export const structuredMemberContributesText = (
   compiled: CompiledStructuredQuery,
-  level: number,
   bits: readonly boolean[],
   vector: LexemeVector,
   spans: readonly StructuredRoleSpan[],
 ): boolean => {
+  // Levels are cumulative. The last admits every allowed mechanism, even when a
+  // better Product-only match (e.g. direct before morphology) won the displayed slot.
+  const level = compiled.tierFormulas.length - 1;
   const reachable = new Map<number, boolean>([[0, false]]);
   const count = compiled.scoreQueries.length;
   for (let slot = 0; slot < count; slot += 1) {
@@ -996,8 +998,7 @@ export const structuredMemberContributesText = (
       ) {
         continue;
       }
-      const first = edge.leaves.find((candidate) => candidate !== null && bits[candidate] === true);
-      const leaf = first === undefined || first === null ? undefined : compiled.leaves[first];
+      const leaf = compiled.leaves[index];
       reachable.set(
         end,
         contributed ||
@@ -1149,7 +1150,7 @@ const hitOf = (
         textLevel !== null &&
         member.lexemes !== null &&
         codes.some(({ ordinal }) => ordinal !== null && ordinal !== member.ordinal) &&
-        structuredMemberContributesText(compiled, textLevel, leafBits, member.lexemes, member.roleSpans),
+        structuredMemberContributesText(compiled, leafBits, member.lexemes, member.roleSpans),
     )
   ) {
     hit.hasCompetingMemberText = true;

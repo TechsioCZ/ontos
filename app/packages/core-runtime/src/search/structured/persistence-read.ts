@@ -241,7 +241,6 @@ const DetailsRowSchema = Schema.Struct({
       key: Schema.OptionFromNullOr(Schema.String),
       ordinal: Schema.Number,
       spans: Schema.Array(Schema.Number),
-      textLevel: Schema.OptionFromNullOr(Schema.Number),
       vectors: Schema.Array(VectorRowSchema),
     }),
   ),
@@ -640,14 +639,14 @@ const structuredHit = (
   }
   if (
     !details.codePrefix &&
-    details.members.some(({ bits, key, ordinal, textLevel }) => {
+    details.members.some(({ bits, key, ordinal }) => {
       const member = evidence.members.get(ordinal);
       return (
         member !== undefined &&
         Option.isSome(key) &&
-        Option.isSome(textLevel) &&
+        bits.length > 0 &&
         hit.codeMatches.some((code) => code.member !== undefined && code.member !== key.value) &&
-        structuredMemberContributesText(compiled, textLevel.value, bits, member.vector, member.spans)
+        structuredMemberContributesText(compiled, bits, member.vector, member.spans)
       );
     })
   ) {
