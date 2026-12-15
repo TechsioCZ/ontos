@@ -37,6 +37,7 @@ import {
   gtinScenarioKey,
   guestScenarioKey,
   localeChangedScenarioKey,
+  lossScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
@@ -49,6 +50,7 @@ import { runSearchAcceptance } from '../search-acceptance.mts';
 import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
+import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
   browseCategory,
@@ -167,13 +169,14 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   return {
     ...groups,
     ...controls,
+    ...(yield* runLoss(host.projectionRevision)),
     axis,
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
   };
 });
 
-describe('H1–H4 native D24 scenario evidence', () => {
+describe('H1–H5 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
@@ -893,7 +896,68 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 58 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
+    Effect.gen(function* loss() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* runLoss(basis.projectionRevision)),
+        artifactRef: 'h5-r09.jsonl',
+        scenario: 'loss' as const,
+      };
+      const { initialProjectionRevision, projectionRevision } = host;
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), lossScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 12,
+        configRevision: host.composition.revision,
+        fixtureId: structuredCorrectness,
+        projectionRevision: `before:${initialProjectionRevision}:after:${projectionRevision}`,
+      });
+      expect(row.observedSafeFields).toStrictEqual({
+        fixtureRecordRefs: ['permitted', 'permittedVariant', 'skuLookupGrant'].map(
+          (label) => `fixture:guest-czech-mug:1:${label}`,
+        ),
+        httpStatus: 503,
+        outcomeCode: 'UNAVAILABLE',
+      });
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), unavailableScenarioKey));
+      const other = yield* input();
+      const replay = yield* runLoss(other.projectionRevision);
+      const guestOnA = yield* journey().machineGuest(initialProjectionRevision);
+      for (const patch of [
+        { lossProof: { ...host.lossProof } },
+        { lossProof: replay.lossProof },
+        { initialProjectionRevision: replay.initialProjectionRevision },
+        { initialProjectionRevision: projectionRevision },
+        { guestProof: other.guestProof, projectionRevision: other.projectionRevision },
+        { guestProof: { ...host.guestProof } },
+        { guestProof: guestOnA },
+        {
+          guestProof: guestOnA,
+          initialProjectionRevision: projectionRevision,
+          projectionRevision: initialProjectionRevision,
+        },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      for (const value of [
+        ...Object.values(catalog),
+        facts.exactSku.query,
+        'lossProof',
+        'guestProof',
+        offlineStorefront,
+      ]) {
+        expect(JSON.stringify({ manifest, row })).not.toContain(value);
+      }
+    }),
+  );
+
+  it.effect('publishes 60 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -970,12 +1034,13 @@ describe('H1–H4 native D24 scenario evidence', () => {
         [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
+        [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(58);
+      expect(writes.size).toBe(60);
       expect(writes).toEqual(expected);
     }),
   );

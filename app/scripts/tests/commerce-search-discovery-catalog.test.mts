@@ -1,6 +1,7 @@
 import { CreateVariantPayloadSchema } from '../../verticals/catalog/shared/actions/create-variant.ts';
-import { DateTime, Effect, Predicate, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../verticals/catalog/shared/actions/set-product-unit-target-divisibility.ts';
@@ -196,6 +197,87 @@ const skuGrants = (variantId: string, effectiveFrom: string) => {
 };
 
 describe('Guest Czech mug Catalog setup', () => {
+  const grantId = '22222222-2222-4222-8222-222222222222';
+  const revoked = { id: grantId, kind: 'FIELD_GRANT', revision: 2 };
+  const restored = { ...revoked, revision: 3 };
+  const lifecycle = [
+    ...receipts,
+    [authorityAction, { changes: [revoked] }],
+    [authorityAction, { changes: [restored] }],
+  ] as const;
+  it.effect('revises only the permitted SKU LOOKUP once per committed transition', () =>
+    Effect.gen(function* reviseSku() {
+      const { calls, seed } = exerciseSeed(
+        (access) =>
+          Effect.gen(function* transitions() {
+            const { revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
+            yield* TestClock.adjust('1 second');
+            const from = DateTime.formatIso(yield* DateTime.now);
+            const restore = yield* revokeSkuLookup;
+            expect(yield* revokeSkuLookup).toBe(restore);
+            yield* TestClock.adjust('1 second');
+            const until = DateTime.formatIso(yield* DateTime.now);
+            yield* restore;
+            yield* restore;
+            return [from, until] as const;
+          }),
+        lifecycle,
+      );
+      const times = yield* seed;
+      expect(calls).toHaveLength(lifecycle.length);
+      for (const [index, effectiveFrom] of times.entries()) {
+        const call = calls[receipts.length + index];
+        const [lookup] = skuGrants(permitted.variantRef.resourceId, effectiveFrom).changes;
+        expect(call?.method).toBe('POST');
+        expect(call?.url).toBe(`https://fixture.invalid/catalog-api/catalog/actions/${authorityAction}`);
+        expect(call?.headers.get('authorization')).toBe(`Bearer catalog-tenant-${receipts.length + index + 1}`);
+        expect(call?.body).toStrictEqual({
+          changes: [
+            {
+              ...lookup,
+              decision: {
+                ...lookup?.decision,
+                grantId,
+                revision: index + 2,
+                state: index === 0 ? 'REVOKED' : 'GRANTED',
+              },
+              expectedRevision: index + 1,
+            },
+          ],
+          reason,
+        });
+      }
+    }),
+  );
+  for (const [label, invalid, restoring] of [
+    ['another grant', [{ ...revoked, id: tenantId }], false],
+    ['another kind', [{ ...revoked, kind: 'LOCALIZED_LABEL' }], false],
+    ['extra receipt', [revoked, restored], false],
+    ['stale revocation', [restored], false],
+    ['stale restoration', [revoked], true],
+  ] as const) {
+    it.effect(`refuses ${label} without retrying the write`, () =>
+      Effect.gen(function* refuseRevision() {
+        const at = receipts.length + Number(restoring);
+        const { calls, seed } = exerciseSeed(
+          (access) =>
+            Effect.gen(function* refuse() {
+              const { revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
+              const transition = restoring ? yield* revokeSkuLookup : Effect.asVoid(revokeSkuLookup);
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                const result = yield* Effect.result(transition);
+                expect(Result.isFailure(result) && result.failure.message).toContain(unexpectedReceipt);
+              }
+            }),
+          lifecycle,
+          { at, reply: Response.json({ changes: invalid }) },
+        );
+        yield* seed;
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
+
   it.effect(
     'uses fresh tenant authorizations and activates both independently issued Products with Czech and English names',
     () =>

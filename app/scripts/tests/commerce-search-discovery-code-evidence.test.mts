@@ -1,5 +1,6 @@
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { PgClient } from '@effect/sql-pg';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { Statement } from 'effect/sql';
 import { expect, it } from 'effect-rstest';
 import { parse } from 'libpg-query';
@@ -62,6 +63,25 @@ it.effect(
         'historical',
         ...parameters.slice(5, -1),
         'LEGACY-CUP-7149',
+      ]);
+      expect(sql).not.toContain('catalog_basis');
+      const catalogBasis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
+        incarnation: '00000000-0000-4000-8000-000000000001',
+        inventoryEpoch: '3',
+        locale: 'cs-CZ',
+        schemaVersion: '1',
+        sourceEpoch: '7',
+        tenantId: '00000000-0000-4000-8000-000000000002',
+      });
+      const [currentSql, current] = discoveryCodeStatement({ ...owner, catalogBasis, kind: 'currentSku' }).compile();
+      expect((yield* Effect.tryPromise(() => parse(currentSql))).stmts).toHaveLength(1);
+      expect(currentSql).toBe(sql.replace('c.code_value = $12', 'c.code_value = $12 and l.catalog_basis = $13::jsonb'));
+      expect(current).toEqual([
+        ...historical.slice(0, 4),
+        'current',
+        ...parameters.slice(5, -1),
+        'NATIVE-MUG-CS-001',
+        yield* Schema.encodeEffect(Schema.fromJsonString(CatalogSearchBasisSchema))(catalogBasis),
       ]);
       expect(sql).toContain('select e.resource_id = $1 and m.member_key = $2 and c.target = $3');
       expect(sql).toContain('and c.code_kind = $4 and c.state = $5 as attributed');

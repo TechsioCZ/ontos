@@ -41,6 +41,8 @@ import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryLossProof } from './commerce-search-discovery-loss.mts';
+import type { DiscoveryLossProof } from './commerce-search-discovery-loss.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import {
@@ -103,6 +105,7 @@ export const allOmittedScenarioKey = 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITIO
 export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
+export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
 const correctness = { fixtureId: 'structured-correctness', subject: 'guest' };
@@ -122,6 +125,7 @@ const scenarios = {
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
   localeChanged: { ...isolation, key: localeChangedScenarioKey },
+  loss: { ...correctness, key: lossScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
   order: { ...outcomes, key: orderScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
@@ -170,6 +174,10 @@ interface ProductsOnlyObservation {
   readonly groupsProof: DiscoveryGroupsProof;
   readonly productsOnlyProof: DiscoveryProductsOnlyProof;
 }
+interface LossObservation {
+  readonly initialProjectionRevision: string;
+  readonly lossProof: DiscoveryLossProof;
+}
 interface LocaleObservation {
   readonly englishProjectionRevision: string;
   readonly localeProof: DiscoveryLocaleProof;
@@ -190,6 +198,7 @@ interface BrowseObservation {
 }
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
+  LossObservation &
   DualMatchObservation &
   CompatibilityObservation &
   BrowseObservation &
@@ -282,6 +291,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
+    | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
@@ -333,6 +343,9 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   if (scenario === 'retry') {
     labels.push(...colorControls);
   }
+  if (scenario === 'loss') {
+    labels.push('skuLookupGrant');
+  }
   if (scenario === 'historicalSku') {
     labels.push('formerSku');
   }
@@ -372,6 +385,16 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
     : input.composition.revision;
 
+const projectionPin = (input: DiscoveryEvidenceInput) => {
+  if (input.scenario === 'loss') {
+    return `before:${input.initialProjectionRevision}:after:${input.projectionRevision}`;
+  }
+  if (input.scenario === 'localeChanged' || input.scenario === 'publication' || input.scenario === 'retry') {
+    return `${facts.intent.languageTag}:${input.projectionRevision}:${discoveryEnglish.languageTag}:${input.englishProjectionRevision}`;
+  }
+  return input.projectionRevision;
+};
+
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
   const { fixtureId, key: scenarioKey, subject } = scenarios[input.scenario];
@@ -387,10 +410,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     return yield* rejected();
   }
   const locale = input.scenario === 'localeChanged' ? discoveryEnglish.languageTag : facts.intent.languageTag;
-  const projectionRevision =
-    input.scenario === 'localeChanged' || input.scenario === 'publication' || input.scenario === 'retry'
-      ? `${facts.intent.languageTag}:${input.projectionRevision}:${discoveryEnglish.languageTag}:${input.englishProjectionRevision}`
-      : input.projectionRevision;
+  const projectionRevision = projectionPin(input);
   yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
   if (
     entry.fixtureId !== fixtureId ||
@@ -619,10 +639,9 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
   return yield* verifyConfiguredAnswers(input);
 });
 
-const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {
-  if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
-    return yield* rejected();
-  }
+const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
+  input: Exclude<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>,
+) {
   const total = facts.exactSku.visibleProducts.length;
   if (input.scenario === 'guest' || input.scenario === 'sku') {
     if (!isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision)) {
@@ -630,18 +649,41 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     }
     return { caseCount: questions.length, observations: { httpStatus: 200, total } };
   }
+  if (input.scenario === 'loss') {
+    if (
+      !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
+      !isDiscoveryLossProof(input.lossProof, input.catalog, input.initialProjectionRevision, input.projectionRevision)
+    ) {
+      return yield* rejected();
+    }
+    // Listing, Full and Suggest: healthy, revoked, restored but stale, then reconciled.
+    return { caseCount: 12, observations: { httpStatus: 503, outcomeCode: 'UNAVAILABLE' } };
+  }
   if (input.scenario === 'packaging') {
     if (!isDiscoveryGtinProof(input.gtinProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
     }
     return { caseCount: 1, observations: { httpStatus: 200, total } };
   }
-  if (input.scenario === 'retail') {
-    if (!isDiscoveryRetailProof(input.retailProof, input.catalog, input.projectionRevision)) {
-      return yield* rejected();
-    }
-    // Both questions with no session, signed in, after revocation, and as unaffected Guest.
-    return { caseCount: questions.length * 4, observations: { total } };
+  if (!isDiscoveryRetailProof(input.retailProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  // Both questions with no session, signed in, after revocation, and as unaffected Guest.
+  return { caseCount: questions.length * 4, observations: { total } };
+});
+
+const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {
+  if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
+    return yield* rejected();
+  }
+  if (
+    input.scenario === 'guest' ||
+    input.scenario === 'sku' ||
+    input.scenario === 'loss' ||
+    input.scenario === 'packaging' ||
+    input.scenario === 'retail'
+  ) {
+    return yield* verifyOwnerAnswers(input);
   }
   if (
     input.scenario === 'dualMatch' ||
@@ -732,6 +774,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
+    [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (

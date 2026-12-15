@@ -25,7 +25,7 @@ export const isDiscoveryGuestProof = (proof: typeof Schema.Unknown.Type, catalog
 };
 
 /** Start with the enrolled machine credential, never an existing bearer or shopper session. */
-const mintClient = Effect.fnUntraced(function* mintClient(input: GuestInput) {
+export const mintDiscoveryGuestClient = Effect.fnUntraced(function* mintDiscoveryGuestClient(input: GuestInput) {
   const { d24BaseUrl, shellBaseUrl, storefront } = input;
   const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
     baseUrl: shellBaseUrl,
@@ -54,9 +54,9 @@ const mintClient = Effect.fnUntraced(function* mintClient(input: GuestInput) {
 
 export const startDiscoveryGuest = Effect.fn('Discovery.startGuest')(function* startGuest(input: GuestInput) {
   const { catalog, storefront } = input;
-  yield* verifyDiscoveryUnavailable(yield* mintClient(input), catalog, storefront);
+  yield* verifyDiscoveryUnavailable(yield* mintDiscoveryGuestClient(input), catalog, storefront);
   return Effect.fn('Discovery.finishGuest')(function* finish(projectionRevision: string) {
-    const client = yield* mintClient(input);
+    const client = yield* mintDiscoveryGuestClient(input);
     const answers = yield* readDiscoveryGuest(client);
     for (const question of ['title', 'exactSku'] as const) {
       yield* verifyDiscoveryListing(catalog, question, answers[question].body);

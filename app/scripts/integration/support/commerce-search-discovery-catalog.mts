@@ -381,7 +381,31 @@ const grantCode = Effect.fn('Discovery.grantCode')(function* grantCode(
   ) {
     return yield* unexpected(authorityAction);
   }
-  return granted;
+  // Catalog returns committed heads in request order, even when it locks them in another order.
+  return { ...changes[0], decision: { ...changes[0].decision, grantId: granted.changes[0].id } };
+});
+
+const reviseLookup = Effect.fn('Discovery.reviseLookup')(function* reviseLookup(
+  act: ReturnType<typeof catalogActions>,
+  lookup: Effect.Success<ReturnType<typeof grantCode>>,
+  state: 'REVOKED' | 'GRANTED',
+) {
+  const revision = state === 'REVOKED' ? 2 : 3;
+  const decision = { ...lookup.decision, effectiveFrom: yield* DateTime.now, revision, state };
+  const change = { ...lookup, decision, expectedRevision: revision - 1 };
+  const { changes } = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
+    executeGovernDiscoveryAuthorityWithAuthorization({ changes: [change], reason }, ...args),
+  );
+  const [receipt] = changes;
+  if (
+    changes.length !== 1 ||
+    receipt.kind !== lookup.kind ||
+    receipt.id !== decision.grantId ||
+    receipt.revision !== revision
+  ) {
+    return yield* unexpected(authorityAction);
+  }
+  return yield* Effect.void;
 });
 
 const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assignCurrentSku(
@@ -485,8 +509,14 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   if (renamed.revision !== 1) {
     return yield* unexpected('rename-sku');
   }
-  yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
-  return { catalog: ids, permittedSources };
+  const lookup = yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
+  const revokeSkuLookup = yield* Effect.cached(
+    Effect.gen(function* revokeSkuLookup() {
+      yield* reviseLookup(act, lookup, 'REVOKED');
+      return yield* Effect.cached(reviseLookup(act, lookup, 'GRANTED'));
+    }),
+  );
+  return { catalog: ids, permittedSources, revokeSkuLookup };
 });
 
 type PrivateDefinition = Effect.Success<ReturnType<typeof seedDiscoveryPrivateDefinition>>;

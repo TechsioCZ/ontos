@@ -54,9 +54,10 @@ import {
 } from './commerce-search-discovery-groups.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
-import { startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
+import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
+import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
@@ -211,20 +212,28 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
 });
 
 /** Catalog's published read, through the runtime role and a Tenant-scoped transaction, before Search sees the request. */
-const observeCatalog = ({ runtime, scope, tenantId }: Host, locale: Parameters<typeof discoveryCatalogBasis>[2]) =>
+const observeCatalog = (
+  { runtime, scope }: Host,
+  suffix?: { readonly productId: string; readonly sourceEpoch: string },
+) =>
   runtime.transaction((transaction) =>
     Effect.gen(function* observe() {
       yield* installOperationalScope(transaction, scope);
+      const args =
+        suffix === undefined
+          ? sql`null::bigint, null::uuid[]`
+          : sql`${suffix.sourceEpoch}::bigint, array[${suffix.productId}::uuid]`;
       const [row] = yield* transaction.execute<{ readonly observation: Schema.Json }>(
-        sql`select ${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(null::bigint, null::uuid[]) as observation`,
+        sql`select ${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(${args}) as observation`,
         'objects',
       );
-      return yield* discoveryCatalogBasis(tenantId, row?.observation ?? null, locale);
+      return row?.observation ?? null;
     }),
   );
 
-const enrollSlice = Effect.fn('Discovery.enrollSlice')(function* enrollSlice(
+const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   host: Host,
+  kind: 'ENROLL' | 'RECONCILE',
   slice: {
     readonly languageTag: Parameters<typeof discoveryCatalogBasis>[2];
     readonly marketId: string;
@@ -232,8 +241,8 @@ const enrollSlice = Effect.fn('Discovery.enrollSlice')(function* enrollSlice(
   },
 ) {
   const { admin, compositionRevision, legalEntityId, ownerBaseUrl, tenantId, worker } = host;
-  const expectedCatalogBasis = yield* observeCatalog(host, slice.languageTag);
-  const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind: 'ENROLL', ...slice });
+  const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), slice.languageTag);
+  const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind, ...slice });
   const { requestId } = yield* runDiscoveryOwnerAction(
     'request-search-projection-work',
     RequestSearchProjectionWorkResultSchema,
@@ -244,7 +253,7 @@ const enrollSlice = Effect.fn('Discovery.enrollSlice')(function* enrollSlice(
       { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
     ),
   );
-  return yield* runDiscoveryRunnerCycle({
+  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
     ...worker,
     ...slice,
     admin,
@@ -253,6 +262,7 @@ const enrollSlice = Effect.fn('Discovery.enrollSlice')(function* enrollSlice(
     requestId,
     tenantId,
   });
+  return { expectedCatalogBasis, projectionRevision };
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
@@ -278,7 +288,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   if (population.tenantId !== tenantId || population.generation !== '0') {
     return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
   }
-  const { catalog, permittedSources } = yield* seedDiscoveryCatalog(access);
+  const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
   const { axis, dualVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
     access,
@@ -302,12 +312,13 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ...policy,
   });
   // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
-  const finishGuest = yield* startDiscoveryGuest({
+  const guest = {
     catalog,
     d24BaseUrl: ownerBaseUrl(edge),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
-  });
+  };
+  const finishGuest = yield* startDiscoveryGuest(guest);
   const existing = yield* admin`
     select 1 from commerce_search.discovery_slices
     where tenant_id = ${tenantId} and selling_legal_entity_id = ${legalEntityId}
@@ -319,11 +330,40 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   // One seller owns both slices. Finish and stop each worker before starting another.
   const slice = { languageTag, marketId, storefrontAppId };
-  const { projectionRevision: englishProjectionRevision } = yield* enrollSlice(host, {
+  const initial = yield* publishSlice(host, 'ENROLL', slice);
+  const finishLoss = yield* startDiscoveryLoss({
+    ...(yield* mintDiscoveryGuestClient(guest)),
+    ...initial,
+    ...slice,
+    admin,
+    catalog,
+    legalEntityId,
+    observeFence: (sourceEpoch, productId) =>
+      observeCatalog(host, { productId, sourceEpoch }).pipe(
+        Effect.mapError(() => new Error('Discovery fixture: Catalog fence unavailable')),
+      ),
+    revokeSkuLookup,
+    tenantId,
+  });
+  const reconciled = yield* publishSlice(host, 'RECONCILE', slice);
+  const lossProof = yield* finishLoss(reconciled);
+  const { projectionRevision } = reconciled;
+  const { projectionRevision: englishProjectionRevision } = yield* publishSlice(host, 'ENROLL', {
     ...slice,
     languageTag: discoveryEnglish.languageTag,
   });
-  const { projectionRevision } = yield* enrollSlice(host, slice);
+  // The seller-wide English enrollment must not change the reconciled Czech publication.
+  yield* verifyDiscoveryCodeAttribution({
+    ...slice,
+    admin,
+    catalogBasis: reconciled.expectedCatalogBasis,
+    kind: 'currentSku',
+    legalEntityId,
+    productId: catalog.permitted,
+    projectionRevision,
+    tenantId,
+    variantId: catalog.permittedVariant,
+  });
   const { client, guestProof } = yield* finishGuest(projectionRevision);
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
@@ -350,7 +390,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     projectionRevision,
     tenantId,
   };
-  // Check that the first enrollment is still serving under the same seal after the second worker exited.
+  // Pin both locales before and after the query-only configuration change.
   const attribution = {
     ...gtin,
     kind: 'gtin' as const,
@@ -468,8 +508,10 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     groupsProof,
     gtinProof,
     guestProof,
+    initialProjectionRevision: initial.projectionRevision,
     limitProductIds,
     localeProof,
+    lossProof,
     omissionProof,
     orderProof,
     policyIsolationProof,

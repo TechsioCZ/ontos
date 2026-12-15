@@ -1,4 +1,6 @@
-import { Effect, Schema } from 'effect';
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { Effect, Result, Schema } from 'effect';
 import type { Statement } from 'effect/sql';
 
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
@@ -20,6 +22,7 @@ interface DiscoveryGtinInput extends DiscoveryCodeSlice {
   readonly packageDefinitionId: string;
 }
 type DiscoveryCodeInput = (
+  | (DiscoveryCodeSlice & { readonly catalogBasis: CatalogSearchBasis; readonly kind: 'currentSku' })
   | (DiscoveryGtinInput & { readonly kind: 'gtin' })
   | (DiscoveryCodeSlice & { readonly formerSku: string; readonly kind: 'sku' })
 ) & {
@@ -27,13 +30,27 @@ type DiscoveryCodeInput = (
   readonly variantId: string;
 };
 
+const encodeBasis = Schema.encodeResult(Schema.fromJsonString(CatalogSearchBasisSchema));
+
+const codeTarget = (input: DiscoveryCodeInput): readonly [string, string, string, string] => {
+  if (input.kind === 'gtin') {
+    return ['gtin', 'current', input.gtin, `1/l/1/${input.packageDefinitionId}/${input.contentRevision}`];
+  }
+  const target = `1/v/1/${input.variantId}`;
+  return input.kind === 'sku'
+    ? ['sku', 'historical', input.formerSku, target]
+    : ['sku', 'current', discoveryExpectedFacts['guest-czech-mug'][1].exactSku.query, target];
+};
+
 export const discoveryCodeStatement = (input: DiscoveryCodeInput) => {
   const member = `display/${input.tenantId}/commerce.catalog/commerce.catalog.variant/${input.variantId}`;
   // Target grammar v1: the displayed original Variant, or a displayed package level with its receipt revision.
-  const [kind, state, value, target] =
-    input.kind === 'sku'
-      ? (['sku', 'historical', input.formerSku, `1/v/1/${input.variantId}`] as const)
-      : (['gtin', 'current', input.gtin, `1/l/1/${input.packageDefinitionId}/${input.contentRevision}`] as const);
+  const [kind, state, value, target] = codeTarget(input);
+  // An unencodable basis binds SQL NULL, so equality cannot admit a lane.
+  const basis =
+    input.kind === 'currentSku'
+      ? input.admin` and l.catalog_basis = ${Result.getOrNull(encodeBasis(input.catalogBasis))}::jsonb`
+      : input.admin``;
   // Compare attribution in SELECT, not WHERE: a second owner must fail even when the expected owner matches.
   return input.admin<{ readonly attributed: boolean | null }>`
     select e.resource_id = ${input.productId} and m.member_key = ${member} and c.target = ${target}
@@ -73,7 +90,7 @@ export const discoveryCodeStatement = (input: DiscoveryCodeInput) => {
         join commerce_search.slice_lanes candidate on candidate.tenant_id = b.tenant_id and candidate.lane_id = b.lane_id
         where candidate.tenant_id = s.tenant_id and candidate.slice_id = s.slice_id and b.status = 'RUNNING'
       )
-      and c.code_value = ${value}
+      and c.code_value = ${value}${basis}
     limit 2
   `;
 };

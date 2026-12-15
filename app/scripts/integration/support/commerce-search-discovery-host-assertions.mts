@@ -94,7 +94,7 @@ export const verifyDiscoveryListing = Effect.fn('Discovery.verifyListing')(funct
 });
 
 /** Bind the post-seed observation to the runtime transaction's Tenant and the locale of the requested slice. */
-export const discoveryCatalogBasis = (
+export const discoveryCatalogObservation = (
   tenantId: string,
   value: Schema.Json,
   locale: typeof facts.intent.languageTag | typeof discoveryEnglish.languageTag,
@@ -113,5 +113,11 @@ export const discoveryCatalogBasis = (
   };
   return Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
     Option.isSome(row.nextBoundary) ? { ...basis, nextBoundary: row.nextBoundary.value } : basis,
-  ).pipe(Effect.mapError(() => new Error('Discovery fixture: invalid Catalog Guest basis')));
+  ).pipe(
+    Effect.mapError(() => new Error('Discovery fixture: invalid Catalog Guest basis')),
+    Effect.map((parsed) => ({ basis: parsed, row })),
+  );
 };
+
+export const discoveryCatalogBasis = (...input: Parameters<typeof discoveryCatalogObservation>) =>
+  discoveryCatalogObservation(...input).pipe(Effect.map(({ basis }) => basis));
