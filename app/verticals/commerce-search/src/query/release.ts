@@ -27,7 +27,12 @@ export type DiscoveryReleaseContext = Pick<
    * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
    * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
    */
-  readonly groupReads?: ((services: DiscoveryContextServices) => Effect.Effect<unknown>) | undefined;
+  readonly groupReads?:
+    | {
+        readonly checkCategories: boolean;
+        readonly read: (services: DiscoveryContextServices) => Effect.Effect<unknown>;
+      }
+    | undefined;
 };
 
 export interface DiscoveryReleaseIdentity {

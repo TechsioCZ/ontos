@@ -444,6 +444,8 @@ describe('guest discovery context', () => {
       yield* fence.generations();
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('commerce_search');
+      expect(yield* fence.catalogStamp()).toEqual(Option.none());
+      expect(statements[2]?.sql).toContain('"catalog"."guest_search_fence"(null::bigint, null::uuid[])');
     }),
   );
 

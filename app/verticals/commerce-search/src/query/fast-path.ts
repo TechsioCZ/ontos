@@ -27,7 +27,7 @@ import type {
   VerifiedDiscoveryRelease,
 } from './release.ts';
 import { decideLivePage } from './live-decision.ts';
-import { decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
+import { catalogSourceStamp, decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
 
 /*
@@ -35,7 +35,7 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
  * keeps, per storefront slice key, the Guest admission Customer Context answered (with the three owner generations
  * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
  * snapshot and ONE governed Search transaction with ONE fence statement (beside the Category and Content routine
- * reads of Full Search and suggestions); the verdict is decided here. Where Assortment's policy moved past the seal,
+ * reads and a Catalog source stamp for Category titles); the verdict is decided here. Where Assortment's policy moved past the seal,
  * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Only that path takes a second
  * fence after the call to check for changes during the owner round trip. Where the fence cannot decide
  * (Catalog stale without a keyed suffix, an owner function unavailable, no live decision at the observed generation)
@@ -488,18 +488,32 @@ const makeHandle = ({
     // Read groups only after the final fence. A title withdrawn while the Product page awaits
     // a live Assortment decision must not be served from an earlier, request-local result.
     const observed = yield* Effect.exit(
-      context.transaction((services) =>
-        observeStorefrontFence(services, evidence).pipe(
-          Effect.tap(({ policyEpoch }) =>
-            groupReads !== undefined && Option.getOrUndefined(policyEpoch) === expectedPolicyEpoch
-              ? groupReads(services)
-              : Effect.void,
-          ),
-        ),
+      context.transaction(
+        Effect.fnUntraced(function* readFenceAndGroups(services: FastServices) {
+          const fence = yield* observeStorefrontFence(services, evidence);
+          if (groupReads !== undefined && Option.getOrUndefined(fence.policyEpoch) === expectedPolicyEpoch) {
+            yield* groupReads.read(services);
+            // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
+            if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
+              const before = catalogSourceStamp(decodeGuestSearchFenceRow(fence.catalog));
+              const after = yield* services.storefrontFence.catalogStamp();
+              if (Option.isNone(before) || Option.isNone(after)) {
+                return yield* new TransactionAborted({ reason: 'owner_unavailable' });
+              }
+              if (before.value !== after.value) {
+                return null;
+              }
+            }
+          }
+          return fence;
+        }),
       ),
     );
     if (Exit.isFailure(observed)) {
       return yield* undecided;
+    }
+    if (observed.value === null) {
+      return yield* moved('lane');
     }
     const now = yield* DateTime.now;
     const served = servedLane(observed.value, evidence, now);
