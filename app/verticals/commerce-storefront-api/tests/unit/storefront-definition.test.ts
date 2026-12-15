@@ -34,6 +34,11 @@ describe('Commerce Storefront API definition', () => {
     const route = declarationOf(operationId);
     expect(annotations.audience.channels).toStrictEqual(route.channels);
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
+    if (operationId === 'search.list') {
+      expect(route.form).toBe('publicRead');
+      expect(annotations.audience).toStrictEqual({ actors: ['guest', 'retail'], channels: ['B2C'] });
+      return;
+    }
     expect(annotations.audience.actors).toStrictEqual(
       route.form === 'publicRead' || route.form === 'publicAction'
         ? ['guest']
@@ -46,23 +51,28 @@ describe('Commerce Storefront API definition', () => {
     ({ annotations, operationId }) => {
       const { form } = declarationOf(operationId);
       const codes = annotations.errorCodes;
-      // A read never answers a change's code; a change states its own authentication and timeout answers.
-      const answersOnlyChanges = new Set([
-        'CUSTOMER_SESSION_REQUIRED',
-        'OWNER_SERVICE_TIMEOUT',
-        'CUSTOMER_DATA_UNAVAILABLE',
-      ]);
-      // A public read ignores any customer session it is sent, so it never answers one.
-      if (form === 'publicRead') {
-        expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
-      }
+      // Only a Retail listing asks Customer Context for a discovery proof on an otherwise public read.
+      const readsCustomer = form === 'customerRead' || operationId === 'search.list';
+      const sessionFailures = ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID'];
+      const expectedSessions = () => {
+        if (readsCustomer) {
+          return [...sessionFailures, 'CUSTOMER_SESSION_REQUIRED'];
+        }
+        if (form === 'customerAction') {
+          return sessionFailures;
+        }
+        return operationId === 'customer-enrollments.start' ? ['CUSTOMER_SESSION_INVALID'] : [];
+      };
+      expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual(expectedSessions());
+      expect(codes.includes('PROFILE_RECONCILIATION_REQUIRED')).toBe(readsCustomer);
       if (form === 'customerAction' || form === 'publicAction') {
-        expect(codes.filter((code) => answersOnlyChanges.has(code))).toStrictEqual([]);
+        expect(codes.includes('ACTION_AUTHENTICATION_REQUIRED')).toBe(form === 'customerAction');
+        expect(
+          codes.filter((code) => code === 'OWNER_SERVICE_TIMEOUT' || code === 'CUSTOMER_DATA_UNAVAILABLE'),
+        ).toStrictEqual([]);
       } else {
         expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);
       }
-      // Every customer read passes an owner's policy refusal on, which is the profile needing reconciliation.
-      expect(codes.some((code) => code === 'PROFILE_RECONCILIATION_REQUIRED')).toBe(form === 'customerRead');
     },
   );
 });
