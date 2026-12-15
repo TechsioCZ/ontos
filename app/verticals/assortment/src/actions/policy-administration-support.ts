@@ -100,6 +100,7 @@ export const createRuleRevisionCurrentnessTarget = (
   return {
     kind: 'assortment_rule',
     mode: 'revision_create',
+    proposal: payload,
     selectorKind: payload.selector.kind,
     stableRule: toResourceAccessTarget(payload.stableRuleRef),
   };
@@ -142,6 +143,7 @@ export const replaceBindingCurrentnessTarget = (
     binding: toResourceAccessTarget(payload.existingBindingRef),
     kind: 'assortment_binding',
     mode: 'replace',
+    proposal: payload,
     ruleRevision: toResourceAccessTarget(payload.proposedRuleRevisionRef.sourceRef),
   };
 };

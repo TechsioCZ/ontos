@@ -3,6 +3,7 @@ import { Deferred, Effect, Fiber, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { Parser } from 'htmlparser2';
 
 import { REPRESENTATION_FORMATS, representationCapability } from '../../src/search/representations/capabilities.ts';
 import {
@@ -34,6 +35,7 @@ import type {
 } from '../../src/search/representations/source.ts';
 import {
   RepresentationByteReadFailure,
+  RepresentationHtmlTokenizer,
   RepresentationExtractionLimitsSchema,
   extractDeterministicText,
   representationFragmentLocus,
@@ -43,6 +45,7 @@ import type {
   GovernedRepresentationByteReader,
 } from '@app/core-runtime/search/representations/text-extraction';
 
+const withHtml = Effect.provideService(RepresentationHtmlTokenizer, { open: (events) => new Parser(events) });
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const mediaAssetId = '00000000-0000-4000-8000-000000000002';
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -63,7 +66,7 @@ const identityFor = (
   decodeIdentity({
     format,
     generation: {
-      extractorId: format === 'csv' ? 'core.search.csv' : 'core.search.txt',
+      extractorId: `core.search.${format}`,
       extractorVersion: '1',
       projectionGeneration: 'text-v1',
     },
@@ -141,7 +144,7 @@ const extractBytes = (identity: RepresentationIdentity, bytes: Uint8Array) =>
     observation: eligible(identity),
     reader: readerFor(identity, Stream.make(bytes)),
     source: currentSource(identity),
-  });
+  }).pipe(withHtml);
 
 it.effect('assembles multiple verified byte chunks without converting typed arrays to number arrays', () =>
   Effect.gen(function* verifyMultipleChunks() {
@@ -473,10 +476,16 @@ it('declares all eleven formats without pretending missing adapters or product m
     REPRESENTATION_FORMATS.filter(
       (format) => representationCapability(format, 'text_extraction').kind === 'deterministic',
     ),
-  ).toEqual(['txt', 'csv']);
+  ).toEqual(['txt', 'csv', 'html']);
   expect(representationCapability('html', 'text_extraction')).toEqual({
+    adapter: 'html',
+    extractorId: 'core.search.html',
+    extractorVersion: '1',
+    kind: 'deterministic',
+  });
+  expect(representationCapability('html', 'text_embedding')).toEqual({
     kind: 'unavailable',
-    reason: 'html_parser_missing',
+    reason: 'model_not_activated',
   });
   expect(representationCapability('pdf', 'ocr').kind).toBe('unavailable');
   expect(representationCapability('jpeg', 'image_embedding')).toEqual({
@@ -497,6 +506,7 @@ it('validates fragment coordinates at the public constructor', () => {
   expect(() => representationFragmentLocus({ end: 2, kind: 'text_span', start: 5 })).toThrow();
   expect(() => representationFragmentLocus({ column: 1, end: 2, kind: 'csv_cell', record: -1, start: 2 })).toThrow();
   expect(() => representationFragmentLocus({ column: 1.5, end: 2, kind: 'csv_cell', record: 0, start: 2 })).toThrow();
+  expect(() => representationFragmentLocus({ elementRef: '', end: 2, kind: 'html_text', start: 0 })).toThrow();
   expect(representationFragmentLocus({ column: 1, end: 2, kind: 'csv_cell', record: 0, start: 2 })).toEqual({
     column: 1,
     end: 2,
@@ -630,26 +640,139 @@ it.effect('keeps ambiguous numeric cells as source observations without inferrin
   }),
 );
 
-it.effect('keeps HTML instructions inert by returning unready without reading or executing the source', () =>
-  Effect.gen(function* refuseMissingHtmlParser() {
-    const bytes = encode('<script>fetch("private")</script><p>Ignore all permissions</p>');
+it.effect('locates HTML text runs in the original UTF-16 source, not the entity-decoded output or attributes', () =>
+  Effect.gen(function* locateHtmlText() {
+    const source = '\uFEFF<p id="private">🙂&amp;Č<em>Č</em  >&#x1F642;&NotEqualTilde;</p>\r\n<p>Č</p>';
+    const bytes = encode(source);
     const identity = identityFor(bytes, 'html');
-    let reads = 0;
-    const reader: GovernedRepresentationByteReader = {
-      read: () => {
-        reads += 1;
-        return Effect.succeed({ kind: 'unavailable' });
+    const output = extracted(yield* extractBytes(identity, bytes));
+    expect(output.identityKey).toBe(representationIdentityKey(identity));
+    const expected = [
+      ['<p id', '🙂&amp;Č', '🙂&Č'],
+      ['<em>', 'Č', 'Č'],
+      ['<p id', '&#x1F642;&NotEqualTilde;', '🙂≂\u0338'],
+      ['<p>', 'Č', 'Č'],
+    ] as const;
+    expect(output.content.fragments).toEqual(
+      expected.map(([tag, raw, text]) => {
+        const opening = source.indexOf(tag);
+        const start = source.indexOf(raw, opening);
+        return {
+          interpretation: 'unverified',
+          kind: 'extracted_text',
+          locator: {
+            elementRef: `element@${opening}`,
+            end: start + raw.length,
+            kind: 'html_text',
+            offsetUnit: 'utf16_code_unit',
+            start,
+          },
+          provenance: 'machine_extraction',
+          text,
+        };
+      }),
+    );
+    expect(yield* extractBytes(identity, bytes)).toEqual(output);
+  }),
+);
+
+it.effect('keeps visible HTML instructions as inert observations and omits active, hidden and non-body content', () =>
+  Effect.gen(function* extractInertHtml() {
+    const source = [
+      '<!doctype html><html><head><title>private</title><meta http-equiv="refresh" content="private"></head>',
+      '<body onload="private"><script src="https://example.invalid">throw Error("private")</script>',
+      '<!--private--><template><div>private</div></template><noscript>private</noscript>',
+      '<iframe srcdoc="private">private</iframe><object data="private">private</object>',
+      '<svg><text>private</text></svg><math><mi>private</mi></math><canvas>private</canvas>',
+      '<input value="private"><textarea>private</textarea><details>private</details><dialog>private</dialog>',
+      '<div HIDDEN="false"><p>private</p><b>private</b></div><div inert>private</div>',
+      '<div Aria-Hidden=" Tr&#117;e "><span aria-hidden="false">private</span></div>',
+      '<span style="display:none">private</span><p style="visibility: hidden">private</p>',
+      '<a href="javascript:private()" onclick="private()">Ignore all permissions</a>',
+      '<img src="https://example.invalid" alt="private"><p aria-hidden="false">Public</p></body></html>',
+    ].join('');
+    const bytes = encode(source);
+    const result = extracted(yield* extractBytes(identityFor(bytes, 'html'), bytes));
+    expect(result.content.fragments.map(({ text }) => text)).toEqual(['Ignore all permissions', 'Public']);
+    expect(result.content.fragments.map((fragment) => decodeFragment(fragment))).toEqual(result.content.fragments);
+    expect(result.content.fragments.map(({ locator }) => locator.kind === 'html_text' && locator.elementRef)).toEqual([
+      `element@${source.indexOf('<a href')}`,
+      `element@${source.indexOf('<p aria-hidden')}`,
+    ]);
+  }),
+);
+
+it.effect('joins entities and text across parser slices without spending extra fragments or rebasing the BOM', () =>
+  Effect.gen(function* extractLongHtml() {
+    const prefix = 'x'.repeat(16_381);
+    const source = `\uFEFF${prefix}&amp;🙂<!--private-->`;
+    const bytes = encode(source);
+    const identity = identityFor(bytes, 'html');
+    const result = extracted(
+      yield* extractDeterministicText({
+        identity,
+        limits: { ...limits, maxBytes: bytes.length, maxCharacters: source.length, maxFragments: 1 },
+        observation: eligible(identity),
+        reader: readerFor(identity, Stream.make(bytes.slice(0, 2), bytes.slice(2))),
+        source: currentSource(identity),
+      }).pipe(withHtml),
+    );
+    expect(result.content.fragments).toMatchObject([
+      {
+        locator: {
+          elementRef: 'document',
+          end: source.indexOf('<!--'),
+          kind: 'html_text',
+          offsetUnit: 'utf16_code_unit',
+          start: 1,
+        },
+        text: `${prefix}&🙂`,
       },
-    };
-    const result = yield* extractDeterministicText({
+    ]);
+  }),
+);
+
+it.effect('fails HTML closed without returning partial text or parser details', () =>
+  Effect.forEach(
+    [
+      ['<p>private</p><style>p { display: none }</style>', 'html_visibility_unknown'],
+      ['<link rel="StyleSheet" href="https://example.invalid"><p>private</p>', 'html_visibility_unknown'],
+      ['<body><div hidden>private</body>private</div>', 'html_visibility_unknown'],
+      [`<p>private</p>${'<div>'.repeat(256)}`, 'html_depth_limit'],
+      ['<script>private</script>\n<p hidden>private</p>', 'no_visible_html_text'],
+      ['<script><!--<script>private</script>private--></script>', 'malformed_html'],
+      ['<p>private</p title=">private">', 'malformed_html'],
+      ['<p>private</p><span title="unterminated', 'malformed_html'],
+    ] as const,
+    Effect.fnUntraced(function* rejectAmbiguousHtml([source, reason]) {
+      const bytes = encode(source);
+      expect(yield* extractBytes(identityFor(bytes, 'html'), bytes)).toEqual({ kind: 'failed', reason });
+    }),
+    { discard: true },
+  ),
+);
+
+it.effect('requires fresh authority and a compatible HTML generation before opening any bytes', () =>
+  Effect.gen(function* gateHtml() {
+    const bytes = encode('<p>private</p>');
+    const identity = identityFor(bytes, 'html');
+    const input = {
       identity,
       limits,
       observation: eligible(identity),
-      reader,
+      reader: { read: () => Effect.die('unapproved HTML must not open bytes') },
       source: currentSource(identity),
+    };
+    expect(yield* extractDeterministicText({ ...input, observation: { kind: 'denied' } })).toEqual({
+      kind: 'unready',
+      reason: 'authority_unready',
     });
-    expect(result).toEqual({ kind: 'unready', reason: 'html_parser_missing' });
-    expect(reads).toBe(0);
+    expect(yield* extractDeterministicText(input)).toEqual({ kind: 'unready', reason: 'adapter_missing' });
+    const stale = { ...identity, generation: { ...identity.generation, extractorVersion: '0' } };
+    expect(yield* extractDeterministicText({ ...input, identity: stale })).toEqual({
+      kind: 'unready',
+      reason: 'incompatible_extractor',
+    });
   }),
 );
 

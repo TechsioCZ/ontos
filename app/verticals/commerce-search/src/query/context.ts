@@ -8,6 +8,8 @@ import { Effect, Exit, Option, Ref, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import { admitStorefrontGuest, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import type { GuestAdmissionContext } from '../services/guest-admission.ts';
+import type { RetailAdmission } from '../services/retail-admission.ts';
+import type { ReleasedPopulationReader } from './released-population.ts';
 import { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable, readServingLane } from './slice-directory.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
@@ -32,6 +34,7 @@ export interface DiscoveryContextServices {
   readonly directory: SliceDirectory;
   /** The Category and Content owners' routine reads of Full Search and suggestions; installed in production. */
   readonly groups?: GroupRoutineReads;
+  readonly releasedPopulation?: ReleasedPopulationReader;
   /** The storefront fast path's owner-function reads; the production read service factory installs them. */
   readonly storefrontFence?: StorefrontFenceReads;
 }
@@ -56,6 +59,8 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
     readonly deferredAdmission?: DeferredAdmission;
     /** Present only inside the storefront fast path: the memoized admission and lane this attempt serves. */
     readonly fast?: StorefrontFastHandle;
+    /** A fresh Customer Context admission, never an input supplied by the storefront. */
+    readonly retail?: RetailAdmission;
     /** Present only inside `withPublicationRestart`: the serving lane this attempt bound. */
     readonly servedPublication?: Ref.Ref<Option.Option<DiscoveryContext>>;
     readonly transaction: TransactionCapability<Services>;
@@ -214,7 +219,32 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
       },
   requestedMarketId?: RequestedMarketId,
 ) {
-  const key = context.deferredAdmission?.key ?? (yield* admitDiscoveryGuest(languageTag, context, requestedMarketId));
+  const retail = context.retail?.context;
+  if (
+    retail !== undefined &&
+    (context.deferredAdmission !== undefined ||
+      context.fast !== undefined ||
+      retail.tenantId !== context.scope.tenantId ||
+      retail.sellingLegalEntityId !== context.scope.legalEntityId ||
+      retail.storefrontAppId !== context.scope.trustedStorefrontId ||
+      retail.marketId !== requestedMarketId ||
+      retail.languageTag !== languageTag ||
+      retail.visibility !== 'PUBLIC' ||
+      retail.channel !== 'B2C')
+  ) {
+    return yield* queryUnavailable(context.scope, 'DisclosureContextMismatch');
+  }
+  const key =
+    retail === undefined
+      ? (context.deferredAdmission?.key ?? (yield* admitDiscoveryGuest(languageTag, context, requestedMarketId)))
+      : {
+          channel: retail.channel,
+          languageTag: retail.languageTag,
+          marketId: retail.marketId,
+          sellingLegalEntityId: retail.sellingLegalEntityId,
+          storefrontAppId: retail.storefrontAppId,
+          tenantId: retail.tenantId,
+        };
   const work = select(key);
   if (work.kind === 'empty') {
     return work.result;

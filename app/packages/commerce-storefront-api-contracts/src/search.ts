@@ -6,6 +6,8 @@ import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
   anonymousSearchCodes,
   anonymousVisitor,
+  CUSTOMER_CONTEXT,
+  customerReadCodes,
   edgeTest,
   publicRead,
   STOREFRONT_PRODUCT_SEARCH,
@@ -168,6 +170,20 @@ export type StorefrontSearchSort = typeof StorefrontSearchSortSchema.Type;
 const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
   (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
 
+/** Selectors only. Customer Context must prove this exact profile for the signed-in customer on every page. */
+export const StorefrontProductSearchRetailSchema = Schema.Struct({
+  marketId: Schema.toEncoded(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed(), representable).pipe(
+      Schema.brand('MarketId'),
+    ),
+  ),
+  retailProfileId: Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId'))),
+}).annotate({
+  description:
+    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Neither selector grants access to private products or prices.',
+});
+export type StorefrontProductSearchRetail = typeof StorefrontProductSearchRetailSchema.Type;
+
 /**
  * A Product search: a query, a browse of at least one filter, or both. `facets: true` asks for the facet groups of the
  * answer; left out, the answer has none. `limit` is at most 24.
@@ -179,6 +195,7 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(pageLimit),
   locale,
   query: Schema.optionalKey(query),
+  retail: Schema.optionalKey(StorefrontProductSearchRetailSchema),
   sort: Schema.optionalKey(StorefrontSearchSortSchema),
 }).check(Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)));
 export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
@@ -226,22 +243,22 @@ const filterMatch = Schema.Struct({
 export const StorefrontSearchMatchSchema = Schema.Union([textMatch, codeMatch, filterMatch]);
 export type StorefrontSearchMatch = typeof StorefrontSearchMatchSchema.Type;
 
-/**
- * The one Variant, or selectable package of a Variant, a match names unambiguously. It is a hint for opening the
- * Product, never a selection or a purchase grant.
- */
-export const StorefrontSearchTargetSchema = Schema.Union([
+export const StorefrontSearchExactTargetSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('variant'), variantId }),
   Schema.Struct({ kind: Schema.Literal('package'), packageId, variantId }),
-]);
-export type StorefrontSearchTarget = typeof StorefrontSearchTargetSchema.Type;
+]).annotate({
+  description:
+    'Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant.',
+});
+export type StorefrontSearchExactTarget = typeof StorefrontSearchExactTargetSchema.Type;
 
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
-  target: Schema.optionalKey(StorefrontSearchTargetSchema),
+  /** Omission requests the Product alone; clients must not infer a choice from matches. */
+  exactTarget: Schema.optionalKey(StorefrontSearchExactTargetSchema),
 });
 export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 
@@ -409,12 +426,14 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
             'A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.',
         }),
         list: publicRead({
-          audience: anonymousVisitor,
-          errorCodes: pagedSearchCodes,
-          ownerOperations: [STOREFRONT_PRODUCT_SEARCH],
+          audience: { actors: ['guest', 'retail'], channels: ['B2C'] },
+          errorCodes: [...pagedSearchCodes, ...customerReadCodes],
+          ownerOperations: [`${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`, STOREFRONT_PRODUCT_SEARCH],
+          permission:
+            'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile.',
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Unlike `products.list`, the unfiltered catalogue page, it searches, filters, sorts and counts. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility or prices. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
         }),
         suggestions: publicRead({
           audience: anonymousVisitor,

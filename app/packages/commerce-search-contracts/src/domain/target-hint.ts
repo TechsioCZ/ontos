@@ -38,6 +38,7 @@ const ProductTargetSchema = Schema.Struct({
 
 const VariantTargetSchema = Schema.Struct({
   kind: Schema.Literal(variantKind),
+  packageDefinitionRef: Schema.optionalKey(Schema.Never),
   variantRef: DiscoveryCatalogVariantRefSchema,
 });
 
@@ -78,9 +79,9 @@ export const CommerceSearchCatalogTargetSchema = Schema.Union([
 ]);
 export type CommerceSearchCatalogTarget = typeof CommerceSearchCatalogTargetSchema.Type;
 
-/** One unambiguous Current Variant or selectable Package Option; never a packaging-level target. */
-export const TargetHintSchema = Schema.Union([VariantTargetSchema, PackageOptionTargetSchema]);
-export type TargetHint = typeof TargetHintSchema.Type;
+/** A required choice within the Product detail, never a packaging level or an optional navigation hint. */
+export const ExactTargetSchema = Schema.Union([VariantTargetSchema, PackageOptionTargetSchema]);
+export type ExactTarget = typeof ExactTargetSchema.Type;
 
 /** Stable equality is structural owner identity, never a title, a code or a route. */
 export const commerceSearchCatalogTargetKey = (target: CommerceSearchCatalogTarget): string =>
@@ -105,17 +106,14 @@ export const commerceSearchCatalogTargetTenantIds = (target: CommerceSearchCatal
   );
 
 /**
- * A hint exists only when every exact code match of the hit names the same Current target, that
- * target can be selected, and every member-level match (a Variant text match or a Variant that
- * satisfies an applied filter) is of that same Variant. A historical target alone, two different
- * targets, a packaging-level target, or a member match on another Variant give no hint: the Product
- * is opened without an automatic choice.
+ * A Current code must identify one selectable choice. Historical codes cannot establish it,
+ * and neither another code target nor a competing Variant text or filter match may contradict it.
  */
-export const unambiguousTargetHint = (input: {
+export const unambiguousExactTarget = (input: {
   readonly currentTargets: readonly CommerceSearchCodeTarget[];
   readonly historicalTargets: readonly CommerceSearchCodeTarget[];
   readonly memberVariantRefs: readonly VariantRef[];
-}): TargetHint | undefined => {
+}): ExactTarget | undefined => {
   const [first] = input.currentTargets;
   if (first === undefined || first.kind === packageLevelKind) {
     return undefined;

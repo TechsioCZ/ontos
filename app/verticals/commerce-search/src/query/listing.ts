@@ -12,7 +12,10 @@ import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structure
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import assert from 'node:assert/strict';
 
-import { DiscoveryProductHitSchema, discoveryTargetHint } from '@app/commerce-search-contracts/domain/discovery-result';
+import {
+  DiscoveryProductHitSchema,
+  discoveryExactTarget,
+} from '@app/commerce-search-contracts/domain/discovery-result';
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
@@ -135,15 +138,18 @@ export const assembleProducts: (
       observation.page.hits,
       (hit) => {
         const { reasons, undisclosed } = publicReasons(hit, slots);
-        // Under broad compatibility an exact-code witness can be outside the filtered member set.
-        const competingMember = hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
-        const targetHint = undisclosed || competingMember ? undefined : discoveryTargetHint(reasons);
+        // Broad code matching admits sibling paths. Only an attribute filter makes them filter witnesses;
+        // competing text and code witnesses are checked separately by discoveryExactTarget.
+        const competingMember =
+          observation.hasAttributeFilters &&
+          hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
+        const exactTarget = undisclosed || competingMember ? undefined : discoveryExactTarget(reasons);
         const product = {
           identity: { kind: 'product', productRef: hit.document.ref },
           matchReasons: reasons,
           title: hit.document.title,
         };
-        return decodeHit(targetHint === undefined ? product : { ...product, targetHint }).pipe(
+        return decodeHit(exactTarget === undefined ? product : { ...product, exactTarget }).pipe(
           Effect.mapError(unavailableCoreQuery),
         );
       },
@@ -456,6 +462,10 @@ export const runProductListing: <E, R>(
       yield* ensureGroupRelease(observation);
       return response;
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* listing(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

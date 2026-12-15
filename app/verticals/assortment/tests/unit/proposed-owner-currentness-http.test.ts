@@ -3,6 +3,7 @@ import type {
   AssortmentProductCurrentRequestSchema,
   AssortmentProductCurrentResponseSchema,
 } from '@app/catalog-selection-contracts/assortment-product-current';
+import type { AssortmentRetailProfileCurrentResponseSchema } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { CounterpartyCurrentResponseSchema } from '@app/party-registry-currentness-contracts/counterparty-current';
@@ -17,6 +18,7 @@ import { expect, it } from 'effect-rstest';
 import { CreateApplicabilityBindingPayloadSchema } from '../../shared/actions/policy-administration.ts';
 import { AssortmentPurchasingSubjectSchema, CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import {
+  assortmentProposedOwnerRequirements,
   proveProposedBindingScope,
   proveProposedCounterpartyCurrent,
   proveProposedProductCurrent,
@@ -431,6 +433,93 @@ it.effect('declines non-Current or mismatched Registry application evidence', ()
     ] as const) {
       const result = yield* exercise([marketRead(market), registryRead(response)], proveBinding);
       expect(result).toBe(false);
+    }
+  }),
+);
+
+const profileRequest = {
+  profileId: '50000000-0000-4000-8000-000000000003',
+  sellingLegalEntityId: legalEntityId,
+  tenantId,
+};
+const profileCurrent = {
+  ...profileRequest,
+  observedAt,
+  revision: 1,
+  status: 'CURRENT',
+} as const satisfies typeof AssortmentRetailProfileCurrentResponseSchema.Encoded;
+const profileRead = (response: Schema.JsonObject): OwnerRead => ({
+  audience: 'commerce-customer-context',
+  legalEntityScope: 'subject',
+  moduleId: 'commerce.customer-context',
+  read: 'assortment-retail-profile-current',
+  request: profileRequest,
+  response,
+});
+const profileBinding = (profileTenant = tenantId, resourceId = profileRequest.profileId) => ({
+  ...binding,
+  audience: {
+    kind: 'SUBJECT' as const,
+    subject: Schema.decodeUnknownSync(AssortmentPurchasingSubjectSchema.members[0])({
+      kind: 'RETAIL_CUSTOMER_PROFILE',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId: profileTenant,
+      },
+    }),
+  },
+});
+
+it('delegates profile currentness only for Binding creation under the person’s company', () => {
+  expect(
+    assortmentProposedOwnerRequirements.filter(
+      ({ provider }) => provider.entrypointKey === 'commerce.customer-context.api.assortment-retail-profile-current',
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+      entrypointKey: 'commerce.assortment.create-applicability-binding',
+      evidence: ['commerce.customer-context.assortment-retail-profile-current.read'],
+    }),
+  ]);
+});
+
+const proveRetailBinding = (response: Schema.JsonObject) =>
+  exercise([marketRead(market), registryRead(registryCurrent), profileRead(response)], (crypto) =>
+    proveProposedBindingScope({ at, binding: profileBinding(), crypto, scope }),
+  );
+
+it.effect(
+  'requires a fresh Current profile for the exact tenant, seller and subject alongside Market and Registry',
+  () =>
+    Effect.gen(function* proveRetailScope() {
+      expect(yield* proveRetailBinding(profileCurrent)).toBe(true);
+      for (const response of [
+        { status: 'NOT_CURRENT' },
+        { ...profileCurrent, tenantId: otherId },
+        { ...profileCurrent, sellingLegalEntityId: otherId },
+        { ...profileCurrent, profileId: otherId },
+        { ...profileCurrent, observedAt: earlier },
+        { ...profileCurrent, revision: 0 },
+        { ...profileCurrent, revision: 1.5 },
+      ]) {
+        expect(yield* proveRetailBinding(response)).toBe(false);
+      }
+    }),
+);
+
+it.effect('rejects foreign or malformed retail profile references without delegation', () =>
+  Effect.gen(function* rejectForeignProfiles() {
+    for (const proposed of [
+      profileBinding(otherId),
+      profileBinding(tenantId, 'not-a-uuid'),
+      profileBinding(tenantId, 'A0000000-0000-4000-8000-000000000003'),
+    ]) {
+      expect(yield* exercise([], (crypto) => proveProposedBindingScope({ at, binding: proposed, crypto, scope }))).toBe(
+        false,
+      );
     }
   }),
 );

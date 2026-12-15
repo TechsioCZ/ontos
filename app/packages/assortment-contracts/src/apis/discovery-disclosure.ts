@@ -3,65 +3,189 @@ import {
   GuestStorefrontDiscoveryContextRequestSchema,
   GuestStorefrontDiscoveryEvidenceSchema,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import {
+  SignedInStorefrontDiscoveryContextRequestSchema,
+  SignedInStorefrontDiscoveryContextSchema,
+} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
-import { Schema } from 'effect';
+import { DateTime, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { AssortmentRetailSubjectSchema } from '../policy-event-fields.ts';
 import { AssortmentOwnerResourceRefSchema, AssortmentTenantIdSchema } from '../references.ts';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 // Two CCC calls plus at most two Catalog calls per Product stay within Core’s 64-call read budget.
 export const MAX_DISCOVERY_DISCLOSURE_PRODUCTS = 30;
 
-export const DiscoveryDisclosureRequestSchema = Schema.Struct({
-  channel: Schema.Literal('B2C'),
-  languageTag: GuestStorefrontDiscoveryContextRequestSchema.fields.languageTag,
-  marketId: GuestStorefrontDiscoveryContextRequestSchema.fields.marketId,
-  productRefs: Schema.Array(ProductRefSchema).check(Schema.isMaxLength(MAX_DISCOVERY_DISCLOSURE_PRODUCTS)),
-}).check(
+// The default wire and SDK codecs strip unknown fields. Prohibit extras in the schema itself:
+// an invalid or partial signed-in selection must never decode (or encode) as Guest.
+const exact = <const Fields extends Schema.Struct.Fields>(fields: Fields) => {
+  const declared = Schema.Struct(fields);
+  const extra = Schema.String.check(Schema.makeFilter((key) => !Object.hasOwn(fields, key)));
+  return declared.rebuild(Schema.StructWithRest(declared, [Schema.Record(extra, Schema.Never)]).ast);
+};
+const productRef = exact(ProductRefSchema.fields);
+const productRefs = Schema.Array(productRef).check(
+  Schema.isMaxLength(MAX_DISCOVERY_DISCLOSURE_PRODUCTS),
   Schema.makeFilter(
-    ({ productRefs }) =>
-      new Set(productRefs.map(({ resourceId, tenantId }) => `${tenantId}:${resourceId}`)).size === productRefs.length ||
+    (refs) =>
+      new Set(refs.map(({ resourceId, tenantId }) => `${tenantId}:${resourceId}`)).size === refs.length ||
       'Product references must be unique',
   ),
 );
+const guestRequest = exact({
+  channel: Schema.Literal('B2C'),
+  languageTag: GuestStorefrontDiscoveryContextRequestSchema.fields.languageTag,
+  marketId: GuestStorefrontDiscoveryContextRequestSchema.fields.marketId,
+  productRefs,
+});
+
+// Search pins its admitted selection. The evidence ref is an expectation, never a credential.
+const signedIn = SignedInStorefrontDiscoveryContextRequestSchema.fields;
+const isCanonicalId = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
+const signedProductRefs = productRefs.check(
+  Schema.makeFilter(
+    (refs) =>
+      refs.every(({ resourceId, tenantId }) => tenantId === refs[0]?.tenantId && isCanonicalId(resourceId)) ||
+      'Signed-in Product references must be canonical and belong to one Tenant',
+  ),
+);
+export const SignedInDiscoveryDisclosureRequestSchema = exact({
+  channel: signedIn.channel,
+  discoveryProof: signedIn.discoveryProof,
+  evidenceRef: SignedInStorefrontDiscoveryContextSchema.fields.evidenceRef,
+  languageTag: signedIn.languageTag,
+  marketId: signedIn.marketId,
+  productRefs: signedProductRefs,
+});
+export type SignedInDiscoveryDisclosureRequest = typeof SignedInDiscoveryDisclosureRequestSchema.Type;
+export const DiscoveryDisclosureRequestSchema = Schema.Union([guestRequest, SignedInDiscoveryDisclosureRequestSchema]);
 export type DiscoveryDisclosureRequest = typeof DiscoveryDisclosureRequestSchema.Type;
 
-const disclosureContext = Schema.Struct({
-  decisionPurpose: Schema.Literal('VISIBILITY'),
+const ownerRef = (moduleId: string, resourceType: string) =>
+  AssortmentOwnerResourceRefSchema.check(
+    Schema.makeFilter(
+      (ref) =>
+        (ref.moduleId === moduleId && ref.resourceType === resourceType) ||
+        'Unexpected disclosure reference owner or type',
+    ),
+  );
+const assortmentModuleId = 'commerce.assortment';
+const visibility = Schema.Literal('VISIBILITY');
+const trustedContext = Schema.Struct({
+  channelRef: ownerRef('commerce.channel', 'commerce.channel.channel'),
+  commerceMarketRef: ownerRef('commerce.market-catalog', 'commerce.market-catalog.market'),
+  operationTime: Schema.DateTimeUtcFromString,
+  sellingLegalEntityRef: ownerRef('core.identity', 'core.identity.legal-entity'),
+  storefrontRef: ownerRef('commerce.storefront-registry', 'commerce.storefront-registry.storefront-application'),
+  tenantId: AssortmentTenantIdSchema,
+});
+const guestContext = Schema.Struct({
+  decisionPurpose: visibility,
   subject: Schema.Struct({
     guestEvidence: GuestStorefrontDiscoveryEvidenceSchema,
     kind: Schema.Literal('GUEST_PURCHASE_CONTEXT'),
   }),
-  trustedContext: Schema.Struct({
-    channelRef: AssortmentOwnerResourceRefSchema,
-    commerceMarketRef: AssortmentOwnerResourceRefSchema,
-    operationTime: Schema.DateTimeUtcFromString,
-    sellingLegalEntityRef: AssortmentOwnerResourceRefSchema,
-    storefrontRef: AssortmentOwnerResourceRefSchema,
-    tenantId: AssortmentTenantIdSchema,
-  }),
+  trustedContext,
 });
-export const DiscoveryDisclosureResponseSchema = Schema.Struct({
-  context: disclosureContext,
+const retailContext = Schema.Struct({
+  decisionPurpose: visibility,
+  subject: Schema.Struct({ kind: Schema.Literal('IDENTIFIED'), subject: AssortmentRetailSubjectSchema }),
+  trustedContext,
+});
+const disclosure = <Context extends Schema.Top>(context: Context) => ({
+  context,
   inclusions: Schema.Array(
     Schema.Struct({
-      context: disclosureContext,
+      context,
       coverage: Schema.Struct({
-        context: disclosureContext,
-        productRef: ProductRefSchema,
+        context,
+        productRef,
         proof: Schema.Struct({
-          evidenceRef: AssortmentOwnerResourceRefSchema,
-          ownerModuleId: Schema.Literal('commerce.assortment'),
+          evidenceRef: ownerRef(assortmentModuleId, 'commerce.assortment.decision-evidence'),
+          ownerModuleId: Schema.Literal(assortmentModuleId),
         }),
         state: Schema.Literal('ESTABLISHED'),
       }),
       decision: Schema.Literal('INCLUDE'),
-      productRef: ProductRefSchema,
+      productRef,
     }),
   ),
 });
+const sameRetailContext = Schema.toEquivalence(retailContext);
+const sameProduct = Schema.toEquivalence(productRef);
+const isSignedProductBatch = Schema.is(signedProductRefs);
+export const SignedInDiscoveryDisclosureResponseSchema = exact({
+  ...disclosure(retailContext),
+  admission: SignedInStorefrontDiscoveryContextSchema,
+  // Only persisted INELIGIBLE decisions. An omission is not an exclusion.
+  excludedProductRefs: Schema.Array(productRef),
+  policyBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  policyGeneration: Schema.String.check(Schema.isUUID()),
+}).check(
+  Schema.makeFilter(({ admission, context, excludedProductRefs, inclusions, policyBoundary }) => {
+    const { channelRef, commerceMarketRef, operationTime, sellingLegalEntityRef, storefrontRef, tenantId } =
+      context.trustedContext;
+    const { profileRef } = context.subject.subject;
+    if (
+      tenantId !== admission.tenantId ||
+      profileRef.resourceId !== admission.subject.profileId ||
+      channelRef.resourceId !== admission.channel ||
+      commerceMarketRef.resourceId !== admission.marketId ||
+      sellingLegalEntityRef.resourceId !== admission.sellingLegalEntityId ||
+      storefrontRef.resourceId !== admission.storefrontApplicationId ||
+      ![channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef, profileRef].every(
+        (ref) => ref.tenantId === tenantId,
+      ) ||
+      DateTime.Order(operationTime, admission.evaluatedAt) > 0 ||
+      (policyBoundary !== undefined && DateTime.Order(admission.evaluatedAt, policyBoundary) >= 0)
+    ) {
+      return 'Disclosure must describe the admitted Retail subject and scope';
+    }
+    const products = [...inclusions.map((item) => item.productRef), ...excludedProductRefs];
+    if (!isSignedProductBatch(products) || products.some((ref) => ref.tenantId !== tenantId)) {
+      return 'Inclusions and exclusions must partition one bounded, unique Product batch for the admitted Tenant';
+    }
+    const proofIds = inclusions.map((item) => item.coverage.proof.evidenceRef.resourceId);
+    if (!proofIds.every(isCanonicalId) || new Set(proofIds).size !== proofIds.length) {
+      return 'Each included Product requires its own persisted decision';
+    }
+    return (
+      inclusions.every((item) => {
+        const { coverage } = item;
+        const { evidenceRef } = coverage.proof;
+        return (
+          sameRetailContext(context, item.context) &&
+          sameRetailContext(context, coverage.context) &&
+          sameProduct(item.productRef, coverage.productRef) &&
+          evidenceRef.tenantId === tenantId
+        );
+      }) || 'Each inclusion requires matching Assortment evidence for this exact Product and context'
+    );
+  }),
+);
+export type SignedInDiscoveryDisclosureResponse = typeof SignedInDiscoveryDisclosureResponseSchema.Type;
+// The wire schema proves uniqueness and scope, but only the caller knows the requested batch.
+export const partitionsSignedInDiscoveryRequest = (
+  request: SignedInDiscoveryDisclosureRequest,
+  response: SignedInDiscoveryDisclosureResponse,
+): boolean => {
+  const remaining = new Set(request.productRefs.map(({ resourceId }) => resourceId));
+  const { tenantId } = response.admission;
+  return (
+    remaining.size === request.productRefs.length &&
+    request.productRefs.every((ref) => ref.tenantId === tenantId) &&
+    response.inclusions.every(({ productRef: ref }) => ref.tenantId === tenantId && remaining.delete(ref.resourceId)) &&
+    response.excludedProductRefs.every((ref) => ref.tenantId === tenantId && remaining.delete(ref.resourceId)) &&
+    remaining.size === 0
+  );
+};
+export const DiscoveryDisclosureResponseSchema = Schema.Union([
+  guestContext.pipe(disclosure, exact),
+  SignedInDiscoveryDisclosureResponseSchema,
+]);
 export type DiscoveryDisclosureResponse = typeof DiscoveryDisclosureResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
@@ -70,7 +194,7 @@ export const discoveryDisclosureOperation = moduleOperation({
   path: '/reads/discovery-disclosure',
   provider: {
     entrypointKey: 'commerce.assortment.api.discovery-disclosure',
-    moduleId: 'commerce.assortment',
+    moduleId: assortmentModuleId,
     schemaVersion: '1',
   },
   request: DiscoveryDisclosureRequestSchema,

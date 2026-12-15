@@ -43,6 +43,7 @@ import type {
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredProfile,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
 import type {
@@ -71,6 +72,7 @@ import {
   STRUCTURED_HIDDEN_TITLE_BIT,
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
+  structuredPublicResourcesStatement,
   structuredStaffTypoFrequencyStatement,
   structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
@@ -117,6 +119,25 @@ const FIELD = 'field';
 const CODE = 'code';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
 const UNSCORED_WEIGHT: LexemePosition['weight'] = 'D';
+
+const decodePublicResources = structuredRowsDecoder(
+  Schema.Struct({ approved: Schema.Boolean, approved_ids: Schema.Array(Schema.String.check(Schema.isUUID())) }),
+);
+
+export const verifyStructuredPublicResources = Effect.fnUntraced(function* verifyStructuredPublicResources(
+  transaction: CoreTransaction,
+  scope: StructuredScope,
+  { publishedResourceIds, resourceIds }: CoreSearchStructuredReadConstraint,
+) {
+  const [corpus] = yield* executeStructured(
+    transaction,
+    structuredPublicResourcesStatement(scope, publishedResourceIds, resourceIds),
+  ).pipe(Effect.flatMap(decodePublicResources));
+  if (corpus?.approved !== true || corpus.approved_ids.length !== resourceIds.length) {
+    return yield* structuredUnavailable();
+  }
+  return { ...scope, approvedEntryIds: corpus.approved_ids };
+});
 
 const decodeTypoLookupRows = structuredRowsDecoder(
   Schema.Struct({ doc_frequency: Schema.Number, term: Schema.String }),
@@ -723,6 +744,7 @@ const requestDictionary = Effect.fn('CoreSearchStructuredPersistence.requestDict
 /** A public slice generation: its basis is the active and invalidation revision of the unit. */
 export interface StructuredPublicCorpus {
   readonly activeRevision: string;
+  readonly approvedResourceIds?: readonly string[] | undefined;
   /** `decodeRow` of the Core Search store for the index row of a hit. */
   readonly decodeDocument: (
     row: StructuredHitDocumentRow,
@@ -983,7 +1005,10 @@ const prefilterKeyIds = Effect.fn('CoreSearchStructuredPersistence.prefilterKeyI
   plan: Pick<StructuredSqlPlan, 'compiled' | 'scope' | 'termKeyIds' | 'visibility'>,
 ) {
   const { compiled, termKeyIds, visibility } = plan;
-  if (visibility === undefined || (compiled.prefilter === undefined && compiled.codes !== undefined)) {
+  if (
+    (visibility === undefined && plan.scope.approvedEntryIds === undefined) ||
+    (compiled.prefilter === undefined && compiled.codes !== undefined)
+  ) {
     return termKeyIds;
   }
   const named = structuredMarkerFilters(compiled).flatMap((index) => {
@@ -1037,6 +1062,7 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
       ? { scope: structuredScope }
       : { scope: structuredScope, visibility: staffVisibility(staff.servable, read.scope.principalId) };
   const compiled = yield* compileStructuredQuery({
+    approvedResourceIds: corpus.kind === 'public' ? corpus.approvedResourceIds : undefined,
     lexicalScope: binding.lexicalScope,
     lexicon: read.lexicon,
     profile,

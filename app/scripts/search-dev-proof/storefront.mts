@@ -532,8 +532,8 @@ const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, produ
         const [first] = page.items;
         return (
           first?.productId === product.productId &&
-          first.target?.kind === 'variant' &&
-          first.target.variantId === product.variantId &&
+          first.exactTarget?.kind === 'variant' &&
+          first.exactTarget.variantId === product.variantId &&
           first.matches.some((match) => match.kind === 'code' && match.code === kind && !match.historical)
         );
       });

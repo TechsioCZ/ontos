@@ -21,6 +21,10 @@ import {
 const languageTag = 'cs-CZ';
 const query = 'vrták SDS-plus 8×160';
 const request = { languageTag, query };
+const retail = {
+  discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`,
+  marketId: 'ab333333-3333-4333-8333-333333333333',
+};
 const catalogRef = <const ResourceType extends string>(resourceType: ResourceType) => ({
   moduleId: 'commerce.catalog',
   resourceId: 'ab222222-2222-4222-8222-222222222222',
@@ -97,6 +101,53 @@ it('treats a listing without a query as a browse of at least one filter', () => 
       listing({ filters: { categories: [{ ...category, tenantId: category.tenantId.toUpperCase() }] }, languageTag }),
     ),
   ).toBe(true);
+});
+
+it('keeps Retail selection on the internal listing hop, never in the public query intent', () => {
+  const signedIn = { ...request, retail };
+  const browse = { filters: { categories: [catalogRef('commerce.catalog.product-category')] }, languageTag, retail };
+  const schema = storefrontProductSearchOperation.request;
+  for (const input of [request, signedIn, browse]) {
+    expect(Schema.decodeUnknownOption(schema)(input)).toEqual(Option.some(input));
+    expect(Schema.encodeUnknownOption(schema)(input)).toEqual(Option.some(input));
+    expect(Schema.decodeUnknownOption(Schema.toType(schema))(input)).toEqual(Option.some(input));
+  }
+  for (const decode of [
+    strict(StorefrontListingRequestSchema),
+    strict(StorefrontFullSearchRequestSchema),
+    strict(StorefrontSuggestionsRequestSchema),
+  ]) {
+    expect(Option.isNone<unknown>(decode(signedIn))).toBe(true);
+  }
+});
+
+it('rejects partial, misplaced or extended Retail authority under every default SDK codec', () => {
+  const schema = storefrontProductSearchOperation.request;
+  const { discoveryProof, marketId } = retail;
+  for (const input of [
+    { ...request, discoveryProof },
+    { ...request, marketId },
+    { ...request, retail, tenantId: marketId },
+    ...[
+      undefined,
+      null,
+      {},
+      { discoveryProof },
+      { marketId },
+      { ...retail, discoveryProof: 'not-a-proof' },
+      { ...retail, marketId: '' },
+      { ...retail, principalId: marketId },
+      { ...retail, visibility: 'PRIVATE' },
+    ].map((selection) => ({ ...request, retail: selection })),
+    { ...request, filters: { retail } },
+    { ...request, filters: { brands: [{ ...catalogRef('commerce.catalog.brand'), discoveryProof }] } },
+    { languageTag, retail },
+    { filters: { brands: [] }, languageTag, retail },
+  ]) {
+    expect(Schema.decodeUnknownOption(schema)(input)).toEqual(Option.none());
+    expect(Schema.encodeUnknownOption(schema)(input)).toEqual(Option.none());
+    expect(Schema.decodeUnknownOption(Schema.toType(schema))(input)).toEqual(Option.none());
+  }
 });
 
 it('answers only the declared result states', () => {
@@ -201,5 +252,19 @@ it.effect('refuses an owner answer outside the published states', () =>
       state: 'unavailable',
     });
     expect(Exit.isFailure(exit)).toBe(true);
+  }),
+);
+
+it.effect('relays the selected market and opaque proof only in the listing POST body', () =>
+  Effect.gen(function* relayProof() {
+    const signedIn = { ...request, retail };
+    const { exit, sent } = yield* sentBy(executeStorefrontProductSearchWithAuthorization(signedIn, ...options), {
+      state: 'empty_query',
+    });
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(sent).toHaveLength(1);
+    const [post] = sent;
+    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(post?.body ?? '')).toEqual(signedIn);
+    expect([post?.url, ...Object.values(post?.headers ?? {})].join('\n')).not.toContain(retail.discoveryProof);
   }),
 );

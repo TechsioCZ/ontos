@@ -433,10 +433,12 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
-    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    // Discovery proofs and profile checks are internal exchanges, never agent tools.
+    'assortment-retail-profile-current': OntosMcpHidden,
     'guest-discovery-slice-basis': OntosMcpHidden,
-    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
     'guest-storefront-discovery-context': OntosMcpHidden,
+    'issue-storefront-discovery-proof': OntosMcpHidden,
+    'signed-in-storefront-discovery-context': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'counterparty-invitation-assessment': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.

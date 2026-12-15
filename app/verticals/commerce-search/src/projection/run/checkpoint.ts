@@ -1,4 +1,9 @@
-import { CatalogSearchPageCoverageSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  CatalogSearchPageCoverageSchema,
+  CatalogSearchProductIdSchema,
+  CatalogSearchProductRefSchema,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchSourceRow } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import {
@@ -23,33 +28,55 @@ import {
 } from './activation-proof.ts';
 import type { DiscoveryCatalogTraversal } from './activation-proof.ts';
 
-const pageLimit = 30;
 const fenceSchema = Schema.Struct({
   activeRevision: DiscoveryRevisionSchema,
   invalidationRevision: DiscoveryRevisionSchema,
   sealRevision: DiscoveryRevisionSchema,
 });
 /** The Catalog fact of every row of one acknowledged base page, in the owner's revision terms. */
-const observationsSchema = Schema.Array(
-  Schema.Struct({
-    meaningFingerprint: CoreSearchDigestSchema,
-    ref: CoreSearchResourceRefSchema,
-    revision: Schema.String,
+const observationsOf = <S extends Schema.Top>(ref: S) =>
+  Schema.Array(Schema.Struct({ meaningFingerprint: CoreSearchDigestSchema, ref, revision: Schema.String })).check(
+    Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT),
+  );
+const observationsSchema = observationsOf(CoreSearchResourceRefSchema);
+export const DiscoveryPageReceiptSchema = Schema.Struct({
+  cursorAfter: Schema.Struct({
+    coverage: CatalogSearchPageCoverageSchema,
+    fence: fenceSchema,
+    /** Absent only on pages written before the staged Product identities were retained. */
+    indexedResourceIds: Schema.optionalKey(
+      Schema.Array(CatalogSearchProductIdSchema).check(Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT)),
+    ),
+    observations: observationsOf(CatalogSearchProductRefSchema),
   }),
-).check(Schema.isMaxLength(pageLimit));
-export const ReceiptCursorSchema = Schema.Struct({
-  coverage: CatalogSearchPageCoverageSchema,
-  fence: fenceSchema,
-  observations: observationsSchema,
-});
-const receiptSchema = Schema.Struct({
-  cursorAfter: ReceiptCursorSchema,
-  documentCount: Schema.Int.check(Schema.isBetween({ maximum: pageLimit, minimum: 0 })),
+  documentCount: Schema.Int.check(Schema.isBetween({ maximum: CATALOG_SEARCH_REF_LIMIT, minimum: 0 })),
   fingerprint: CoreSearchDigestSchema,
   pageIndex: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-});
+}).check(
+  Schema.makeFilter(({ cursorAfter, documentCount }) => {
+    const { coverage, indexedResourceIds, observations } = cursorAfter;
+    const { basis, interval } = coverage;
+    let previous = 'afterProductId' in interval ? interval.afterProductId : undefined;
+    // Match a subsequence, never a set: a duplicate or reordered id cannot match a second time.
+    let matched = 0;
+    for (const { ref } of observations) {
+      if (ref.tenantId !== basis.tenantId || (previous !== undefined && ref.resourceId <= previous)) {
+        return false;
+      }
+      previous = ref.resourceId;
+      if (ref.resourceId === indexedResourceIds?.[matched]) {
+        matched += 1;
+      }
+    }
+    return (
+      observations.at(-1)?.ref.resourceId === interval.throughProductId &&
+      documentCount <= observations.length &&
+      (indexedResourceIds === undefined || (matched === documentCount && indexedResourceIds.length === documentCount))
+    );
+  }),
+);
 export type DiscoveryRunFence = typeof fenceSchema.Type;
-export type DiscoveryPageReceipt = typeof receiptSchema.Encoded;
+export type DiscoveryPageReceipt = typeof DiscoveryPageReceiptSchema.Encoded;
 
 export const invalidDiscoveryRun = (reason: string, cause?: unknown) =>
   new CoreSearchProjectionInvalid({ cause, code: 'core_search_projection_invalid', reason });
@@ -127,7 +154,7 @@ export const readDiscoveryCheckpoint = Effect.fn('CommerceSearch.readDiscoveryCh
   rows: readonly unknown[],
 ) {
   const receipts = yield* Schema.decodeUnknownEffect(
-    Schema.Array(receiptSchema),
+    Schema.Array(DiscoveryPageReceiptSchema),
     discoveryCoverageParseOptions,
   )(rows).pipe(Effect.mapError((cause) => invalidDiscoveryRun('Invalid discovery page receipt', cause)));
   const fence = receipts[0]?.cursorAfter.fence;

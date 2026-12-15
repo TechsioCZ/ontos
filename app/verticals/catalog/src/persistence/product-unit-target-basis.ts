@@ -1,10 +1,10 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Match } from 'effect';
+import { DateTime, Effect } from 'effect';
 
 import type { SetProductUnitTargetDivisibilityPayload } from '../../shared/actions/set-product-unit-target-divisibility.ts';
 import { packageContentRevisions, packageDefinitions, productVariants, products } from '../database/schema.ts';
-import { resolveEffectiveRevision } from './package-persistence.ts';
+import { effectiveQuantityContent } from './package-persistence.ts';
 import { ProductUnitPersistenceUnavailable } from './product-unit-persistence.ts';
 
 const unavailable = (cause: unknown) => {
@@ -37,14 +37,7 @@ const packageRevisionStatus = (
   tenantId: string,
   at: Date,
 ): 'valid' | 'invalid' | 'stale' => {
-  if (revisions.length !== definition.currentRevision) {
-    return 'invalid';
-  }
-  const revision = Match.value(resolveEffectiveRevision(revisions, at)).pipe(
-    Match.tag('invalid', () => null),
-    Match.tag('resolved', ({ revision: effective }) => effective),
-    Match.exhaustive,
-  );
+  const revision = effectiveQuantityContent(revisions, definition.currentRevision, at);
   if (revision === null) {
     return 'invalid';
   }

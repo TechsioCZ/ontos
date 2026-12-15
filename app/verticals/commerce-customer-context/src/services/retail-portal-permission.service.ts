@@ -104,6 +104,25 @@ const statesUnavailable = (cause?: unknown) => {
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: cause });
 };
 
+/** Current transitions for exactly this activation. */
+export const readCurrentRetailPermissionStates = Effect.fn('RetailPortalPermission.currentStates')(
+  function* currentStates(transaction: ProfileScopedRoutineInvoker, bindingId: string) {
+    const [row, extra] = yield* transaction
+      .invoke(readPermissionStatesRoutine, [bindingId])
+      .pipe(Effect.mapError(statesUnavailable));
+    if (row?.outcome === 'BINDING_NOT_FOUND') {
+      return yield* statesNotFound();
+    }
+    if (row === undefined || extra !== undefined) {
+      return yield* statesUnavailable();
+    }
+    const stored = yield* Schema.decodeUnknownEffect(StoredPermissionStatesSchema)(row.payload).pipe(
+      Effect.mapError(statesUnavailable),
+    );
+    return { ...stored, outcome: row.outcome };
+  },
+);
+
 /** The administrator's view of one exact binding: every catalog code with what the next transition must name. */
 export const retailPortalPermissionStatesService = (
   transaction: ProfileScopedRoutineInvoker,
@@ -115,15 +134,7 @@ export const retailPortalPermissionStatesService = (
     if (bindingRef.tenantId !== scope.tenantId) {
       return yield* statesNotFound();
     }
-    const [row] = yield* transaction
-      .invoke(readPermissionStatesRoutine, [bindingRef.resourceId])
-      .pipe(Effect.mapError(statesUnavailable));
-    if (row?.outcome === 'BINDING_NOT_FOUND') {
-      return yield* statesNotFound();
-    }
-    const stored = yield* Schema.decodeUnknownEffect(StoredPermissionStatesSchema)(row?.payload).pipe(
-      Effect.mapError(statesUnavailable),
-    );
+    const stored = yield* readCurrentRetailPermissionStates(transaction, bindingRef.resourceId);
     const latest = new Map(stored.latest.map((entry) => [entry.permissionCode, entry]));
     return {
       bindingRef,

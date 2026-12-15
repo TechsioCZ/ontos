@@ -469,6 +469,7 @@ it('resolves replacement as one conjunctive Current question naming both the liv
     },
     kind: 'assortment_binding',
     mode: 'replace',
+    proposal: replacePayload,
     ruleRevision: {
       moduleId: 'commerce.assortment',
       resourceId: replacePayload.proposedRuleRevisionRef.sourceRef.resourceId,

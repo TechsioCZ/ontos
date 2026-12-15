@@ -1,10 +1,14 @@
 import { ReadPermissionDenied, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { normalizeMerchandisingConditionText } from '../../shared/configuration/merchandising.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import { validateLexiconRules } from '../configuration/lexicon/validate.ts';
+import { effectivePolicyProblems } from '../configuration/lifecycle/assessment.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
 import type { EffectiveSearchConfiguration } from './configuration.ts';
@@ -12,8 +16,10 @@ import { admitDiscoveryGuest, readDiscoveryContext } from './context.ts';
 import type { DiscoveryContext } from './context.ts';
 import { readVerifiedDiscoveryPage, runBoundDiscoveryQuery } from './discovery-pipeline.ts';
 import type { DiscoveryQueryBinding, DiscoveryQueryInput } from './discovery-pipeline.ts';
+import { assembleProducts } from './listing.ts';
 import { RELEVANCE } from './order.ts';
 import { QueryInvalid, QueryUnavailable } from './outcome.ts';
+import { sameIdentity } from './release.ts';
 import type { FullSearchIntent } from './request.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { ServingLane } from './slice-directory.ts';
@@ -70,15 +76,30 @@ const profileMatcher = Effect.fnUntraced(function* profileMatcher(
   configuration: EffectiveSearchConfiguration,
   metrics: readonly string[],
   scope: OperationalScope,
+  capabilities: CommerceSearchCapabilityStates,
 ) {
-  const capabilities = yield* CommerceSearchCapabilities;
-  const analyzer = Option.getOrUndefined(capabilities.scopeEvidence(configuration.scope))?.profileAnalyzer;
+  const registry = yield* CommerceSearchCapabilities;
+  const facts = Option.getOrUndefined(registry.scopeEvidence(configuration.scope));
   const [language] = configuration.scope.languageTag.split('-');
-  if (analyzer === undefined || (language !== 'cs' && language !== 'en')) {
+  if (facts === undefined || (language !== 'cs' && language !== 'en')) {
     return yield* unavailable();
   }
+  const problems = yield* effectivePolicyProblems(configuration, capabilities, facts.catalog);
+  if (problems.length > 0) {
+    return yield* unavailable();
+  }
+  if (configuration.lexicon.length > 0) {
+    if (facts.catalog === undefined) {
+      return yield* unavailable();
+    }
+    yield* validateLexiconRules({
+      bounds: registry.lexiconBounds,
+      protectedIdentityTerms: facts.catalog.protectedIdentityTerms,
+      rules: configuration.lexicon,
+    }).pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
+  }
   const fingerprint = yield* discoveryProfileFingerprint({
-    analyzer,
+    analyzer: facts.profileAnalyzer,
     group: products,
     language,
     metrics: metrics.toSorted(compareCoreSearchText),
@@ -121,6 +142,25 @@ const coversDraftSchedule = (
   );
 };
 
+const comparisonSide = Effect.fnUntraced(function* comparisonSide(
+  result: Effect.Success<ReturnType<typeof runBoundDiscoveryQuery>>,
+) {
+  const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+  const { facets, total } = result.page;
+  // CATCHING_UP proves at most the surviving page hits, never a comparable result set or its aggregates.
+  if (observation.proof.rejectedProductRefs !== undefined || total === undefined || facets.state !== 'ready') {
+    return yield* unavailable();
+  }
+  const hits = yield* assembleProducts(observation);
+  return { observation, page: { facets, productRefs: hits.map(({ identity }) => identity.productRef), total } };
+});
+
+// Storefront API keys share the staff namespace; only a verified staff session can initiate a test.
+const verifiedStaffSession = (scope: OperationalScope) =>
+  isVerifiedGatewayPrincipalContext(scope) &&
+  scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID &&
+  scope.authMethod === 'session';
+
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
   request: PreviewRequest,
   verifiedStaffScope: OperationalScope,
@@ -131,6 +171,9 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   if (capabilities['preview.guest-test-scope'].kind === 'not_installed' || 'cursor' in request.intent) {
     return yield* unavailable();
   }
+  if (!verifiedStaffSession(verifiedStaffScope)) {
+    return yield* denied();
+  }
   const { tenantId } = verifiedStaffScope;
   const authorized = yield* services
     .authorizeGuestTest(tenantId, request.storefrontAppId)
@@ -140,7 +183,11 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   }
   const context = authorized.value;
   const { scope } = context;
-  if (!isVerifiedGatewayPrincipalContext(scope) || scope.authMethod !== 'api_key') {
+  if (
+    !isVerifiedGatewayPrincipalContext(scope) ||
+    scope.authMethod !== 'api_key' ||
+    scope.principalId === verifiedStaffScope.principalId
+  ) {
     return yield* denied();
   }
   if (scope.tenantId !== tenantId || scope.trustedStorefrontId !== request.storefrontAppId) {
@@ -171,7 +218,10 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         }
         const { candidates, metrics } = yield* services.readSliceProfile(discovery).pipe(Effect.mapError(ownerFailure));
         const [matchesLive, matchesProposed] = yield* Effect.all(
-          [profileMatcher(configuration, metrics, scope), profileMatcher(proposed, metrics, scope)],
+          [
+            profileMatcher(configuration, metrics, scope, capabilities),
+            profileMatcher(proposed, metrics, scope, capabilities),
+          ],
           { concurrency: 1 },
         );
         const now = yield* DateTime.now;
@@ -240,27 +290,40 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
     resolveTerms: (discovery: DiscoveryContext, configuration: EffectiveSearchConfiguration) =>
       services.resolveTerms(discovery, configuration).pipe(Effect.mapError(ownerFailure)),
   } as const;
-  const [live, proposed] = yield* Effect.all(
-    [runBoundDiscoveryQuery(input, bindings.live, context), runBoundDiscoveryQuery(input, bindings.proposed, context)],
+  const compare = (binding: DiscoveryQueryBinding) =>
+    runBoundDiscoveryQuery(input, binding, context).pipe(
+      Effect.catchIf(Schema.is(QueryInvalid), () => Effect.fail(unavailable())),
+      Effect.flatMap(comparisonSide),
+    );
+  const [{ observation: baseline, page: live }, { observation: candidate, page: proposed }] = yield* Effect.all(
+    [compare(bindings.live), compare(bindings.proposed)],
     { concurrency: 1 },
-  ).pipe(Effect.catchIf(Schema.is(QueryInvalid), () => Effect.fail(unavailable())));
-  const liveObservation = readVerifiedDiscoveryPage(live.verifiedPage);
-  const proposedObservation = readVerifiedDiscoveryPage(proposed.verifiedPage);
-  if (DateTime.isLessThan(proposedObservation.evidence.readAt, bindings.scheduleCheckedAt)) {
+  );
+  // Distinct lanes may have separate seals, but they must describe the same Guest and owner facts.
+  const before = baseline.evidence.seal;
+  const after = candidate.evidence.seal;
+  if (
+    before.sliceBasisKey !== after.sliceBasisKey ||
+    before.catalogBasis !== after.catalogBasis ||
+    before.classificationBasis !== after.classificationBasis ||
+    before.policyEpoch !== after.policyEpoch
+  ) {
     return yield* unavailable();
   }
-  const comparison = {
-    kind: 'comparison',
-    live: { facets: live.page.facets, productRefs: liveObservation.evidence.productRefs, total: live.page.total },
-    proposed: {
-      facets: proposed.page.facets,
-      productRefs: proposedObservation.evidence.productRefs,
-      total: proposed.page.total,
-    },
-  } as const;
+  // A separate draft lane's verification cannot detect a live publication change during the second read.
+  if (
+    baseline.identity.laneId !== candidate.identity.laneId &&
+    !sameIdentity(baseline.identity, yield* baseline.rereadIdentity())
+  ) {
+    return yield* unavailable();
+  }
   const releaseAt = yield* DateTime.now;
-  if (!liveObservation.proof.allowsReleaseAt(releaseAt) || !proposedObservation.proof.allowsReleaseAt(releaseAt)) {
+  if (
+    DateTime.isLessThan(candidate.evidence.readAt, bindings.scheduleCheckedAt) ||
+    !baseline.proof.allowsReleaseAt(releaseAt) ||
+    !candidate.proof.allowsReleaseAt(releaseAt)
+  ) {
     return yield* unavailable();
   }
-  return comparison;
+  return { kind: 'comparison', live, proposed } as const;
 });

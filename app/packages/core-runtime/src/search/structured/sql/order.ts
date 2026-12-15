@@ -542,6 +542,7 @@ export const structuredIsNameBrowse = (plan: StructuredSqlPlan): boolean => {
   const { order } = compiled;
   return (
     visibility === undefined &&
+    plan.scope.approvedEntryIds === undefined &&
     structuredIsBrowse(compiled) &&
     prefilter === undefined &&
     order.kind === NAME &&
@@ -877,7 +878,9 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
 export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds: readonly string[]): SQL => {
   const { compiled, scope } = plan;
   const relations = [
-    ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes))]),
+    ...(compiled.codes === undefined
+      ? []
+      : [relation('code', structuredCodeProbesSql(scope, compiled.codes, entryIds))]),
     relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
     relation('paths', structuredPathsSql(plan, { details: true })),
   ];

@@ -1,4 +1,4 @@
-import { Option, Result, Schema } from 'effect';
+import { DateTime, Duration, Option, Result, Schema } from 'effect';
 import type {
   CatalogQuantityHandoff,
   CatalogQuantityHandoffReady,
@@ -473,6 +473,43 @@ const buildCatalogPackageFacts = (input: {
   return facts;
 };
 
+const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));
+
+/** Catalog leases an unscheduled Pricing meaning for five to ten minutes on a stable grid. */
+export const pricingLeaseEnd = (observedAt: string) => {
+  const step = Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAt)) / pricingLeaseStep);
+  return DateTime.formatIso(DateTime.makeUnsafe((step + 2) * pricingLeaseStep));
+};
+
+export const isPlainPackageSelection = (selection: CatalogSelection): boolean =>
+  selection.packageOption !== undefined &&
+  selection.configuration === undefined &&
+  selection.setComposition === undefined;
+
+/** A reread can confirm a package cutoff but cannot turn missing or inconsistent metadata into a lease. */
+export const packagePricingLeaseEnd = ({ completeness, evidence, ownerRevision }: CatalogQuantityHandoffReady) => {
+  const { assessedAt, validUntil } = evidence;
+  return evidence.purpose === 'PRICING' &&
+    validUntil !== undefined &&
+    assessedAt < validUntil &&
+    validUntil <= pricingLeaseEnd(assessedAt) &&
+    completeness.nextApplicabilityBoundary === validUntil &&
+    completeness.observedAt === assessedAt &&
+    completeness.ownerRevision === ownerRevision
+    ? validUntil
+    : undefined;
+};
+
+const pricingQuantityFacts = (current: CatalogSelectionCurrentFacts): CatalogSelectionCurrentFacts =>
+  current.status === 'OBSERVED' &&
+  current.purpose === 'PRICING' &&
+  current.validUntil === undefined &&
+  current.selection.configuration === undefined &&
+  current.selection.packageOption === undefined &&
+  current.selection.setComposition === undefined
+    ? { ...current, validUntil: pricingLeaseEnd(current.assessedAt) }
+    : current;
+
 /**
  * Assembles Commerce-facing quantity facts from exact owner-issued Current facts, a verified
  * Package/Unit basis, and a normalization result. It emits only a product validity or
@@ -484,9 +521,10 @@ export const assembleCatalogQuantityHandoff = (input: {
   readonly quantity: QuantityNormalization;
   readonly selection: CatalogSelection;
 }): CatalogQuantityHandoff => {
+  const current = pricingQuantityFacts(input.current);
   const evidence = assessCatalogSelection({
     assessedAt: input.current.assessedAt,
-    current: input.current,
+    current,
     purpose: input.current.purpose,
     selection: input.selection,
   });
@@ -524,7 +562,7 @@ export const assembleCatalogQuantityHandoff = (input: {
     ...handoff,
     ...quantityOwnerMetadata({
       basis: input.basis,
-      current: input.current,
+      current,
       quantity: handoff.quantity,
       selection: input.selection,
     }),
