@@ -5,9 +5,13 @@ import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/a
 import {
   CurrentSessionSchema,
   OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
   ShellCompositionSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
-import type { OntosSearchResponse } from '../../apps/shell-super-app/shared/browser-api.ts';
+import type {
+  OntosSearchResponse,
+  OntosSearchSuggestionsResponse,
+} from '../../apps/shell-super-app/shared/browser-api.ts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import { signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
@@ -23,7 +27,7 @@ import {
   statusField,
 } from './http.mts';
 import type { Exchange, ShellBrowser } from './http.mts';
-import { seedRetiringMarket } from './market.mts';
+import { seedRetiringMarket, seedSuspendingMarket } from './market.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofRecorder } from './report.mts';
 import { LIST_ACCESS, ownerStep, seedRun } from './seed.mts';
@@ -31,9 +35,9 @@ import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.
 
 /*
  * OntOS Search on DEV, exactly as the Shell's own browser asks it: each service account signs in through the Shell
- * (`/auth/sign-in`, session cookie, `/auth/session`, `/shell/composition`) and searches through the Shell's one
- * discovery read (`POST /shell/search`): the full word for the result page, the word's prefix for the as-you-type
- * suggestions (staff search has no separate suggestion read). Whether a record must be visible is not assumed: the
+ * (`/auth/sign-in`, session cookie, `/auth/session`, `/shell/composition`) and searches through the Shell's
+ * discovery (`POST /shell/search`) and typeahead (`POST /shell/search-suggestions`) reads.
+ * Whether a record must be visible is not assumed: the
  * Shell's own access explanation (`POST /shell/access/explain`, asked by demo-owner about each person) answers whether
  * the person holds the owner's LIST capability. A person without it, demo-norole and the other tenant's account must
  * get no hit or suggestion of that record. Then one record is renamed and one archived through their owners, and the
@@ -228,15 +232,43 @@ export const explainListAccess = (
     return oracle;
   });
 
-/** One staff search as this browser; a session without a composition uses the owner's revision. */
-const search = (staff: StaffBrowser, ownerRevision: string, query: string) =>
-  shellPost(staff.browser, '/shell/search', {
-    compositionRevision: Option.getOrElse(staff.compositionRevision, () => ownerRevision),
-    query,
-  });
+const StaffSearchModeSchema = Schema.Literals(['full', 'suggestions']);
+export type StaffSearchMode = typeof StaffSearchModeSchema.Type;
 
-const hitOf = (answer: OntosSearchResponse, resourceId: string) =>
-  answer.results.find((result) => result.ref.resourceId === resourceId);
+export const staffQuestion = (mode: StaffSearchMode, compositionRevision: string, query: string) =>
+  mode === 'suggestions'
+    ? ({ body: { compositionRevision, purpose: 'suggestions', query }, path: '/shell/search-suggestions' } as const)
+    : ({ body: { compositionRevision, query }, path: '/shell/search' } as const);
+
+/** A session without a composition uses the owner's revision. */
+const search = (staff: StaffBrowser, ownerRevision: string, mode: StaffSearchMode, query: string) => {
+  const revision = Option.getOrElse(staff.compositionRevision, () => ownerRevision);
+  const { body, path } = staffQuestion(mode, revision, query);
+  return shellPost(staff.browser, path, body);
+};
+
+const strict = { onExcessProperty: 'error' } as const;
+const fullAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(OntosSearchResponseSchema), strict);
+const suggestionsAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OntosSearchSuggestionsResponseSchema),
+  strict,
+);
+export const decodeStaffAnswer = (
+  mode: StaffSearchMode,
+  answer: Exchange,
+): Option.Option<OntosSearchResponse | OntosSearchSuggestionsResponse> => {
+  if (answer.status !== 200) {
+    return Option.none();
+  }
+  return mode === 'suggestions' ? suggestionsAnswer(answer.body) : fullAnswer(answer.body);
+};
+
+const refusedSearch = (answer: Exchange) =>
+  (answer.status !== null && REFUSAL_STATUSES.has(answer.status)) ||
+  (answer.status === 409 && problemOf(answer) === 'Legal-entity selection required');
+
+const noReportedHits = (page: OntosSearchResponse) =>
+  (page.total ?? 0) === 0 && page.results.length === 0 && page.next === undefined;
 
 const VISIBLE = 'visible';
 const NOT_VISIBLE = 'not-visible';
@@ -252,21 +284,33 @@ interface SearchJudgement {
  * A visible record is a hit of the answer. A not-visible one is no hit and, when `exactCount`, no count either (the
  * word is the run's own, so any count at all would be this record); a 401/403 refusal also reveals nothing.
  */
-const judge = (
+export const judgeStaffAnswer = (
+  mode: StaffSearchMode,
   answer: Exchange,
-  resourceId: string,
+  target: SearchedRecord,
   expectation: Expectation,
   exactCount: boolean,
+  tenantId: string,
 ): SearchJudgement => {
-  const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
+  const decoded = decodeStaffAnswer(mode, answer);
   if (Option.isNone(decoded)) {
-    const refused =
-      (answer.status !== null && REFUSAL_STATUSES.has(answer.status)) ||
-      (answer.status === 409 && problemOf(answer) === 'Legal-entity selection required');
-    return { fields: { problem: problemOf(answer) }, passes: expectation === NOT_VISIBLE && refused };
+    return {
+      fields: { problem: problemOf(answer) },
+      passes: expectation === NOT_VISIBLE && refusedSearch(answer) && !answer.body.includes(target.resourceId),
+    };
   }
   const page = decoded.value;
-  const hit = hitOf(page, resourceId);
+  const rows = 'suggestions' in page ? page.suggestions : page.results;
+  if (rows.some(({ ref }) => ref.tenantId !== tenantId)) {
+    return { fields: { foreignReference: true }, passes: false };
+  }
+  const hit = rows.find(({ ref }) => ref.resourceId === target.resourceId && ref.resourceType === target.resourceType);
+  if ('suggestions' in page) {
+    return {
+      fields: { hit: hit !== undefined, suggestions: rows.length, title: hit?.title ?? null },
+      passes: expectation === VISIBLE ? hit !== undefined : hit === undefined && (!exactCount || rows.length === 0),
+    };
+  }
   const fields = {
     hit: hit !== undefined,
     partial: page.partial,
@@ -277,28 +321,27 @@ const judge = (
   };
   return {
     fields,
-    passes:
-      expectation === VISIBLE
-        ? hit !== undefined
-        : hit === undefined && (!exactCount || ((page.total ?? 0) === 0 && page.results.length === 0)),
+    passes: expectation === VISIBLE ? hit !== undefined : hit === undefined && (!exactCount || noReportedHits(page)),
   };
 };
 
 const searchCheck = (
   staff: StaffBrowser,
   ownerRevision: string,
+  mode: StaffSearchMode,
   step: string,
   query: string,
-  resourceId: string,
+  target: SearchedRecord,
   expectation: Expectation,
   exactCount: boolean,
 ) =>
   Effect.gen(function* searchOnce() {
-    const answer = yield* search(staff, ownerRevision, query);
-    const { fields, passes } = judge(answer, resourceId, expectation, exactCount);
+    const answer = yield* search(staff, ownerRevision, mode, query);
+    const { fields, passes } = judgeStaffAnswer(mode, answer, target, expectation, exactCount, staff.account.tenantId);
     yield* record(
       check(SEARCH, step, passes ? 'PASS' : 'FAIL', {
-        expected: expectation === VISIBLE ? `${resourceId} among the hits` : 'no hit or suggestion of that record',
+        expected:
+          expectation === VISIBLE ? `${target.resourceId} among the hits` : 'no hit or suggestion of that record',
         fields: { ...fields, query },
         ...statusField(answer),
       }),
@@ -309,6 +352,7 @@ const searchCheck = (
 /** The prefix a person has typed when the suggestions should already name the record: the word less its last letter. */
 export const typedPrefix = (word: string) => word.slice(0, -1);
 
+const MARKET_RESOURCE_TYPE = 'commerce.market-catalog.market';
 const PARTY_RESOURCE_TYPE = 'party.registry.party';
 
 /**
@@ -419,20 +463,22 @@ const visibilityChecks = (input: VisibilityInput) =>
       yield* searchCheck(
         staff,
         input.ownerRevision,
+        'full',
         `${who} ${verb} ${input.label} (full search)`,
         input.query,
-        input.resourceId,
+        input,
         expectation.value,
-        input.exactCount,
+        input.exactCount && key === 'otherTenant',
       );
       yield* searchCheck(
         staff,
         input.ownerRevision,
+        'suggestions',
         `${who} ${verb} ${input.label} (suggestions)`,
         typedPrefix(input.query),
-        input.resourceId,
+        input,
         expectation.value,
-        input.exactCount,
+        input.exactCount && key === 'otherTenant',
       );
     }
   });
@@ -450,8 +496,8 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
   Effect.gen(function* existing() {
     const found: ExistingRecord[] = [];
     for (const query of queries) {
-      const answer = yield* search(owner, ownerRevision, query);
-      const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
+      const answer = yield* search(owner, ownerRevision, 'full', query);
+      const decoded = answer.status === 200 ? fullAnswer(answer.body) : Option.none();
       const first = decoded.pipe(Option.flatMap((page) => Option.fromUndefinedOr(page.results[0])));
       yield* record(
         check(SEARCH, `existing record for "${query}"`, Option.isSome(first) ? 'PASS' : 'FAIL', {
@@ -547,7 +593,7 @@ export const runStaffProof = (input: StaffProofInput) =>
     }
     for (const proofRecord of seeded.records) {
       yield* visibilityChecks({
-        exactCount: false,
+        exactCount: true,
         label: `run ${proofRecord.kind} "${proofRecord.marker}"`,
         oracle,
         ownerRevision: revision,
@@ -576,27 +622,30 @@ export const runStaffProof = (input: StaffProofInput) =>
         yield* searchCheck(
           owner,
           revision,
+          'full',
           `renamed party found by "${renamed}" (full search)`,
           renamed,
-          party.resourceId,
+          party,
           VISIBLE,
           false,
         );
         yield* searchCheck(
           owner,
           revision,
+          'suggestions',
           `renamed party found by "${typedPrefix(renamed)}" (suggestions)`,
           typedPrefix(renamed),
-          party.resourceId,
+          party,
           VISIBLE,
           false,
         );
         yield* searchCheck(
           owner,
           revision,
+          'full',
           `old title "${party.marker}" no longer finds the party`,
           party.marker,
-          party.resourceId,
+          party,
           NOT_VISIBLE,
           false,
         );
@@ -615,18 +664,20 @@ export const runStaffProof = (input: StaffProofInput) =>
         yield* searchCheck(
           owner,
           revision,
+          'full',
           `archived project gone for "${project.marker}" (full search)`,
           project.marker,
-          project.resourceId,
+          project,
           NOT_VISIBLE,
           false,
         );
         yield* searchCheck(
           owner,
           revision,
+          'suggestions',
           `archived project gone for "${typedPrefix(project.marker)}" (suggestions)`,
           typedPrefix(project.marker),
-          project.resourceId,
+          project,
           NOT_VISIBLE,
           false,
         );
@@ -647,18 +698,52 @@ export const runStaffProof = (input: StaffProofInput) =>
       yield* searchCheck(
         owner,
         revision,
+        'full',
         `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${market.value.marker}" (full search)`,
         market.value.marker,
-        market.value.resourceId,
+        { resourceId: market.value.resourceId, resourceType: MARKET_RESOURCE_TYPE },
         VISIBLE,
         false,
       );
       yield* searchCheck(
         owner,
         revision,
+        'suggestions',
         `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${typedPrefix(market.value.marker)}" (suggestions)`,
         typedPrefix(market.value.marker),
-        market.value.resourceId,
+        { resourceId: market.value.resourceId, resourceType: MARKET_RESOURCE_TYPE },
+        VISIBLE,
+        false,
+      );
+    }
+    const suspending = yield* seedSuspendingMarket({
+      legalEntityId: input.config.demoTenant.legalEntityId,
+      runId: input.runId,
+      session: actor.value,
+      token: input.token,
+    });
+    if (Option.isNone(suspending)) {
+      yield* record(
+        check(SEARCH, 'market suspending tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),
+      );
+    } else {
+      yield* searchCheck(
+        owner,
+        revision,
+        'full',
+        `market suspending ${DateTime.formatIso(suspending.value.suspendsAt)} found today by "${suspending.value.marker}" (full search)`,
+        suspending.value.marker,
+        { resourceId: suspending.value.resourceId, resourceType: MARKET_RESOURCE_TYPE },
+        VISIBLE,
+        false,
+      );
+      yield* searchCheck(
+        owner,
+        revision,
+        'suggestions',
+        `market suspending ${DateTime.formatIso(suspending.value.suspendsAt)} found today by "${typedPrefix(suspending.value.marker)}" (suggestions)`,
+        typedPrefix(suspending.value.marker),
+        { resourceId: suspending.value.resourceId, resourceType: MARKET_RESOURCE_TYPE },
         VISIBLE,
         false,
       );

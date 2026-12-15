@@ -1,15 +1,14 @@
 import { Effect, Option, Redacted } from 'effect';
 import { HttpClient } from 'effect/http';
 
-import { OntosSearchResponseSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { SEARCH_LOCAL_BUDGETS_MS } from '../search-local/timing.mts';
 import type { DevProofConfig } from './config.mts';
-import { decodeAnswer, exchange } from './http.mts';
+import { exchange } from './http.mts';
 import type { Exchange } from './http.mts';
 import { recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
-import { staffSearchRequest, typedPrefix } from './staff.mts';
-import type { StaffBrowser } from './staff.mts';
+import { decodeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
+import type { StaffBrowser, StaffSearchMode } from './staff.mts';
 import { edgeRequest, issueToken, productsOf, questionOf } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
@@ -87,12 +86,12 @@ export const runTimings = (input: TimingInput) =>
   Effect.gen(function* timings() {
     if (Option.isSome(input.owner)) {
       const { browser, query, revision } = input.owner.value;
-      const staff = (text: string) =>
-        staffSearchRequest(browser, revision, text).pipe(
-          Effect.map((answer) => ({ answer, ok: Option.isSome(decodeAnswer(OntosSearchResponseSchema, answer)) })),
+      const staff = (mode: StaffSearchMode, text: string) =>
+        staffSearchRequest(browser, revision, mode, text).pipe(
+          Effect.map((answer) => ({ answer, ok: Option.isSome(decodeStaffAnswer(mode, answer)) })),
         );
-      yield* timeKind('staff.full', input.samples, staff(query));
-      yield* timeKind('staff.suggestions', input.samples, staff(typedPrefix(query)));
+      yield* timeKind('staff.full', input.samples, staff('full', query));
+      yield* timeKind('staff.suggestions', input.samples, staff('suggestions', typedPrefix(query)));
     }
     if (Option.isNone(input.storefront)) {
       return;
