@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+import { emitNodeStagedReleaseEnvelope } from '@modern-js/app-tools-extensions/release-envelope/framework-output';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Effect, FileSystem, Schema } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -68,6 +70,14 @@ const run = Effect.fn('Demo.run')(function* run(
   }
 });
 
+// Rspack folds import.meta.url into a build-machine path in ESM API bundles.
+// Keep the generated JSON lookup relative to the deployed unit, never the CI filesystem.
+export const portableDemoApi = (source: string, directory: string) =>
+  source.replaceAll(
+    `__rspack_createRequire("${pathToFileURL(`${directory}/dist/shared/ultramodern-build.js`).href}")`,
+    '__rspack_createRequire(new URL("../shared/ultramodern-build.js", import.meta.url))',
+  );
+
 const buildDemo = Effect.gen(function* buildDemo() {
   const fs = yield* FileSystem.FileSystem;
   const revision = (yield* fs.readFileString('../.revision')).trim();
@@ -87,7 +97,7 @@ const buildDemo = Effect.gen(function* buildDemo() {
         // Preserve the framework's relative package links when relocating the output.
         yield* fs.remove(runtime, { force: true, recursive: true });
         yield* run('cp', ['-a', `${unit.path}/.output`, runtime]);
-        // Browser entries reference the build machine's renderer. Headless entries are already portable.
+        // Browser entries reference the build machine's renderer.
         if (unit.moduleFederation !== undefined) {
           yield* normalizeAndSealNodeRuntime({
             packageDir: unit.path,
@@ -96,6 +106,21 @@ const buildDemo = Effect.gen(function* buildDemo() {
             runtimeDir: runtime,
             sourceRevision: revision,
           });
+        } else {
+          const entry = `${runtime}/api/index.js`;
+          const source = yield* fs.readFileString(entry);
+          const relocated = portableDemoApi(source, unit.path);
+          if (source !== relocated) {
+            yield* fs.writeFileString(entry, relocated);
+            const staged = yield* Effect.tryPromise({
+              try: () =>
+                emitNodeStagedReleaseEnvelope({ distDirectory: `${unit.path}/dist`, outputDirectory: runtime }),
+              catch: () => new DemoBuildError({ message: `Failed to seal ${unit.id}` }),
+            });
+            if (staged?.identity.sourceRevision !== revision) {
+              yield* new DemoBuildError({ message: `Wrong build identity for ${unit.id}` });
+            }
+          }
         }
         yield* fs.copyFile('topology/reference-topology.json', `${runtime}/topology.json`);
         yield* fs.copyFile('topology/local-overlays/development.json', `${runtime}/local-overlay.json`);

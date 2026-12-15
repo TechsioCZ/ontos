@@ -4,7 +4,7 @@ import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import intent from '../topology/application-release-intent.json' with { type: 'json' };
-import { demoBuildPlan, verifyDemoManifest } from './build-demo.mts';
+import { demoBuildPlan, portableDemoApi, verifyDemoManifest } from './build-demo.mts';
 
 const origin = 'https://demo.example';
 const revision = 'a'.repeat(40);
@@ -57,3 +57,12 @@ it.effect('checks the staged root manifest and rejects a development publicPath'
     expect((yield* verifyDemoManifest(runtime, prefix).pipe(Effect.flip)).message).toContain(prefix);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it('relocates only the ESM build metadata lookup, leaving unrelated requires alone', () => {
+  const directory = '/build/source/app/verticals/symmy-integration';
+  const lookup = `__rspack_createRequire("file://${directory}/dist/shared/ultramodern-build.js")`;
+  const other = '__rspack_createRequire(import.meta.url)';
+  expect(portableDemoApi(`${lookup}; ${other}`, directory)).toBe(
+    `__rspack_createRequire(new URL("../shared/ultramodern-build.js", import.meta.url)); ${other}`,
+  );
+});
