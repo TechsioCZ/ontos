@@ -2922,6 +2922,9 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     } as const;
   }).pipe(
     Effect.mapError((cause) => {
+      if (Schema.is(WholeCandidateReceiverTestUnavailable)(cause)) {
+        return cause;
+      }
       const detail = hasReason(cause) ? `:${cause.reason.slice(0, 600)}` : '';
       return unavailable(`harness-start:${cause._tag}${detail}`);
     }),
