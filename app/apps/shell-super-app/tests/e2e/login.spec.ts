@@ -242,6 +242,13 @@ test('loads localized English and Czech Contacts pages only after login', async 
   await page.goto('/cs/contacts');
   await expect(page.getByRole('heading', { name: 'Contacts' })).toHaveCount(0);
 
+  const accessReads: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith(`${shellAuthenticationApiContract.apiPrefix}/shell/access/`)) {
+      accessReads.push(pathname);
+    }
+  });
   await login(page, 'cs', authentication.credentials);
   // The module links and the unavailable deployments render together from one composition, so the
   // Party Registry link is the point where the deployment list is final. Asserting before it checked
@@ -284,6 +291,8 @@ test('loads localized English and Czech Contacts pages only after login', async 
     url: /\/cs\/contacts\/?$/u,
   });
   await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
+
+  expect(accessReads, 'Navigating to Contacts must not load access administration pages').toEqual([]);
 
   const scripts = Promise.withResolvers<true>();
   await page.route('**/*.js', async (route) => {
