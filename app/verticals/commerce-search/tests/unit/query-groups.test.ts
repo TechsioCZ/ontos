@@ -270,6 +270,7 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 interface CatalogState {
   catchUp: readonly string[] | undefined;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  withdrawDuringGroupRead?: boolean;
   withdrawDuringVerification?: boolean;
 }
 
@@ -818,10 +819,23 @@ const fixture = Effect.fnUntraced(function* fixture({
           }),
       },
       groups: {
-        categories: () => Effect.sync(() => catalogState.categories),
+        categories: () =>
+          Effect.sync(() => {
+            if (catalogState.withdrawDuringGroupRead === true) {
+              catalogState.categories = [];
+              catalogState.catchUp = [id('5')];
+            }
+            return catalogState.categories;
+          }),
         content: () => Effect.succeed([]),
       },
       storefrontFence: {
+        catalogStamp: () =>
+          Effect.sync(() =>
+            Option.some(
+              `${catalogBasis.incarnation}:${catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3'}`,
+            ),
+          ),
         generations: () =>
           Effect.sync(() => {
             events.push('generations');
@@ -2708,6 +2722,40 @@ describe('storefront fast path', () => {
             expect(result).toMatchObject({ groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [] }]) });
           }
           expect(catalogState.categories).toEqual([]);
+        }
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect.each(['fast', 'coverage', 'live'] as const)(
+    'restarts mixed Catalog snapshots when a Category disappears at the title read (%s)',
+    (path) =>
+      Effect.gen(function* withdrawAtTitleRead() {
+        for (const kind of ['full', 'suggestions']) {
+          const selected = yield* fixture({ policyEpoch: path === 'live' ? '2' : '1', states: groupStates });
+          const { catalogState, context, options } = selected;
+          catalogState.categories = [categoryHit('3')];
+          catalogState.withdrawDuringGroupRead = true;
+          const readers = storefrontGroupReaders(context);
+          const memo = path === 'coverage' ? undefined : yield* makeMemo;
+          const remaining = [expect.objectContaining({ title: 'Table 0' })];
+          if (kind === 'full') {
+            const result = yield* yield* answer(
+              selected,
+              () => runFullSearch(query, { ...options, total: true }, context, readers),
+              memo,
+            );
+            expect(result).toMatchObject({ categories: { hits: [], state: 'ready' }, products: { hits: remaining } });
+            expect(result).not.toHaveProperty('products.total');
+            expect(result).not.toHaveProperty('products.nextCursor');
+          } else {
+            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+            expect(result).toMatchObject({
+              groups: expect.arrayContaining([
+                { group: 'PRODUCTS', hits: remaining },
+                { group: 'CATEGORIES', hits: [] },
+              ]),
+            });
+          }
         }
       }).pipe(Effect.provide(keyring)),
   );

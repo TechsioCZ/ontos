@@ -413,6 +413,41 @@ class VerifiedPage {
 
 export const readVerifiedDiscoveryPage = VerifiedPage.read;
 
+const readsCategoryTitles = (
+  kind: DiscoveryQueryInput<never, never>['intent']['kind'],
+  { options }: EffectiveSearchConfiguration,
+) =>
+  ((kind === 'full_search' && options.fullSearch.categories) ||
+    (kind === 'suggestions' &&
+      options.autocompleteEnabled &&
+      options.autocompleteLimits.categories > 0 &&
+      options.autocompleteLimits.products > 0)) &&
+  options.fields.some(({ enabled, key }) => enabled && key.kind === 'CATEGORY_TITLE');
+
+const groupsForRelease = (
+  kind: DiscoveryQueryInput<never, never>['intent']['kind'],
+  configuration: EffectiveSearchConfiguration,
+  groups: DiscoveryQueryInput<never, never>['groupReads'],
+): DiscoveryReleaseContext['groupReads'] =>
+  groups === undefined
+    ? undefined
+    : {
+        checkCategories: readsCategoryTitles(kind, configuration),
+        read: (services) => inGroupTransaction(groups, services),
+      };
+
+const currentCategoryStamp = Effect.fnUntraced(function* currentCategoryStamp(
+  services: DiscoveryContextServices,
+  scope: OperationalScope,
+) {
+  const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
+  if (services.storefrontFence === undefined) {
+    return yield* unavailable();
+  }
+  const stamp = yield* services.storefrontFence.catalogStamp().pipe(Effect.catch(unavailable));
+  return Option.isSome(stamp) ? stamp.value : yield* unavailable();
+});
+
 export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolveServingDiscoveryBinding(
   { intent, requestedMarketId }: Pick<DiscoveryQueryInput<never, never>, 'intent' | 'requestedMarketId'>,
   context: QueryContext,
@@ -440,21 +475,32 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
         ? { kind: 'empty', result: { kind: emptyQuery } as const }
         : {
             kind: 'read',
-            run: (discovery, services: DiscoveryQueryServices) =>
-              (context.servedPublication === undefined
-                ? Effect.void
-                : Ref.set(context.servedPublication, Option.some(discovery))
-              ).pipe(
-                Effect.andThen(readEffectiveConfiguration(discovery, services.configuration, context.scope)),
-                Effect.map((configuration): DiscoveryQueryBinding => ({
-                  configuration,
-                  configurationSelector: activeSelector,
-                  discovery,
-                  emitContinuation: intent.kind !== 'suggestions',
-                  expectedState: servingState,
-                  requestedMarketId,
-                })),
-              ),
+            run: Effect.fnUntraced(function* bindDiscovery(
+              initial: DiscoveryContext,
+              services: DiscoveryQueryServices,
+            ) {
+              if (context.servedPublication !== undefined) {
+                yield* Ref.set(context.servedPublication, Option.some(initial));
+              }
+              const configuration = yield* readEffectiveConfiguration(initial, services.configuration, context.scope);
+              // Coverage does not return the current Catalog epoch. Bracket it and the subsequent
+              // title read in the two transactions already needed to bind and recheck the lane.
+              const discovery =
+                services.groups !== undefined && readsCategoryTitles(intent.kind, configuration)
+                  ? { ...initial, categoryStamp: yield* currentCategoryStamp(services, context.scope) }
+                  : initial;
+              if (context.servedPublication !== undefined && discovery !== initial) {
+                yield* Ref.set(context.servedPublication, Option.some(discovery));
+              }
+              return {
+                configuration,
+                configurationSelector: activeSelector,
+                discovery,
+                emitContinuation: intent.kind !== 'suggestions',
+                expectedState: servingState,
+                requestedMarketId,
+              } satisfies DiscoveryQueryBinding;
+            }),
           },
     requestedMarketId,
   );
@@ -672,7 +718,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     }
     return freshIdentity;
   });
-  const reread = () => {
+  const reread = (groups?: DiscoveryReleaseContext['groupReads']) => {
     const observation = transaction(
       Effect.fnUntraced(function* recheckPublication(
         services: DiscoveryQueryServices,
@@ -706,6 +752,15 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         if (!generation.coverageVerified || !matchesPublication(generation, freshIdentity)) {
           return yield* unavailable();
         }
+        if (groups !== undefined) {
+          yield* groups.read(services);
+          if (
+            discovery.categoryStamp !== undefined &&
+            discovery.categoryStamp !== (yield* currentCategoryStamp(services, scope))
+          ) {
+            return yield* unavailable();
+          }
+        }
         return freshIdentity;
       }),
     );
@@ -726,7 +781,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   const verify = Effect.fnUntraced(function* verify(
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
-    groupReads?: Effect.Effect<unknown>,
+    groupReads?: DiscoveryReleaseContext['groupReads'],
   ) {
     const baseEvidence = {
       catalogBasis,
@@ -746,19 +801,12 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         call: snapshotCall,
         deferredAdmission: context.deferredAdmission,
         fast: context.fast,
-        groupReads:
-          groupReads === undefined
-            ? undefined
-            : (services: DiscoveryContextServices) => inGroupTransaction(groupReads, services),
+        groupReads,
         scope,
       },
-      rereadIdentity,
+      () => Effect.provideContext(reread(groupReads), environment),
       fenceRecheckIdentity,
     );
-    if (groupReads !== undefined && context.fast === undefined) {
-      // The coverage call can observe a withdrawal. Do not retain earlier titles across that call.
-      yield* groupReads;
-    }
     return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, proof };
   });
   return { discovery, identity, readAt, rereadIdentity, seal, unit, verify };
@@ -1006,7 +1054,11 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     ],
     { concurrency: 1 },
   );
-  const { evidence, proof } = yield* verify(productRefs, facets, input.groupReads);
+  const { evidence, proof } = yield* verify(
+    productRefs,
+    facets,
+    groupsForRelease(intent.kind, configuration, input.groupReads),
+  );
   if (continuation && proof.rejectedProductRefs !== undefined) {
     return yield* new RestartRequired();
   }
@@ -1071,6 +1123,12 @@ const publicationMoved = (bound: DiscoveryContext, context: QueryContext) =>
       Effect.fn('CommerceSearch.publicationMoved')(function* observeServingPublication(
         services: DiscoveryQueryServices,
       ) {
+        if (
+          bound.categoryStamp !== undefined &&
+          bound.categoryStamp !== (yield* currentCategoryStamp(services, context.scope))
+        ) {
+          return true;
+        }
         const lane = Option.getOrUndefined(yield* services.directory.lookup(bound.guest))?.lane;
         if (lane === null || lane === undefined) {
           return false;
