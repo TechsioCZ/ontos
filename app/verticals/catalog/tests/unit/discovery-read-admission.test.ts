@@ -176,7 +176,7 @@ const rowsFor = (
   script: Script,
   installedTenant: string,
 ): readonly object[] => {
-  if (sql.includes('guest_search_fence')) {
+  if (sql.includes('guest_search_fence_v2')) {
     // The Guest fence: one jsonb row of the session Tenant with the basis, the fence (null when the Tenant has
     // none) and the impacted Products, null because these reads present no Product ids.
     const [fence = null] = fenceRows([installedTenant], script);
@@ -1028,7 +1028,7 @@ const guestFenceRead = (scope: OperationalScope, script: ReturnType<typeof fixtu
 const expectGuestFenceOnly = (script: ReturnType<typeof fixture>) => {
   expect(script.owned).toHaveLength(1);
   const statement = normalized(script.owned[0]?.sql ?? '');
-  expect(statement).toContain('"catalog"."guest_search_fence"($1::bigint, null::uuid[])');
+  expect(statement).toContain('"catalog"."guest_search_fence_v2"($1::bigint, null::uuid[])');
   expect(statement).not.toMatch(/ for (?:share|update|no key update|key share)/u);
 };
 

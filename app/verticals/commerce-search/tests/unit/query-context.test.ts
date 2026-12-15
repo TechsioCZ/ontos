@@ -431,7 +431,7 @@ describe('guest discovery context', () => {
       expect(statements).toHaveLength(1);
       const sql = statements[0]?.sql ?? '';
       for (const owner of [
-        '"catalog"."guest_search_fence"($1::bigint, $2::uuid[])',
+        '"catalog"."guest_search_fence_v2"($1::bigint, $2::uuid[])',
         '"assortment"."decision_set_generation"()',
         '"storefront_registry"."registry_generation"()::text',
         '"commerce_market_catalog"."completeness_generation"()::text',
@@ -445,7 +445,7 @@ describe('guest discovery context', () => {
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('commerce_search');
       expect(yield* fence.catalogStamp()).toEqual(Option.none());
-      expect(statements[2]?.sql).toContain('"catalog"."guest_search_fence"(null::bigint, null::uuid[])');
+      expect(statements[2]?.sql).toContain('"catalog"."guest_search_fence_v2"(null::bigint, null::uuid[])');
     }),
   );
 

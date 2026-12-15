@@ -55,6 +55,7 @@ it('records every owner-published read function the owner migrations grant to th
   const functions = entry?.kind === 'legacy_shared' ? (entry.ownerReadFunctions ?? []) : [];
   expect(functions.map(({ signature }) => signature.split('(')[0])).toEqual([
     'catalog.guest_search_fence',
+    'catalog.guest_search_fence_v2',
     'assortment.decision_set_generation',
     'storefront_registry.registry_generation',
     'commerce_market_catalog.completeness_generation',

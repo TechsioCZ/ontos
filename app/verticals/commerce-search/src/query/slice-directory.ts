@@ -159,7 +159,7 @@ export const catalogSourceStamp = (row: ReturnType<typeof decodeGuestSearchFence
 
 /** What the one storefront fence statement observed at one instant. */
 export interface StorefrontFenceObservation {
-  /** The value of Catalog's `guest_search_fence` for the page; decoded and decided by the caller. */
+  /** The value of Catalog's `guest_search_fence_v2` for the page; decoded and decided by the caller. */
   readonly catalog: unknown;
   readonly entry: Option.Option<DirectoryEntry>;
   readonly generations: Option.Option<OwnerGenerations>;

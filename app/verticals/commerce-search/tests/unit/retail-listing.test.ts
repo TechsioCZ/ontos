@@ -1,5 +1,9 @@
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import {
+  decodeGuestSearchFenceRow,
+  guestSearchFenceVerdict,
+} from '@app/catalog-selection-contracts/guest-search-fence';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import {
@@ -204,7 +208,7 @@ interface Scenario {
   readonly approved?: readonly string[];
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
-  readonly fence?: 'classification' | 'policy' | 'catch-up';
+  readonly fence?: 'classification' | 'policy' | 'catch-up' | 'draft-only' | 'initial-draft';
   readonly filters?: { readonly categories?: readonly (typeof category.categoryRef)[] };
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
   readonly identity?: 'other-subject' | 'new-evidence';
@@ -340,17 +344,26 @@ const fixture = Effect.fnUntraced(function* fixture() {
             expect(key).toMatchObject(slice);
             expect(selectedLane).toBe(laneId);
             expect(catalog).toEqual({ productIds: [], sourceEpoch: catalogBasis.sourceEpoch });
-            const change = afterPage() ? fence : undefined;
-            const stale = change === 'catch-up';
+            const later = afterPage() ? fence : undefined;
+            const change = fence === 'initial-draft' ? 'draft-only' : later;
+            const draft = change === 'draft-only';
+            const pending = { oldestImpactAt: DateTime.toEpochMillis(now), productIds: [] };
+            const impacts = change === 'catch-up' ? pending : null;
+            const epoch = change === 'catch-up' ? '3' : catalogBasis.sourceEpoch;
+            const observedCatalog = {
+              fence: change === 'classification' ? { ...classification, hierarchy: 2 } : classification,
+              impacts: draft ? { ...pending, draftInsertCount: 1 } : impacts,
+              incarnation: catalogBasis.incarnation,
+              inventoryEpoch: draft ? '2' : catalogBasis.inventoryEpoch,
+              nextBoundary: null,
+              sourceEpoch: draft ? '5' : epoch,
+            };
+            if (draft) {
+              const row = Option.getOrThrow(decodeGuestSearchFenceRow(observedCatalog));
+              expect(Option.getOrThrow(guestSearchFenceVerdict(row, catalogBasis, now)).searchBasis).toBe('CURRENT');
+            }
             return {
-              catalog: {
-                fence: change === 'classification' ? { ...classification, hierarchy: 2 } : classification,
-                impacts: stale ? { oldestImpactAt: DateTime.toEpochMillis(now), productIds: [] } : null,
-                incarnation: catalogBasis.incarnation,
-                inventoryEpoch: catalogBasis.inventoryEpoch,
-                nextBoundary: null,
-                sourceEpoch: stale ? '3' : catalogBasis.sourceEpoch,
-              },
+              catalog: observedCatalog,
               entry,
               generations: Option.none(),
               policyEpoch: Option.some(change === 'policy' ? id(27) : policyGeneration),
@@ -610,12 +623,16 @@ it.effect(
   () =>
     Effect.gen(function* checkRelease() {
       const attempt = yield* fixture();
+      const initial = attempt({ fence: 'initial-draft' });
+      yield* expectUnavailable(initial);
+      expect(initial.events).toEqual(['inventory', 'fence']);
       for (const change of [
         { inventory: 'withdrawn' },
         { inventory: 'changed' },
         { fence: 'policy' },
         { fence: 'classification' },
         { fence: 'catch-up' },
+        { fence: 'draft-only' },
       ] as const) {
         const read = attempt(change);
         yield* expectUnavailable(read);
