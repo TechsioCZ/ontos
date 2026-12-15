@@ -1,0 +1,123 @@
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { OutboxPayloadSchema } from '@app/commerce-search/outbox/commerce-search-projection-work-requested-v1';
+import { PgClient } from '@effect/sql-pg';
+import { Deferred, Effect, Fiber, Schema } from 'effect';
+import { ChildProcessSpawner } from 'effect/process';
+import { Statement } from 'effect/sql';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+import { parse } from 'libpg-query';
+
+import {
+  discoveryDeliveryStatement,
+  observeDiscoveryIdle,
+} from '../integration/support/commerce-search-discovery-runner-cycle.mts';
+import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
+
+it.effect('joins each governed wake by its published payload, and the lease by its ordered runner key', () =>
+  Effect.gen(function* checkObservationStatement() {
+    const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
+    const basis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
+      incarnation: '00000000-0000-4000-8000-000000000001',
+      inventoryEpoch: '3',
+      locale: 'cs-CZ',
+      schemaVersion: '1',
+      sourceEpoch: '7',
+      tenantId: '00000000-0000-4000-8000-000000000002',
+    });
+    const [sql, parameters] = discoveryDeliveryStatement(
+      {
+        admin,
+        expectedCatalogBasis: basis,
+        languageTag: basis.locale,
+        legalEntityId: '00000000-0000-4000-8000-000000000003',
+        marketId: 'cz',
+        requestId: '00000000-0000-4000-8000-000000000004',
+        storefrontAppId: 'shop',
+        tenantId: basis.tenantId,
+      },
+      '2030-01-01T00:00:00Z',
+    ).compile();
+    const { stmts } = yield* Effect.tryPromise(() => parse(sql));
+    expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
+    const wakeFields = Array.from(sql.matchAll(/payload_json->>'(?<field>\w+)'/gu), (match) => match.groups?.['field']);
+    expect(new Set(wakeFields)).toEqual(new Set(Object.keys(OutboxPayloadSchema.fields)));
+    expect(sql).toContain("m.payload_json->>'requestId' = i.action_invocation_id::text");
+    expect(sql).toContain("m.payload_json->>'sellingLegalEntityId' = i.legal_entity_id::text");
+    expect(sql).toContain("lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text");
+    expect(sql).toContain('h.runner_key = r.lease_owner');
+    for (const [field, value] of Object.entries({
+      language_tag: basis.locale,
+      market_id: 'cz',
+      storefront_app_id: 'shop',
+    })) {
+      expect(sql).toContain(`s.${field} = $${parameters.indexOf(value) + 1}`);
+    }
+  }),
+);
+
+const deferred = {
+  idle: true,
+  lease_delivery_id: 'holder',
+  lease_settlement: 'deferred',
+  lease_status: 'pending',
+  request_settlement: 'completed',
+  request_status: 'done',
+};
+
+const controlledWorker = Effect.gen(function* makeWorker() {
+  const stopped = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+  const stop = (code: number) => Deferred.succeed(stopped, ChildProcessSpawner.ExitCode(code)).pipe(Effect.asVoid);
+  return {
+    exitCode: Deferred.await(stopped),
+    isRunning: Deferred.isDone(stopped).pipe(Effect.map((done) => !done)),
+    kill: () => stop(0),
+    stop,
+  };
+});
+
+it.effect('spaces reads while waiting for the lease holder, then reaps the worker', () =>
+  Effect.gen(function* poll() {
+    const worker = yield* controlledWorker;
+    let reads = 0;
+    const read = Effect.sync(() => {
+      reads += 1;
+      return reads === 1 ? [] : [deferred];
+    });
+    const cycle = yield* waitForDiscoveryWorker(worker, observeDiscoveryIdle(read, 500)).pipe(Effect.forkChild);
+    yield* TestClock.adjust('99 millis');
+    expect(reads).toBe(1);
+    expect(yield* worker.isRunning).toBe(true);
+    yield* TestClock.adjust('1 milli');
+    expect(yield* Fiber.join(cycle)).toBe('holder');
+    expect(yield* worker.isRunning).toBe(false);
+  }),
+);
+
+it.effect('fails even a clean exit before idle rather than waiting on a blocked read', () =>
+  Effect.gen(function* earlyExit() {
+    const worker = yield* controlledWorker;
+    yield* worker.stop(0);
+    const error = yield* waitForDiscoveryWorker(worker, Effect.never).pipe(Effect.flip);
+    expect(error.message).toBe('Discovery worker exited before idle');
+  }),
+);
+
+it.effect('does not report success when the worker fails during shutdown', () =>
+  Effect.gen(function* failedShutdown() {
+    const worker = yield* controlledWorker;
+    const idle = observeDiscoveryIdle(Effect.succeed([deferred]), 500);
+    const error = yield* waitForDiscoveryWorker({ ...worker, kill: () => worker.stop(1) }, idle).pipe(Effect.flip);
+    expect(error.message).toBe('Discovery worker did not shut down cleanly');
+  }),
+);
+
+it.effect('rejects duplicate evidence and still stops the worker', () =>
+  Effect.gen(function* duplicateDelivery() {
+    const worker = yield* controlledWorker;
+    const idle = observeDiscoveryIdle(Effect.succeed([deferred, deferred]), 500);
+    const error = yield* waitForDiscoveryWorker(worker, idle).pipe(Effect.flip);
+    expect(error.message).toContain('Discovery runner duplicate');
+    expect(yield* worker.isRunning).toBe(false);
+  }),
+);
