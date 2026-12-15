@@ -199,11 +199,9 @@ describe('Catalog product page admission and SQL', () => {
       selectors: [],
     });
     expect(descriptor.legalEntityScope).toBe('optional');
-    // The RETIRED question does not admit the storefront workload; title projection has its own narrow workload.
+    // Product detail admits no workload after retirement of the Commerce Search title projection.
     expect(productDetailRead.descriptor.accessDeclaration?.key).toBe(detailCapability);
-    expect(productDetailRead.descriptor.accessWorkload?.workloads).toEqual([
-      'commerce.search.product-title-projection',
-    ]);
+    expect(productDetailRead.descriptor.accessWorkload).toBeUndefined();
   });
 
   it.effect('admits the bound storefront workload to ACTIVE Products in one tenant-scoped page', () =>
