@@ -1,3 +1,6 @@
+import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/preview.ts';
+import { NodeCrypto } from '@effect/platform-node';
 import {
   GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
@@ -23,7 +26,7 @@ import type { EffectPgQueryEffectHKT } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import { PgEffectPreparedQuery, PgEffectSession } from 'drizzle-orm/pg-core/effect';
-import { DateTime, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -39,8 +42,9 @@ import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
-import { previewDiscovery } from '../../src/query/preview.ts';
-import type { GuestPreviewServices } from '../../src/query/preview.ts';
+import { runGuestPreview } from '../../api/preview-live.ts';
+import { previewKeysLayer } from '../../api/preview-keys.ts';
+import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import {
   makeSliceDirectory,
@@ -856,7 +860,6 @@ describe('guest configuration preview admission', () => {
   const staffScope = relayed({ ...subjectFields, authMethod: 'session', principalId: edgePrincipalId });
   const previewRun = (now: DateTime.Utc, authorizedScope: OperationalScope) =>
     Effect.gen(function* runPreview() {
-      const authorizations: (readonly string[])[] = [];
       const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
         answers: { guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guestAt(now), outcome: 'ADMITTED' } }) },
         operationAt: now,
@@ -866,20 +869,15 @@ describe('guest configuration preview admission', () => {
           readPreviewProfile: () => Effect.die('Blank preview must not read a slice profile'),
         }),
       });
-      const services: GuestPreviewServices<never, never> = {
-        authorizeGuestTest: (tenant, storefront) =>
-          Effect.sync(() => {
-            authorizations.push([tenant, storefront]);
-            return Option.some({ call: standIn.call, scope: authorizedScope, transaction: standIn.transaction });
-          }),
-        resolveTerms: () => Effect.die('Blank preview must not plan a query'),
-      };
       const intent = yield* decodeFullSearch({ languageTag: 'cs', query: ' ' });
-      const outcome = yield* previewDiscovery(
-        { intent, revisionId: principalId, storefrontAppId },
-        staffScope,
-        services,
-      ).pipe(
+      const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+        executionNonce: '33333333-3333-4333-8333-333333333333',
+        intent,
+        revisionId: principalId,
+        storefrontAppId,
+      });
+      const receipt = yield* issuePreviewAuthorization(request, staffScope);
+      const outcome = yield* runGuestPreview(request, receipt, { ...standIn, scope: authorizedScope }).pipe(
         Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
         Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
         Effect.provideService(
@@ -897,15 +895,24 @@ describe('guest configuration preview admission', () => {
         ),
         Effect.result,
       );
-      return { authorizations, outcome, steps: standIn.steps };
-    });
+      return { outcome, steps: standIn.steps };
+    }).pipe(
+      Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+      Effect.provide([NodeCrypto.layer, previewKeysLayer]),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnvRecord({
+            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+          }),
+        ),
+      ),
+    );
 
   it.effect('admits through the independently authorized Guest context, never the staff caller', () =>
     Effect.gen(function* checkPreviewGuest() {
       const now = yield* testNow;
       const genuine = yield* previewRun(now, scope);
       expect(genuine.outcome).toEqual(Result.succeed({ kind: 'empty_query' }));
-      expect(genuine.authorizations).toEqual([[tenantId, storefrontAppId]]);
       expect(genuine.steps).toEqual([
         { input: { channel: 'B2C', languageTag: 'cs', storefrontAppId, tenantId }, kind: 'call', name: 'guest' },
       ]);
@@ -917,7 +924,6 @@ describe('guest configuration preview admission', () => {
             expect(
               Result.isFailure(rejected.outcome) && Schema.is(ReadPermissionDenied)(rejected.outcome.failure),
             ).toBe(true);
-            expect(rejected.authorizations).toEqual([[tenantId, storefrontAppId]]);
             expect(rejected.steps).toEqual([]);
           }),
         { concurrency: 1, discard: true },

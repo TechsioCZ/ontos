@@ -1,3 +1,6 @@
+import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/preview.ts';
+import { NodeCrypto } from '@effect/platform-node';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -20,7 +23,7 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import {
@@ -39,6 +42,8 @@ import { discoveryFieldRole, discoveryProfileFingerprint } from '../../src/confi
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { previewKeysLayer } from '../../api/preview-keys.ts';
+import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
 import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
@@ -177,6 +182,7 @@ interface Settings {
   readonly cursor?: boolean;
   readonly draft?: 'missing' | 'protected-alias' | 'scheduled' | 'semantic' | 'unsupported-sort';
   readonly draftCondition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
+  readonly expireReceipt?: boolean;
   readonly fail?: 'catalog' | 'core' | 'coverage' | 'lexical' | 'partial' | 'rejected';
   readonly failSide?: number;
   readonly guest?: 'denied' | 'outage' | 'past' | 'boundary';
@@ -436,6 +442,9 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             reason: 'Core unavailable',
           });
         }
+        if (settings.expireReceipt === true && requests.length === 2) {
+          yield* TestClock.setTime(clockStart + 30_000);
+        }
         if (settings.live === 'deadline' && requests.length === 2) {
           yield* TestClock.setTime(clockStart + 1);
         }
@@ -487,16 +496,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     },
   };
   const services: GuestPreviewServices<never, never> = {
-    authorizeGuestTest: (tenant, storefront) =>
-      Effect.sync(() => {
-        expect([tenant, storefront]).toEqual([tenantId, storefrontAppId]);
-        steps.push('authorize');
-        return Option.some({
-          call: standIn.call,
-          scope: settings.authorizedScope ?? guestScope,
-          transaction: standIn.transaction,
-        });
-      }),
+    context: { call: standIn.call, scope: settings.authorizedScope ?? guestScope, transaction: standIn.transaction },
     resolveTerms: (_discovery, configuration) =>
       Effect.sync(() => {
         plans.push(configuration.revisionId);
@@ -508,26 +508,47 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       }),
   };
   const intent = yield* decodeFullSearch({ languageTag, query: 'table' });
-  const request = {
-    intent: settings.cursor === true ? { ...intent, cursor: 'client-cursor' } : intent,
+  const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+    executionNonce: id('3'),
+    intent,
     revisionId,
     storefrontAppId,
-  };
+  });
+  const target =
+    settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : request;
   const run = (installed = true) =>
-    previewDiscovery(request, settings.caller ?? staffScope, services).pipe(
+    issuePreviewAuthorization(request, settings.caller ?? staffScope).pipe(
+      Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
       Effect.provide([
         installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
         EffectiveConfigurationCacheLive,
       ]),
       Effect.provideService(CoreSearchProjectionStore, projection),
       Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(core) })),
+      Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+      Effect.provide([NodeCrypto.layer, previewKeysLayer]),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnvRecord({
+            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+          }),
+        ),
+      ),
       Effect.provideService(CursorKeyring, keys),
     );
   return { configurationReads, plans, requests, run, steps };
 });
 
 describe('Guest configuration preview', () => {
-  it.effect('checks the capability before authorization', () =>
+  it.effect('withholds both pages when the receipt expires during comparison', () =>
+    Effect.gen(function* expired() {
+      const test = yield* fixture({ expireReceipt: true });
+      expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
+      expect(test.requests).toHaveLength(2);
+    }),
+  );
+
+  it.effect('checks the capability before Guest admission', () =>
     Effect.gen(function* disabled() {
       const test = yield* fixture();
       expect(yield* Effect.flip(test.run(false))).toBeInstanceOf(QueryUnavailable);
@@ -547,7 +568,7 @@ describe('Guest configuration preview', () => {
         caller: verified({ ...principalFields('session', tenantId, storefrontAppId), principalId }),
       });
       expect(yield* Effect.flip(reused.run())).toBeInstanceOf(ReadPermissionDenied);
-      expect(reused.steps).toEqual(['authorize']);
+      expect(reused.steps).toEqual([]);
     }),
   );
 
@@ -558,7 +579,7 @@ describe('Guest configuration preview', () => {
           Effect.gen(function* check() {
             const test = yield* fixture({ authorizedScope });
             expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
-            expect(test.steps).toEqual(['authorize']);
+            expect(test.steps).toEqual([]);
           }),
         ),
         { concurrency: 1 },
@@ -572,7 +593,7 @@ describe('Guest configuration preview', () => {
       expect(yield* Effect.flip(denied.run())).toBeInstanceOf(ReadPermissionDenied);
       const unavailable = yield* fixture({ guest: 'outage' });
       expect(yield* Effect.flip(unavailable.run())).toBeInstanceOf(QueryUnavailable);
-      expect(denied.steps).toEqual(['authorize', 'guest']);
+      expect(denied.steps).toEqual(['guest']);
       expect(unavailable.steps).toEqual(denied.steps);
     }),
   );
@@ -592,7 +613,6 @@ describe('Guest configuration preview', () => {
       expect(test.requests[0]?.order).not.toEqual(test.requests[1]?.order);
       expect(test.requests.every(({ after }) => after === undefined)).toBe(true);
       expect(test.steps.filter((step) => step !== 'lane')).toEqual([
-        'authorize',
         'guest',
         'profile',
         'core',
@@ -670,18 +690,20 @@ describe('Guest configuration preview', () => {
         cases.map((settings) =>
           Effect.gen(function* check() {
             const test = yield* fixture(settings);
-            expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
+            expect(yield* Effect.flip(test.run())).toBeInstanceOf(
+              settings.authorizedScope === undefined ? QueryUnavailable : ReadPermissionDenied,
+            );
             expect(test.plans).toEqual([]);
             expect(test.requests).toEqual([]);
             if (settings.authorizedScope !== undefined) {
-              expect(test.steps).toEqual(['authorize']);
+              expect(test.steps).toEqual([]);
             }
             if (settings.guest !== undefined) {
-              expect(test.steps).toEqual(['authorize', 'guest']);
+              expect(test.steps).toEqual(['guest']);
               expect(test.configurationReads).toEqual([]);
             }
             if (settings.live !== undefined) {
-              expect(test.steps).toEqual(['authorize', 'guest', 'lane']);
+              expect(test.steps).toEqual(['guest', 'lane']);
               expect(test.configurationReads).toEqual([]);
             }
             if (settings.cursor === true) {
@@ -778,7 +800,7 @@ describe('Guest configuration preview', () => {
       yield* Effect.gen(function* check() {
         expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
         expect(spy).toHaveBeenCalledTimes(2);
-        expect(test.steps).toEqual(['authorize', 'guest', 'lane']);
+        expect(test.steps).toEqual(['guest', 'lane']);
         expect(test.plans).toEqual([]);
         expect(test.requests).toEqual([]);
       }).pipe(

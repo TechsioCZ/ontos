@@ -1,16 +1,32 @@
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/preview.ts';
+import { NodeCrypto } from '@effect/platform-node';
+import {
+  CoreSearchProjectionStore,
+  makeInMemoryCoreSearchProjectionStore,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Layer, Option, Result } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
-import { guestPreviewServices } from '../../api/preview-live.ts';
+import { guestPreviewServices, runGuestPreview } from '../../api/preview-live.ts';
 import type { PreviewQueryServices } from '../../api/preview-live.ts';
-import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
+import { previewKeysLayer } from '../../api/preview-keys.ts';
+import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
+import { decodeFullSearch } from '../../src/query/request.ts';
+import {
+  CommerceSearchCapabilitiesLive,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
 import type { DiscoveryContext } from '../../src/query/context.ts';
 import { readPreviewProfile } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -26,8 +42,12 @@ const fields = {
   tenantId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
   trustedStorefrontId: 'kitchen-shop',
 } as const;
-const verified = (authMethod: 'session' | 'api_key', appId = 'commerce-storefront-api') =>
-  trustVerifiedGatewayPrincipalContext({ ...fields, authMethod }, 'a'.repeat(64), undefined, {
+const verified = (
+  authMethod: 'session' | 'api_key',
+  appId = 'commerce-storefront-api',
+  tenantId: string = fields.tenantId,
+) =>
+  trustVerifiedGatewayPrincipalContext({ ...fields, authMethod, tenantId }, 'a'.repeat(64), undefined, {
     appId,
     buildMarker: 'preview-test',
     principalId: fields.principalId,
@@ -94,7 +114,7 @@ const profileRead = Effect.fnUntraced(function* profileRead(rows: readonly unkno
   );
   const run = execution((input) => readPreviewProfile({ scope, select: db.select.bind(db) }, scope, input));
   const services = guestPreviewServices({ ...run, scope });
-  const guest = Option.getOrThrow(yield* services.authorizeGuestTest(fields.tenantId, fields.trustedStorefrontId));
+  const guest = services.context;
   const result = yield* guest.transaction((reads) => reads.readPreviewProfile(discovery)).pipe(Effect.result);
   expect(run.steps.map(({ kind }) => kind)).toEqual(['begin', 'end']);
   return result;
@@ -106,26 +126,61 @@ describe('Guest preview production composition', () => {
     () =>
       Effect.gen(function* rejectForeign() {
         const run = execution();
-        for (const scope of [fields, verified('session'), verified('api_key', 'another-app')]) {
-          const services = guestPreviewServices({ ...run, scope });
-          expect(yield* services.authorizeGuestTest(fields.tenantId, fields.trustedStorefrontId)).toEqual(
-            Option.none(),
-          );
-        }
-        const services = guestPreviewServices({ ...run, scope: verified('api_key') });
-        expect(yield* services.authorizeGuestTest(fields.legalEntityId, fields.trustedStorefrontId)).toEqual(
-          Option.none(),
+        const staff = trustVerifiedGatewayPrincipalContext(
+          { ...fields, authMethod: 'session', principalId: fields.authBindingId },
+          'a'.repeat(64),
         );
-        expect(yield* services.authorizeGuestTest(fields.tenantId, 'other-shop')).toEqual(Option.none());
+        const decodeRequest = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
+        const request = yield* decodeRequest({
+          executionNonce: fields.authBindingId,
+          intent: yield* decodeFullSearch({ languageTag: 'en', query: 'table' }),
+          revisionId: fields.principalId,
+          storefrontAppId: fields.trustedStorefrontId,
+        });
+        const receipt = yield* issuePreviewAuthorization(request, staff);
+        const guest = verified('api_key');
+        for (const [scope, target] of [
+          [fields, request],
+          [verified('session'), request],
+          [verified('api_key', 'another-app'), request],
+          [verified('api_key', undefined, fields.legalEntityId), request],
+          [guest, yield* decodeRequest({ ...request, storefrontAppId: 'other-shop' })],
+          [guest, yield* decodeRequest({ ...request, revisionId: fields.tenantId })],
+        ] as const) {
+          expect(yield* Effect.flip(runGuestPreview(target, receipt, { ...run, scope }))).toMatchObject({
+            code: 'read_permission_denied',
+          });
+        }
         expect(run.steps).toEqual([]);
-      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+      }).pipe(
+        Effect.provideService(GatewayAssertionRedemptionService, {
+          consume: () => Effect.die('Unexpected receipt redemption'),
+        }),
+        Effect.provide([NodeCrypto.layer, previewKeysLayer]),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnvRecord({
+              COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+            }),
+          ),
+        ),
+        Effect.provide([
+          commerceSearchCapabilitiesLayer({
+            ...commerceSearchCapabilityStates,
+            'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
+          }),
+          EffectiveConfigurationCacheLive,
+        ]),
+        Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
+        Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: unexpected })),
+      ),
   );
   it.effect('keeps the verified Guest owner calls and opens only its transaction', () =>
     Effect.gen(function* useGuest() {
       const run = execution();
       const scope = verified('api_key');
       const services = guestPreviewServices({ ...run, scope });
-      const guest = Option.getOrThrow(yield* services.authorizeGuestTest(fields.tenantId, fields.trustedStorefrontId));
+      const guest = services.context;
       expect(guest.scope).toBe(scope);
       expect(guest.call).toBe(run.call);
       expect(guest.transaction).toBe(run.transaction);
