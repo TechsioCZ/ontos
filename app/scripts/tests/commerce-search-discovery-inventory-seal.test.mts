@@ -92,6 +92,8 @@ it.effect('pins the public generation and swaps exact ownership only after recov
       expect(stmts).toHaveLength(1);
       expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
       expect(sql).toContain('p.generation_key = r.active_generation_key');
+      expect(sql).toContain("r.staging_json->>'generationKey' = r.active_generation_key");
+      expect(sql).toContain("r.staging_json->>'digest' = r.fingerprint");
       expect(sql).toContain('m.ordinal = c.member_ordinal');
       expect(sql).toContain(') = array[true] as verified');
     }
@@ -107,7 +109,9 @@ it.effect('accepts only a single verified serving scope', () =>
     yield* verify(offline([valid]));
     for (const rows of [[], [valid, valid], [{ verified: null }], [{ verified: false }]]) {
       expect((yield* Effect.flip(verify(offline(rows)))).message).toBe(
-        'Discovery did not prove the serving inventory seal',
+        rows.length === 1
+          ? 'Discovery inventory seal before: product or SKU mismatch'
+          : 'Discovery inventory seal before: missing or competing generation',
       );
     }
   }),

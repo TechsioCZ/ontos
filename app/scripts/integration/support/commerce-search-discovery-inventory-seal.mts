@@ -86,15 +86,23 @@ export const discoveryInventorySealStatement = (input: Input) => {
         join commerce_search.slice_lanes candidate on candidate.tenant_id = b.tenant_id and candidate.lane_id = b.lane_id
         where candidate.tenant_id = s.tenant_id and candidate.slice_id = s.slice_id and b.status = 'RUNNING'
       )
-      and r.staging_json is null and l.catalog_basis = ${Result.getOrNull(encodeBasis(input.catalogBasis))}::jsonb
+      -- Core retains the activated manifest. A pending stage names a different generation.
+      and r.staging_json->>'generationKey' = r.active_generation_key
+      and r.staging_json->>'digest' = r.fingerprint
+      and l.catalog_basis = ${Result.getOrNull(encodeBasis(input.catalogBasis))}::jsonb
     limit 2
   `;
 };
 
-const failure = () => new Error('Discovery did not prove the serving inventory seal');
+const failure = (phase: Input['phase'], reason: string) => new Error(`Discovery inventory seal ${phase}: ${reason}`);
 
 export const verifyDiscoveryInventorySeal = (input: Input): Effect.Effect<void, Error> =>
   discoveryInventorySealStatement(input).pipe(
-    Effect.mapError(failure),
-    Effect.flatMap((rows) => (rows.length === 1 && rows[0]?.verified === true ? Effect.void : Effect.fail(failure()))),
+    Effect.mapError(() => failure(input.phase, 'read failed')),
+    Effect.flatMap((rows) => {
+      if (rows.length !== 1) {
+        return Effect.fail(failure(input.phase, 'missing or competing generation'));
+      }
+      return rows[0]?.verified === true ? Effect.void : Effect.fail(failure(input.phase, 'product or SKU mismatch'));
+    }),
   );
