@@ -3,7 +3,7 @@ import {
   GatewayAssertionReplayError,
   GatewayAssertionRedemptionUnavailableError,
 } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { GuestPreviewRequestSchema, StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/preview.ts';
+import { GuestPreviewRequestSchema, StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';

@@ -1,4 +1,4 @@
-import { InitialFullSearchIntentSchema } from '../domain/full-search-intent.ts';
+import { InitialFullSearchIntentSchema } from './full-search-intent.ts';
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
 import {
   StorefrontSearchEmptySchema,
