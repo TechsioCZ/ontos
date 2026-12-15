@@ -12,6 +12,7 @@ import {
   catalogReleaseDigest,
   catalogReleaseId,
   catalogReleaseLines,
+  verifiedRelease,
 } from '../../src/access/catalog/release.ts';
 import { projectPublishedCatalog } from '../../src/access/changes/publication.ts';
 import {
@@ -205,6 +206,8 @@ it.effect('makes the release identity its content, so an unchanged catalog is th
       }),
     );
     expect(reRisked.digest).not.toBe(first.digest);
+    expect(verifiedRelease(first)).toBe(true);
+    expect(verifiedRelease({ ...first, entries: reRisked.entries })).toBe(false);
     expect(reRisked.id).not.toBe(first.id);
     expect(catalogReleaseDigest(reRisked.entries)).toBe(reRisked.digest);
   }),
