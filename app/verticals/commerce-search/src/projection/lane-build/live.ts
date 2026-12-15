@@ -22,7 +22,11 @@ import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts'
 import type { DiscoveryBuildSourcesService } from '../owner-sources/clients.ts';
 import { resumeDiscoveryRun } from '../run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts } from '../run/rebuild.ts';
-import { discoveryProjectionRegistration, discoveryProjectionUnit } from '../run/registration.ts';
+import {
+  discoveryGenerationReadRegistration,
+  discoveryProjectionRegistration,
+  discoveryProjectionUnit,
+} from '../run/registration.ts';
 import type { DiscoveryActivationEvidence, DiscoveryActivationRunEvidence } from '../run/registration.ts';
 import type { RunState } from '../run/run-state.ts';
 import type { RunStateService } from '../run/run-state-service.ts';
@@ -32,7 +36,7 @@ import type { RunnerSteps } from '../runner/run.ts';
 import { chooseLane, laneUnavailable } from './build.ts';
 import type { ClaimedLane, LaneBuildPorts, LaneClaim, LaneTarget } from './build.ts';
 import type { DiscoveryLaneStores } from './core-store.ts';
-import { decodeLaneWork, resolveLaneDescriptor } from './descriptor.ts';
+import { decodeLaneWork, laneFacetBinding, resolveLaneDescriptor } from './descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from './descriptor.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
@@ -483,6 +487,32 @@ const promoteLane = Effect.fn('CommerceSearch.promoteDiscoveryLane')(function* p
   return work.slices.some(({ servingLaneId }) => Option.contains(servingLaneId, lane.laneId));
 });
 
+/** Compare the active generation, never a partially built replacement or the lexical profile alone. */
+const needsDocumentRebuild = Effect.fn('CommerceSearch.needsDocumentRebuild')(function* needsDocumentRebuild(
+  delivery: DeliveryLanes,
+  work: LaneWork,
+  slice: WorkSlice,
+) {
+  if (Option.isNone(slice.servingLaneId)) {
+    return true;
+  }
+  const { tenantId } = delivery.seller;
+  const [expected, unit, core] = yield* Effect.all(
+    [
+      laneFacetBinding(work, slice, tenantId),
+      discoveryProjectionUnit({ laneId: slice.servingLaneId.value, tenantId }).pipe(
+        Effect.mapError(asUnavailable('Invalid serving lane identity')),
+      ),
+      delivery.stores.forRegistration(discoveryGenerationReadRegistration),
+    ],
+    { concurrency: 1 },
+  );
+  const generation = yield* core
+    .readGenerationForWorker(unit, delivery.context)
+    .pipe(Effect.mapError(asUnavailable('Cannot read the serving document layout')));
+  return generation.facetDictionaryBinding !== expected;
+});
+
 /** The lane-building ports of one verified delivery turn. */
 export const deliveryLaneBuildPorts = (
   delivery: DeliveryLanes,
@@ -499,6 +529,7 @@ export const deliveryLaneBuildPorts = (
       ),
     describe: (work, slice) =>
       resolveLaneDescriptor(delivery.capabilities, { slice, tenantId: delivery.seller.tenantId, work }),
+    needsDocumentRebuild: (work, slice) => needsDocumentRebuild(delivery, work, slice),
     promote: (lane, descriptor) => promoteLane(lease, { descriptor, lane }),
     readWork: readWork(lease),
   };

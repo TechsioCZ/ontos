@@ -882,7 +882,11 @@ describe('guest configuration preview admission', () => {
           DiscoveryReadStores.of({
             forLane: () =>
               Effect.succeed(
-                CoreSearchStructuredStore.of({ queryPage: unexpectedCore, retireGenerations: unexpectedCore }),
+                CoreSearchStructuredStore.of({
+                  queryPage: unexpectedCore,
+                  readFacetDictionary: unexpectedCore,
+                  retireGenerations: unexpectedCore,
+                }),
               ),
           }),
         ),

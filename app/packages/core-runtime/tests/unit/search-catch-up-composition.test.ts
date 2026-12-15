@@ -244,7 +244,11 @@ describe('Core Search catch-up composition', () => {
         }),
         { concurrency: 1, discard: true },
       );
-      expect(Object.keys(structured.structuredStore).toSorted()).toEqual(['queryPage', 'retireGenerations']);
+      expect(Object.keys(structured.structuredStore).toSorted()).toEqual([
+        'queryPage',
+        'readFacetDictionary',
+        'retireGenerations',
+      ]);
     }),
   );
 

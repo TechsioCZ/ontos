@@ -70,6 +70,8 @@ import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
+import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
+import type { GroupRoutineReads } from '../../src/query/group-readers.ts';
 import {
   assembleProducts,
   productQueryInput,
@@ -264,6 +266,18 @@ const reportEvidenceRows = ({ hits }: { readonly hits: readonly CoreSearchStruct
   );
 
 const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ title }) => title);
+
+interface CatalogState {
+  catchUp: readonly string[] | undefined;
+  categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  withdrawDuringVerification?: boolean;
+}
+
+const categoryHit = (digit: string) =>
+  Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+    identity: { categoryRef: catalogRef('product-category', digit), kind: categoryKind },
+    title: `Table category ${digit}`,
+  });
 
 const fixture = Effect.fnUntraced(function* fixture({
   ambiguousCategory = false,
@@ -648,7 +662,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
   /** What Customer Context answers the next Guest admission: a suspended Storefront is denied. */
-  const guestAnswer = { denied: false, unavailable: false };
+  const guestAnswer = { denied: false, suspendDuringDecision: false, unavailable: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -680,9 +694,17 @@ const fixture = Effect.fnUntraced(function* fixture({
       marketId: tuple.marketId,
       sliceState: 'ACTIVE',
     });
+  // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
+  const catalogState: CatalogState = { catchUp, categories: [] };
+  const applyWithdrawal = () => {
+    if (catalogState.withdrawDuringVerification === true) {
+      catalogState.categories = [];
+      catalogState.catchUp = [id('5')];
+    }
+  };
   const catchUpImpacts = (productIds: readonly string[]) => ({
     oldestImpactAt: DateTime.toEpochMillis(now),
-    productIds: productIds.filter((productId) => catchUp?.includes(productId) === true),
+    productIds: productIds.filter((productId) => catalogState.catchUp?.includes(productId) === true),
   });
   const withheld = new Set(
     liveDecision === 'admits-all' || liveDecision === 'other-generation' ? [] : liveDecision.withholds,
@@ -691,6 +713,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     {
       readonly configuration: QueryConfigurationReads;
       readonly directory: SliceDirectory;
+      readonly groups: GroupRoutineReads;
       readonly storefrontFence: StorefrontFenceReads;
     },
     typeof calls
@@ -703,6 +726,7 @@ const fixture = Effect.fnUntraced(function* fixture({
           // Assortment's fresh admission ends CURRENT at the Guest's applicability boundary.
           DateTime.now.pipe(
             Effect.map((validFrom) => {
+              applyWithdrawal();
               if (stale) {
                 return { _tag: 'Ok', value: { status: 'STALE' } } as const;
               }
@@ -719,12 +743,13 @@ const fixture = Effect.fnUntraced(function* fixture({
                   },
                 } as const;
               }
-              return catchUp === undefined
+              const impacted = catalogState.catchUp;
+              return impacted === undefined
                 ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
                 : ({
                     _tag: 'Ok',
                     value: {
-                      rejectedProductRefs: input.productRefs.filter(({ resourceId }) => catchUp.includes(resourceId)),
+                      rejectedProductRefs: input.productRefs.filter(({ resourceId }) => impacted.includes(resourceId)),
                       status: 'CATCHING_UP',
                       validFrom,
                       validUntil,
@@ -736,16 +761,23 @@ const fixture = Effect.fnUntraced(function* fixture({
       decideNow: (input) =>
         ownerCall(
           'decideNow',
-          Effect.succeed({
-            _tag: 'Ok',
-            value: {
-              eligibleProductIds: input.productRefs
-                .map(({ resourceId }) => resourceId)
-                .filter((productId) => !withheld.has(productId)),
-              policyEpoch: liveDecision === 'other-generation' ? `${policyEpoch}0` : policyEpoch,
-              status: 'DECIDED',
-            },
-          } as const),
+          Effect.sync(() => {
+            applyWithdrawal();
+            if (guestAnswer.suspendDuringDecision) {
+              ownerGenerations.registry = '2';
+              guestAnswer.denied = true;
+            }
+            return {
+              _tag: 'Ok',
+              value: {
+                eligibleProductIds: input.productRefs
+                  .map(({ resourceId }) => resourceId)
+                  .filter((productId) => !withheld.has(productId)),
+                policyEpoch: liveDecision === 'other-generation' ? `${policyEpoch}0` : policyEpoch,
+                status: 'DECIDED',
+              },
+            } as const;
+          }),
         ),
       guest: () =>
         ownerCall(
@@ -785,6 +817,10 @@ const fixture = Effect.fnUntraced(function* fixture({
             return laneEntry();
           }),
       },
+      groups: {
+        categories: () => Effect.sync(() => catalogState.categories),
+        content: () => Effect.succeed([]),
+      },
       storefrontFence: {
         generations: () =>
           Effect.sync(() => {
@@ -794,15 +830,18 @@ const fixture = Effect.fnUntraced(function* fixture({
         observe: (_key, _laneId, catalog) =>
           Effect.sync(() => {
             events.push('fence');
+            if (policyEpoch === '1') {
+              applyWithdrawal();
+            }
             fenceStatements.push(catalog);
             return {
               catalog: {
                 fence: stale ? { assignments: 2, hierarchy: 1 } : { assignments: 1, hierarchy: 1 },
-                impacts: catchUp === undefined ? null : catchUpImpacts(catalog.productIds),
+                impacts: catalogState.catchUp === undefined ? null : catchUpImpacts(catalog.productIds),
                 incarnation: catalogBasis.incarnation,
                 inventoryEpoch: catalogBasis.inventoryEpoch,
                 nextBoundary: null,
-                sourceEpoch: catchUp === undefined ? catalogBasis.sourceEpoch : '3',
+                sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
               entry: laneEntry(),
               generations: Option.some({ ...ownerGenerations }),
@@ -854,6 +893,7 @@ const fixture = Effect.fnUntraced(function* fixture({
       Effect.provide([commerceSearchCapabilitiesLayer(states), EffectiveConfigurationCacheLive]),
     );
   return {
+    catalogState,
     context,
     events,
     facetValues,
@@ -1831,10 +1871,9 @@ describe('commerce discovery groups', () => {
             ),
         };
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
-        // Both groups are read after the Product page and before the coverage call (no Search transaction opens while
-        // a call is in flight); the coverage call's CURRENT answer admits the Guest, so no separate admission runs. The
-        // failed read then observes its unchanged publication once and is not run again.
-        expect(events).toEqual(['lane', 'page', 'category', 'content', 'call:coverage', 'lane', 'lane']);
+        // The coverage call admits the Guest before the groups are read. No transaction spans a call.
+        // The failed group read then observes its unchanged publication once and is not run again.
+        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content', 'lane']);
       }),
   );
 
@@ -2460,12 +2499,110 @@ describe('storefront fast path', () => {
   );
 
   it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
-    Effect.gen(function* checkCatchUp() {
-      const selected = yield* fixture({ catchUp: [id('5')] });
-      const fast = yield* answer(selected, operations.listing, yield* makeMemo);
-      const answered = yield* fast;
-      expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
-      expect(selected.fenceStatements).toEqual([{ productIds: [id('4'), id('5')], sourceEpoch: '2' }]);
+    Effect.forEach(
+      ['fast', 'coverage'],
+      (path) =>
+        Effect.gen(function* checkCatchUp() {
+          const selected = yield* fixture({ states: groupStates });
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const { catalogState, context, listingOptions, options } = selected;
+          const readers = storefrontGroupReaders(context);
+          const products = () =>
+            answer(selected, () => runProductListing({ ...listing, pageSize: 2 }, listingOptions, context), memo);
+          const full = () =>
+            answer(selected, () => runFullSearch(query, { ...options, total: true }, context, readers), memo);
+          const suggestions = () => answer(selected, () => runSuggestions(query, options, context, readers), memo);
+          const retained = categoryHit('2');
+          const removed = categoryHit('3');
+          catalogState.categories = [retained, removed];
+          const before = yield* yield* products();
+          expect(before).toMatchObject({
+            facets: {
+              groups: [{ values: expect.arrayContaining([{ count: 1, value: removed.identity }]) }],
+              state: 'ready',
+            },
+            products: { total: { kind: 'exact', value: 2 } },
+          });
+          expect(yield* yield* full()).toMatchObject({
+            categories: { hits: [retained, removed], state: 'ready' },
+            products: { total: { value: 2 } },
+          });
+          expect(yield* yield* suggestions()).toMatchObject({
+            groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [retained, removed] }]),
+          });
+
+          const initialFences = selected.fenceStatements.length;
+          // Withdraw Category 3, which only Table 1 belongs to. Keep the same lane and warm memo.
+          catalogState.categories = [retained];
+          catalogState.catchUp = [id('5')];
+          const remaining = [expect.objectContaining({ title: 'Table 0' })];
+          const page = yield* yield* products();
+          expect(page).toMatchObject({ products: { hits: remaining }, state: 'results' });
+          expect(page).toHaveProperty('facets', { state: 'unavailable' });
+          expect(page).not.toHaveProperty('products.total');
+          const search = yield* yield* full();
+          expect(search).toMatchObject({
+            categories: { hits: [retained], state: 'ready' },
+            products: { hits: remaining },
+            state: 'results',
+          });
+          expect(search).not.toHaveProperty('products.total');
+          expect(yield* yield* suggestions()).toEqual({
+            groups: [
+              { group: 'PRODUCTS', hits: remaining },
+              { group: 'CATEGORIES', hits: [retained] },
+              { group: 'CONTENT', hits: [] },
+            ],
+            state: 'suggestions',
+          });
+          const both = { productIds: [id('4'), id('5')], sourceEpoch: '2' };
+          expect(selected.fenceStatements.slice(initialFences)).toEqual(path === 'fast' ? [both, both, both] : []);
+        }),
+      { discard: true },
+    ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect.each([
+    ['fast', 'listing'],
+    ['fast', 'full'],
+    ['coverage', 'listing'],
+    ['coverage', 'full'],
+  ] as const)('hides an off-page Catalog impact and restarts a pre-catch-up cursor (%s %s)', ([path, operation]) =>
+    Effect.gen(function* checkContinuation() {
+      const selected = yield* fixture({ states: groupStates });
+      const memo = path === 'fast' ? yield* makeMemo : undefined;
+      const { context, listingOptions, options } = selected;
+      const readers = storefrontGroupReaders(context);
+      const read = (cursor?: string) => {
+        const page = cursor === undefined ? { pageSize: 1 } : { cursor, pageSize: 1 };
+        return answer(
+          selected,
+          () =>
+            operation === 'listing'
+              ? runProductListing({ ...listing, ...page }, listingOptions, context)
+              : runFullSearch({ ...query, ...page }, { ...options, total: true }, context, readers),
+          memo,
+        );
+      };
+      const first = yield* yield* read();
+      const safe = [expect.objectContaining({ title: 'Table 0' })];
+      expect(first).toMatchObject({ products: { hits: safe, total: { value: 2 } } });
+      const cursor = Option.getOrThrow(Option.fromUndefinedOr('products' in first ? first.products.next : undefined));
+      expect(yield* yield* read(cursor)).toMatchObject({ products: { hits: [{ title: 'Table 1' }] } });
+
+      // Only page two changed. An empty rejection list on page one cannot authorize a count or a next page.
+      selected.catalogState.catchUp = [id('5')];
+      const page = yield* yield* read();
+      expect(page).toMatchObject({ products: { hits: safe }, state: 'results' });
+      expect(page).not.toHaveProperty('products.total');
+      if (operation === 'listing') {
+        expect(page).toHaveProperty('facets', { state: 'unavailable' });
+      }
+      const continuation = yield* yield* read(cursor);
+      expect({ continuation, hasNext: 'products' in page && 'next' in page.products }).toEqual({
+        continuation: { state: 'restart_required' },
+        hasNext: false,
+      });
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -2547,9 +2684,42 @@ describe('storefront fast path', () => {
         const moved = yield* fixture({ liveDecision: { withholds: [id('5')] }, policyEpoch: '2' });
         const answered = yield* yield* answer(moved, operations.listing, yield* makeMemo);
         expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
-        // One live decision after the fence statement, and no coverage call.
-        expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow']);
+        // Only a successful live owner decision needs a second fence before release, not a coverage call.
+        expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow', 'fence']);
       }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect.each(['fast', 'coverage', 'live'] as const)(
+    'does not serve a Category withdrawn during Product verification (%s)',
+    (path) =>
+      Effect.gen(function* withdrawInFlight() {
+        for (const kind of ['full', 'suggestions']) {
+          const selected = yield* fixture({ policyEpoch: path === 'live' ? '2' : '1', states: groupStates });
+          const { catalogState, context, options } = selected;
+          catalogState.categories = [categoryHit('3')];
+          catalogState.withdrawDuringVerification = true;
+          const readers = storefrontGroupReaders(context);
+          const memo = path === 'coverage' ? undefined : yield* makeMemo;
+          if (kind === 'full') {
+            const result = yield* yield* answer(selected, () => runFullSearch(query, options, context, readers), memo);
+            expect(result).toMatchObject({ categories: { hits: [], state: 'ready' } });
+          } else {
+            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+            expect(result).toMatchObject({ groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [] }]) });
+          }
+          expect(catalogState.categories).toEqual([]);
+        }
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('stops a Storefront suspended while Assortment is deciding the page live', () =>
+    Effect.gen(function* suspendInFlight() {
+      const selected = yield* fixture({ policyEpoch: '2' });
+      selected.guestAnswer.suspendDuringDecision = true;
+      const result = yield* answer(selected, operations.listing, yield* makeMemo);
+      expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(result)))).toBe(true);
+      expect(selected.events.slice(-4)).toEqual(['call:decideNow', 'fence', 'generations', 'call:guest']);
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect('takes the full path when Assortment decided at another generation than the fence observed', () =>
@@ -2569,6 +2739,22 @@ describe('storefront fast path', () => {
         'call:coverage',
         'lane',
       ]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('never revives a refused Guest admission when its next renewal cannot be answered', () =>
+    Effect.gen(function* rejectRenewal() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      yield* yield* answer(selected, operations.listing, memo);
+      yield* TestClock.adjust('56 seconds');
+      selected.guestAnswer.denied = true;
+      const refusal = yield* answer(selected, operations.listing, memo);
+      expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refusal)))).toBe(true);
+      selected.guestAnswer.denied = false;
+      selected.guestAnswer.unavailable = true;
+      const outage = yield* answer(selected, operations.listing, memo);
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(outage)));
+      expect(selected.events.filter((event) => event === 'page')).toHaveLength(1);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('keeps the standing admission when Customer Context cannot answer its renewal ahead of the end', () =>

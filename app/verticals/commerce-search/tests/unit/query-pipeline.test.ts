@@ -1279,10 +1279,10 @@ describe('shared discovery pipeline', () => {
       expect(steps).toEqual([
         ...prefix.slice(0, 3),
         initialGenerationStep,
-        'groups',
         coverageStep,
         catalogStep,
         ...recheck,
+        'groups',
       ]);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);

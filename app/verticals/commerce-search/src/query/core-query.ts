@@ -109,23 +109,25 @@ const priceFacet = 'PRICE';
 const availabilityFacet = 'AVAILABILITY';
 const termsKind = 'terms';
 
-const facetEnabled = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey): boolean => {
+export const facetSelection = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey) => {
   const identity = facetSelectionKeyText(key);
   return (
-    selections.find((selection) => facetSelectionKeyText(selection.key) === identity)?.enabled ??
-    (key.kind === 'VARIANT_AXIS' &&
-      selections.some(({ enabled, key: entry }) => enabled && entry.kind === 'VARIANT_AXES'))
+    selections.find((selection) => facetSelectionKeyText(selection.key) === identity) ??
+    (key.kind === 'VARIANT_AXIS' ? selections.find((entry) => entry.key.kind === 'VARIANT_AXES') : undefined)
   );
 };
 
-const selectionKey = (key: DiscoveryFacetKey): FacetSelectionKey => {
+const facetEnabled = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey): boolean =>
+  facetSelection(selections, key)?.enabled === true;
+
+export const selectionKey = (key: DiscoveryFacetKey): FacetSelectionKey => {
   if ('definitionRef' in key) {
     return { definitionRef: key.definitionRef, kind: key.kind === axisKind ? 'VARIANT_AXIS' : 'DESCRIPTIVE_ATTRIBUTE' };
   }
   return { kind: key.kind === brand ? 'BRAND' : 'CATEGORY' };
 };
 
-const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | undefined => {
+export const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | undefined => {
   if (facet === brand || facet === category) {
     return { kind: facet };
   }
@@ -142,11 +144,11 @@ const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | und
   if (!Schema.is(FacetAttributeDefinitionRefSchema)(definitionRef)) {
     return undefined;
   }
-  const key = { definitionRef, kind };
+  const key: DiscoveryFacetKey = { definitionRef, kind };
   return facetKeyOf(key) === facet ? key : undefined;
 };
 
-const inTenant = (value: DiscoveryFacetValue, tenantId: string): boolean =>
+export const inTenant = (value: DiscoveryFacetValue, tenantId: string): boolean =>
   Match.value(value).pipe(
     Match.discriminatorsExhaustive('kind')({
       brand: ({ brandRef }) => brandRef.tenantId === tenantId,

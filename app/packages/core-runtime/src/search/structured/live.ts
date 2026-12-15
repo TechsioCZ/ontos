@@ -11,6 +11,7 @@ import type { MorphologyDictionaryPort } from '../lexical/contracts.ts';
 import { sameMorphologyIdentity } from '../lexical/prepare.ts';
 import {
   coreSearchActiveLexicalScope,
+  readCoreSearchPublicFence,
   coreSearchPrivateQueryUnavailable,
   coreSearchReadFenceOpen,
   coreSearchReadTransaction,
@@ -42,7 +43,12 @@ import type {
 import { coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.ts';
 import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../foundation/contracts.ts';
 import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
-import { coreSearchStableJson, CoreSearchStructuredPageRequestSchema, CoreSearchStructuredStore } from './contracts.ts';
+import {
+  CoreSearchFacetDictionaryRequestSchema,
+  coreSearchStableJson,
+  CoreSearchStructuredPageRequestSchema,
+  CoreSearchStructuredStore,
+} from './contracts.ts';
 import type {
   CoreSearchStructuredScopeIdSchema,
   CoreSearchStructuredPageRequest,
@@ -57,6 +63,7 @@ import type { MorphologyLexicon } from './model.ts';
 import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
 import { readStructuredPage } from './persistence-read.ts';
+import { FacetManifestSchema, facetManifestEntries } from './facet-manifest.ts';
 import type { StructuredHitDocumentRow } from './persistence-read.ts';
 import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
 
@@ -146,56 +153,55 @@ const decodeHitDocument = (row: StructuredHitDocumentRow) =>
   decodeCoreSearchPersistedDocument({ ...row, legalEntityId: Option.getOrNull(row.legalEntityId) });
 
 /**
- * The read gate and the page, inside one snapshot: the fence of the unit (verified coverage, no
+ * The read gate for either public read, inside its snapshot: the fence of the unit (verified coverage, no
  * invalidation beyond the covered one), then the lexical scope the active generation began under,
  * which must be the one the slice resolves to now (a unit rebound to another storefront serves
  * nothing of the generation built for the first), then the scope row of the active generation,
  * whose profile must be the one the unit resolves to now. Nothing of the index is read before
  * all three hold.
  */
-const pageTransaction = Effect.fn('CoreSearchStructuredStore.pageTransaction')(function* pageTransaction(
+const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   transaction: CoreTransaction,
-  read: AdmittedRead,
+  unit: CoreSearchProjectionUnit,
+  binding: CoreSearchStructuredBinding,
+  scope: OperationalScope,
+  includeFacets: boolean,
 ) {
-  const { binding, request, scope } = read;
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
       Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
     ),
   );
-  const rebuild = yield* readCoreSearchProjectionRebuild(transaction, request.unit);
-  if (Option.isNone(rebuild) || !coreSearchReadFenceOpen(rebuild.value)) {
+  const active = yield* readCoreSearchPublicFence(transaction, unit, includeFacets);
+  if (active === undefined || !coreSearchReadFenceOpen(active)) {
     return yield* unavailable();
   }
-  const active = rebuild.value;
   const began = yield* coreSearchActiveLexicalScope(active);
   if (Option.isNone(began) || began.value !== binding.slicePin) {
     return yield* unavailable();
   }
   const structuredScope = yield* readStructuredScope(
     transaction,
-    coreSearchStructuredUnitColumns(request.unit),
+    coreSearchStructuredUnitColumns(unit),
     active.activeGenerationKey,
   );
   if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
     return yield* unavailable();
   }
-  const { page } = yield* readStructuredPage(transaction, {
-    binding,
-    corpus: {
+  return {
+    basis: {
       activeRevision: active.activeRevision.toString(),
-      decodeDocument: decodeHitDocument,
       invalidationRevision: active.invalidationRevision.toString(),
-      kind: 'public',
+      scopeId: structuredScope.value.scopeId,
     },
-    lexicon: read.lexicon,
-    request,
-    scope,
+    manifest: active.manifest,
     structuredScope: structuredScope.value,
-  });
-  return page;
+  };
 });
+
+const decodeManifest = Schema.decodeUnknownOption(FacetManifestSchema);
+const decodeFacetRequest = Schema.decodeUnknownEffect(CoreSearchFacetDictionaryRequestSchema, ERROR_ON_EXCESS);
 
 /**
  * The structured store over one database. A read takes the lexicon of a morphology profile from
@@ -209,10 +215,10 @@ export const makePostgresCoreSearchStructuredStore = (
   const { registrations } = deployment;
   const { runOwnedTransaction } = coreSearchTransactionRunner(database);
 
-  const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
-    'CoreSearchStructuredStore.queryPagePostgres',
-  )(function* queryStructuredPage(input, scope) {
-    const request = yield* decodeRequest(input);
+  const admit = Effect.fnUntraced(function* admit(
+    request: Pick<CoreSearchStructuredPageRequest, 'unit' | 'profileFingerprint'>,
+    scope: OperationalScope,
+  ) {
     const { unit } = request;
     const binding = Result.getOrUndefined(
       resolveCoreSearchStructuredProfile(
@@ -229,12 +235,53 @@ export const makePostgresCoreSearchStructuredStore = (
       return yield* unavailable();
     }
     const lexicon = yield* Effect.fromResult(resolveStructuredLexicon(binding.profile, deployment.lexicon));
-    const read: AdmittedRead = { binding, lexicon: Option.getOrUndefined(lexicon), request, scope };
-    return yield* runOwnedTransaction((transaction) => pageTransaction(transaction, read)).pipe(
+    return { binding, lexicon: Option.getOrUndefined(lexicon) };
+  });
+
+  const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
+    'CoreSearchStructuredStore.queryPagePostgres',
+  )(function* queryStructuredPage(input, scope) {
+    const request = yield* decodeRequest(input);
+    const { binding, lexicon } = yield* admit(request, scope);
+    return yield* runOwnedTransaction(
+      Effect.fnUntraced(function* pageTransaction(transaction: CoreTransaction) {
+        const { basis, structuredScope } = yield* openPublicScope(transaction, request.unit, binding, scope, false);
+        const { page } = yield* readStructuredPage(transaction, {
+          binding,
+          corpus: {
+            activeRevision: basis.activeRevision,
+            decodeDocument: decodeHitDocument,
+            invalidationRevision: basis.invalidationRevision,
+            kind: 'public',
+          },
+          lexicon,
+          request,
+          scope,
+          structuredScope,
+        });
+        return page;
+      }),
+    ).pipe(
       Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
         Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
       ),
     );
+  });
+
+  const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
+    'CoreSearchStructuredStore.readFacetDictionaryPostgres',
+  )(function* readFacetDictionary(input, scope) {
+    const request = yield* decodeFacetRequest(input).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(invalid('Invalid facet dictionary request'))),
+    );
+    const { binding } = yield* admit(request, scope);
+    return yield* runOwnedTransaction(
+      Effect.fnUntraced(function* dictionaryTransaction(transaction: CoreTransaction) {
+        const { basis, manifest } = yield* openPublicScope(transaction, request.unit, binding, scope, true);
+        const entries = facetManifestEntries(Option.getOrUndefined(decodeManifest(manifest)), request.binding);
+        return { basis, entries };
+      }),
+    ).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   });
 
   const retireTransaction = Effect.fn('CoreSearchStructuredStore.retireTransaction')(function* retireTransaction(
@@ -283,7 +330,7 @@ export const makePostgresCoreSearchStructuredStore = (
     );
   });
 
-  return Object.freeze({ queryPage, retireGenerations });
+  return Object.freeze({ queryPage, readFacetDictionary, retireGenerations });
 };
 
 /**

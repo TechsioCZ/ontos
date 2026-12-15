@@ -81,6 +81,7 @@ import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
 import { storefrontSearchOperation } from '@app/commerce-search-contracts/storefront-search';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
+import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
@@ -984,6 +985,45 @@ const catalogRef = <Kind extends string>(kind: Kind, digit: string) => ({
 });
 const pipelineCategories = [catalogRef('product-category', '2'), catalogRef('product-category', '3')];
 const pipelineUses = ['DISPLAY', 'MATCH'];
+const pipelineFacetOptions = { attributes: [], axes: [], brand: true, categories: true, variantAxes: true };
+const colorAxis = catalogRef('attribute-definition', '6');
+const lengthAxis = catalogRef('attribute-definition', '7');
+const lengthUnit = catalogRef('unit', '8');
+const red = { kind: 'text', text: 'red' } as const;
+const blue = { kind: 'text', text: 'blue' } as const;
+const pipelineVariants = (productRef: ReturnType<typeof catalogRef<'product'>>, index: number) =>
+  (index === 0 ? ['10', '20'] : ['30']).map((amount, ordinal) => ({
+    axes: [
+      {
+        definitionRef: colorAxis,
+        definitionRevision: 1,
+        values: [
+          {
+            uses: ['FACET'],
+            value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: ordinal === 0 ? red.text : blue.text },
+          },
+        ],
+      },
+      {
+        definitionRef: lengthAxis,
+        definitionRevision: 1,
+        values: [
+          {
+            uses: ['FACET'],
+            value: { amount, dimension: 'length', kind: 'MEASUREMENT', unit: { revision: 3, unitRef: lengthUnit } },
+          },
+        ],
+      },
+    ],
+    codes: [],
+    effectiveValues: [],
+    identityUses: ['DISPLAY'],
+    lifecycle: 'ACTIVE',
+    packages: [],
+    productRef,
+    revision: 1,
+    variantRef: catalogRef('variant', String(1 + index * 2 + ordinal)),
+  }));
 const pipelineFamily = { digest: 'c'.repeat(64), state: 'PRESENT' };
 const pipelineEmpty = { ...pipelineFamily, state: 'ESTABLISHED_EMPTY' };
 const pipelineSection = { layers: [], schemaVersion: 1 } as const;
@@ -1011,14 +1051,18 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     admission = 'ADMITTED',
     coverage = 'CURRENT',
     lane = 'SERVING',
+    legacy = false,
     patch,
     states = commerceSearchCapabilityStates,
+    withAxes = false,
   }: {
     readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
-    readonly coverage?: 'CURRENT' | 'STALE';
+    readonly coverage?: 'CATCHING_UP' | 'CURRENT' | 'STALE';
     readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
+    readonly legacy?: boolean;
     readonly patch?: SearchOptionsPatch;
     readonly states?: CommerceSearchCapabilityStates;
+    readonly withAxes?: boolean;
   } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
@@ -1090,11 +1134,14 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     resourceType,
   } = unit;
   const { topic, workerKey } = discoveryProjectionWorker;
+  const laneProfile = { lexicalScope: () => lexicalScope, profile: () => profile };
   const registrations: readonly CoreSearchProjectionRegistration[] = [
     {
       projectionKey,
       sources: [{ moduleId, resourceType }],
-      structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+      structured: legacy
+        ? laneProfile
+        : { ...laneProfile, facetDictionaryBinding: facetMappingBinding(pipelineFacetOptions) },
       validateCoverage: () => Effect.void,
       workers: [{ producerModuleKey: moduleId, topic, workerKey }],
       writerModuleKey,
@@ -1129,12 +1176,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     pipelineCategories,
     (categoryRef, index) =>
       Effect.gen(function* buildPipelineDocument() {
-        const productRef = {
-          moduleId,
-          resourceId: pipelineId(String(index + 4)),
-          resourceType,
-          tenantId: pipelineTenant,
-        };
+        const productRef = catalogRef('product', String(index + 4));
         const document = yield* buildDiscoveryDocument({
           binding: {
             fingerprint: coreSearchStructuredProfileFingerprint(profile),
@@ -1154,7 +1196,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             }),
             step: 'PAGE',
           },
-          facetOptions: { attributes: [], axes: [], brand: false, categories: true, variantAxes: false },
+          facetOptions: pipelineFacetOptions,
           languageTag: pipelineLanguage,
           lexicalAttributeRefs: [],
           projectionVersion: '1',
@@ -1190,15 +1232,15 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             productValues: [],
             title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}`, uses: ['DISPLAY', 'MATCH'] },
             validUntil: { kind: 'UNBOUNDED' },
-            variants: [],
+            variants: withAxes ? pipelineVariants(productRef, index) : [],
             vector: {
-              attributes: pipelineEmpty,
+              attributes: withAxes ? pipelineFamily : pipelineEmpty,
               brand: pipelineFamily,
               classification: { assignments: 1, hierarchy: 1 },
               codes: pipelineEmpty,
               localized: { revision: 1, state: 'PRESENT' },
-              measurementUnits: pipelineEmpty,
-              members: pipelineEmpty,
+              measurementUnits: withAxes ? pipelineFamily : pipelineEmpty,
+              members: withAxes ? pipelineFamily : pipelineEmpty,
               packages: pipelineEmpty,
               product: 1,
               publicFields: pipelineFamily,
@@ -1207,6 +1249,10 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         });
         if (document?.structured === undefined) {
           return yield* Effect.die('Fixture must build a structured Product');
+        }
+        if (legacy && index === 0) {
+          const { facetDictionary: _dictionary, ...structured } = document.structured;
+          return { ...document, structured };
         }
         return document;
       }),
@@ -1248,8 +1294,13 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         coverage: () =>
           Effect.succeed({
             _tag: 'Ok',
-            value:
-              coverage === 'CURRENT' ? { status: coverage, validFrom: now, validUntil: until } : { status: coverage },
+            value: (
+              {
+                CATCHING_UP: { rejectedProductRefs: [], status: 'CATCHING_UP', validFrom: now, validUntil: until },
+                CURRENT: { status: 'CURRENT', validFrom: now, validUntil: until },
+                STALE: { status: 'STALE' },
+              } as const
+            )[coverage],
           }),
         guest: () =>
           Effect.succeed({
@@ -1324,6 +1375,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
+    index: { memory, profileFingerprint: coreSearchStructuredProfileFingerprint(profile), unit, worker },
     inputs: (name: string) =>
       standIn.steps.flatMap((step) => (step.kind === 'call' && step.name === name ? [step.input] : [])),
     provide: <A, E, R>(read: Effect.Effect<A, E, R>) =>
@@ -1402,7 +1454,11 @@ describe('storefront reads on the discovery pipeline', () => {
 
   it.effect('answers the Products of a listing whose enabled facets have no facet dictionary, facets unavailable', () =>
     Effect.gen(function* enabledFacetCounts() {
-      const pipeline = yield* storefrontPipeline(listingKey);
+      const pipeline = yield* storefrontPipeline(listingKey, { legacy: true });
+      const { memory, unit, worker } = pipeline.index;
+      expect(
+        (yield* memory.projectionStore.readGenerationForWorker(unit, worker)).facetDictionaryBinding,
+      ).toBeUndefined();
       const { evidence, result } = yield* pipeline.provide(
         runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
       );
@@ -1417,9 +1473,169 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
+  it.effect('counts off-page FACET grants and prospective OR additions, never the MATCH-only Brand', () =>
+    Effect.gen(function* prospectiveCounts() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const listing = { ...tableQuery, facets: 'include', pageSize: 1 } as const;
+      const { evidence, result } = yield* pipeline.provide(runStorefrontProductSearch(listing, pipeline.context));
+      expect(evidence).toEqual({ resultCount: 1 });
+      const categoryValues = pipelineCategories.map((categoryRef) => ({
+        count: 1,
+        value: { categoryRef, kind: 'category' },
+      }));
+      expect(result).toMatchObject({
+        facets: {
+          groups: [{ key: { kind: 'category' }, kind: 'values', values: expect.arrayContaining(categoryValues) }],
+          state: 'ready',
+        },
+        products: { total: { value: 2 } },
+      });
+      const selected = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...listing, filters: { categories: pipelineCategories.slice(0, 1) } },
+          pipeline.context,
+        ),
+      );
+      expect(selected.result).toMatchObject({
+        facets: { groups: [{ values: [{ ...categoryValues[1], count: 2 }, categoryValues[0]] }], state: 'ready' },
+        products: { total: { value: 1 } },
+      });
+    }),
+  );
+
+  it.effect('does not answer a guessed MATCH-only Brand filter with a fabricated zero', () =>
+    Effect.gen(function* hiddenBrandFilter() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const filters = { brands: [catalogRef('brand', '9')] };
+      const failure = yield* Effect.flip(
+        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, filters }, pipeline.context)),
+      );
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
+  it.effect('binds exact units and coherent member paths, counting each Product only once', () =>
+    Effect.gen(function* typedFacets() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
+      const color = { definitionRef: colorAxis, values: [red] };
+      const length = { definitionRef: lengthAxis, range: { max: '20.00', min: '20', unitRef: lengthUnit } };
+      const { result } = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...tableQuery, facets: 'include', filters: { attributes: [color, length] } },
+          pipeline.context,
+        ),
+      );
+      expect(result).toMatchObject({
+        facets: {
+          groups: expect.arrayContaining([
+            {
+              key: { definitionRef: colorAxis, kind: 'attribute' },
+              kind: 'values',
+              values: [{ count: 1, value: blue }],
+            },
+            {
+              key: { definitionRef: lengthAxis, kind: 'attribute' },
+              kind: 'range',
+              max: '30',
+              min: '10',
+              unitRef: lengthUnit,
+            },
+          ]),
+          state: 'ready',
+        },
+        products: { hits: [], total: { value: 0 } },
+      });
+      const or = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...tableQuery, facets: 'include', filters: { attributes: [color, { ...color, values: [blue] }] } },
+          pipeline.context,
+        ),
+      );
+      expect(or.result).toMatchObject({
+        facets: {
+          groups: expect.arrayContaining([
+            {
+              key: { definitionRef: colorAxis, kind: 'attribute' },
+              kind: 'values',
+              values: expect.arrayContaining([
+                { count: 2, value: red },
+                { count: 2, value: blue },
+              ]),
+            },
+          ]),
+        },
+        products: { total: { value: 2 } },
+      });
+      const measured = { amount: '20.0', kind: 'measurement', unitRef: lengthUnit } as const;
+      const exact = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...tableQuery, filters: { attributes: [{ definitionRef: lengthAxis, values: [measured] }] } },
+          pipeline.context,
+        ),
+      );
+      expect(exact.result).toMatchObject({ products: { total: { value: 1 } } });
+      expect(exact.result).not.toHaveProperty('facets');
+    }),
+  );
+
+  it.effect('withholds counts, total and continuation while catching up even if no on-page Product was rejected', () =>
+    Effect.gen(function* pendingCounts() {
+      const pipeline = yield* storefrontPipeline(listingKey, { coverage: 'CATCHING_UP' });
+      const { result } = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...tableQuery, facets: 'include', pageSize: 1 }, pipeline.context),
+      );
+      expect(result).toMatchObject({ facets: { state: 'unavailable' }, products: { hits: [expect.anything()] } });
+      expect(result).not.toHaveProperty('products.total');
+      expect(result).not.toHaveProperty('products.next');
+      expect(result).not.toHaveProperty('facets.groups');
+    }),
+  );
+
+  it.effect('reads only live dictionary entries and refuses a publication that moved past the lane', () =>
+    Effect.gen(function* withdrawnFacet() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { memory, profileFingerprint, unit, worker } = pipeline.index;
+      const request = { binding: facetMappingBinding(pipelineFacetOptions), profileFingerprint, unit };
+      expect((yield* memory.projectionStore.readGenerationForWorker(unit, worker)).facetDictionaryBinding).toBe(
+        request.binding,
+      );
+      const read = memory.structuredStore.readFacetDictionary(request, pipelineScope);
+      expect((yield* read).entries).toHaveLength(2);
+      const mismatch = yield* memory.structuredStore.readFacetDictionary(
+        { ...request, binding: facetMappingBinding({ ...pipelineFacetOptions, brand: false }) },
+        pipelineScope,
+      );
+      expect(mismatch.entries).toBeNull();
+      yield* memory.projectionStore.applyChange(
+        {
+          changeKey: 'remove-category-product',
+          mutation: {
+            kind: 'delete',
+            projection: unit.projection,
+            projectionVersion: '2',
+            ref: catalogRef('product', '4'),
+          },
+        },
+        worker,
+      );
+      expect(yield* Effect.flip(read)).toMatchObject({ code: 'core_search_projection_unavailable' });
+      yield* memory.projectionStore.checkpoint(
+        { ...unit, coverage: { current: true }, expectedActiveRevision: '2', expectedInvalidationRevision: '1' },
+        worker,
+      );
+      expect((yield* read).entries).toMatchObject([
+        { facet: 'category', payload: coreSearchStableJson({ categoryRef: pipelineCategories[1], kind: 'category' }) },
+      ]);
+      const failure = yield* Effect.flip(
+        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context)),
+      );
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
   it.effect('answers a listing that leaves facets out without any facets', () =>
     Effect.gen(function* facetsLeftOut() {
-      const pipeline = yield* storefrontPipeline(listingKey);
+      const pipeline = yield* storefrontPipeline(listingKey, { legacy: true });
       const { result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
       expect(result).toMatchObject({ products: { total: { value: 2 } }, state: 'results' });
       expect(result).not.toHaveProperty('facets');
