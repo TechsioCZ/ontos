@@ -1,6 +1,20 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Clock, Config, Console, Duration, Effect, FileSystem, Option, Path, Ref, Schedule, Schema } from 'effect';
+import {
+  Cause,
+  Clock,
+  Config,
+  Console,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Option,
+  Path,
+  Ref,
+  Schedule,
+  Schema,
+} from 'effect';
 import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
@@ -15,7 +29,8 @@ import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
 import type { AttemptRecord } from './measure.mts';
-import { probeRoutes } from './probe.mts';
+import { observeProbeStep, probeRecord, probeRoutes } from './probe.mts';
+import type { ProbeObservation, ProbeProgress } from './probe.mts';
 import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
@@ -318,51 +333,115 @@ interface ProbeReport {
   readonly dryRun: boolean;
   readonly expectedSha: string;
   readonly inFlight: number;
+  readonly observations: readonly ProbeObservation[];
+  readonly pass: false;
   readonly probe: true;
-  readonly records: readonly AttemptRecord[];
+  readonly records: readonly ReturnType<typeof probeRecord>[];
   readonly routes: readonly string[];
+  readonly status: 'complete' | 'dry-run' | 'stopped';
+  readonly timeoutMs: number;
 }
 
-const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
+export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   inFlight: number,
 ) {
-  const questions = new Map(manifest.questions.map((question) => [routeOf(question), question] as const));
-  const routes = [...questions.keys()];
-  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
-  const ready = requireDeployedSha(target, options.expectedSha);
-  const setup = yield* Effect.cached(
-    Effect.gen(function* setupClients() {
-      const credentials = yield* storefrontCredentials(manifest);
-      const staff = yield* signInAll(target, manifest, yield* readPasswords(options.accountsPath));
-      const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
-      return { http: yield* HttpClient.HttpClient, staff, storefrontToken };
+  const questions = [...new Map(manifest.questions.map((question) => [routeOf(question), question] as const)).values()];
+  const routes = questions.map(routeOf);
+  const { dryRun, expectedSha, timeoutMs } = options;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !URL.canParse(options.origin)) {
+    yield* new CapacityTargetError({ reason: 'invalid probe timeout or origin' });
+  }
+  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(timeoutMs) };
+  const progress: ProbeProgress = { observations: [], records: [] };
+  const observe = <A, E, R>(stage: ProbeObservation['stage'], step: Effect.Effect<A, E, R>) =>
+    observeProbeStep(stage, target.timeout, progress, step);
+  const ready = observe('readiness', requireDeployedSha(target, expectedSha));
+  const passwords = yield* Effect.cached(observe('staff-accounts', readPasswords(options.accountsPath)));
+  const staff = new Map<string, StaffSession>();
+  let token = Option.none<CapacityClients['storefrontToken']>();
+  const clients: CapacityClients = {
+    http: yield* HttpClient.HttpClient,
+    staff,
+    // Staff sends never ask for this field. Do not manufacture a credential for a staff-only batch.
+    get storefrontToken() {
+      return Option.getOrThrow(token);
+    },
+  };
+  // Prepare only the selected questions in this batch, serially, before sending any of it.
+  const prepare = (batch: CapacityFixtureManifest['questions']) =>
+    Effect.gen(function* prepareBatch() {
+      for (const question of batch) {
+        if ('account' in question) {
+          if (!staff.has(question.account)) {
+            const account = manifest.staff.accounts.find(({ key }) => key === question.account);
+            const entries = yield* passwords;
+            const password = account === undefined ? undefined : entries.get(account.email);
+            const session = yield* observe(
+              'staff-sign-in',
+              account === undefined || password === undefined
+                ? Effect.fail(new CapacityTargetError({ reason: 'missing probe identity' }))
+                : signInStaff(target, account, password),
+            );
+            staff.set(question.account, session);
+          }
+        } else if (Option.isNone(token)) {
+          const issued = yield* observe(
+            'storefront-auth',
+            storefrontCredentials(manifest).pipe(
+              Effect.flatMap((credentials) => issueStorefrontToken(target, credentials)),
+            ),
+          );
+          token = Option.some(yield* Ref.make(issued));
+        }
+      }
+    });
+  const ask = (question: (typeof questions)[number]) =>
+    runAttempt(target, clients, {
+      cohort: question.cohort,
+      phase: 'mixed',
+      question,
+      sequence: questions.indexOf(question),
+      window: 0,
+    });
+  const result = yield* Effect.exit(
+    probeRoutes(dryRun ? [] : questions, inFlight, ask, dryRun ? Effect.void : ready, {
+      prepare,
+      records: progress.records,
     }),
   );
-  const ask = (route: string) =>
-    Effect.gen(function* askRoute() {
-      const question = questions.get(route);
-      if (question === undefined) {
-        return yield* new CapacityTargetError({ reason: 'missing probe question' });
-      }
-      return yield* runAttempt(target, yield* setup, {
-        cohort: question.cohort,
-        phase: 'mixed',
-        question,
-        sequence: routes.indexOf(route),
-        window: 0,
-      });
-    });
-  const records = yield* probeRoutes(options.dryRun ? [] : routes, inFlight, ask, options.dryRun ? Effect.void : ready);
+  if (Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)) {
+    yield* Effect.interrupt;
+  }
+  const { observations, records } = progress;
   const failed = records.find(({ outcome }) => outcome.kind !== 'answered');
-  const summary = failed === undefined ? 'complete' : `stopped at ${failed.route}: ${failed.outcome.kind}`;
+  const stopped = Exit.isFailure(result) || failed !== undefined;
+  const step = observations.find(({ outcome }) => outcome !== 'ok');
+  let summary = stopped ? 'probe stopped before completion' : 'complete';
+  if (failed !== undefined) {
+    summary = `stopped at ${failed.route}: ${failed.outcome.kind}`;
+  } else if (step !== undefined) {
+    summary = `stopped at ${step.stage}: ${step.outcome}`;
+  }
+  const completed = dryRun ? 'dry-run' : 'complete';
   yield* writeReport(
     options,
-    { dryRun: options.dryRun, expectedSha: options.expectedSha, inFlight, probe: true, records, routes },
-    `Search route probe${options.dryRun ? ' dry run' : ''}: ${summary}; no capacity verdict.`,
+    {
+      dryRun,
+      expectedSha,
+      inFlight,
+      observations,
+      pass: false,
+      probe: true,
+      records: records.map(probeRecord),
+      routes,
+      status: stopped ? 'stopped' : completed,
+      timeoutMs,
+    },
+    `Search route probe${dryRun ? ' dry run' : ''}: ${summary}; no capacity verdict.`,
   );
-  if (failed !== undefined) {
+  if (stopped) {
     yield* new CapacityTargetError({ reason: summary });
   }
 });
