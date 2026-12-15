@@ -60,9 +60,10 @@ Counterparty access, customer-facing history, and their relationships. It is not
 Contract Identity, database aggregate, Party type, Permission, or per-purchase context.
 
 **Commerce Purchasing Context** — Trusted context for one Current purchase. It identifies Tenant,
-Selling Legal Entity, Channel, Storefront, Commerce Market, Purchasing Subject, acting Principal or
-Guest, Cart, locale, Current choices, and operation time needed by the decision. It is resolved per
-operation and is not a durable profile or authorization grant. Client-supplied identifiers are
+Selling Legal Entity, Channel, Storefront, Commerce Market, the **Purchasing Subject** and acting
+Principal or the **Guest Purchase Context** and acting **Guest**, the proposed purchase or existing
+**Cart**, locale, choices and operation time needed by the decision. It is resolved per operation
+and is not a durable profile or authorization grant. Client-supplied identifiers are
 requests to resolve context, never trusted authority. Storefront may be present for routing,
 presentation, audit, security, or Market resolution, but it is not a Pricing monetary selector.
 
@@ -1024,6 +1025,9 @@ Quantity in a trusted Commerce Purchasing Context, retaining rule/assignment rev
 basis. It distinguishes permitted quantity, known violated commercial conditions and explicit
 missing/conflicting/unverifiable inputs. It never silently changes the requested Quantity or creates
 Permission, Price, Availability or an Order.
+Within a **Cart**, the rule applies to the total of Catalog-prepared quantities for selections
+whose equivalence and quantity basis **Catalog** confirms, preserving each independent
+**Purchase Demand Occurrence**.
 
 ## Editorial Content
 
@@ -1150,9 +1154,10 @@ Permissions, commercial checks, and independent approval policies still apply.
 than the Effective Purchase Limit. It requires a Purchase Approval Request and is not rejection,
 blocking, approval, or an Order.
 
-**Purchase Approval Trigger** — Boundary transition from Approval Required into Purchasing Approval.
-It is the canonical meaning previously described by the planning alias `Approval Threshold`; there
-is no second stored Approval Threshold amount or currency.
+**Purchase Approval Trigger** — Amount-driven transition from **Approval Required** into
+**Purchasing Approval**, with no second stored threshold amount or currency. An independent
+**Customer Commerce Policy** can still require approval for a purchase **Within Limit**.
+_Avoid_: Approval Threshold, treating Within Limit as an exemption from every approval policy.
 
 **Purchase Demand Occurrence** — Stable immutable value identity for one independent demand occurrence in one exact prospective purchase, carrying one exact Catalog Selection and requested Quantity + Unit. The same occurrence identity is preserved into the Order Acceptance Decision Bundle and is the upstream identity consumed by Pricing and Inventory; equal-valued occurrences remain distinct.
 _Avoid_: array position as identity, assuming Cart line identity is automatically equivalent, Pricing Line owning the occurrence identity, or merging equal Catalog Selection + Quantity values.
@@ -1406,6 +1411,9 @@ Selection; no historical SKU, successor relation, Set component, Package Content
 Configuration rule silently substitutes a Current alternative. Current Permissions, Assortment,
 Quantities, Pricing, Availability, currency, Invoice Recipient, Delivery Destination, Payment Terms,
 Purchase Limits and approval policy apply; historical terms and authority are not reinstated.
+Replacing any open **Cart**, even an empty one, requires explicit confirmation of that exact
+**Cart Revision**. Only successful creation with at least one admitted line closes the previous
+**Cart** as part of the same change.
 
 **Assisted Support** — Audited staff capability exposing customer context without silently assuming
 customer identity. Customer-affecting Actions remain explicit and attributed to the operator.
@@ -1637,13 +1645,62 @@ Available, and Availability does not own Inventory Reservation guarantees, exact
 Destination/carrier/method decisions, or Order acceptance. Detailed canonical language lives in
 [Availability](../availability/CONTEXT.md).
 
-**Cart** — Mutable prospective collection of Catalog Selections, Quantities and Current choices in
-one Commerce Purchasing Context. Incomplete preparation may be retained but is not a validated
-complete selection for submission. A Cart is not an Order, approval, Reservation Confirmation,
-quotation or Accepted historical fact.
+**Cart** — Mutable prospective purchase holding **Purchase Demand Occurrences** and explicit
+choices in one **Cart Scope**. The first successful addition, **Repeat Order** or a transfer
+without an existing target opens a Cart. Removing the last line leaves it open and closure is final.
+_Avoid_: **Order**, **Pricing Quotation**, **Reservation Confirmation**, approval, saved list.
 
-**Checkout** — Process coordinating Current validation, customer choices, Cart submission and the
-handoff to Purchasing Approval or Order Commitment Gate. It owns no source facts or resulting Order.
+**Cart Scope** — Stable combination of Tenant, **Selling Legal Entity**, Channel, Storefront,
+**Commerce Market** and either the exact **Purchasing Subject** and acting Principal or the
+**Guest** with verified continuity. At most one customer Cart is open per scope, even across
+devices, and each operation requires a fresh **Commerce Purchasing Context** and authority.
+_Avoid_: shared Counterparty basket, locale or price as Cart identity, possession as permission.
+
+**Cart Draft** — Working representation of the same **Cart**, including retained preparation
+that may be incomplete or no longer valid. A new addition requires an exact **Catalog Selection**,
+valid **Quantity** and **Unit**, affirmative **Assortment** purchase eligibility and **Availability**
+for the demand, and verified **Pricing** for the resulting purchase.
+
+**Cart Revision** — Immutable state of a **Cart** after one successful change of intent or lifecycle.
+A read, a fresh commercial evaluation or recovery of the same change creates no new revision.
+
+**Cart Line** — Presentation of a requested selection and quantity in a **Cart**. A material change
+to the selection, requested **Quantity** or **Unit** creates a new **Purchase Demand Occurrence**
+while unchanged and independently equal occurrences retain their distinct identities.
+_Avoid_: row position, SKU or **Pricing Line** as demand identity.
+
+**Cart Readiness** — Current decision on entering **Checkout** with one authorized, non-empty,
+open **Cart Revision**. It requires valid selections and quantities, purchase eligibility,
+**Availability**, applicable whole-purchase **Pricing** or a matching valid **Pricing Quotation**,
+verified prospective merchandise tax, usable currency, and resolved required choices and
+**Price Reconfirmation**. An unchosen **Payment Term** is required here only if a necessary
+commercial decision depends on it. Shipping and final **Payment Method** selection belong to
+**Checkout**.
+_Avoid_: a durable status, final **Purchase Payable Amount**, permission to submit, stock protection.
+
+**Cart Expiration** — Final closure at the inactivity limit measured from the last successful
+change of purchase intent. **Guest session** expiry ends access through that session independently,
+and closure makes content subject to retention review without implying immediate erasure.
+
+**Guest-to-Retail Cart Transfer** — Authorized transfer of a **Guest** purchase intent into the
+**Cart Scope** of a **Retail Customer** after validation there, closing the source only on success.
+If both Carts contain lines, the user chooses one set of contents, without an automatic merge
+or transfer of authority, prices or identity.
+_Avoid_: **Guest Order Claim**, account linking, replacing a Cart merely on sign-in.
+
+**Preapproval Cart Observation** — Evidence of an exact open **Cart Revision** and acting
+**Counterparty Buyer** for preparing a **Purchase Proposal Revision**. It neither freezes
+the Cart nor grants approval.
+
+**Final Cart Candidate** — Frozen purchase derived from one approved **Purchase Proposal Revision**
+and its exact source **Cart Revision** on the approved Counterparty path. Creating it closes that
+Cart atomically before **Order** acceptance, and recovery preserves the original candidate and
+**Order Commitment Time**.
+_Avoid_: general Cart read, submission by every channel, proof of Order acceptance.
+
+**Checkout** — Process coordinating **Current** validation, choices, **Cart** submission and the
+handoff to **Purchasing Approval** or the **Order Commitment Gate**. Entry leaves the Cart editable,
+and submission requires the exact confirmed revision and revalidation of affected choices.
 
 **Order** — Durable Accepted purchase and Snapshot of Accepted Catalog Selections, Quantities,
 commercial terms, source evidence and Actor attribution. It remains the System of Record for the

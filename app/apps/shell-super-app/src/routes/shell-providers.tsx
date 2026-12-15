@@ -1,3 +1,4 @@
+import { FormRegistry } from '@app/core-runtime/ui/form';
 import { Toaster } from '@techsio/ui-kit/molecules/toast';
 import type { ReactNode } from 'react';
 
@@ -6,8 +7,8 @@ import type { ReactNode } from 'react';
  * module's `toaster.create` or `useToast()` reaches this one toast region.
  */
 export const ShellProviders = ({ children }: { readonly children: ReactNode }) => (
-  <>
+  <FormRegistry>
     {children}
     <Toaster />
-  </>
+  </FormRegistry>
 );
