@@ -5,9 +5,13 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
-import { startDiscoveryCursor } from '../../integration/support/commerce-search-discovery-cursor.mts';
+import {
+  startDiscoveryCursor,
+  verifyDiscoveryRevocation,
+} from '../../integration/support/commerce-search-discovery-cursor.mts';
 import { runDiscoveryPrivateFacts } from '../../integration/support/commerce-search-discovery-private-facts.mts';
 import { runDiscoveryStaffRefusal } from '../../integration/support/commerce-search-discovery-staff-refusal.mts';
+import { detailJourney } from './commerce-search-discovery-detail.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
 
 const ready = { items: [], state: 'ready' };
@@ -56,7 +60,8 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     replies(() => 'REQUEST_INVALID'),
   );
   const restart = 'SEARCH_RESTART_REQUIRED';
-  const pages = [page(0, 'h'), page(2, '1'), restart, restart, restart, page(0, '5')] as const;
+  const denied = { items: [], sort: 'RELEVANCE', state: 'results' };
+  const pages = [page(0, 'h'), page(2, '1'), restart, restart, restart, page(0, '5'), restart, denied, denied] as const;
   let index = 0;
   const cursorClient = replies(() => {
     const response = pages[index];
@@ -68,5 +73,7 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   });
   const { afterActivation } = yield* startDiscoveryCursor(input).pipe(cursorClient);
   const cursorProof = yield* afterActivation(configurationProof).pipe(cursorClient);
-  return { cursorProof, privateFactsProof, staffRefusalProof };
+  const detailProof = yield* detailJourney(projectionRevision).run;
+  const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof).pipe(cursorClient);
+  return { cursorProof, detailProof, privateFactsProof, revocationProof, staffRefusalProof };
 });

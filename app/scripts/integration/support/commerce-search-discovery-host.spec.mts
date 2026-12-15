@@ -34,7 +34,7 @@ import {
 } from './commerce-search-discovery-catalog.mts';
 import { activateDiscoveryProductsOnly } from './commerce-search-discovery-configuration.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
-import { startDiscoveryCursor } from './commerce-search-discovery-cursor.mts';
+import { startDiscoveryCursor, verifyDiscoveryRevocation } from './commerce-search-discovery-cursor.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
 import { runDiscoveryGroups, runDiscoveryProductsOnly } from './commerce-search-discovery-groups.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
@@ -45,6 +45,7 @@ import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authori
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
+import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
@@ -231,7 +232,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const catalog = yield* seedDiscoveryCatalog(access);
   const limitProductIds = yield* seedDiscoveryLimitProducts(access);
   const packaging = yield* seedDiscoveryPackage(access, catalog);
-  const categories = yield* seedDiscoveryCategories(access);
+  const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
   const { marketId, revokeVisibility } = yield* seedDiscoveryPolicy({
     ...access,
@@ -297,6 +298,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     tenantId,
   };
   const gtinProof = yield* runDiscoveryPackage(gtin);
+  const questionsProof = yield* runDiscoveryQuestions(groups);
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
   const retailProof = yield* runDiscoveryRetail({
     ...client,
@@ -336,6 +338,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       Effect.mapError(() => new Error('D24: visibility replacement unavailable')),
     ),
   });
+  const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
   return {
     catalog,
     composition: host.composition,
@@ -348,7 +351,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     privateFactsProof,
     productsOnlyProof,
     projectionRevision,
+    questionsProof,
     retailProof,
+    revocationProof,
     staffRefusalProof,
   };
 });

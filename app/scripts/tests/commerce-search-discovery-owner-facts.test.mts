@@ -31,9 +31,10 @@ const observe = (effect = projection()) =>
   runDiscoveryOwnerAction(projectionAction, RequestSearchProjectionWorkResultSchema, effect);
 
 describe('Discovery fixture governed Action receipts', () => {
-  it.effect('recognizes Content, Assortment and Search conflicts without exposing owner details', () =>
+  it.effect('recognizes owner conflicts without exposing owner details', () =>
     Effect.gen(function* conflicts() {
       for (const [action, tag] of [
+        ['add-product-category-assignment', 'AddProductCategoryAssignmentActionConflictProblem'],
         ['create-rule-revision', 'CreateRuleRevisionActionConflictProblem'],
         ['replace-applicability-binding', 'ReplaceApplicabilityBindingActionConflictProblem'],
         ['change-selection', 'ChangeSelectionActionConflictProblem'],

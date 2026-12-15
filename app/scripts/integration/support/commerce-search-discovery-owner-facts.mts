@@ -6,6 +6,7 @@ import type { HttpApiGroup } from 'effect/http-api';
 import { HttpApi, HttpApiMiddleware, HttpApiSchema } from 'effect/http-api';
 
 import { ActivatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/activate-package-definition-action.ts';
+import { AddProductCategoryAssignmentActionApi } from '../../../verticals/catalog/shared/apis/add-product-category-assignment-action.ts';
 import { ConfirmGtinActionApi } from '../../../verticals/catalog/shared/apis/confirm-gtin-action.ts';
 import { CreatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-package-definition-action.ts';
 import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
@@ -55,6 +56,7 @@ const actionContract = <Id extends string, Groups extends HttpApiGroup.Constrain
 const actionApis = {
   'activate-package-definition': actionContract(ActivatePackageDefinitionActionApi),
   'activate-storefront-search-configuration': actionContract(ActivateStorefrontSearchConfigurationActionApi),
+  'add-product-category-assignment': actionContract(AddProductCategoryAssignmentActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
   'change-selection': actionContract(ChangeSelectionActionApi),

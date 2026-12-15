@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   executeActivatePackageDefinitionWithAuthorization,
+  executeAddProductCategoryAssignmentWithAuthorization,
   executeConfirmGtinWithAuthorization,
   executeCreatePackageDefinitionWithAuthorization,
   executeCreateProductUnitWithAuthorization,
@@ -20,6 +21,7 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
 import { ActivatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/activate-package-definition.ts';
+import { AddProductCategoryAssignmentResultSchema } from '../../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
 import { CreatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-package-definition.ts';
 import { CreateProductUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-product-unit.ts';
@@ -421,6 +423,7 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
 
 export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(function* seedCategories(
   access: DiscoveryCatalogAccess,
+  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;
@@ -462,11 +465,28 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const hiddenCategory = hidden.decision.resourceId;
   const limits = yield* Effect.all(discoveryLimitCorpus.categories.map(create));
   const limitCategoryIds: readonly string[] = limits.map(({ decision }) => decision.resourceId);
+  const browse = yield* create('Keramika');
+  const browseCategory = browse.decision.resourceId;
+  const scope = { moduleId: 'commerce.catalog', tenantId } as const;
+  const categoryRef = { ...scope, resourceId: browseCategory, resourceType } as const;
+  const productRef = { ...scope, resourceId: catalog.permitted, resourceType: 'commerce.catalog.product' } as const;
+  const assignAction = 'add-product-category-assignment';
+  const assignment = yield* act(assignAction, AddProductCategoryAssignmentResultSchema, (...args) =>
+    executeAddProductCategoryAssignmentWithAuthorization({ categoryRef, productRef, reason }, ...args),
+  );
+  if (
+    !assignment.changed ||
+    assignment.assignmentRevision !== 1 ||
+    !sameProduct(assignment.productRef, productRef) ||
+    !sameResource(assignment.categoryRef, categoryRef)
+  ) {
+    return yield* unexpected(assignAction);
+  }
   const effectiveFrom = yield* DateTime.now;
   const grant = (
     resourceId: string,
     dimensions: { field: 'CATEGORY_IDENTITY' } | { field: 'CATEGORY_LABEL'; language: typeof locale },
-    use: 'DISPLAY' | 'MATCH',
+    use: 'DISPLAY' | 'MATCH' | 'FACET',
   ) =>
     ({
       decision: {
@@ -490,7 +510,9 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
     permitted,
     hidden,
     ...limits,
-    ...[permittedCategory, ...limitCategoryIds].flatMap((id) => [
+    browse,
+    grant(browseCategory, { field: 'CATEGORY_IDENTITY' }, 'FACET'),
+    ...[permittedCategory, ...limitCategoryIds, browseCategory].flatMap((id) => [
       grant(id, { field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
       grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
       grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
@@ -506,5 +528,5 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   ) {
     return yield* unexpected(authorityAction);
   }
-  return { hiddenCategory, limitCategoryIds, permittedCategory };
+  return { browseCategory, hiddenCategory, limitCategoryIds, permittedCategory };
 });

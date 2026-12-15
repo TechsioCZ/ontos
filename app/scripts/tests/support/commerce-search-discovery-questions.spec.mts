@@ -1,0 +1,124 @@
+import { randomUUID } from 'node:crypto';
+
+import { Effect, Match, Schema } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
+import { expect } from 'effect-rstest';
+
+import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { runDiscoveryQuestions } from '../../integration/support/commerce-search-discovery-questions.mts';
+import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
+import { exactSku, title } from './commerce-search-discovery-retail.spec.mts';
+import type { Reply } from './commerce-search-discovery-retail.spec.mts';
+
+export const sku = '  NaTiVe-MuG-Cs-001  ';
+export const gtin = '  4006381333931  ';
+export const invalid = 'x'.repeat(201);
+export const routes = ['product-searches', 'searches', 'search-suggestions'] as const;
+const queries = [
+  sku,
+  'NATIVEMUGCS001',
+  'NATIVE-MUG-CS-1',
+  'NATIVF-MUG-CS-001',
+  gtin,
+  '4006381333948',
+  '4006381333932',
+  '   ',
+  invalid,
+  'zzqvnotfound',
+];
+const browseCategory = randomUUID();
+const locale = 'cs-CZ';
+const matrix: { query?: string; route: string }[] = [
+  ...queries.flatMap((query) => routes.map((route) => ({ query, route }))),
+  { route: routes[0] },
+];
+const attributed = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
+const ready = { items: [], state: 'ready' };
+const answer = (route: string, query: string | undefined): Schema.JsonObject => {
+  if (query === '   ') {
+    return { state: 'empty_query' };
+  }
+  const items = [];
+  if (query === undefined) {
+    items.push({ ...title, matches: [{ filter: 'CATEGORY', kind: 'filter' }] });
+  }
+  if (query === sku) {
+    items.push(exactSku);
+  }
+  if (query === gtin) {
+    items.push(attributed);
+  }
+  const products = { items, total: items.length };
+  if (route === routes[0]) {
+    return { ...products, sort: 'RELEVANCE', state: 'results' };
+  }
+  if (route === 'searches') {
+    return { categories: ready, content: ready, products, state: 'results' };
+  }
+  return {
+    groups: [
+      { group: 'PRODUCTS', items },
+      { group: 'CATEGORIES', items: [] },
+      { group: 'CONTENT', items: [] },
+    ],
+    state: 'suggestions',
+  };
+};
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
+  projectionRevision: string,
+  change: (route: string, query: string | undefined, reply: Reply, correlation: string) => Reply,
+) {
+  const remaining = [...matrix];
+  const seen = new Set<string>();
+  const client = HttpClient.make((request, url) =>
+    Effect.gen(function* respond() {
+      expect(request.method).toBe('POST');
+      expect(request.headers['authorization']).toBe('Bearer offline-category-bearer');
+      expect(request.headers['ontos-channel']).toBe('B2C');
+      expect(request.headers['ontos-customer-session']).toBeUndefined();
+      expect(request.headers['cookie']).toBeUndefined();
+      const correlation = request.headers['x-correlation-id'] ?? '';
+      expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(correlation)).toBe(true);
+      expect(seen.has(correlation)).toBe(false);
+      seen.add(correlation);
+      const payload = yield* Match.value(request.body).pipe(
+        Match.tag('Uint8Array', (encoded) => Effect.succeed(decode(new TextDecoder().decode(encoded.body)))),
+        Match.orElse(() => Effect.die('Expected JSON question')),
+      );
+      const index = remaining.findIndex(
+        ({ query, route }) =>
+          url.href === `${groupFixture.d24BaseUrl}/storefront/v1/${route}` && query === payload['query'],
+      );
+      const question = remaining[index];
+      if (question === undefined) {
+        return yield* Effect.die('Unexpected or repeated D24 question');
+      }
+      remaining.splice(index, 1);
+      const { query, route } = question;
+      expect(payload).toStrictEqual(
+        query === undefined ? { filters: { categoryIds: [browseCategory] }, locale } : { locale, query },
+      );
+      const id = randomUUID();
+      const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': id });
+      if (query === invalid) {
+        headers.set('content-type', 'application/problem+json; charset=utf-8');
+      }
+      const body =
+        query === invalid ? yield* makeStorefrontProblem({ code: 'REQUEST_INVALID' }, id) : answer(route, query);
+      const reply = change(route, query, { body, headers, status: query === invalid ? 400 : 200 }, correlation);
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json(reply.body, { headers: reply.headers, status: reply.status }),
+      );
+    }),
+  );
+  const proof = yield* runDiscoveryQuestions({ ...groupFixture, browseCategory, projectionRevision }).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+  );
+  expect(remaining).toStrictEqual([]);
+  return proof;
+});
+
+export const questionObservations = (projectionRevision: string) =>
+  observeQuestions(projectionRevision, (_route, _query, reply) => reply);

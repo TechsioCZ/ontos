@@ -44,6 +44,7 @@ const capabilityKeys = [
   'commerce.search.storefront-search-configuration.activate',
   'commerce.cart.population-authority.initialize',
   'commerce.catalog.product-category.create',
+  'commerce.catalog.product-category-assignment.add',
   'commerce.catalog.product.create',
   'commerce.catalog.variant-axes.govern',
   'commerce.catalog.variant-combination.confirm',
