@@ -13,6 +13,9 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import { isDiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
+import type { DiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
+import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import { discoveryConfigurationRevision } from './commerce-search-discovery-configuration.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import {
@@ -91,6 +94,7 @@ export const historicalSkuScenarioKey = 'commerce/#1706/H3-03/d24/NATIVE_COMPOSI
 export const dualMatchScenarioKey = 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION';
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const publicationScenarioKey = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
+export const compatibilityScenarioKey = 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
@@ -107,6 +111,7 @@ const scenarios = {
   allOmitted: { ...outcomes, key: allOmittedScenarioKey },
   attributedGtin: { ...correctness, key: attributedGtinScenarioKey },
   blank: { ...outcomes, key: blankScenarioKey },
+  compatibility: { ...correctness, key: compatibilityScenarioKey },
   cursor: { ...isolation, key: cursorScenarioKey },
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
@@ -169,6 +174,12 @@ interface LocaleObservation {
   readonly englishProjectionRevision: string;
   readonly localeProof: DiscoveryLocaleProof;
 }
+interface CompatibilityObservation {
+  readonly axis: DiscoveryAxis;
+  readonly compatibilityProof: DiscoveryCompatibilityProof;
+  readonly limitProductIds: readonly string[];
+  readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
+}
 interface DualMatchObservation {
   readonly dualVariantId: string;
   readonly limitProductIds: readonly string[];
@@ -180,6 +191,7 @@ interface BrowseObservation {
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
   DualMatchObservation &
+  CompatibilityObservation &
   BrowseObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
@@ -188,7 +200,6 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
     readonly guestProof: DiscoveryGuestProof;
     readonly omissionProof: DiscoveryOmissionProof;
     readonly orderProof: DiscoveryOrderProof;
-    readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
     readonly publicationProof: DiscoveryPublicationProof;
     readonly questionsProof: DiscoveryQuestionsProof;
@@ -224,12 +235,11 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (ProductsOnlyObservation &
         LocaleObservation & { readonly cursorProof: DiscoveryCursorProof } & (
           | { readonly scenario: 'localeChanged' }
-          | {
+          | (CompatibilityObservation & {
               readonly guestProof: DiscoveryGuestProof;
-              readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
               readonly retailProof: DiscoveryRetailProof;
               readonly scenario: 'retry';
-            }
+            })
         ))
     | (ProductsOnlyObservation & {
         readonly cursorProof: DiscoveryCursorProof;
@@ -268,6 +278,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
         readonly scenario: 'unavailable';
       })
+    | (ProductsOnlyObservation & CompatibilityObservation & { readonly scenario: 'compatibility' })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
@@ -279,6 +290,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
 type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
 
 const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
+  const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'blueValue', 'redSku'];
+  if (scenario === 'compatibility') {
+    return ['setProduct6', ...colorControls];
+  }
   if (scenario === 'publication') {
     return ['currentPage', 'successorDraft', 'withdrawnPage'];
   }
@@ -315,6 +330,9 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   if (scenario === 'revoked' || scenario === 'localeChanged') {
     labels.push(...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`));
   }
+  if (scenario === 'retry') {
+    labels.push(...colorControls);
+  }
   if (scenario === 'historicalSku') {
     labels.push('formerSku');
   }
@@ -348,6 +366,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
   input.scenario === 'order' ||
   input.scenario === 'partialOmission' ||
   input.scenario === 'allOmitted' ||
+  input.scenario === 'compatibility' ||
   input.scenario === 'retry' ||
   input.scenario === 'localeChanged'
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
@@ -484,34 +503,52 @@ const verifyDetailAnswers = Effect.fnUntraced(function* verifyDetailAnswers(
   return { caseCount: input.scenario === 'partialOmission' ? 2 : 3, observations: { httpStatus: 200 } };
 });
 
+const verifyLocaleAnswers = Effect.fnUntraced(function* verifyLocaleAnswers(
+  input: Extract<DiscoveryAnswers, LocaleObservation>,
+) {
+  if (
+    !servingRevision(input.englishProjectionRevision) ||
+    !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
+    !isDiscoveryLocaleProof(input.localeProof, input.cursorProof, input.englishProjectionRevision)
+  ) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'retry') {
+    if (
+      !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
+      !isDiscoveryRetailProof(input.retailProof, input.catalog, input.projectionRevision)
+    ) {
+      return yield* rejected();
+    }
+    // Enrollment retry (2), same signed session before/after revocation (4), first/next and
+    // stale/fresh across activation (4), locale switch (4), three Full/Suggest pairs per policy (12),
+    // and the very same conflicting SKU/filter query before and after the I4 policy change (2).
+    return { caseCount: 28, observations: {} };
+  }
+  // Valid Czech continuation, English replay refusal, empty Czech query and exact localized SKU.
+  return { caseCount: 4, observations: {} };
+});
+
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
   input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
 ) {
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
-  if (input.scenario === 'localeChanged' || input.scenario === 'retry') {
+  if (input.scenario === 'compatibility' || input.scenario === 'retry') {
     if (
-      !servingRevision(input.englishProjectionRevision) ||
-      !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
-      !isDiscoveryLocaleProof(input.localeProof, input.cursorProof, input.englishProjectionRevision)
+      !isDiscoveryCompatibilityProof(input.compatibilityProof, input) ||
+      !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
     ) {
       return yield* rejected();
     }
-    if (input.scenario === 'retry') {
-      if (
-        !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
-        !isDiscoveryRetailProof(input.retailProof, input.catalog, input.projectionRevision) ||
-        !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
-      ) {
-        return yield* rejected();
-      }
-      // Enrollment retry (2), same signed session before/after revocation (4), first/next and
-      // stale/fresh across activation (4), locale switch (4), three Full/Suggest pairs per policy (12).
-      return { caseCount: 26, observations: {} };
+    if (input.scenario === 'compatibility') {
+      // Blue browse, matching red SKU and split red/blue witnesses on both sides of the activation.
+      return { caseCount: 6, observations: { httpStatus: 200 } };
     }
-    // Valid Czech continuation, English replay refusal, empty Czech query and exact localized SKU.
-    return { caseCount: 4, observations: {} };
+  }
+  if (input.scenario === 'localeChanged' || input.scenario === 'retry') {
+    return yield* verifyLocaleAnswers(input);
   }
   if (input.scenario === 'unavailable') {
     if (
@@ -686,6 +723,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
     [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
     [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
+    [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
     [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
     [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
     [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],

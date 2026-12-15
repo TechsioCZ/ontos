@@ -14,6 +14,7 @@ import {
 } from '../../integration/support/commerce-search-discovery-cursor.mts';
 import { runDiscoveryPrivateFacts } from '../../integration/support/commerce-search-discovery-private-facts.mts';
 import { runDiscoveryStaffRefusal } from '../../integration/support/commerce-search-discovery-staff-refusal.mts';
+import { axis } from './commerce-search-discovery-compatibility.spec.mts';
 import { detailJourney } from './commerce-search-discovery-detail.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
 import { exactSku } from './commerce-search-discovery-retail.spec.mts';
@@ -36,7 +37,19 @@ const orderPage = (offset: number) => ({
   sort: 'TITLE_ASC',
   state: 'results',
 });
-const healthyOrder = { facets: ready, total: 6 };
+const healthyOrder = {
+  facets: {
+    items: [
+      {
+        key: { attributeId: axis.attributeId, kind: 'attribute' },
+        kind: 'values',
+        values: [axis.redId, axis.blueId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } })),
+      },
+    ],
+    state: 'ready',
+  },
+  total: 6,
+};
 
 const replies = (answer: (url: URL) => object | 'REQUEST_INVALID' | 'SEARCH_RESTART_REQUIRED') =>
   Effect.provideService(
@@ -63,7 +76,7 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   projectionRevision: string,
   configurationProof: DiscoveryConfigurationProof,
 ) {
-  const input = { ...groupFixture, projectionRevision };
+  const input = { ...groupFixture, axis, projectionRevision };
   const privateFactsProof = yield* runDiscoveryPrivateFacts({
     ...input,
     draftRevisionId: input.content.draftRevisionId,

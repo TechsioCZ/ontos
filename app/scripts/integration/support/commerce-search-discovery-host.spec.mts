@@ -37,6 +37,7 @@ import {
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
+import { startDiscoveryCompatibility } from './commerce-search-discovery-compatibility.mts';
 import { seedDiscoveryContent, startDiscoveryPublication } from './commerce-search-discovery-content.mts';
 import {
   startDiscoveryCursor,
@@ -279,7 +280,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   const { catalog, permittedSources } = yield* seedDiscoveryCatalog(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const { dualVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
+  const { axis, dualVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
     access,
     definitionRef,
     population.generation,
@@ -403,10 +404,12 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
-  const cursor = yield* startDiscoveryCursor(groups);
+  const finishCompatibility = yield* startDiscoveryCompatibility({ ...groups, axis, groupsProof });
+  const cursor = yield* startDiscoveryCursor({ ...groups, axis });
   const configuration = { ...access, groupsProof, storefrontAppId };
   const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
   const cursorProof = yield* cursor.afterActivation(configurationProof);
+  const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
   const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision);
   const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
@@ -451,9 +454,11 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     }),
   });
   return {
+    axis,
     browseCategory: categories.browseCategory,
     browseChild: categories.browseChild,
     catalog,
+    compatibilityProof,
     composition: host.composition,
     configurationProof,
     cursorProof,

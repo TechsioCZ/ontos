@@ -9,6 +9,10 @@ import { ActivatePackageDefinitionActionApi } from '../../../verticals/catalog/s
 import { AddProductCategoryAssignmentActionApi } from '../../../verticals/catalog/shared/apis/add-product-category-assignment-action.ts';
 import { ConfirmGtinActionApi } from '../../../verticals/catalog/shared/apis/confirm-gtin-action.ts';
 import { CreateAttributeDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-attribute-definition-action.ts';
+import { CreateControlledAttributeValueActionApi } from '../../../verticals/catalog/shared/apis/create-controlled-attribute-value-action.ts';
+import { CreateVariantActionApi as CreateCatalogVariantActionApi } from '../../../verticals/catalog/shared/apis/create-variant-action.ts';
+import { GovernVariantAllowedValuesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-allowed-values-action.ts';
+import { SetVariantAttributeOverrideActionApi } from '../../../verticals/catalog/shared/apis/set-variant-attribute-override-action.ts';
 import { CreatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-package-definition-action.ts';
 import { CreateProductTypeActionApi } from '../../../verticals/catalog/shared/apis/create-product-type-action.ts';
 import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
@@ -71,12 +75,14 @@ const actionApis = {
   'add-product-category-assignment': actionContract(AddProductCategoryAssignmentActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
+  'catalog-create-variant': actionContract(CreateCatalogVariantActionApi),
   'change-selection': actionContract(ChangeSelectionActionApi),
   'confirm-gtin': actionContract(ConfirmGtinActionApi),
   'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
   'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
   'create-attribute-definition': actionContract(CreateAttributeDefinitionActionApi),
   'create-content': actionContract(CreateContentActionApi),
+  'create-controlled-attribute-value': actionContract(CreateControlledAttributeValueActionApi),
   'create-market': actionContract(CreateMarketActionApi),
   'create-package-definition': actionContract(CreatePackageDefinitionActionApi),
   'create-product': actionContract(CreateProductActionApi),
@@ -89,6 +95,7 @@ const actionApis = {
   'decide-product-type-unnecessary': actionContract(DecideProductTypeUnnecessaryActionApi),
   'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
   'govern-product-attribute-applicability': actionContract(GovernProductAttributeApplicabilityActionApi),
+  'govern-variant-allowed-values': actionContract(GovernVariantAllowedValuesActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
   'initialize-population-authority': actionContract(InitializePopulationAuthorityActionApi),
   'publish-revision': actionContract(PublishRevisionActionApi),
@@ -103,6 +110,7 @@ const actionApis = {
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),
   'set-product-unit-target-divisibility': actionContract(SetProductUnitTargetDivisibilityActionApi),
+  'set-variant-attribute-override': actionContract(SetVariantAttributeOverrideActionApi),
   'update-product': actionContract(UpdateProductActionApi),
   'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
   'withdraw-publication': actionContract(WithdrawPublicationActionApi),

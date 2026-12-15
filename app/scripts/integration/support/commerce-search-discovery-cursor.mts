@@ -9,6 +9,7 @@ import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
+import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
@@ -19,6 +20,7 @@ import type { verifyDiscoveryListing } from './commerce-search-discovery-host-as
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
 type Omitted = 0 | 1 | 2;
 interface Input {
+  readonly axis: DiscoveryAxis;
   readonly bearer: Redacted.Redacted;
   readonly catalog: Catalog;
   readonly d24BaseUrl: string;
@@ -202,9 +204,14 @@ export const verifyDiscoveryRevocation = Effect.fnUntraced(function* verifyDisco
 });
 
 export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCursor(input: Input) {
-  const { catalog, limitProductIds, projectionRevision } = input;
+  const { axis, catalog, limitProductIds, projectionRevision } = input;
   const names = new Map(limitProductIds.map((id, index) => [id, products[index]]));
-  if (names.size !== products.length || limitProductIds.length !== products.length) {
+  if (
+    axis.productId !== limitProductIds[5] ||
+    axis.redId === axis.blueId ||
+    names.size !== products.length ||
+    limitProductIds.length !== products.length
+  ) {
     return yield* Effect.fail(failure());
   }
   const correlations = new Set<string>();
@@ -328,16 +335,23 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       yield* Effect.fail(failure());
     }
   });
-  const ready = (offset: number) => ({ ...listing(offset), facets: { items: [], state: 'ready' }, total: 6 });
+  const key = { attributeId: axis.attributeId, kind: 'attribute' };
+  const buckets = [axis.redId, axis.blueId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } }));
+  // SQL breaks count ties by value key, but the storefront contract assigns no bucket order.
+  const ready = (body: Schema.JsonObject, offset: number, nextCursor?: string) =>
+    [buckets, buckets.toReversed()].some((values) => {
+      const expected = {
+        ...listing(offset),
+        facets: { items: [{ key, kind: 'values', values }], state: 'ready' },
+        total: 6,
+      };
+      return isDeepStrictEqual(body, nextCursor === undefined ? expected : { ...expected, nextCursor });
+    });
   const startOrder = Effect.gen(function* startOrder() {
     const advance = Effect.fnUntraced(function* advance(offset: number, cursor?: string) {
       const body = yield* ask(query, 200, cursor, ordered);
       const next = body['nextCursor'];
-      if (
-        !Schema.is(Schema.String)(next) ||
-        !opaqueCursor.test(next) ||
-        !isDeepStrictEqual(body, { ...ready(offset), nextCursor: next })
-      ) {
+      if (!Schema.is(Schema.String)(next) || !opaqueCursor.test(next) || !ready(body, offset, next)) {
         return yield* Effect.fail(failure());
       }
       privateValues.add(next);
@@ -345,7 +359,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     });
     const first = yield* advance(0);
     const second = yield* advance(2, first);
-    if (!isDeepStrictEqual(yield* ask(query, 200, second, ordered), ready(4))) {
+    if (!ready(yield* ask(query, 200, second, ordered), 4)) {
       return yield* Effect.fail(failure());
     }
     return Effect.gen(function* replayOrder() {

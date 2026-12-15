@@ -26,7 +26,15 @@ import { exactSku } from './support/commerce-search-discovery-retail.spec.mts';
 const englishRevision = randomUUID();
 const englishItem = { ...exactSku, name: 'Highland mug - visible' };
 const invalid = 'D24 Guest: invalid cursor exchange';
-const input = { ...groupFixture, projectionRevision: randomUUID() };
+const axis = {
+  attributeId: randomUUID(),
+  blueId: randomUUID(),
+  blueVariantId: randomUUID(),
+  productId: groupFixture.limitProductIds[5],
+  redId: randomUUID(),
+  redVariantId: randomUUID(),
+};
+const input = { ...groupFixture, axis, projectionRevision: randomUUID() };
 const cursor = 'v1.fixture.0123456789abcdef.Abcd-ef_gh';
 const question = { limit: 2, locale: 'cs-CZ', query: 'Kameninová sada' };
 const continuation = { ...question, cursor };
@@ -83,10 +91,17 @@ const orderedPage = (offset: number) => ({
   sort: 'TITLE_ASC',
   state: 'results',
 });
-const ready = { facets: { items: [], state: 'ready' }, total: 6 };
+const bucket = (valueId: string) => ({ count: 1, value: { kind: 'controlled', valueId } });
+const red = bucket(axis.redId);
+const blue = bucket(axis.blueId);
+const facets = (values: readonly Schema.JsonObject[], attributeId: string = axis.attributeId) => ({
+  items: [{ key: { attributeId, kind: 'attribute' }, kind: 'values', values }],
+  state: 'ready',
+});
+const ready = { facets: facets([red, blue]), total: 6 };
 const orderedResponses = new Map<number, Schema.JsonObject>([
   [6, { ...orderedPage(0), ...ready, nextCursor: firstToken }],
-  [7, { ...orderedPage(2), ...ready, nextCursor: secondToken }],
+  [7, { ...orderedPage(2), ...ready, facets: facets([blue, red]), nextCursor: secondToken }],
   [8, { ...orderedPage(4), ...ready }],
   [14, orderedPage(0)],
   [15, { ...orderedPage(0), items: orderedHits.slice(1, 2) }],
@@ -306,6 +321,14 @@ describe('Guest discovery cursor', () => {
     }),
   );
   it.effect.each([
+    { patch: { facets: { items: [], state: 'ready' } }, step: 6 },
+    { patch: { facets: facets([red]) }, step: 6 },
+    { patch: { facets: facets([red, blue], randomUUID()) }, step: 6 },
+    { patch: { facets: facets([red, bucket(axis.blueVariantId)]) }, step: 7 },
+    { patch: { facets: facets([red, red]) }, step: 7 },
+    { patch: { facets: facets([red, { ...blue, count: 2 }]) }, step: 8 },
+    { patch: { facets: facets([red, blue, red]) }, step: 8 },
+    { patch: { facets: ready.facets }, step: 12 },
     { patch: { nextCursor: 'plain' }, step: 6 },
     { patch: { total: 5 }, step: 6 },
     { patch: { sort: 'RELEVANCE' }, step: 6 },

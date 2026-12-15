@@ -13,6 +13,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   attributedGtinScenarioKey,
+  compatibilityScenarioKey,
   blankScenarioKey,
   emptyScenarioKey,
   invalidScenarioKey,
@@ -45,6 +46,7 @@ import {
 } from '../integration/support/commerce-search-discovery-evidence.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { runSearchAcceptance } from '../search-acceptance.mts';
+import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
@@ -75,6 +77,7 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 
 const guestTitle = 'guest:title';
+const structuredCorrectness = 'structured-correctness';
 const truthfulOutcomes = 'truthful-outcomes';
 const offlineMachineKey = 'offline-machine-key';
 const offlineStorefront = 'offline-storefront';
@@ -164,6 +167,8 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   return {
     ...groups,
     ...controls,
+    axis,
+    compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
   };
 });
@@ -476,6 +481,50 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('requires the split Variant witnesses on both sides of that same policy activation', () =>
+    Effect.gen(function* compatibility() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h3-08.jsonl',
+        scenario: 'compatibility' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), compatibilityScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        compatibilityScenarioKey,
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 6,
+        fixtureId: structuredCorrectness,
+        observedSafeFields: { httpStatus: 200 },
+        projectionRevision: host.projectionRevision,
+      });
+      expect(row.configRevision).not.toBe(host.composition.revision);
+      expect(row.observedSafeFields.total).toBeUndefined();
+      const other = yield* observations(basis);
+      for (const patch of [
+        { compatibilityProof: { ...host.compatibilityProof } },
+        { compatibilityProof: other.compatibilityProof },
+        { axis: { ...axis, blueId: axis.redId, redId: axis.blueId } },
+        { axis: { ...axis, redVariantId: randomUUID() } },
+        { limitProductIds: host.limitProductIds.toReversed() },
+        { productsOnlyProof: other.productsOnlyProof },
+        { configurationProof: other.configurationProof },
+        { groupsProof: other.groupsProof },
+        { productsOnlyProof: { ...host.productsOnlyProof } },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [...Object.values({ ...axis }), 'GLAZE-RED-671', offlineStorefront]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
   it.effect('requires the live Content lifecycle and both locale publications, not just group hits', () =>
     Effect.gen(function* publication() {
       const basis = yield* input();
@@ -494,7 +543,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       expect(row).toMatchObject({
         caseCount: 12,
         configRevision: host.composition.revision,
-        fixtureId: 'structured-correctness',
+        fixtureId: structuredCorrectness,
         projectionRevision: `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`,
         scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
       });
@@ -542,7 +591,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         retryScenarioKey,
       ]);
       expect(row).toMatchObject({
-        caseCount: 26,
+        caseCount: 28,
         fixtureId: truthfulOutcomes,
         projectionRevision: `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`,
         scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
@@ -553,6 +602,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       for (const patch of [
         { retailProof: { ...host.retailProof } },
         { retailProof: yield* journey().run(other.englishProjectionRevision) },
+        { compatibilityProof: other.compatibilityProof },
         { guestProof: { ...host.guestProof } },
         { englishProjectionRevision: other.englishProjectionRevision },
         { localeProof: other.localeProof },
@@ -800,7 +850,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         expect(row).toMatchObject({
           caseCount: count,
           configRevision: host.composition.revision,
-          fixtureId: outcomeCode === undefined ? 'structured-correctness' : truthfulOutcomes,
+          fixtureId: outcomeCode === undefined ? structuredCorrectness : truthfulOutcomes,
           observedSafeFields: { httpStatus: status },
         });
         expect(row.observedSafeFields.outcomeCode).toBe(outcomeCode);
@@ -843,7 +893,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 56 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 58 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -911,6 +961,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
         [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
         [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
+        [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
         [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
         [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
         [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
@@ -924,7 +975,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(56);
+      expect(writes.size).toBe(58);
       expect(writes).toEqual(expected);
     }),
   );

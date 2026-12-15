@@ -41,6 +41,11 @@ const receipts = new WeakMap<
   }
 >();
 
+export const isDiscoveryActivationFor = (proof: DiscoveryConfigurationProof, groupsProof: DiscoveryGroupsProof) => {
+  const receipt = receipts.get(proof);
+  return receipt !== undefined && receipt.groupsProof === groupsProof;
+};
+
 /** A successful activation belongs to this deployment and to the preceding enabled-group observation. */
 export const discoveryConfigurationRevision = (
   proof: typeof Schema.Unknown.Type,
@@ -60,6 +65,7 @@ const productsOnly = {
   autocompleteLimits: { categories: 0, content: 0, products: 1 },
   fullSearch: { categories: false, content: false },
   priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+  variantPolicy: 'BROAD_PRODUCT',
 } as const;
 const publish = 'activate-storefront-search-configuration';
 const prepareDraft = Effect.fnUntraced(function* prepareDraft(

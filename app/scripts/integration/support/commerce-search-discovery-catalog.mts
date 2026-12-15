@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  executeCreateVariantWithAuthorization,
+  executeCreateControlledAttributeValueWithAuthorization,
+  executeGovernVariantAllowedValuesWithAuthorization,
+  executeSetVariantAttributeOverrideWithAuthorization,
   executeActivatePackageDefinitionWithAuthorization,
   executeAddProductCategoryAssignmentWithAuthorization,
   executeConfirmGtinWithAuthorization,
@@ -31,6 +35,11 @@ import {
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
+import { VariantCreationClassificationSchema } from '../../../verticals/catalog/shared/domain/product-change-classification.ts';
+import { CreateVariantResultSchema } from '../../../verticals/catalog/shared/actions/create-variant.ts';
+import { CreateControlledAttributeValueResultSchema } from '../../../verticals/catalog/shared/actions/create-controlled-attribute-value.ts';
+import { GovernVariantAllowedValuesResultSchema } from '../../../verticals/catalog/shared/actions/govern-variant-allowed-values.ts';
+import { SetVariantAttributeOverrideResultSchema } from '../../../verticals/catalog/shared/actions/set-variant-attribute-override.ts';
 import { ActivatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/activate-package-definition.ts';
 import { AddProductCategoryAssignmentResultSchema } from '../../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
@@ -57,6 +66,7 @@ import {
   DiscoveryTenantIdSchema,
 } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
 import {
+  discoveryAxisSku,
   discoveryDualSku,
   discoveryEnglish,
   discoveryExpectedFacts,
@@ -64,6 +74,7 @@ import {
   discoveryLimitCorpus,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
+import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryCatalogAccess {
@@ -73,6 +84,10 @@ interface DiscoveryCatalogAccess {
   readonly tenantId: string;
 }
 
+const definitionAction = 'create-attribute-definition';
+const axesAction = 'govern-variant-axes';
+const confirmAction = 'confirm-variant-combination';
+const variantAction = 'catalog-create-variant';
 const authorityAction = 'govern-discovery-authority';
 const createAction = 'create-product-category';
 const {
@@ -82,6 +97,7 @@ const reason = 'D24 Guest Czech Mug discovery';
 const evidenceRefs = ['fixture:guest-czech-mug:1'] as const;
 const isProductRef = Schema.is(CatalogSearchProductRefSchema);
 const isResourceId = Schema.is(DiscoveryResourceIdSchema);
+const sameCreation = Schema.toEquivalence(VariantCreationClassificationSchema);
 const sameProduct = Schema.toEquivalence(CatalogSearchProductRefSchema);
 const sameVariant = Schema.toEquivalence(VariantRefSchema);
 const unexpected = (action: string) => Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));
@@ -118,7 +134,7 @@ const catalogActions =
 
 export const seedDiscoveryPrivateDefinition = Effect.fn('Discovery.seedPrivateDefinition')(
   function* seedPrivateDefinition(access: DiscoveryCatalogAccess) {
-    const action = 'create-attribute-definition';
+    const action = definitionAction;
     const { attributeDefinitionRef, revision } = yield* catalogActions(access)(
       action,
       CreateAttributeDefinitionResultSchema,
@@ -167,7 +183,11 @@ const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: D
     variant?.lifecycle !== 'WORK_IN_PROGRESS' ||
     variant.variantId !== variantId ||
     !isResourceId(variantId) ||
-    initialVariantRevision === undefined
+    initialVariantRevision !== 1 ||
+    product.revision !== 1 ||
+    !sameProduct(variant.productRef, product.productRef) ||
+    variant.variantRef.tenantId !== access.tenantId ||
+    variant.variantRef.resourceId !== variantId
   ) {
     return yield* unexpected('create-product');
   }
@@ -207,12 +227,83 @@ const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localiz
   return yield* Effect.void;
 });
 
+const confirmMember = Effect.fn('Discovery.confirmMember')(function* confirmMember(
+  act: ReturnType<typeof catalogActions>,
+  productRef: Mug['productRef'],
+  variantRef: Mug['variantRef'],
+  initialVariantRevision: number,
+  axisRevision: number,
+) {
+  const confirmed = yield* act(confirmAction, ConfirmVariantCombinationResultSchema, (...args) =>
+    executeConfirmVariantCombinationWithAuthorization(
+      {
+        evidenceRefs,
+        expectedAxisRevision: axisRevision,
+        expectedVariantRevision: initialVariantRevision,
+        productRef,
+        reason,
+        variantRef,
+      },
+      ...args,
+    ),
+  );
+  const { variant } = confirmed;
+  if (
+    !confirmed.changed ||
+    confirmed.combinationAxisRevision !== axisRevision ||
+    confirmed.variantRevision !== initialVariantRevision + 1 ||
+    variant.lifecycle !== 'ACTIVE' ||
+    !sameProduct(variant.productRef, productRef) ||
+    !sameVariant(variant.variantRef, variantRef) ||
+    variant.variantId !== variantRef.resourceId
+  ) {
+    return yield* unexpected(confirmAction);
+  }
+  return { combinationKey: confirmed.combinationKey, variantRevision: confirmed.variantRevision };
+});
+const publishMug = Effect.fn('Discovery.publishMug')(function* publishMug(
+  act: ReturnType<typeof catalogActions>,
+  { name, productRef, revision }: Pick<Mug, 'name' | 'productRef' | 'revision'>,
+  englishTitle: string,
+  members: readonly Mug['variantRef'][],
+) {
+  yield* localizeProduct(act, productRef, intent.languageTag, name);
+  yield* localizeProduct(act, productRef, discoveryEnglish.languageTag, englishTitle);
+  const { changed, product } = yield* act('update-product', UpdateProductResultSchema, (...args) =>
+    executeUpdateProductWithAuthorization(
+      { expectedRevision: revision, productRef, reason, targetLifecycle: 'ACTIVE' },
+      ...args,
+    ),
+  );
+
+  if (
+    !changed ||
+    product.lifecycle !== 'ACTIVE' ||
+    !Schema.is(CatalogRevisionNumberSchema)(product.revision) ||
+    product.revision !== revision + 1 ||
+    !sameProduct(product.productRef, productRef) ||
+    product.variants.length !== members.length ||
+    members.some(
+      (member) =>
+        !product.variants.some(
+          (active) =>
+            active.lifecycle === 'ACTIVE' &&
+            active.variantId === member.resourceId &&
+            sameProduct(active.productRef, productRef) &&
+            sameVariant(active.variantRef, member),
+        ),
+    )
+  ) {
+    return yield* unexpected('update-product');
+  }
+  return { productRef: product.productRef, revision: product.revision };
+});
 const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   act: ReturnType<typeof catalogActions>,
   { initialVariantRevision, name, productRef, revision, variantRef }: Mug,
   englishTitle: string,
 ) {
-  const axes = yield* act('govern-variant-axes', GovernVariantAxesResultSchema, (...args) =>
+  const axes = yield* act(axesAction, GovernVariantAxesResultSchema, (...args) =>
     executeGovernVariantAxesWithAuthorization(
       {
         axes: [],
@@ -225,59 +316,15 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
     ),
   );
   if (!axes.changed || !sameProduct(axes.productRef, productRef)) {
-    return yield* unexpected('govern-variant-axes');
+    return yield* unexpected(axesAction);
   }
-  const confirmed = yield* act('confirm-variant-combination', ConfirmVariantCombinationResultSchema, (...args) =>
-    executeConfirmVariantCombinationWithAuthorization(
-      {
-        evidenceRefs,
-        expectedAxisRevision: axes.axisRevision,
-        expectedVariantRevision: initialVariantRevision,
-        productRef,
-        reason,
-        variantRef,
-      },
-      ...args,
-    ),
-  );
-  const { variant } = confirmed;
-  if (
-    !confirmed.changed ||
-    confirmed.combinationAxisRevision !== axes.axisRevision ||
-    confirmed.variantRevision !== initialVariantRevision + 1 ||
-    variant.lifecycle !== 'ACTIVE' ||
-    !sameProduct(variant.productRef, productRef) ||
-    !sameVariant(variant.variantRef, variantRef) ||
-    variant.variantId !== variantRef.resourceId
-  ) {
-    return yield* unexpected('confirm-variant-combination');
-  }
-  yield* localizeProduct(act, productRef, intent.languageTag, name);
-  yield* localizeProduct(act, productRef, discoveryEnglish.languageTag, englishTitle);
-  const { changed, product } = yield* act('update-product', UpdateProductResultSchema, (...args) =>
-    executeUpdateProductWithAuthorization(
-      { expectedRevision: revision, productRef, reason, targetLifecycle: 'ACTIVE' },
-      ...args,
-    ),
-  );
-  const [active] = product.variants;
-  if (
-    !changed ||
-    product.lifecycle !== 'ACTIVE' ||
-    !Schema.is(CatalogRevisionNumberSchema)(product.revision) ||
-    product.revision !== revision + 1 ||
-    !sameProduct(product.productRef, productRef) ||
-    product.variants.length !== 1 ||
-    active?.lifecycle !== 'ACTIVE' ||
-    active.variantId !== variantRef.resourceId
-  ) {
-    return yield* unexpected('update-product');
-  }
+  const confirmed = yield* confirmMember(act, productRef, variantRef, initialVariantRevision, axes.axisRevision);
+  const product = yield* publishMug(act, { name, productRef, revision }, englishTitle, [variantRef]);
   return {
     axisRevision: axes.axisRevision,
     sources: {
       product: { resourceRef: product.productRef, revision: product.revision },
-      variant: { resourceRef: variant.variantRef, revision: confirmed.variantRevision },
+      variant: { resourceRef: variantRef, revision: confirmed.variantRevision },
     },
   };
 });
@@ -448,16 +495,21 @@ const emptyCartDigest = createHash('sha256').update('[]').digest('hex');
 const sameAssignment = Schema.toEquivalence(SetProductTypeResultSchema);
 const sameApplicability = Schema.toEquivalence(GovernProductAttributeApplicabilityResultSchema);
 
-const setPrivateAttribute = Effect.fn('Discovery.setPrivateAttribute')(function* setPrivateAttribute(
+const typeMug = Effect.fn('Discovery.typeMug')(function* typeMug(
   act: ReturnType<typeof catalogActions>,
   mug: Mug,
   attributeDefinitionRef: PrivateDefinition,
   generation: string,
+  level: 'PRODUCT' | 'VARIANT',
 ) {
   const { productRef, revision } = mug;
   const type = yield* act('create-product-type', CreateProductTypeResultSchema, (...args) =>
     executeCreateProductTypeWithAuthorization(
-      { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
+      {
+        name: level === 'PRODUCT' ? 'Hrnky s obkladem' : 'Barevná glazura',
+        reason,
+        rules: [{ attributeDefinitionRef, level, required: level === 'VARIANT' }],
+      },
       ...args,
     ),
   );
@@ -491,8 +543,16 @@ const setPrivateAttribute = Effect.fn('Discovery.setPrivateAttribute')(function*
   ) {
     return yield* unexpected('set-product-type');
   }
-  const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
-  const levels = { productLevel: true, variantLevel: false };
+  return { ...mug, revision: assigned.revision };
+});
+const applyAttribute = Effect.fn('Discovery.applyAttribute')(function* applyAttribute(
+  act: ReturnType<typeof catalogActions>,
+  { productRef }: Mug,
+  attributeDefinitionRef: PrivateDefinition,
+  variantLevel: boolean,
+) {
+  const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason } as const;
+  const levels = { productLevel: !variantLevel, variantLevel };
   const applicability = yield* act(
     'govern-product-attribute-applicability',
     GovernProductAttributeApplicabilityResultSchema,
@@ -509,6 +569,9 @@ const setPrivateAttribute = Effect.fn('Discovery.setPrivateAttribute')(function*
   ) {
     return yield* unexpected('govern-product-attribute-applicability');
   }
+  if (variantLevel) {
+    return yield* Effect.void;
+  }
   const value = yield* act('set-product-attribute-values', SetProductAttributeValuesResultSchema, (...args) =>
     executeSetProductAttributeValuesWithAuthorization(
       {
@@ -522,7 +585,229 @@ const setPrivateAttribute = Effect.fn('Discovery.setPrivateAttribute')(function*
   if (value.revision !== 1 || value.state !== 'SET' || !isResourceId(value.attributeValueSetId)) {
     return yield* unexpected('set-product-attribute-values');
   }
-  return { ...mug, revision: assigned.revision };
+  return yield* Effect.void;
+});
+
+const createBlue = Effect.fn('Discovery.createBlue')(function* createBlue(
+  act: ReturnType<typeof catalogActions>,
+  typed: Mug,
+) {
+  const { productRef, variantRef: red } = typed;
+  const blue = { ...red, resourceId: randomUUID() };
+  const classification = {
+    affectsOpenSelection: true,
+    evidenceRefs,
+    kind: 'NEW_REALIZATION',
+    newVariantRef: blue,
+    productRef,
+    reason,
+  } as const;
+  const created = yield* act(variantAction, CreateVariantResultSchema, (...args) =>
+    executeCreateVariantWithAuthorization(
+      { classification, evidenceRefs, expectedProductRevision: typed.revision, productRef, reason, variantRef: blue },
+      ...args,
+    ),
+  );
+  const { variant } = created;
+  if (
+    created.classification === undefined ||
+    !sameCreation(created.classification, classification) ||
+    variant.lifecycle !== 'WORK_IN_PROGRESS' ||
+    !sameProduct(variant.productRef, productRef) ||
+    !sameVariant(variant.variantRef, blue) ||
+    variant.variantId !== blue.resourceId
+  ) {
+    return yield* unexpected(variantAction);
+  }
+  return blue;
+});
+const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
+  act: ReturnType<typeof catalogActions>,
+  mug: Mug,
+  generation: string,
+  englishTitle: string,
+  identities: Set<string>,
+) {
+  const { productRef, variantRef: red } = mug;
+  const { tenantId } = productRef;
+  const fresh = (id: string) => {
+    if (!isResourceId(id) || identities.has(id)) {
+      return false;
+    }
+    identities.add(id);
+    return true;
+  };
+  const { attributeDefinitionRef, revision: definitionRevision } = yield* act(
+    definitionAction,
+    CreateAttributeDefinitionResultSchema,
+    (...args) =>
+      executeCreateAttributeDefinitionWithAuthorization(
+        {
+          controlledValueKind: 'COLOR',
+          label: 'Glaze',
+          levels: ['VARIANT'],
+          meaning: 'Glaze color',
+          multiplicity: 'SINGLE',
+          reason,
+          specialStates: [],
+          valueKind: 'CONTROLLED',
+        },
+        ...args,
+      ),
+  );
+  if (
+    definitionRevision !== 1 ||
+    attributeDefinitionRef.tenantId !== tenantId ||
+    !fresh(attributeDefinitionRef.resourceId)
+  ) {
+    return yield* unexpected(definitionAction);
+  }
+  const color = (label: string) =>
+    Effect.gen(function* createColor() {
+      const { controlledValueRef, revision } = yield* act(
+        'create-controlled-attribute-value',
+        CreateControlledAttributeValueResultSchema,
+        (...args) =>
+          executeCreateControlledAttributeValueWithAuthorization(
+            {
+              attributeDefinitionRef,
+              color: {
+                distinctionEvidence: {
+                  description: `${label} glaze`,
+                  kind: 'OTHER',
+                  source: evidenceRefs[0],
+                  sourceScope: 'Discovery fixture',
+                },
+              },
+              label,
+              meaning: `${label} glaze`,
+              reason,
+              specialization: 'COLOR',
+            },
+            ...args,
+          ),
+      );
+      if (revision !== 1 || controlledValueRef.tenantId !== tenantId || !fresh(controlledValueRef.resourceId)) {
+        return yield* unexpected('create-controlled-attribute-value');
+      }
+      return { kind: 'CONTROLLED', valueRef: controlledValueRef } as const;
+    });
+  const redValue = yield* color('Red');
+  const blueValue = yield* color('Blue');
+  const typed = yield* typeMug(act, mug, attributeDefinitionRef, generation, 'VARIANT');
+  const blue = yield* createBlue(act, typed);
+  if (!fresh(blue.resourceId)) {
+    return yield* unexpected(variantAction);
+  }
+  yield* applyAttribute(act, typed, attributeDefinitionRef, true);
+  for (const [variantRef, value] of [
+    [red, redValue],
+    [blue, blueValue],
+  ] as const) {
+    const override = yield* act('set-variant-attribute-override', SetVariantAttributeOverrideResultSchema, (...args) =>
+      executeSetVariantAttributeOverrideWithAuthorization(
+        {
+          attributeDefinitionRef,
+          classification: { evidenceRefs, kind: 'NON_MATERIAL', reason },
+          evidenceRefs,
+          expectedRevision: null,
+          productRef,
+          reason,
+          values: [value],
+          variantRef,
+        },
+        ...args,
+      ),
+    );
+    if (override.revision !== 1 || override.state !== 'SET' || !fresh(override.attributeValueSetId)) {
+      return yield* unexpected('set-variant-attribute-override');
+    }
+  }
+  const basis = { attributeDefinitionRef, definitionRevision, expectedAllowanceRevision: 0 };
+  const axes = yield* act(axesAction, GovernVariantAxesResultSchema, (...args) =>
+    executeGovernVariantAxesWithAuthorization(
+      {
+        axes: [basis],
+        classification: { evidenceRefs, kind: 'AXIS_ADDITION', reason },
+        expectedAxisRevision: 0,
+        productRef,
+        reason,
+      },
+      ...args,
+    ),
+  );
+  if (!axes.changed || axes.axisRevision !== 1 || !sameProduct(axes.productRef, productRef)) {
+    return yield* unexpected(axesAction);
+  }
+  const allowed = yield* act('govern-variant-allowed-values', GovernVariantAllowedValuesResultSchema, (...args) =>
+    executeGovernVariantAllowedValuesWithAuthorization(
+      {
+        ...basis,
+        evidenceRefs,
+        expectedAxisRevision: axes.axisRevision,
+        productRef,
+        reason,
+        values: [redValue, blueValue],
+      },
+      ...args,
+    ),
+  );
+  if (!allowed.changed || allowed.allowanceRevision !== 1 || !sameProduct(allowed.productRef, productRef)) {
+    return yield* unexpected('govern-variant-allowed-values');
+  }
+  const first = yield* confirmMember(act, productRef, red, mug.initialVariantRevision, axes.axisRevision);
+  const second = yield* confirmMember(act, productRef, blue, 1, axes.axisRevision);
+  if (first.combinationKey === second.combinationKey) {
+    return yield* unexpected(confirmAction);
+  }
+  yield* publishMug(act, typed, englishTitle, [red, blue]);
+  yield* assignCurrentSku(act, red, discoveryAxisSku);
+  yield* grantCode(act, red, red.resourceId);
+  const attributeId = attributeDefinitionRef.resourceId;
+  const effectiveFrom = yield* DateTime.now;
+  const grant = ({ resourceId, resourceType }: Mug['variantRef'], field: 'VARIANT_IDENTITY' | 'VARIANT_AXIS_VALUE') =>
+    ({
+      decision: {
+        effectiveFrom,
+        revision: 1,
+        state: 'GRANTED',
+        target: {
+          ...(field === 'VARIANT_AXIS_VALUE' ? { attributeDefinitionId: attributeId, field } : { field }),
+          memberVariantId: resourceId,
+          resourceId,
+          resourceType,
+          scope: 'B2C_GUEST_DISCOVERY',
+          tenantId,
+        },
+        use: field === 'VARIANT_IDENTITY' ? 'DISPLAY' : 'FACET',
+      },
+      evidenceRefs,
+      expectedRevision: 0,
+      kind: 'FIELD_GRANT',
+    }) as const;
+  const changes = [
+    grant(blue, 'VARIANT_IDENTITY'),
+    grant(red, 'VARIANT_AXIS_VALUE'),
+    grant(blue, 'VARIANT_AXIS_VALUE'),
+  ] as const;
+  const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
+    executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
+  );
+  if (
+    granted.changes.length !== changes.length ||
+    new Set(granted.changes.map(({ id }) => id)).size !== changes.length ||
+    granted.changes.some(({ kind, revision }) => kind !== 'FIELD_GRANT' || revision !== 1)
+  ) {
+    return yield* unexpected(authorityAction);
+  }
+  return {
+    attributeId,
+    blueId: blueValue.valueRef.resourceId,
+    blueVariantId: blue.resourceId,
+    productId: productRef.resourceId,
+    redId: redValue.valueRef.resourceId,
+    redVariantId: red.resourceId,
+  };
 });
 
 export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
@@ -546,12 +831,20 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   if (dual === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture needs a second limit Product'));
   }
+  let axis: DiscoveryAxis | undefined;
   const dualVariantId = dual.variantRef.resourceId;
   for (const [index, product] of products.entries()) {
-    const draft = index === 0 ? yield* setPrivateAttribute(act, product, definitionRef, generation) : product;
+    const draft = index === 0 ? yield* typeMug(act, product, definitionRef, generation, 'PRODUCT') : product;
     const englishTitle = discoveryEnglish.products[index];
     if (englishTitle === undefined) {
       return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));
+    }
+    if (index === 5) {
+      axis = yield* seedAxis(act, draft, generation, englishTitle, identities);
+      continue;
+    }
+    if (index === 0) {
+      yield* applyAttribute(act, draft, definitionRef, false);
     }
     yield* activateMug(act, draft, englishTitle);
     if (index === 0) {
@@ -561,7 +854,10 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       yield* grantCode(act, dual.variantRef, dualVariantId);
     }
   }
-  return { dualVariantId, limitProductIds: products.map(({ productRef }) => productRef.resourceId) };
+  if (!axis) {
+    return yield* unexpected('axis Product');
+  }
+  return { axis, dualVariantId, limitProductIds: products.map(({ productRef }) => productRef.resourceId) };
 });
 
 export const discoveryPackageGtin = '4006381333931';

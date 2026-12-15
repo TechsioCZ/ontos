@@ -1,6 +1,15 @@
 const fixtureId = 'guest-czech-mug';
 const revision = 1;
 const permittedSku = 'NATIVE-MUG-CS-001';
+export interface DiscoveryAxis {
+  readonly attributeId: string;
+  readonly blueId: string;
+  readonly blueVariantId: string;
+  readonly productId: string;
+  readonly redId: string;
+  readonly redVariantId: string;
+}
+export const discoveryAxisSku = 'GLAZE-RED-671';
 export const discoveryDualSku = 'MODRÁ';
 export const discoveryFormerSku = 'LEGACY-CUP-7149';
 const visibleProducts = Object.freeze(['permitted'] as const);
