@@ -163,7 +163,7 @@ const command = Command.make(
       }
       // Bootstrap owns the first release. Unchanged and kept releases still repair interrupted follows.
       if (!check && report.catalogSnapshotId !== undefined) {
-        yield* Layer.build(followPublishedRelease(report.catalogSnapshotId)).pipe(
+        yield* Layer.build(followPublishedRelease(report.catalogSnapshotId, report.frozen)).pipe(
           Effect.scoped,
           Effect.mapError((error) =>
             publishFailure(`Full-access follow failed: ${'reason' in error ? error.reason : String(error)}`),

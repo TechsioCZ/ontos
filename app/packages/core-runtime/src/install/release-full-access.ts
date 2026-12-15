@@ -1,15 +1,12 @@
 import { and, eq } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Option, Result, Schema } from 'effect';
 
-import { FULL_ACCESS_ROLE_TEMPLATE_KEY, compileFullAccessRole } from '../access/bootstrap/full-access-role.ts';
+import { planReleaseRoles } from '../access/changes/release-roles.ts';
 import { stableUuid } from '../access/catalog/stable-id.ts';
 import { AccessChangesStore } from '../access/changes/persistence/store.ts';
-import { RoleCellEditSchema, planRoleCellEdit } from '../access/changes/role-edits.ts';
-import type { RoleWithRevision } from '../access/changes/role-edits.ts';
 import type { CatalogSnapshotId } from '../access/ids.ts';
 import { AccessProjectionWriter } from '../access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../access/intent/tenant-intent-loader.ts';
-import { retiredKeysOf } from '../access/model.ts';
 import type { CatalogSnapshot } from '../access/model.ts';
 import { CoreDatabase } from '../db/client.ts';
 import { principals } from '../db/schema.ts';
@@ -61,21 +58,6 @@ export interface ReleaseFullAccessTenant {
   readonly retired: number;
   readonly tenantId: string;
 }
-
-/**
- * Whether a role still is the Tenant-wide full-access template, unchanged by any person. The database holds the release
- * actor to the same rule (`core.require_role_revision_author`).
- */
-export const followsFullAccess = (role: RoleWithRevision): boolean =>
-  role.role.legalEntityId === undefined &&
-  role.revision.provenance === 'template' &&
-  role.revision.templateKey === FULL_ACCESS_ROLE_TEMPLATE_KEY;
-
-/** The release restricted to the modules a Tenant has installed: what its full access covers. */
-const installedRelease = (release: CatalogSnapshot, installed: ReadonlySet<string>): CatalogSnapshot => ({
-  ...release,
-  entries: release.entries.filter(({ moduleKey }) => installed.has(moduleKey)),
-});
 
 /** The Tenant-wide system scope the Tenant's release actor acts in. */
 const releaseActorScope = Effect.fn('ReleaseFullAccess.scope')(function* releaseActorScope(tenantId: string) {
@@ -150,57 +132,22 @@ const followTenant = Effect.fn('ReleaseFullAccess.tenant')(function* followTenan
   const [changes, intent] = yield* Effect.all([store.loadTenantChanges(scope), loader.loadProjection(scope)], {
     concurrency: 1,
   });
-  const installed = new Set(
-    intent.scopes.flatMap(({ installations }) => installations.map(({ moduleKey }) => moduleKey)),
-  );
-  const compiled = compileFullAccessRole(installedRelease(release, installed));
-  if (Result.isFailure(compiled)) {
-    return yield* refusal(compiled.failure.map(({ reason }) => reason).join('; '));
+  const plan = planReleaseRoles(release, changes.roles, intent);
+  if (Result.isFailure(plan)) {
+    return yield* refusal(plan.failure);
   }
   const decidedAt = DateTime.toDateUtc(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
-  const retiredKeys = retiredKeysOf(release);
-  const retiredCells = (role: RoleWithRevision) =>
-    role.revision.cells.filter(({ capabilityKey }) => retiredKeys.has(capabilityKey));
-  // A full-access role follows the release: its new cells, without the cells of capabilities the release retires.
-  const follows = changes.roles.flatMap((role) => {
-    if (!followsFullAccess(role)) {
-      return [];
-    }
-    const targetRevisionId = stableUuid(
-      ['ontos.access.release.full-access', tenantId, role.role.id, release.id].join(':'),
-    );
-    const draft = planRoleCellEdit(role, compiled.success.cells, retiredCells(role), targetRevisionId);
-    return draft === undefined ? [] : [draft];
-  });
-  // Every other role that still holds a retired capability loses exactly those cells and stays where it is.
-  const retirements = changes.roles.flatMap((role) => {
-    if (followsFullAccess(role)) {
-      return [];
-    }
-    const targetRevisionId = stableUuid(
-      ['ontos.access.release.retirement', tenantId, role.role.id, release.id].join(':'),
-    );
-    const draft = planRoleCellEdit(role, [], retiredCells(role), targetRevisionId);
-    return draft === undefined ? [] : [{ catalogSnapshotId: role.revision.catalogSnapshotId, draft }];
-  });
+  const { follows, retirements } = plan.success;
   yield* Effect.forEach(
     follows,
-    (draft) =>
-      Schema.decodeUnknownEffect(RoleCellEditSchema)(draft).pipe(
-        Effect.flatMap((edit) =>
-          store.recordRoleRevision({ catalogSnapshotId: release.id, decidedAt, edit, followsTemplate: true, scope }),
-        ),
-      ),
+    ({ catalogSnapshotId, edit }) =>
+      store.recordRoleRevision({ catalogSnapshotId, decidedAt, edit, followsTemplate: true, scope }),
     { concurrency: 1, discard: true },
   );
   yield* Effect.forEach(
     retirements,
-    ({ catalogSnapshotId, draft }) =>
-      Schema.decodeUnknownEffect(RoleCellEditSchema)(draft).pipe(
-        Effect.flatMap((edit) =>
-          store.recordRoleRevision({ catalogSnapshotId, decidedAt, edit, retiresCapabilities: true, scope }),
-        ),
-      ),
+    ({ catalogSnapshotId, edit }) =>
+      store.recordRoleRevision({ catalogSnapshotId, decidedAt, edit, retiresCapabilities: true, scope }),
     { concurrency: 1, discard: true },
   );
   yield* projection.reconcileTenant({ scope });

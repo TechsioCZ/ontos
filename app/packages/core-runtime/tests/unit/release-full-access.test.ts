@@ -1,6 +1,9 @@
 import { Context, Effect, Option, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
+import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
+import { planReleaseRoles } from '../../src/access/changes/release-roles.ts';
 import { FULL_ACCESS_ROLE_TEMPLATE_KEY, compileFullAccessRole } from '../../src/access/bootstrap/full-access-role.ts';
 import type { AccessChangesStoreService, RecordRoleRevisionInput } from '../../src/access/changes/persistence/store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
@@ -27,7 +30,31 @@ import {
   releaseFullAccessLines,
 } from '../../src/install/release-full-access.ts';
 import { makeTestDatabase } from '../support/database.ts';
-import { decodeWith, entry, fixedId, instant, TENANT, tenantScopeRecord } from './access-changes-fixtures.ts';
+import {
+  CAP_NOTE,
+  CAP_PAY,
+  DELEGATION,
+  MODULE,
+  ROLE,
+  TENANT as delegatedTenantId,
+  UNTIL,
+  assignment,
+  catalog as makeCatalog,
+  catalogEntry,
+  delegation,
+  revision as makeRevision,
+  scopeIntent,
+  tenantIntent,
+} from './access-compiler-fixtures.ts';
+import {
+  decodeWith,
+  entry,
+  fixedId,
+  instant,
+  role as makeRole,
+  TENANT,
+  tenantScopeRecord,
+} from './access-changes-fixtures.ts';
 
 /*
  * The release step of "Plný přístup" (guarantee 2 and its one exception). A role that still is the full-access
@@ -262,3 +289,68 @@ it('rejects a release that both declares and retires a key', () => {
     }),
   ).toThrow();
 });
+
+it('pins retirement-only custom edits to the old release while the template follows the new one', () => {
+  const retiring = decodeWith('retiring release', CatalogSnapshotSchema, {
+    ...newest,
+    entries: newest.entries.filter(({ key }) => key !== OLD_KEY),
+    retired: [{ key: OLD_KEY, moduleKey: installed, reason: 'Removed', retiredIn: 'test' }],
+  });
+  const plan = Result.getOrThrow(planReleaseRoles(retiring, [fullAccess, manual], intent));
+  expect(plan.follows[0]?.catalogSnapshotId).toBe(retiring.id);
+  expect(plan.follows[0]?.edit.cells.map(({ capabilityKey }) => capabilityKey)).toEqual([NEW_KEY]);
+  expect(plan.retirements[0]?.catalogSnapshotId).toBe(previous.id);
+  expect(plan.retirements[0]?.edit.cells).toEqual([]);
+});
+
+it.effect('preflights template growth on kept retries and accepts only a confirmed freeze', () =>
+  Effect.gen(function* keptRetry() {
+    const { context } = yield* harness;
+    const current = makeCatalog([catalogEntry({ key: CAP_PAY }), catalogEntry({ key: CAP_NOTE })], newest.id);
+    const revision = makeRevision({ provenance: 'template', templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY });
+    const projection = tenantIntent({
+      scopes: [
+        scopeIntent({
+          assignments: [
+            assignment({
+              delegated: { capabilityKeys: [CAP_PAY], delegationId: DELEGATION, until: UNTIL },
+              validUntil: UNTIL,
+            }),
+          ],
+          delegations: [delegation({ capabilityKeys: [CAP_PAY] })],
+          roleRevisions: [revision],
+        }),
+      ],
+    });
+    const services = context.pipe(
+      Context.add(AccessChangesStore, {
+        ...Context.get(context, AccessChangesStore),
+        loadReleaseHistory: () => Effect.succeed([current]),
+      }),
+      Context.add(TenantIntentLoader, {
+        ...Context.get(context, TenantIntentLoader),
+        loadProjection: () => Effect.succeed(projection),
+      }),
+      Context.add(AccessReleasePublicationStore, {
+        loadTenant: () =>
+          Effect.succeed({
+            installedModuleKeys: new Set([MODULE]),
+            items: [],
+            revisions: [revision],
+            roles: [{ revision, role: makeRole({ id: ROLE, tenantId: delegatedTenantId }) }],
+          }),
+        loadTenantIds: () => Effect.succeed([delegatedTenantId]),
+        recordItems: () => Effect.succeed(0),
+      }),
+    );
+    const retry = (acceptFrozen: readonly string[]) =>
+      publishAccessCatalogRelease({ acceptFrozen, modules: [], superseded: 'keep' }).pipe(
+        Effect.provideContext(services),
+      );
+    expect((yield* retry([fixedId(987)]).pipe(Effect.flip)).code).toBe('access_catalog_release_tenants_would_freeze');
+    const report = yield* retry([delegatedTenantId, fixedId(987)]);
+    expect(report.outcome).toBe('kept_current');
+    expect(report.frozen.map(({ tenantId }) => tenantId)).toEqual([delegatedTenantId]);
+    expect(report.frozen[0]?.issue).toContain('access_projection_delegation_containment');
+  }),
+);

@@ -1,6 +1,6 @@
 import { expect, it } from 'effect-rstest';
 
-import { projectionIssueOf } from '../../src/access/changes/prospective-projection.ts';
+import { projectionIssueOf, releaseProjectionIssueOf } from '../../src/access/changes/prospective-projection.ts';
 import {
   CAP_MARGINS,
   CAP_NOTE,
@@ -127,6 +127,14 @@ it('lets a save that only removes authority through a tenant the newest release 
     targetRevisionId: NEXT_REVISION,
   };
   expect(projectionIssueOf({ catalog: newest, edits: [growth], intent: frozenTenant() })).toContain(
+    'access_projection_delegation_containment',
+  );
+});
+
+it('reports an existing freeze on a release retry even when there are no outstanding role edits', () => {
+  const newest = catalog(catalogEntries());
+  const intent = { ...frozenTenant(), catalogEntries: newest.entries };
+  expect(releaseProjectionIssueOf({ catalog: newest, edits: [], intent })).toContain(
     'access_projection_delegation_containment',
   );
 });

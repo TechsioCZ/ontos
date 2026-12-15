@@ -19,7 +19,8 @@ import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { AccessReleasePublicationStore } from './persistence/publication-store.ts';
 import type { AccessReleaseTenant } from './persistence/publication-store.ts';
 import { AccessChangesStore } from './persistence/store.ts';
-import { projectionIssueOf } from './prospective-projection.ts';
+import { planReleaseRoles } from './release-roles.ts';
+import { releaseProjectionIssueOf } from './prospective-projection.ts';
 
 /*
  * The publication of a later release (#1553). Only the promotion job runs it, after the migrations:
@@ -278,6 +279,7 @@ const publicationScope = (tenantId: string) =>
 const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freezeOfEffect(
   successor: CatalogSnapshot,
   tenantId: string,
+  tenant: AccessReleaseTenant,
 ) {
   const loader = yield* TenantIntentLoader;
   const scope = yield* publicationScope(tenantId);
@@ -288,7 +290,15 @@ const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freeze
         releaseRefusal('access_catalog_release_store_refused', `tenant ${tenantId}: ${error.code}: ${error.reason}`),
       ),
     );
-  return projectionIssueOf({ catalog: successor, edits: [], intent });
+  const plan = planReleaseRoles(successor, tenant.roles, intent);
+  if (Result.isFailure(plan)) {
+    return yield* releaseRefusal('access_catalog_release_declarations_refused', `tenant ${tenantId}: ${plan.failure}`);
+  }
+  const edits = [...plan.success.follows, ...plan.success.retirements].map(({ catalogSnapshotId, edit }) => ({
+    ...edit,
+    catalogSnapshotId,
+  }));
+  return releaseProjectionIssueOf({ catalog: successor, edits, intent });
 });
 
 export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.publish')(
@@ -324,17 +334,14 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       new Set(tenants.flatMap(({ tenant }) => [...tenant.installedModuleKeys])),
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
-    const frozen =
-      successor === undefined
-        ? []
-        : (yield* Effect.forEach(
-            tenants,
-            ({ tenantId }) =>
-              freezeOf(successor, tenantId).pipe(
-                Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
-              ),
-            { concurrency: 1 },
-          )).flat();
+    const frozen = (yield* Effect.forEach(
+      tenants,
+      ({ tenant, tenantId }) =>
+        freezeOf(successor ?? current, tenantId, tenant).pipe(
+          Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
+        ),
+      { concurrency: 1 },
+    )).flat();
     if (input.check === true) {
       const checked: AccessReleaseReport = {
         catalogSnapshotId: current.id,

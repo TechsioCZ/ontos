@@ -20,11 +20,13 @@ const violationsOf = (intent: TenantProjectionIntent): readonly string[] => {
   return Result.isFailure(planned) ? planned.failure.map(({ code, reason }) => `${code}: ${reason}`) : [];
 };
 
+type ProspectiveEdit = RoleCellEdit & { readonly catalogSnapshotId?: CatalogSnapshot['id'] };
+
 /** The tenant's intent as it would stand with these edits written against `catalog` (the newest release). */
 const rebasedOnto = (
   catalog: CatalogSnapshot,
   intent: TenantProjectionIntent,
-  applied: ReadonlyMap<string, RoleCellEdit>,
+  applied: ReadonlyMap<string, ProspectiveEdit>,
 ): TenantProjectionIntent => {
   const released = new Set(catalog.entries.map(({ key }) => key));
   return {
@@ -48,7 +50,12 @@ const rebasedOnto = (
         const edit = applied.get(revision.roleId);
         return edit === undefined
           ? revision
-          : { ...revision, catalogSnapshotId: catalog.id, cells: edit.cells, id: edit.targetRevisionId };
+          : {
+              ...revision,
+              catalogSnapshotId: edit.catalogSnapshotId ?? catalog.id,
+              cells: edit.cells,
+              id: edit.targetRevisionId,
+            };
       }),
     })),
   };
@@ -62,6 +69,17 @@ const rebasedOnto = (
 export const tenantFrozenUnder = (catalog: CatalogSnapshot, intent: TenantProjectionIntent): boolean =>
   violationsOf(rebasedOnto(catalog, intent, new Map())).length > 0;
 
+/** A follow reconciles the whole tenant. Even a retry with no new edits must surface an existing freeze. */
+export const releaseProjectionIssueOf = (input: {
+  readonly catalog: CatalogSnapshot;
+  readonly edits: readonly ProspectiveEdit[];
+  readonly intent: TenantProjectionIntent;
+}): string | undefined => {
+  const applied = new Map(input.edits.map((edit) => [edit.roleId, edit]));
+  const issues = violationsOf(rebasedOnto(input.catalog, input.intent, applied));
+  return issues.length === 0 ? undefined : issues.join('; ');
+};
+
 export const projectionIssueOf = (input: {
   /** The release the successor revisions are pinned to. */
   readonly catalog: CatalogSnapshot;
@@ -73,7 +91,6 @@ export const projectionIssueOf = (input: {
   // A save that only takes authority away cannot grow what anybody holds, so it answers only for what it
   // brings itself: the tenant is compared with the same tenant read under this release without the save.
   // A save that adds or changes a cell is compared with the intent as it stands (T3-2).
-  // No edit is a release check: the tenant under the successor release is compared with the tenant as it stands.
   const removesOnly = input.edits.length > 0 && input.edits.every((edit) => edit.addedCells.length === 0);
   const existing = new Set(violationsOf(removesOnly ? rebasedOnto(catalog, intent, new Map()) : intent));
   const introduced = violationsOf(prospective).filter((violation) => !existing.has(violation));

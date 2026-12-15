@@ -6,6 +6,7 @@ import {
 import { NodeCrypto } from '@effect/platform-node';
 import { Console, Effect, Layer } from 'effect';
 
+import type { AccessReleaseReport } from '../packages/core-runtime/src/access/changes/release-publication.ts';
 import type { CatalogSnapshotId } from '../packages/core-runtime/src/access/ids.ts';
 import { AccessChangesStoreLive } from '../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessMembershipStoreLive } from '../packages/core-runtime/src/access/intent/memberships.ts';
@@ -52,11 +53,22 @@ const releaseAccessRuntime = Effect.gen(function* releaseAccessRuntime() {
   return Layer.mergeAll(writer, stores, platform);
 });
 
-export const followPublishedRelease = (id: CatalogSnapshotId) =>
+export const followPublishedRelease = (id: CatalogSnapshotId, acceptedFrozen: AccessReleaseReport['frozen']) =>
   Layer.effectDiscard(
     Effect.gen(function* releaseFullAccess() {
       const tenantIds = yield* releaseTenants();
-      const { release, report } = yield* followReleaseFullAccess(id, tenantIds);
+      const skipped = new Set(acceptedFrozen.map(({ tenantId }) => tenantId));
+      const { release, report } = yield* followReleaseFullAccess(
+        id,
+        tenantIds.filter((tenantId) => !skipped.has(tenantId)),
+      );
+      for (const tenantId of tenantIds) {
+        if (skipped.has(tenantId)) {
+          yield* Console.log(
+            `[release-full-access] tenant ${tenantId}: SKIPPED (accepted frozen; roles and projection unchanged)`,
+          );
+        }
+      }
       yield* Effect.forEach(releaseFullAccessLines(release, report), (line) => Console.log(line), { discard: true });
       const failures = report.flatMap(({ failure, tenantId }) => (failure === undefined ? [] : [tenantId]));
       if (failures.length > 0) {
