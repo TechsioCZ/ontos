@@ -102,3 +102,137 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  lint-batch-ab:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/oxlint-batch-aed9e49b76'
+    name: Oxlint original vs combined (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: .
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install pinned dependencies
+        uses: ./.github/actions/install-app
+      - name: Capture actual hook arguments and compare on this runner
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = eec8387974f87de57d3849dfc0dd3161b15bcaea
+          test "$(git rev-parse HEAD:lefthook.yml)" = ed3ed580e021b5a45cdb556bef4f114dcd5292f6
+          export PROBE_DIR
+          PROBE_DIR=$(mktemp -d "$RUNNER_TEMP/oxlint-ab.XXXXXX")
+          bash app/scripts/ci/lint-shard-files.sh "$SHARD" > "$PROBE_DIR/files"
+          # Only the capture subprocess sees this PATH. Leave every hook, glob, batch budget
+          # and git diff guard intact; record argv after Lefthook's own shell expansion.
+          cat > "$PROBE_DIR/pnpm" <<'PYTHON'
+          #!/usr/bin/env python3
+          import json, os, sys
+          from pathlib import Path
+
+          args = sys.argv[1:]
+          if args[:2] == ['exec', 'effect-tsgo']:
+              if Path.cwd() != Path(os.environ['GITHUB_WORKSPACE']) / 'app':
+                  sys.exit('Wrong hook directory')
+              with (Path(os.environ['PROBE_DIR']) / 'commands').open('a') as out:
+                  print(json.dumps(['pnpm', *args]), file=out)
+          elif args[:2] not in (['exec', 'oxfmt'], ['exec', 'ultramodern-create']):
+              sys.exit('Unexpected pnpm invocation')
+          PYTHON
+          chmod +x "$PROBE_DIR/pnpm"
+          cat > "$PROBE_DIR/measure.py" <<'PYTHON'
+          import hashlib, json, os, subprocess as sp, sys
+          from pathlib import Path
+
+          probe = Path(os.environ['PROBE_DIR'])
+          shard = int(os.environ['SHARD'])
+          with (probe / 'files').open('rb') as files:
+              sp.run(['bash', 'scripts/ci/lint-files.sh'], stdin=files, check=True,
+                     env={**os.environ, 'PATH': f"{probe}:{os.environ['PATH']}"})
+
+          commands = [json.loads(line) for line in (probe / 'commands').read_text().splitlines()]
+          prefix = ('pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts '
+                    '--disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern').split()
+          # Independent counts and sorted NUL-joined app-relative paths from aed9e49b76.
+          count, size, digest = {
+              1: (3, 4127, '78f48142b935080017a2630532b2147de64fb084b4cd5d19d2a19b418630162d'),
+              2: (6, 6901, 'd33abe62aa91d449eb912bf231a5052087f98a1f75bda373780cd56f554d4026'),
+              3: (5, 5842, '1145ce59a8a7b57c40caf8140ac34879929c6ccefd41ffbec985119b777cf207'),
+          }[shard]
+          paths = [p for cmd in commands for p in cmd[len(prefix):]]
+          actual = hashlib.sha256(b'\0'.join(sorted(map(os.fsencode, paths)))).hexdigest()
+          print(f'shard={shard} batches={[len(cmd)-len(prefix) for cmd in commands]} '
+                f'files={len(paths)} unique={len(set(paths))} sha256={actual}', flush=True)
+          if (len(commands), len(paths), actual) != (count, size, digest) or len(set(paths)) != size:
+              sys.exit('Unexpected or duplicate lint inputs')
+          if any(cmd[:len(prefix)] != prefix or len(cmd) <= len(prefix) for cmd in commands):
+              sys.exit('Unexpected command or empty batch')
+          variants = {'A': commands, 'B': [[*prefix, *paths]]}
+
+          # Linux stat fields 5 and 24. This sampled sum includes shared pages per process;
+          # it is not the kernel high-water mark or a measure of unique physical memory.
+          page_kib = os.sysconf('SC_PAGE_SIZE') // 1024
+          def group_rss(pgid):
+              pages = 0
+              for stat in Path('/proc').glob('[0-9]*/stat'):
+                  try:
+                      fields = stat.read_bytes().rsplit(b') ', 1)[1].split()
+                  except (FileNotFoundError, ProcessLookupError, PermissionError):
+                      continue
+                  if int(fields[2]) == pgid:
+                      pages += int(fields[21])
+              return pages * page_kib
+
+          def clean():
+              sp.run(['git', 'diff', '--exit-code', 'HEAD'], check=True)
+
+          def measure(phase, variant):
+              totals = [0., 0., 0., 0, 0]
+              for index, cmd in enumerate(variants[variant], 1):
+                  clean()
+                  metrics = probe / 'time'
+                  proc = sp.Popen(['/usr/bin/time', '-q', '-o', metrics, '-f', '%e %U %S %M', *cmd],
+                                  start_new_session=True, env={**os.environ, 'LC_ALL': 'C'})
+                  peak = 0
+                  while proc.poll() is None:
+                      peak = max(peak, group_rss(proc.pid))
+                      try:
+                          proc.wait(timeout=0.2)
+                      except sp.TimeoutExpired:
+                          pass
+                  wall, user, system, rss = metrics.read_text().split()
+                  print(f'{phase} {variant} batch={index} rc={proc.returncode} wall_s={wall} user_s={user} '
+                        f'system_s={system} peak_rss_kib={rss} sampled_group_rss_kib={peak}', flush=True)
+                  clean()
+                  if proc.returncode:
+                      sys.exit('Invalid run: lint failed')
+                  for i, value in enumerate((wall, user, system)):
+                      totals[i] += float(value)
+                  totals[3] = max(totals[3], int(rss))
+                  totals[4] = max(totals[4], peak)
+              wall, user, system, rss, group = totals
+              print(f'{phase} {variant} processes={len(variants[variant])} wall_s={wall:.2f} cpu_s={user+system:.2f} '
+                    f'peak_rss_kib={rss} sampled_group_rss_kib={group}', flush=True)
+
+          # Warm both paths, then reverse order for the second pair. No cache purge between trials.
+          for phase, order in [('warmup', 'AB'), ('pair1', 'AB'), ('pair2', 'BA')]:
+              for variant in order:
+                  measure(phase, variant)
+          PYTHON
+          mise exec --cd app -- python3 "$PROBE_DIR/measure.py"
