@@ -1,20 +1,28 @@
 const fixtureId = 'guest-czech-mug';
 const revision = 1;
+const permittedSku = 'NATIVE-MUG-CS-001';
+const visibleProducts = Object.freeze(['permitted'] as const);
 
-/** Acceptance oracle, authored from fixture intent, never from Search output. */
+/** Product and Variant labels must resolve to owner-issued IDs, never IDs learned from Search. */
 export const discoveryExpectedFacts = Object.freeze({
   [fixtureId]: Object.freeze({
     [revision]: Object.freeze({
-      exactSku: Object.freeze({ product: 'permitted', variantHint: 'permittedVariant' } as const),
+      exactSku: Object.freeze({
+        codeMatches: Object.freeze([Object.freeze({ code: 'SKU', historical: false, kind: 'code' } as const)] as const),
+        exactTarget: Object.freeze({ kind: 'variant', variantId: 'permittedVariant' } as const),
+        query: permittedSku,
+        visibleProducts,
+      }),
       intent: Object.freeze({
         hiddenTitle: 'Horní hrnek - skrytý',
-        languageTag: 'cs',
-        permittedSku: 'NATIVE-MUG-CS-001',
+        languageTag: 'cs-CZ',
+        permittedSku,
         permittedTitle: 'Horní hrnek - viditelný',
       }),
       title: Object.freeze({
+        codeMatches: Object.freeze([] as const),
         query: 'Horní hrnek',
-        visibleProducts: Object.freeze(['permitted'] as const),
+        visibleProducts,
       }),
     }),
   }),

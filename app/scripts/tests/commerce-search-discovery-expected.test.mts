@@ -18,7 +18,7 @@ import {
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 
-describe('native Discovery fixture oracle', () => {
+describe('Discovery fixture oracle', () => {
   it('pins immutable expectations to a fixture ID and revision', () => {
     const revisions = discoveryExpectedFacts['guest-czech-mug'];
     const { 1: facts } = revisions;
@@ -28,19 +28,32 @@ describe('native Discovery fixture oracle', () => {
     expect(Object.isFrozen(revisions)).toBe(true);
     expect(Object.isFrozen(facts)).toBe(true);
     expect(Object.isFrozen(facts.intent)).toBe(true);
-    expect(Object.isFrozen(facts.title)).toBe(true);
-    expect(Object.isFrozen(facts.title.visibleProducts)).toBe(true);
-    expect(Object.isFrozen(facts.exactSku)).toBe(true);
-    expect(facts).toEqual({
-      exactSku: { product: 'permitted', variantHint: 'permittedVariant' },
-      intent: {
-        hiddenTitle: 'Horní hrnek - skrytý',
-        languageTag: 'cs',
-        permittedSku: 'NATIVE-MUG-CS-001',
-        permittedTitle: 'Horní hrnek - viditelný',
-      },
-      title: { query: 'Horní hrnek', visibleProducts: ['permitted'] },
+    for (const question of [facts.title, facts.exactSku]) {
+      expect(Object.isFrozen(question)).toBe(true);
+      expect(Object.isFrozen(question.visibleProducts)).toBe(true);
+      expect(Object.isFrozen(question.codeMatches)).toBe(true);
+    }
+    expect(Object.isFrozen(facts.exactSku.codeMatches[0])).toBe(true);
+    expect(Object.isFrozen(facts.exactSku.exactTarget)).toBe(true);
+    expect(facts.intent).toStrictEqual({
+      hiddenTitle: 'Horní hrnek - skrytý',
+      languageTag: 'cs-CZ',
+      permittedSku: 'NATIVE-MUG-CS-001',
+      permittedTitle: 'Horní hrnek - viditelný',
     });
+  });
+
+  it('expects only the permitted Product and reserves the exact Variant and Current SKU reason for H1-03', () => {
+    const {
+      1: { exactSku, title },
+    } = discoveryExpectedFacts['guest-czech-mug'];
+    expect(exactSku).toStrictEqual({
+      codeMatches: [{ code: 'SKU', historical: false, kind: 'code' }],
+      exactTarget: { kind: 'variant', variantId: 'permittedVariant' },
+      query: 'NATIVE-MUG-CS-001',
+      visibleProducts: ['permitted'],
+    });
+    expect(title).toStrictEqual({ codeMatches: [], query: 'Horní hrnek', visibleProducts: ['permitted'] });
   });
 
   it('selects by the prepared identity without falling back to revision 1', () => {
