@@ -23,6 +23,7 @@
         "tools/oxlint/effect-native/report.mts",
         "tools/oxlint/effect-native/repository-policy.mts",
         "scripts/run-zerops-migrator.mjs",
+        "scripts/demo-host.mts",
         "scripts/integration/fixtures/scoped-migration-recovery/drizzle.config.ts",
         "scripts/integration/fixtures/scoped-migration-recovery/schema.ts",
         "scripts/api-contract-schema-rules.mts",
