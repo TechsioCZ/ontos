@@ -328,8 +328,9 @@ export const productFacts = (marker: string, ordinal: number) => ({
   name: `${PRODUCT_NAME} ${marker}`,
 });
 
-const seedProduct = (context: SeedContext, marker: string) =>
-  ownerStep(
+export const seedProduct = (context: SeedContext) => {
+  const marker = recordMarker(context.token, ORDINAL.product);
+  return ownerStep(
     PHASE,
     `create product "${marker}"`,
     Effect.gen(function* product() {
@@ -386,6 +387,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
     }),
     ({ product }) => ({ productId: product.productId, variantId: product.variantId }),
   );
+};
 
 const seedProject = (context: SeedContext, marker: string) =>
   Effect.gen(function* project() {
@@ -438,7 +440,7 @@ export const seedRun = (context: SeedContext) =>
     const marker = (ordinal: number) => recordMarker(context.token, ordinal);
     const party = yield* seedParty(context, marker(ORDINAL.party));
     const category = yield* seedCategory(context, marker(ORDINAL.category));
-    const product = yield* seedProduct(context, marker(ORDINAL.product));
+    const product = yield* seedProduct(context);
     if (Option.isSome(category) && Option.isSome(product)) {
       // The Product hangs under the run Category, so the Category rename is a shared change that reaches it.
       yield* ownerStep(

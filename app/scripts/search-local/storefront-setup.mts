@@ -238,7 +238,7 @@ export const activateProduct = (input: StorefrontRun, product: StorefrontProduct
       session: input.session,
       step: `${product.step} axes`,
     });
-    yield* governedAction({
+    const confirmed = yield* governedAction({
       audience: CATALOG,
       candidate: {
         evidenceRefs,
@@ -271,6 +271,11 @@ export const activateProduct = (input: StorefrontRun, product: StorefrontProduct
       step: `${product.step} activate`,
     });
     yield* Ref.set(product.revision, activated.product.revision);
+    return {
+      axisRevision: axes.axisRevision,
+      productRevision: activated.product.revision,
+      variantRevision: confirmed.variantRevision,
+    };
   });
 
 /** Catalog: the worst-case Variant's SKU and GTIN become guest lookup keys and its identity displayable. */
