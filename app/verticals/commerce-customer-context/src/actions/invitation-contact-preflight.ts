@@ -1,10 +1,5 @@
 import { OperationContextUnavailable } from '@app/core-runtime';
-import type {
-  ActionServiceFactory,
-  ActionServicePreparationContext,
-  OperationalScope,
-  ScopedTransactionExecutor,
-} from '@app/core-runtime';
+import type { ActionServiceFactory, ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -30,6 +25,7 @@ import {
   readCounterpartyAccessInvitationForScope,
   snapshotCurrentOwnerAccess,
 } from '../persistence/access-persistence.ts';
+import type { CounterpartyAccessScopedRoutineInvoker } from '../persistence/access-persistence.ts';
 import {
   CREATE_INVITATION_CONTACT_REQUIREMENTS,
   RESEND_INVITATION_CONTACT_REQUIREMENTS,
@@ -46,6 +42,9 @@ type InvitationOperation =
   | { readonly kind: 'CREATE'; readonly payload: CreateCounterpartyAccessInvitationPayload }
   | { readonly kind: 'RESEND'; readonly payload: ResendCounterpartyAccessInvitationPayload };
 type Requirements = Effect.Services<ReturnType<typeof counterpartyAccessServicesForTransaction>>;
+interface InvitationSnapshotReader extends CounterpartyAccessScopedRoutineInvoker {
+  readonly scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>;
+}
 interface InvitationServices {
   readonly recordMessageNotDeliverable: (
     input: Parameters<typeof recordInvitationMessageNotDeliverable>[1],
@@ -131,7 +130,7 @@ const prepareInvitation = Effect.fn('Invitation.prepare')(function* prepare(
   const { actionInvocationId, compositionRevision, scope } = context;
   const { kind, payload } = operation;
   const { actor, legalEntityId } = yield* validateInvitationOperation(operation, scope);
-  const owner = Effect.fn('Invitation.ownerGrant')(function* ownerGrant(transaction: ScopedTransactionExecutor) {
+  const owner = Effect.fn('Invitation.ownerGrant')(function* ownerGrant(transaction: InvitationSnapshotReader) {
     if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== legalEntityId) {
       return yield* unavailable();
     }
@@ -149,7 +148,7 @@ const prepareInvitation = Effect.fn('Invitation.prepare')(function* prepare(
   });
   // Core's locking owner overlay runs at commit, not before service preparation. Do not even look up a
   // stored binding or ask Party until the inviter has the same owner-local grant here.
-  const snapshot = Effect.fn('Invitation.snapshot')(function* snapshot(transaction: ScopedTransactionExecutor) {
+  const snapshot = Effect.fn('Invitation.snapshot')(function* snapshot(transaction: InvitationSnapshotReader) {
     const authority = yield* owner(transaction);
     if (authority.decision !== 'ALLOWED') {
       return null;
@@ -223,11 +222,13 @@ const prepareInvitation = Effect.fn('Invitation.prepare')(function* prepare(
     }
     return checkCurrent;
   };
-  const bind = Effect.fn('Invitation.bind')(function* bindServices(
-    transaction: ScopedTransactionExecutor,
-    verified: OperationalScope,
-    revision: string,
-  ) {
+  const bind: ActionServiceFactory<
+    {
+      readonly port: Pick<CounterpartyAccessPortService, 'createInvitation' | 'getInvitation' | 'resendInvitation'>;
+      readonly services: InvitationServices;
+    },
+    Requirements
+  > = Effect.fn('Invitation.bind')(function* bindServices(transaction, verified, revision) {
     // Core passes the very same frozen carrier, including its non-serializable gateway provenance.
     if (verified !== scope || revision !== compositionRevision) {
       return yield* unavailable();
