@@ -2,10 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { ActionRuntime, ContextAccessLive, ReadRuntime, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { legalEntityScopeId } from '@app/core-runtime/access/bootstrap';
+import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { accessPortalAssignmentId, accessPortalRoleId } from '@app/core-runtime/access/portal';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
+import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import { PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE } from '@app/privacy-contracts/portal-roles';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -61,6 +66,8 @@ import {
 } from '../../src/integrations/profile-reactivation-eligibility.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { reconcilePartyMergePersistenceForTransaction } from '../../src/persistence/profile-persistence.ts';
+import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../../src/portal-access/portal-roles.ts';
+import { retailPortalBindingActivationSource } from '../../src/portal-access/portal-sources.ts';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import {
   ProfileReconciliationOwnerVerifier,
@@ -85,8 +92,11 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
-/** One binding activation holds this module's Retail customer role and Pricing's own display price role. */
-const ROLES_PER_ACTIVATION = 2;
+const ACTIVATION_ROLES = [
+  RETAIL_CUSTOMER_PORTAL_ROLE,
+  PRICING_CUSTOMER_PORTAL_ROLE,
+  PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE,
+];
 const EXTERNAL_OWNERS: readonly ReconciliationOwner[] = ['APPROVAL', 'CONNECTOR_CORRELATION'];
 
 const externalOwnersStandIn: ProfileReconciliationOwnerVerifierService = {
@@ -366,10 +376,45 @@ it.live(
         });
         const survivor = yield* createProfile(partyA);
         const loser = yield* createProfile(partyB);
+        // The same person holds the same roles twice. Only the assignment IDs distinguish the two activations.
+        const activeAssignmentIds = admin
+          .execute<{ readonly id: string }>(
+            sql`select incarnation_id::text as id from core.access_assignments
+                where tenant_id = ${tenantId}::uuid and status = 'active'
+                  and principal_id in (${customer.principalId}::uuid, ${operator.principalId}::uuid)
+                order by incarnation_id`,
+            'objects',
+          )
+          .pipe(Effect.map((assignments) => assignments.map(({ id }) => id)));
+        const existingAssignments = yield* activeAssignmentIds;
+        const accessTenantId = TenantIdSchema.make(tenantId);
+        const scopeId = legalEntityScopeId(accessTenantId, LegalEntityIdSchema.make(legalEntityId));
+        const bindingAssignments = (bindingId: string, principalId: string) =>
+          ACTIVATION_ROLES.map(({ key }) =>
+            accessPortalAssignmentId({
+              principalId,
+              roleId: accessPortalRoleId(accessTenantId, key),
+              scopeId,
+              source: retailPortalBindingActivationSource(bindingId, 1),
+              tenantId: accessTenantId,
+            }),
+          );
         // One person holds both profiles; another holds only the one that will lose.
         const survivorBinding = yield* bind(survivor, customer);
         const loserBinding = yield* bind(loser, customer);
         const loserOnlyBinding = yield* bind(loser, operator);
+        const retainedAssignments = EffectArray.sort(
+          [...existingAssignments, ...bindingAssignments(survivorBinding.resourceId, customer.principalId)],
+          Order.String,
+        );
+        const assignmentsBefore = EffectArray.sort(
+          [
+            ...retainedAssignments,
+            ...bindingAssignments(loserBinding.resourceId, customer.principalId),
+            ...bindingAssignments(loserOnlyBinding.resourceId, operator.principalId),
+          ],
+          Order.String,
+        );
         yield* Context.get(context, ActionRuntime)
           .runAction({
             ...invocation(operator),
@@ -446,14 +491,6 @@ it.live(
               from ${sql.identifier(SCHEMA)}.retail_portal_profile_bindings
               where tenant_id = ${tenantId}::uuid`,
         );
-        const portalAssignments = (principalId: string) =>
-          admin
-            .execute<{ readonly active: number }>(
-              sql`select count(*)::integer as active from core.access_assignments
-                  where tenant_id = ${tenantId}::uuid and principal_id = ${principalId}::uuid and status = 'active'`,
-              'objects',
-            )
-            .pipe(Effect.map(([row]) => row?.active ?? 0));
         const profiles = rows(
           sql`select customer_profile_id::text as id, lifecycle
               from ${sql.identifier(SCHEMA)}.customer_profiles where tenant_id = ${tenantId}::uuid`,
@@ -547,8 +584,7 @@ it.live(
         expect(yield* allowedCodes(survivor)).toStrictEqual(baselineWithoutHistory);
         expect(yield* allowedCodes(loser)).toStrictEqual([...RETAIL_PORTAL_SELF_SERVICE_BASELINE]);
         const grantsBefore = yield* grantLedger;
-        const customerAssignments = yield* portalAssignments(customer.principalId);
-        const operatorAssignments = yield* portalAssignments(operator.principalId);
+        expect(yield* activeAssignmentIds).toStrictEqual(assignmentsBefore);
 
         const eventId = randomUUID();
         const messageId = randomUUID();
@@ -746,9 +782,9 @@ it.live(
           { concurrency: 1, discard: true },
         );
         expect(yield* bindings).toStrictEqual(bindingsBefore);
+        expect(yield* activeAssignmentIds).toStrictEqual(assignmentsBefore);
         expect(yield* retire(exact)).toMatchObject({ outcome: 'RECONCILIATION_RETAIL_BINDINGS_RETIRED' });
-        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
-        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
+        expect(yield* activeAssignmentIds).toStrictEqual(retainedAssignments);
         const retiredIds = EffectArray.sort([loserBinding.resourceId, loserOnlyBinding.resourceId], Order.String);
         const evidence = yield* admin.execute<{
           readonly events: string;
@@ -938,8 +974,7 @@ it.live(
         expect(yield* grantLedger).toStrictEqual(grantsBefore);
         expect(yield* allowedCodes(survivor)).toStrictEqual(baselineWithoutHistory);
         expect(yield* allowedCodes(loser)).toStrictEqual([]);
-        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
-        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
+        expect(yield* activeAssignmentIds).toStrictEqual(retainedAssignments);
 
         // A person who comes back to the surviving profile does not get back what was withdrawn on the retired one.
         yield* bind(survivor, operator);

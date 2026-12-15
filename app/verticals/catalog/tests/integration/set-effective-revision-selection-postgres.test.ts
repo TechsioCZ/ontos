@@ -1654,20 +1654,26 @@ it.live(
       expect(afterFailure.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
         beforeEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
       );
-      const forbiddenLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-      expect(
-        Schema.is(SelectionEvidenceForbiddenProblemSchema)(
-          yield* owner.read(selection, forbiddenLegalEntity).pipe(Effect.flip),
-        ),
-      ).toBe(true);
-      // v2: the one access gate decides this read (O62), so the principal with no assignment is
-      // named on the fixture's own per-request owner seam (see `live-access-authority`).
-      deniedAccess.deny(fixture.denied.principalId, 'commerce.catalog.selection-evidence.read');
-      expect(
-        Schema.is(SelectionEvidenceForbiddenProblemSchema)(
-          yield* owner.read(selection, fixture.denied).pipe(Effect.flip),
-        ),
-      ).toBe(true);
+      // Selection evidence is tenant-wide. A selected company neither scopes the manager's read
+      // nor gives a company-only holder the tenant capability.
+      const managerWithCompany = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      expect((yield* owner.read(selection, managerWithCompany)).evidence).toMatchObject({ selection, status: 'VALID' });
+      const previousIds = new Set(afterFailure.accesses.map((access) => access.dataAccessEventId));
+      const afterCompanyRead = yield* fixture.evidence(owner.coreEvidenceExecutor);
+      const recorded = afterCompanyRead.accesses.filter((access) => !previousIds.has(access.dataAccessEventId));
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        legalEntityId: null,
+        outcome: 'allowed',
+        principalId: fixture.manager.principalId,
+        tenantId: fixture.tenantId,
+      });
+      const readCapability = 'commerce.catalog.selection-evidence.read';
+      for (const actor of [fixture.legalEntityOnly, fixture.denied]) {
+        deniedAccess.deny(actor.principalId, readCapability);
+        const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
+        expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
+      }
       const foreignTenant = yield* nextId;
       const foreignSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
         productRef: { ...selection.productRef, tenantId: foreignTenant },
@@ -1707,14 +1713,13 @@ it.live(
           ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip),
         ),
       ).toBe(true);
-      // v2: the one access gate decides this read (O62); the removed SpiceDB context permission no
-      // longer refuses anyone, so the suite flips the fixture's own gate answer for the capability
-      // and proves the same request succeeds once it is restored.
-      deniedAccess.deny(fixture.manager.principalId, 'commerce.catalog.selection-evidence.read');
-      expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(yield* owner.read(selection).pipe(Effect.flip))).toBe(
-        true,
-      );
-      deniedAccess.allow(fixture.manager.principalId, 'commerce.catalog.selection-evidence.read');
+      // Selecting a company cannot bypass withdrawal of the manager's tenant capability.
+      deniedAccess.deny(fixture.manager.principalId, readCapability);
+      for (const actor of [fixture.manager, managerWithCompany]) {
+        const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
+        expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
+      }
+      deniedAccess.allow(fixture.manager.principalId, readCapability);
       expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
       expect(yield* state()).toEqual(before);
     }).pipe(Effect.provide(nativeServices)),
