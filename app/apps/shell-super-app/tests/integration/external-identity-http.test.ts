@@ -484,6 +484,17 @@ const makeServer = (
         validateSelection: (_tenant, selected) => Effect.succeed({ legalEntityId: selected, legalName: 'Seller' }),
       }),
       Layer.succeed(AccessDecisionGate, makeShellTestAccessGate({ selectableLegalEntityIds: [legalEntityId] })),
+      enrolledModuleCredentials(
+        channel === undefined
+          ? []
+          : [
+              {
+                appId: edgeAppId,
+                providerKeyId: edgeProviderKeyId,
+                release: { buildMarker: edgeBuildMarker, compositionRevision },
+              },
+            ],
+      ),
       makeInstalledModuleCatalogLayer(
         Effect.sync(() => {
           authorityCalls += 1;

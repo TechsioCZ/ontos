@@ -1193,6 +1193,7 @@ export {
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
   ShellRecordPageSchema,
+  ShellRecordViewSchema,
   ShellReportContributionSchema,
   ShellResourceDetailContributionSchema,
   ShellSearchContributionSchema,
@@ -1200,12 +1201,17 @@ export {
   isReservedShellRouteRoot,
   shellRecordPageIssue,
   shellRecordPageLocation,
+  recordViewRequest,
+  shellRecordViewContribution,
   validateShellContributions,
 } from './modules/shell-contribution.ts';
 export type {
   OntosShellContributions,
   ShellContributionReferenceSets,
   ShellRecordPage,
+  ShellRecordView,
+  ShellRecordViewInput,
+  ShellRecordViewTarget,
 } from './modules/shell-contribution.ts';
 export type {
   OntosActionContract,

@@ -7,15 +7,18 @@ import {
 import type { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionSnapshotSchema,
+  makeActiveApplicationCompositionService,
   makeContextPermissionRelationshipMutationLive,
   OntosModuleDeploymentContractSchema,
   OntosModuleRequirementsSchema,
   OntosOperationContractSchema,
-  OntosShellRuntimeContractSchema,
+  ONTOS_MODULE_CONTRACT_PATH,
+  ONTOS_SHELL_RUNTIME_CONTRACT_PATH,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -31,6 +34,7 @@ import {
   Config,
   Context,
   DateTime,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -47,7 +51,16 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { SqlError, UniqueViolation } from 'effect/sql/SqlError';
-import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientResponse,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+} from 'effect/http';
+import { deriveActiveApplicationCompositionSnapshot } from '../../../../scripts/active-application-composition.mts';
+import { readBuiltDocument, resolveOwnerReleaseIdentity } from '../../../../scripts/ci/kept-unit-identity.mts';
 import { expect, it } from 'effect-rstest';
 import { executeCreateProductWithAuthorization } from '../../src/api/create-product-action-client.ts';
 import { CreateProductResultSchema } from '../../shared/actions/create-product.ts';
@@ -106,128 +119,111 @@ const PublicKeysSchema = Schema.Struct({
   ),
 });
 const MediaBuildIdentitySchema = Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String });
-const MediaOwnerSourceSchema = Schema.Struct({
-  buildIdentity: MediaBuildIdentitySchema,
-  composition: ActiveApplicationCompositionSnapshotSchema,
-  contract: OntosModuleDeploymentContractSchema,
-  shellRuntime: OntosShellRuntimeContractSchema,
-});
-/** One observed document is decoded per test, so no two tests share one mutable owner-source graph. */
+const MediaOwnerSourceSchema = Schema.fromJsonString(
+  Schema.Struct({
+    buildIdentity: MediaBuildIdentitySchema,
+    composition: ActiveApplicationCompositionSnapshotSchema,
+  }),
+);
+/** Each case decodes its own graph. The receiver is checked against the exact contract the publisher embedded. */
 const decodeOwnerSource = Effect.fn('MediaOrderingNative.decodeOwnerSource')(function* decodeOwnerSource(
   document: string,
 ) {
-  const source = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(MediaOwnerSourceSchema))(document);
+  const source = yield* Schema.decodeUnknownEffect(MediaOwnerSourceSchema)(document);
+  const [owner] = source.composition.composition.modules;
+  if (owner?.deployment.appId !== 'catalog' || owner.deployment.buildMarker !== source.buildIdentity.buildMarker) {
+    return yield* mediaOrderingFailure('owner-source-identity');
+  }
+  const contract = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
+    owner.contractDocument,
+  );
   yield* requireMediaOrderingCondition(
-    source.contract.deployment.appId === 'catalog' &&
-      source.contract.deployment.buildMarker === source.buildIdentity.buildMarker,
+    contract.deployment.appId === owner.deployment.appId &&
+      contract.deployment.buildMarker === owner.deployment.buildMarker &&
+      contract.manifest.module.id === owner.moduleId,
     'owner-source-identity',
   );
-  return source;
+  return { ...source, contract };
 });
-/** Derive current source metadata before bundling; no published backend or browser-build receipt is claimed. */
-const describeOwnerSource = Effect.fn('MediaOrderingNative.describeOwnerSource')(function* describeOwnerSource() {
+const readOwnerArtifacts = Effect.fn('MediaOrderingNative.readOwnerArtifacts')(function* readOwnerArtifacts(
+  unitDirectory: string,
+  contractPath: string,
+) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const catalogFederationDocument = yield* fs.readFileString(
-    path.join(appRoot, 'verticals/catalog/.output/mf-manifest.json'),
-  );
-  const shellFederationDocument = yield* fs.readFileString(
-    path.join(appRoot, 'apps/shell-super-app/.output/mf-manifest.json'),
-  );
+  const unit = { unitDirectory, workspaceRoot: appRoot };
+  const { deliveryUnit } = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        deliveryUnit: Schema.Struct({
+          buildMarker: Schema.NonEmptyString,
+          unitId: Schema.NonEmptyString.pipe(Schema.brand('MediaOrderingDeliveryUnitId')),
+        }),
+      }),
+    ),
+  )(yield* fs.readFileString(`${appRoot}${unitDirectory}/shared/ultramodern-build.json`));
+  const identity = yield* resolveOwnerReleaseIdentity({
+    ...unit,
+    generationBuildMarker: deliveryUnit.buildMarker,
+    unitId: deliveryUnit.unitId,
+  });
+  const contract = yield* readBuiltDocument({ ...unit, document: `dist/public${contractPath}` });
+  const federation = yield* readBuiltDocument({ ...unit, document: '.output/mf-manifest.json' });
+  return { contract, federation, identity };
+});
+/** Observe the verified unit outputs instead of rebuilding the owner contract in another Node process. */
+const describeOwnerSource = Effect.fn('MediaOrderingNative.describeOwnerSource')(function* describeOwnerSource() {
+  const catalog = yield* readOwnerArtifacts('verticals/catalog', ONTOS_MODULE_CONTRACT_PATH);
+  const shell = yield* readOwnerArtifacts('apps/shell-super-app', ONTOS_SHELL_RUNTIME_CONTRACT_PATH);
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   yield* server.serve(
     Effect.gen(function* serveObservedFederationMetadata() {
       const request = yield* HttpServerRequest.HttpServerRequest;
       if (request.url === '/catalog/mf-manifest.json') {
-        return HttpServerResponse.text(catalogFederationDocument, { contentType: 'application/json' });
+        return HttpServerResponse.text(catalog.federation, { contentType: 'application/json' });
       }
       if (request.url === '/shell-super-app/mf-manifest.json') {
-        return HttpServerResponse.text(shellFederationDocument, { contentType: 'application/json' });
+        return HttpServerResponse.text(shell.federation, { contentType: 'application/json' });
       }
       return HttpServerResponse.empty({ status: 404 });
     }),
   );
   const address = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(server.address);
   const metadataOrigin = `http://127.0.0.1:${address.port}`;
-  const program = `import { DateTime, Duration, Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
-    import { NodeServices } from '@effect/platform-node';
-    import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
-    import { deriveOntosModuleDeploymentContract } from './scripts/generate-ontos-module-contract.mts';
-    import { createShellRuntimeContract } from './scripts/generate-ontos-shell-runtime-contract.mts';
-    import { deriveActiveApplicationCompositionSnapshot } from './scripts/active-application-composition.mts';
-    import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-    import { ActiveApplicationCompositionSnapshotSchema, OntosModuleDeploymentContractSchema, OntosShellRuntimeContractSchema } from '@app/core-runtime';
-    const runtime = ManagedRuntime.make(NodeServices.layer);
-    try { const text = await runtime.runPromise(Effect.gen(function* describeCurrentOwners() {
-      const fs = yield* FileSystem.FileSystem;
-      const unit = Schema.Struct({id: Schema.String,
-        deliveryUnit: Schema.Struct({buildMarker: Schema.String, unitId: Schema.String})});
-      const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
-        shell: unit, verticals: Schema.Array(unit)
-      })))(yield* fs.readFileString('./topology/reference-topology.json'));
-      const owner = yield* Schema.decodeUnknownEffect(unit)(topology.verticals.find(entry => entry.id === 'catalog'));
-      const buildIdentity = yield* Effect.try(() => resolveUltramodernReleaseIdentity({
-        generationBuildMarker: owner.deliveryUnit.buildMarker,
-        unitId: owner.deliveryUnit.unitId, workspaceRoot: process.cwd()
-      }));
-      const shellIdentity = yield* Effect.try(() => resolveUltramodernReleaseIdentity({
-        generationBuildMarker: topology.shell.deliveryUnit.buildMarker,
-        unitId: topology.shell.deliveryUnit.unitId, workspaceRoot: process.cwd()
-      }));
-      const contract = yield* deriveOntosModuleDeploymentContract({vertical: owner.id});
-      const shellRuntime = createShellRuntimeContract(shellIdentity.buildMarker);
-      const initial = yield* makeApplicationCompositionSnapshotFixture(['catalog'], buildIdentity.buildMarker);
-      const [module] = initial.composition.modules;
-      if (module === undefined) { throw new Error('Catalog fixture placement is missing'); }
-      const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(contract);
-      const shellDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(shellRuntime);
-      const artifact = (url, document) => ({url, bytes: new TextEncoder().encode(document)});
-      // The served manifests are read back over HTTP: the Shell manifest outgrows one command-line argument.
-      const served = (url) => Effect.promise(() => fetch(url).then((response) => response.text()));
-      const catalogManifestUrl = ${JSON.stringify(`${metadataOrigin}/catalog/mf-manifest.json`)};
-      const shellManifestUrl = ${JSON.stringify(`${metadataOrigin}/shell-super-app/mf-manifest.json`)};
-      const composition = yield* deriveActiveApplicationCompositionSnapshot({
-        environment: 'development',
-        modules: [{appId: 'catalog', backend: module.backend,
-          contract: artifact(module.contract.url, contractDocument),
-          federationManifest: artifact(catalogManifestUrl, yield* served(catalogManifestUrl))}],
-        observedAt: initial.observedAt,
-        shell: {
-          runtimeContract: artifact(initial.composition.shell.runtimeContract.url, shellDocument),
-          federationManifest: artifact(shellManifestUrl, yield* served(shellManifestUrl))},
-        validity: Duration.millis(DateTime.toEpochMillis(initial.validUntil) - DateTime.toEpochMillis(initial.observedAt))
-      });
-      return yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({
-        buildIdentity: Schema.Struct({buildMarker: Schema.String, sourceRevision: Schema.String}),
-        composition: ActiveApplicationCompositionSnapshotSchema,
-        contract: OntosModuleDeploymentContractSchema, shellRuntime: OntosShellRuntimeContractSchema
-      })))({buildIdentity, composition, contract, shellRuntime});
-    })); process.stdout.write(text); } finally { await runtime.dispose(); }`;
-  const child = yield* ChildProcess.make(
-    process.execPath,
-    ['--experimental-strip-types', '--input-type=module', '--eval', program],
-    {
-      cwd: appRoot,
-      env: {
-        APP_ENV_PATH: '/dev/null',
-        HOME: yield* Config.String('HOME'),
-        PATH: yield* Config.String('PATH'),
-        TMPDIR: yield* Config.String('TMPDIR').pipe(Config.withDefault('/tmp')),
+  const served = Effect.fn('MediaOrderingNative.servedManifest')(function* servedManifest(appId: string) {
+    const url = `${metadataOrigin}/${appId}/mf-manifest.json`;
+    const response = yield* HttpClient.get(url).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+    return { bytes: new Uint8Array(yield* response.arrayBuffer), url };
+  });
+  const initial = yield* makeApplicationCompositionSnapshotFixture(['catalog'], catalog.identity.buildMarker);
+  const [placement] = initial.composition.modules;
+  if (placement === undefined) {
+    return yield* mediaOrderingFailure('owner-source-placement');
+  }
+  const composition = yield* deriveActiveApplicationCompositionSnapshot({
+    environment: 'development',
+    modules: [
+      {
+        appId: 'catalog',
+        backend: placement.backend,
+        contract: { bytes: new TextEncoder().encode(catalog.contract), url: placement.contract.url },
+        federationManifest: yield* served('catalog'),
       },
-      extendEnv: false,
-      stderr: 'pipe',
-      stdin: 'ignore',
-      stdout: 'pipe',
+    ],
+    observedAt: initial.observedAt,
+    shell: {
+      federationManifest: yield* served('shell-super-app'),
+      runtimeContract: {
+        bytes: new TextEncoder().encode(shell.contract),
+        url: initial.composition.shell.runtimeContract.url,
+      },
     },
+    validity: Duration.millis(DateTime.toEpochMillis(initial.validUntil) - DateTime.toEpochMillis(initial.observedAt)),
+  });
+  yield* requireMediaOrderingCondition(
+    composition.composition.shell.deployment.buildMarker === shell.identity.buildMarker,
+    'shell-source-identity',
   );
-  const [output, code] = yield* Effect.all(
-    [child.stdout.pipe(Stream.decodeText(), Stream.runCollect), child.exitCode, Stream.runDrain(child.stderr)],
-    { concurrency: 3 },
-  );
-  yield* requireMediaOrderingCondition(code === 0, 'owner-source-description');
-  const document = output.join('');
-  yield* decodeOwnerSource(document);
-  return document;
+  return yield* Schema.encodeEffect(MediaOwnerSourceSchema)({ buildIdentity: catalog.identity, composition });
 });
 const bundleReceiver = Effect.fn('MediaOrderingNative.bundleReceiver')(function* bundleReceiver(
   identity: typeof MediaBuildIdentitySchema.Type,
@@ -268,7 +264,7 @@ const bundleReceiver = Effect.fn('MediaOrderingNative.bundleReceiver')(function*
 });
 const describeReceiver = Effect.fn('MediaOrderingNative.describeReceiver')(function* describeReceiver(
   bundle: Effect.Success<ReturnType<typeof bundleReceiver>>,
-  source: typeof MediaOwnerSourceSchema.Type,
+  source: Effect.Success<ReturnType<typeof decodeOwnerSource>>,
 ) {
   const child = yield* ChildProcess.make(process.execPath, [bundle.artifact, '--describe-media-ordering'], {
     cwd: bundle.directory,
@@ -517,7 +513,7 @@ const startReceiver = Effect.fn('MediaOrderingNative.startReceiver')(function* s
   };
 });
 const makeCatalogComposition = Effect.fn('MediaOrderingNative.makeCatalogComposition')(function* makeCatalogComposition(
-  source: typeof MediaOwnerSourceSchema.Type,
+  source: Effect.Success<ReturnType<typeof decodeOwnerSource>>,
 ) {
   // The source-native candidate retains the fixture placement and uses the publisher's actual
   // observed Federation policy. This does not claim browser execution or a deployment receipt.
@@ -534,10 +530,8 @@ const makeCatalogComposition = Effect.fn('MediaOrderingNative.makeCatalogComposi
   });
 });
 /**
- * The verified owner-source description and the bundled receiver are pure functions of the source
- * tree and its build marker, with no per-test state, so the suite observes them once instead of
- * spawning three child processes per test. The owned database, its migrations and initial
- * composition, the live operation fixture and the receiver process all stay per test.
+ * Only the verified document and receiver bundle are shared. Each case owns its database,
+ * migrations, composition, live operation fixture and receiver process.
  */
 class MediaOrderingOwnerBuild extends Context.Service<
   MediaOrderingOwnerBuild,
@@ -584,8 +578,11 @@ const makeNative = Effect.fn('MediaOrderingNative.make')(function* makeNative() 
       ],
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       allowedAudiences: ['catalog'],
+      // Activating the observed composition provisions the staff units written by CreateProduct.
+      applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       compositionRevision: composition.composition.revision,
+      expectedDeployment: source.contract.deployment,
       moduleKeys: ['commerce.catalog'],
       ownerRegistration: catalogRegistration,
       runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),

@@ -10,7 +10,7 @@ import {
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { assertCommandAllowed } from '../../shared/actions/command-guard.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { applyMerchandiseAiCommand } from '../../src/services/ai-changes.ts';
 import {
   describeAddress,

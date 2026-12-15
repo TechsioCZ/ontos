@@ -1,6 +1,6 @@
-import { Hex } from 'effect/encoding';
-import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
+import { Hex } from 'effect/encoding';
 
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
@@ -71,6 +71,7 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultr
 
 import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/actions/register-storefront-application.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 export class CurrentStorefrontNativeFixtureError extends Schema.TaggedError<CurrentStorefrontNativeFixtureError>()(
   'CurrentStorefrontNativeFixtureError',
@@ -189,6 +190,7 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
       Effect.provideService(ActionRuntime, actionRuntime),
       Effect.provideService(OwnerActionApprovals, Context.get(ownerContext, OwnerActionApprovals)),
       Effect.provideContext(redemption),
+      withUnrecordedStaffWrites,
       Effect.catchDefect((cause) => Effect.fail(unavailable(cause))),
       Effect.timeoutOrElse({ duration: Duration.seconds(10), orElse: () => Effect.fail(unavailable()) }),
     );
@@ -240,15 +242,17 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
         if (input.storefrontAppId !== options.storefrontAppId) {
           return yield* unavailable();
         }
-        return yield* actionRuntime.runAction({
-          payload: input,
-          principal: options.principal,
-          registration: registerStorefrontApplicationAction,
-          transport: {
-            correlationId: 'registry-native-register',
-            idempotencyKey: `registry-native:${options.storefrontAppId}`,
-          },
-        });
+        return yield* actionRuntime
+          .runAction({
+            payload: input,
+            principal: options.principal,
+            registration: registerStorefrontApplicationAction,
+            transport: {
+              correlationId: 'registry-native-register',
+              idempotencyKey: `registry-native:${options.storefrontAppId}`,
+            },
+          })
+          .pipe(withUnrecordedStaffWrites);
       }),
     });
   },

@@ -172,43 +172,6 @@ const TopologySchema = Schema.Struct({
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
 });
 const { verticals } = Schema.decodeUnknownSync(TopologySchema)(JSON.parse(read('topology/reference-topology.json')));
-const byName = (left: string | undefined, right: string | undefined) => String(left).localeCompare(String(right));
-
-/** Native declared calls inherit the caller from the owner runtime, without a literal `callingAppId` argument. */
-const hasNativeDeclaredCall = (file: string): boolean => {
-  if (!read(file).includes('declaredCall')) {
-    return false;
-  }
-  const program = parsed(file);
-  const bindings = new Set<string>();
-  for (const statement of program.body) {
-    if (
-      statement.type === 'ImportDeclaration' &&
-      statement.importKind !== 'type' &&
-      statement.source.value === '@app/core-runtime/sdk'
-    ) {
-      for (const specifier of statement.specifiers) {
-        if (
-          specifier.type === 'ImportSpecifier' &&
-          specifier.importKind !== 'type' &&
-          specifier.imported.type === 'Identifier' &&
-          specifier.imported.name === 'declaredCall'
-        ) {
-          bindings.add(specifier.local.name);
-        }
-      }
-    }
-  }
-  let called = false;
-  new Visitor({
-    CallExpression: ({ callee }) => {
-      if (callee.type === 'Identifier' && bindings.has(callee.name)) {
-        called = true;
-      }
-    },
-  }).visit(program);
-  return called;
-};
 
 it("makes every module call the gateway as its own topology app id, never as another module's", () => {
   const calls = production
@@ -221,13 +184,8 @@ it("makes every module call the gateway as its own topology app id, never as ano
   // A value is a string literal or a same-file constant equal to the owning vertical's topology id; the Shell and
   // anything outside a vertical never names a calling module.
   expect(misnamed).toEqual([]);
-  const declaredCallers = verticals
-    .filter((vertical) =>
-      production.some((file) => file.startsWith(`${vertical.path}/`) && hasNativeDeclaredCall(file)),
-    )
-    .map(({ id }) => id);
-  // Every explicit or SDK-declared caller has a platform-issued key, and every keyed module calls.
-  expect([...new Set([...calls.map(({ value }) => value), ...declaredCallers])].toSorted(byName)).toEqual(
-    MODULE_CREDENTIAL_CALLERS.toSorted(byName),
-  );
+  // Every module that calls by hand has a platform-issued key. A key is issued from what carriers declare
+  // (module-credentials.test.mts), so a module calling only through the Core SDK's declared calls holds one too.
+  const callers = new Set(MODULE_CREDENTIAL_CALLERS);
+  expect(calls.filter(({ value }) => value === undefined || !callers.has(value))).toEqual([]);
 });

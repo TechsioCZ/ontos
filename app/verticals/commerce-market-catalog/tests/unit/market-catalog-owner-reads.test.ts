@@ -286,7 +286,7 @@ const marketReadGate = (input: {
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' }))) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(input.kind)) },
     workloadBindings: {
       // The keys are bound for the seller only; the workload is registered for the company it is asked in (D6).

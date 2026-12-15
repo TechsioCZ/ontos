@@ -40,10 +40,14 @@ const invalid = (cause?: unknown) => {
     : Object.defineProperty(error, 'cause', { configurable: false, enumerable: false, value: cause });
 };
 
+type StartServices = CommerceEnrollmentAttemptActionServices & {
+  readonly verifiedTargetLegalEntityId?: string;
+};
+
 const handleStartPortalEnrollment = Effect.fn('StartPortalEnrollmentAction.handle')(
   function* handleStartPortalEnrollment(
     payload: StartPortalEnrollmentPayload,
-    context: ActionHandlerContext<typeof domainEvents, CommerceEnrollmentAttemptActionServices>,
+    context: ActionHandlerContext<typeof domainEvents, StartServices>,
   ) {
     const actionInvocationId = yield* Schema.decodeEffect(StartEnrollmentAttemptInputSchema.fields.actionInvocationId)(
       context.actionInvocationId,
@@ -58,7 +62,7 @@ const handleStartPortalEnrollment = Effect.fn('StartPortalEnrollmentAction.handl
       },
       { concurrency: 2 },
     ).pipe(Effect.mapError((cause) => invalid(cause)));
-    const { legalEntityId } = context.scope;
+    const legalEntityId = context.scope.legalEntityId ?? context.services.verifiedTargetLegalEntityId;
     if (
       (legalEntityId !== undefined && payload.targetLegalEntityId !== legalEntityId) ||
       (payload.retailRegistration !== undefined && legalEntityId === undefined)
@@ -113,6 +117,12 @@ export const prepareStartPortalEnrollment = Effect.fn('StartPortalEnrollmentActi
           reasons: ['deny.workload_unbound'],
         });
       }
+      // Keep the gate's decision local to this invocation. The Storefront relays a tenant assertion;
+      // the payload alone is never evidence that its seller is selectable.
+      return (...args: Parameters<typeof commerceEnrollmentAttemptActionServicesForTransaction>) =>
+        commerceEnrollmentAttemptActionServicesForTransaction(...args).pipe(
+          Effect.map((services): StartServices => ({ ...services, verifiedTargetLegalEntityId: target })),
+        );
     }
     return commerceEnrollmentAttemptActionServicesForTransaction;
   },

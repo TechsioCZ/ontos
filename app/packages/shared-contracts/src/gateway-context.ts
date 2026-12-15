@@ -637,7 +637,9 @@ export const SymmyGatewayRouteScopeSchema = Schema.Struct({
         scope.legalEntityId !== undefined &&
         receiver.enrollmentLegalEntityId === scope.legalEntityId &&
         scope.operations.length === 1 &&
-        operation?.schemaVersion === '1' &&
+        operation !== undefined &&
+        operation.schemaVersion ===
+          (operation.entrypointKey === 'privacy.core.api.source-processing-eligibility' ? '2' : '1') &&
         ((receiver.workloadKey === 'commerce.customer-context.customer-export' &&
           (operation.entrypointKey === 'commerce.customer-context.api.customer-profile-export-page' ||
             operation.entrypointKey === 'commerce.customer-context.api.customer-profile-read')) ||

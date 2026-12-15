@@ -29,7 +29,11 @@ import {
   ReadPrincipalBindingPayloadSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture, makeLiveOperationFixtureRuntime } from '@app/core-runtime/testing/actions';
+import {
+  makeLiveOperationFixture,
+  makeLiveOperationFixtureRuntime,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -1523,6 +1527,12 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
+  yield* provisionFixtureStaffSearch({
+    principalId: fixture.manager.principalId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+    snapshot: initialSnapshot,
+    tenantId: fixture.tenantId,
+  });
   // Commerce decides with the production gate, so the manager owns the Tenant's v2 access.
   const accessTarget = {
     spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
@@ -1633,6 +1643,10 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
   const partyReady = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(readySchema))(
     yield* firstLine(party.child.stdout),
   );
+  const partyOwner = initialSnapshot.composition.modules.find(
+    ({ deployment }) => deployment.appId === partyRegistryApiContract.ownerId,
+  );
+  expect(partyReady.marker).toEqual(partyOwner?.deployment);
   const workload = {
     tenantId: principal.tenantId,
     workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -1835,13 +1849,10 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
   expect(actualPartyRef.tenantId).toBe(fixture.tenantId);
   // Enrollment's governed Actions are Tenant-only. The selling entity remains
   // an explicit journey input, rather than a selected Legal Entity on the caller.
-  // Enrollment forbids selected LE; the actual session endpoint selects one, so retain
-  // the genuine API-key tenant assertion for this exact declared tenant-only Action.
   const credential = yield* issueApiKeyGatewayContext(
     {
       audience: 'commerce-customer-context',
       compositionRevision: admitted.composition.revision,
-      legalEntityId: fixture.legalEntityId,
     },
     {
       apiKey: issued.secret,

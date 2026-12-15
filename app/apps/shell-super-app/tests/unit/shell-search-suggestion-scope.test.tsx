@@ -6,7 +6,7 @@ import { afterEach, expect, it as test } from 'effect-rstest';
 import type { ReactNode } from 'react';
 
 import type { OntosSearchSuggestionsResponse } from '../../shared/browser-api.ts';
-import { ModuleIdSchema, ResourceIdSchema, TenantIdSchema } from '../../shared/browser-api.ts';
+import { ModuleIdSchema, ResourceIdSchema } from '../../shared/browser-api.ts';
 import { useShellSearchSuggestions } from '../../src/routes/shell-search-suggestions.ts';
 
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
@@ -14,8 +14,6 @@ import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/h
 import { makeShellBff } from '../support/shell-bff-double.ts';
 import { ShellI18n, shellLocaleCopy } from '../support/shell-i18n.tsx';
 import type { ShellLanguage } from '../support/shell-i18n.tsx';
-
-const tenantId = Schema.decodeUnknownSync(TenantIdSchema)('00000000-0000-4000-8000-000000000101');
 
 const response: OntosSearchSuggestionsResponse = {
   suggestions: [
@@ -25,7 +23,6 @@ const response: OntosSearchSuggestionsResponse = {
         moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('work.tasks'),
         resourceId: Schema.decodeUnknownSync(ResourceIdSchema)('dvorak-1'),
         resourceType: 'work.tasks.task',
-        tenantId,
       },
       title: 'Zavolat Dvořákovi',
     },
@@ -65,7 +62,7 @@ test.live('a new composition revision clears old results and an old response can
       suggestions: () =>
         Deferred.succeed(received, true).pipe(
           Effect.andThen(Deferred.await(deferred)),
-          Effect.ensuring(Deferred.succeed(answered, true)),
+          Effect.tap(() => Deferred.succeed(answered, true)),
         ),
     });
     yield* Effect.gen(function* revisionScope() {
@@ -93,7 +90,7 @@ test.live('a new composition revision clears old results and an old response can
       expect(result.current.state.status).toBe('idle');
       yield* Deferred.succeed(deferred, response);
       yield* Deferred.await(answered);
-      // The old request has settled, whether it answered or was interrupted by the scope change.
+      // The old answer has travelled back to the page, so it would be visible now if it could win.
       yield* networkIdle;
       yield* settle;
       expect(result.current.state.status).toBe('idle');

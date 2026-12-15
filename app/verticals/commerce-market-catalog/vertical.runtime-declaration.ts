@@ -7,7 +7,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
+  shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -35,7 +35,6 @@ import { MarketRetirementEffectRecoveryApi } from './shared/apis/market-retireme
 import { PricingCurrentMarketEvidenceApi } from './shared/apis/pricing-current-market-evidence.ts';
 import { pricingCurrentMarketEvidenceRead } from './src/api/pricing-current-market-evidence.read.ts';
 import { removeStorefrontAssociationAction } from './src/actions/remove-storefront-association.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { RemoveStorefrontAssociationActionApi } from './shared/apis/remove-storefront-association-action.ts';
 import { ResolveCommerceMarketApi } from './shared/apis/resolve-commerce-market.ts';
 import { resolveCommerceMarketRead } from './src/api/resolve-commerce-market.read.ts';
@@ -49,15 +48,9 @@ import { suspendMarketAction } from './src/actions/suspend-market.action.ts';
 import { SuspendMarketActionApi } from './shared/apis/suspend-market-action.ts';
 import { VerifyMarketEligibilityV1Api } from './shared/apis/verify-market-eligibility-v1.ts';
 import { verifyMarketEligibilityV1Read } from './src/api/verify-market-eligibility-v1.read.ts';
-import { RequestSearchRebuildActionApi } from './shared/apis/request-search-rebuild-action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { projectMarketActivatedToSearchWorker } from './src/workers/project-market-activated-to-search.worker.ts';
-import { projectMarketCreatedToSearchWorker } from './src/workers/project-market-created-to-search.worker.ts';
-import { projectMarketDefinitionRevisedToSearchWorker } from './src/workers/project-market-definition-revised-to-search.worker.ts';
-import { projectMarketRetiredToSearchWorker } from './src/workers/project-market-retired-to-search.worker.ts';
-import { projectMarketSuspendedToSearchWorker } from './src/workers/project-market-suspended-to-search.worker.ts';
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
+import { marketHistoryRead } from './src/api/market-history.read.ts';
 // </generated-module-registration-imports>
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -65,23 +58,9 @@ const navigationContribution = (value: NavigationContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellNavigationContributionSchema)(value));
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
 const moduleKey = 'commerce.market-catalog';
 const eshopsPageKey = 'commerce.market-catalog.page.eshops';
 const marketDetailPageKey = 'commerce.market-catalog.page.market-detail';
-const salesFamily = {
-  icon: 'icon-[mdi--handshake-outline]',
-  key: 'sales',
-  label: { cs: 'Obchod a CRM', en: 'Sales and CRM' },
-  order: 30,
-} as const;
-const marketGroup = {
-  icon: 'icon-[mdi--earth]',
-  key: 'market',
-  label: { cs: 'Trhy', en: 'Markets' },
-  order: 210,
-} as const;
 const subjectQualifiedEligibilityCondition = 'commerce.market-catalog.condition.subject-qualified-market-eligibility';
 const customerContextModuleId = 'commerce.customer-context';
 const marketSubjectRestrictionsProviderEntrypoint = 'commerce.customer-context.api.market-subject-restrictions-current';
@@ -103,7 +82,6 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       createMarketAction,
       manageMarketRetirementAdmissionAction,
       removeStorefrontAssociationAction,
-      requestSearchRebuildAction,
       retireMarketAction,
       reviseMarketDefinitionAction,
       reviseStorefrontAssociationAction,
@@ -126,7 +104,6 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       'owner-action-approvals': OwnerActionApprovalApi,
       'pricing-current-market-evidence': PricingCurrentMarketEvidenceApi,
       'remove-storefront-association-action': RemoveStorefrontAssociationActionApi,
-      'request-search-rebuild-action': RequestSearchRebuildActionApi,
       'resolve-commerce-market': ResolveCommerceMarketApi,
       'retire-market-action': RetireMarketActionApi,
       'revise-market-definition-action': ReviseMarketDefinitionActionApi,
@@ -178,11 +155,6 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         apiKey: 'remove-storefront-association-action',
         operationKey: 'removeStorefrontAssociationAction.execute',
         registration: removeStorefrontAssociationAction,
-      },
-      {
-        apiKey: 'request-search-rebuild-action',
-        operationKey: 'requestSearchRebuildAction.execute',
-        registration: requestSearchRebuildAction,
       },
       {
         apiKey: 'resolve-commerce-market',
@@ -298,43 +270,15 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(marketHistoryRead, 'commerce.market-catalog.market', {
+          record: 'definitions.last',
+          request: { marketRef: 'ref' },
+          title: 'marketCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'commerce.market-catalog.markets.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: 'markets', level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all'],
-          },
-          contributionKey: 'commerce.market-catalog.search.markets',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'commerce.market-catalog.search.markets',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: salesFamily,
-            group: marketGroup,
-            record: {
-              pageKey: marketDetailPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'uuid',
-                kind: 'path',
-                parameterName: 'marketId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'commerce.market-catalog.markets',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -465,12 +409,6 @@ export const commerceMarketCatalogRuntimeDeclaration: VerticalRuntimeRegistratio
   manifest: commerceMarketCatalogRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    projectMarketActivatedToSearchWorker,
-    projectMarketCreatedToSearchWorker,
-    projectMarketDefinitionRevisedToSearchWorker,
-    projectMarketRetiredToSearchWorker,
-    projectMarketSuspendedToSearchWorker,
-    rebuildSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [

@@ -398,8 +398,8 @@ for (const [statement, missing] of [
     'core.domain_event_tenant_sequence_no_seq',
   ],
   [
-    'drop function contacts.prune_expired_gateway_assertion_redemptions(timestamptz)',
-    'contacts.prune_expired_gateway_assertion_redemptions',
+    'drop function contacts.sweep_expired_gateway_assertion_redemptions(double precision, integer)',
+    'contacts.sweep_expired_gateway_assertion_redemptions',
   ],
 ] as const) {
   it.live(`readiness rejects missing ${missing}`, () =>
@@ -422,9 +422,9 @@ it.live('readiness rejects an audience assigned to the worker identity', () =>
         "update trust.gateway_audience_roles set role_name = 'party_registry_worker' where audience = 'party-registry'",
       );
       const failure = yield* assertDatabaseRoleManifestComplete(session).pipe(Effect.flip);
-      expect(failure.reason).toContain('must contain exactly');
-      expect(failure.reason).toContain('assortment -> assortment_runtime');
-      expect(failure.reason).toContain('party-registry -> party_registry_runtime');
+      expect(failure.reason).toContain(
+        'exactly assortment -> assortment_runtime, party-registry -> party_registry_runtime',
+      );
     }),
   ),
 );

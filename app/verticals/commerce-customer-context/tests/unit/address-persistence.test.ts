@@ -807,8 +807,10 @@ const reconciliationCodecCases = [
   },
 ];
 
-for (const routine of addressRoutineAllowlist.filter(({ routineKey }) =>
-  routineKey.startsWith('address-book.reconciliation.'),
+// The receipt routines answer reconciliation evidence; ending the address facts answers its own outcome and payload.
+for (const routine of addressRoutineAllowlist.filter(
+  ({ routineKey }) =>
+    routineKey.startsWith('address-book.reconciliation.') && routineKey !== 'address-book.reconciliation.facts-end',
 )) {
   for (const { name, wire } of reconciliationCodecCases) {
     it.effect(`${routine.routineKey} preserves ${name} through its native codec`, () =>

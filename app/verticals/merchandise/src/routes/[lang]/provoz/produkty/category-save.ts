@@ -4,8 +4,8 @@ import { committedResult, pendingProposalMessage } from '../../../../api/action-
 import { DateTime, Effect, Match, Option, Random } from 'effect';
 import { executeManageCatalog } from '../../../../api/manage-catalog-action-client.ts';
 import type { CategoryPatch, MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
-import type { CategoryNode } from '../../../../../shared/domain/merchandise-model.ts';
-import { CatalogCategoryIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import type { CategoryNode } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RevisionedSaveResult } from '@app/admin-ui';
 
 export interface CategoryDraft {

@@ -153,7 +153,7 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
       keys: [{ ...keyPair.publicKey.export({ format: 'jwk' }), alg: 'EdDSA', kid, use: 'sig' }],
     });
     const authorization = Effect.fn('SourceProvisioningTest.authorization')(function* authorization(
-      withLegalEntity = false,
+      selectedTenantId?: string,
     ) {
       const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', kid, typ: 'JWT' })).toString('base64url');
       const payload = Buffer.from(
@@ -165,7 +165,9 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
           iss: tokenIssuer,
           jti: yield* nextId,
           principal:
-            withLegalEntity === true ? { ...fixture.manager, legalEntityId: fixture.legalEntityId } : fixture.manager,
+            selectedTenantId === undefined
+              ? fixture.manager
+              : { ...fixture.manager, legalEntityId: fixture.legalEntityId, tenantId: selectedTenantId },
           sub: fixture.manager.principalId,
           targetBuildMarker: ultramodernApiMarker.buildMarker,
           ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -702,15 +704,25 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
       },
       policyRef: { ...input.policyRef, tenantId: otherTenant },
     });
-    const legalEntityRejection = yield* run(
-      executeProvisionSourceStockItemWithAuthorization(
-        input,
-        yield* authorization(true),
-        yield* nextId,
-        yield* options(),
-      ),
-    ).pipe(Effect.flip);
-    assert(Schema.is(ProvisionSourceStockItemActionForbiddenProblemSchema)(legalEntityRejection));
+    // A selected company does not narrow a tenant operation or confer membership in another tenant.
+    const withSelection = Effect.fn('SourceProvisioningTest.withSelection')(function* withSelection(
+      selectedTenantId: string,
+    ) {
+      return yield* run(
+        executeProvisionSourceStockItemWithAuthorization(
+          input,
+          yield* authorization(selectedTenantId),
+          yield* nextId,
+          yield* options(),
+        ),
+      );
+    });
+    expect(yield* withSelection(tenantId)).toEqual(second);
+    const beforeForeignTenant = yield* observe();
+    const foreignTenant = yield* withSelection(otherTenant).pipe(Effect.flip);
+    assert(Schema.is(ProvisionSourceStockItemActionForbiddenProblemSchema)(foreignTenant));
+    expect(foreignTenant.code).toBe('operation_context_denied');
+    expect(yield* observe()).toEqual(beforeForeignTenant);
     const tenantRejection = yield* provision(crossTenant).pipe(Effect.flip);
     assert(Schema.is(ProvisionSourceStockItemActionIneligibleProblemSchema)(tenantRejection));
     expect(tenantRejection.reason).toBe('TENANT_SCOPE_MISMATCH');

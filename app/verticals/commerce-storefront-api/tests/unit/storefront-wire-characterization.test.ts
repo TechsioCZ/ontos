@@ -5,7 +5,6 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -18,6 +17,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * THESE TESTS PIN FROZEN BEHAVIOUR (srar lane 01, audit T3-27). The Storefront REST interface cannot change, so each
@@ -122,7 +122,7 @@ interface WireOptions {
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: WireOptions = {}) {
-  yield* holdTestModuleCredentials({ 'commerce-storefront-api': 'synthetic-storefront-module-credential-0123456789' });
+  yield* handOverEdgeModuleCredential;
   let delegations = 0;
   const composition = yield* makeApplicationCompositionSnapshotFixture(
     ['commerce-storefront-api'],
@@ -430,16 +430,16 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
     },
   ] as const;
 
-  for (const { answer, name, status } of refusals) {
-    for (const [state, replayed] of [
-      ['COMMITTED', 'true'],
-      ['REJECTED', 'true'],
-      ['UNRECORDED', null],
-    ] as const) {
-      it.live(
-        `marks the ${name} refusal after ${state} as a replay only when the lookup found the change recorded`,
-        () =>
-          Effect.gen(function* markedRefusal() {
+  it.live(
+    'marks the refusal as a replay although nothing replayed, only after the lookup found the change recorded',
+    () =>
+      Effect.gen(function* markedRefusal() {
+        for (const { answer, name, status } of refusals) {
+          for (const [state, replayed] of [
+            ['COMMITTED', 'true'],
+            ['REJECTED', 'true'],
+            ['UNRECORDED', null],
+          ] as const) {
             const wire = yield* makeWire((owner) => {
               if (owner.pathname.endsWith(lookupPath)) {
                 return recorded(state);
@@ -447,10 +447,12 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
               return owner.pathname.endsWith(grantAction) ? answer() : undefined;
             });
             expect(yield* wire.send(grantAccess), `${name} after ${state}`).toMatchObject({ replayed, status });
-          }).pipe(Effect.scoped),
-      );
-    }
-  }
+          }
+        }
+      }).pipe(Effect.scoped),
+    // Nine complete edge runtimes, each over its own signing Shell, outlast the default budget of one wire.
+    { timeout: 15_000 },
+  );
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>
     Effect.gen(function* markedDeadline() {

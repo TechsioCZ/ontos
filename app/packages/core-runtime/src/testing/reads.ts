@@ -134,14 +134,7 @@ const guardedPublicationLockSql =
 const compositionPublicationLockRows = (
   text: string,
   params: readonly unknown[],
-  role: string,
 ): Option.Option<Effect.Effect<readonly object[]>> => {
-  if (
-    text ===
-    "select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) as composition_fence"
-  ) {
-    return Option.some(Effect.succeed([{ isolation: readCommittedIsolation, role }]));
-  }
   if (text === "select current_setting('transaction_isolation') as isolation") {
     return Option.some(Effect.succeed([{ isolation: readCommittedIsolation }]));
   }
@@ -167,12 +160,51 @@ const compositionPublicationLockRows = (
  * The caller owns its Effect scope. Permissions and owner authorization default to denied.
  */
 /** Read and write admissions select only the fence columns; matching also reads the approved subscriptions. */
-const COMPOSITION_AUTHORITY_ROWS: ReadonlyMap<string, { readonly subscriptionsJson?: readonly never[] | null }> =
+const GOVERNED_FENCE_SQL =
+  "select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) as composition_fence";
+const GOVERNED_AUTHORITY_SQL =
+  'select "core"."application_composition_authority"."phase" as phase, "core"."application_composition_authority"."revision" as revision, "core"."application_composition_authority"."valid_until" > clock_timestamp() as unexpired from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = \'active\'';
+const GOVERNED_READ_BACK_SQL =
+  "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id, statement_timestamp() as operation_at";
+
+/**
+ * The governed opener's own statements, each matched by its exact text: the connected role, the fence (isolation and
+ * connected role), the post-lock authority read, and the scope read-back with the trusted time after the fence wait.
+ */
+const governedOpenerRows = (
+  text: string,
+  state: {
+    readonly compositionRevision: string | undefined;
+    readonly legalEntityId: string;
+    readonly operationTime: Date;
+    readonly role: string;
+    readonly tenantId: string;
+  },
+): Option.Option<readonly object[]> => {
+  // The opener of an execution without a fence reads only the connected role.
+  if (text === 'select current_user::text as role') {
+    return Option.some([{ role: state.role }]);
+  }
+  if (text === GOVERNED_FENCE_SQL) {
+    return Option.some([{ isolation: readCommittedIsolation, role: state.role }]);
+  }
+  if (text === GOVERNED_AUTHORITY_SQL) {
+    return Option.some([{ phase: 'active', revision: state.compositionRevision, unexpired: true }]);
+  }
+  return text === GOVERNED_READ_BACK_SQL
+    ? Option.some([
+        {
+          legal_entity_id: state.legalEntityId,
+          operation_at: state.operationTime,
+          role: state.role,
+          tenant_id: state.tenantId,
+        },
+      ])
+    : Option.none();
+};
+
+const COMPOSITION_FENCE_SUBSCRIPTIONS: ReadonlyMap<string, { readonly subscriptionsJson: readonly never[] | null }> =
   new Map([
-    [
-      'select "core"."application_composition_authority"."phase" as phase, "core"."application_composition_authority"."revision" as revision, "core"."application_composition_authority"."valid_until" > clock_timestamp() as unexpired from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = \'active\'',
-      {},
-    ],
     [
       'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: null },
@@ -182,11 +214,6 @@ const COMPOSITION_AUTHORITY_ROWS: ReadonlyMap<string, { readonly subscriptionsJs
       { subscriptionsJson: [] },
     ],
   ]);
-
-const GOVERNED_SCOPE_TIME_READS: ReadonlySet<string> = new Set([
-  `${SESSION_READ_SCOPE_SQL}, statement_timestamp() as operation_at`,
-  "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, statement_timestamp() as operation_at",
-]);
 
 export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* makeReadTestHarness(
   options: ReadTestHarnessOptions,
@@ -237,20 +264,27 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       ) {
         return [];
       }
-      if (text === 'select current_user::text as role') {
-        return [{ role: connection.role }];
+      const opened = governedOpenerRows(text, {
+        compositionRevision: options.compositionRevision,
+        legalEntityId: scope.legalEntityId,
+        operationTime: options.operationTime,
+        role: connection.role,
+        tenantId: scope.tenantId,
+      });
+      if (Option.isSome(opened)) {
+        return opened.value;
       }
-      const publicationLock = compositionPublicationLockRows(text, params, connection.role);
+      const publicationLock = compositionPublicationLockRows(text, params);
       if (Option.isSome(publicationLock)) {
         return yield* publicationLock.value;
       }
-      const fence = COMPOSITION_AUTHORITY_ROWS.get(text);
+      const fence = COMPOSITION_FENCE_SUBSCRIPTIONS.get(text);
       if (fence !== undefined) {
         return [
           {
             phase: 'active',
             revision: options.compositionRevision,
-            ...fence,
+            subscriptionsJson: fence.subscriptionsJson,
             unexpired: true,
           },
         ];
@@ -320,7 +354,10 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         yield* Schema.decodeUnknownEffect(readFenceValuesSchema)(params).pipe(Effect.orDie);
         return installedReadScopeRows(true);
       }
-      if (GOVERNED_SCOPE_TIME_READS.has(text)) {
+      if (
+        text ===
+        "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, statement_timestamp() as operation_at"
+      ) {
         return [
           {
             legal_entity_id: scope.legalEntityId,

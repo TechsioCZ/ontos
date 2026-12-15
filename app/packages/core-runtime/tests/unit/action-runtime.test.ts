@@ -546,7 +546,9 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       return [];
     }
     if (text.includes('pg_advisory_xact_lock_shared')) {
-      // The governed opener locks before reading isolation and role; the legacy CASE form guards acquisition.
+      // The guarded fence only acquires its lock under READ COMMITTED; the CASE never takes it in an
+      // unsupported isolation, so an unsuitable transaction counts no lock and never holds one. The
+      // governed opener's fence statement takes the lock in any isolation and reports it beside the lock.
       if (!text.includes('case when') || (options.compositionIsolation ?? 'read committed') === 'read committed') {
         compositionAuthorityLockCount += 1;
         transactionSteps.push('composition_authority_locked');
@@ -568,6 +570,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       return compositionAuthorityRows();
     }
     if (text.includes("current_setting('transaction_isolation')")) {
+      // The governed opener's fence statement also reports the connected role.
       return [{ isolation: options.compositionIsolation ?? 'read committed', role: 'ontos_runtime' }];
     }
     if (text.includes('current_setting')) {

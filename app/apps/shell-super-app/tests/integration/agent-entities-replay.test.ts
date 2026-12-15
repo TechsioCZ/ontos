@@ -1,7 +1,7 @@
 import { ManageAgentEntityRequestSchema } from '@app/shared-contracts/agent-access';
 import type { ManageAgentEntityRequest } from '@app/shared-contracts/agent-access';
 import { AgentPrincipalIdSchema } from '@app/shared-contracts/agent-proposals';
-import { Effect, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { proposalSubcommandKey } from '../../api/agent-platform/proposal-store.ts';
 import { ConnectionsUnavailable } from '../../api/oauth-connections-admin/connections-unavailable.ts';
@@ -10,16 +10,19 @@ import { ConnectionsGone } from '../../api/oauth-connections-admin/connections-g
 import { ConnectionsInvalid } from '../../api/oauth-connections-admin/connections-invalid.ts';
 import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { firstBatchId, makeAgentReplay, readTransport, transport } from '../support/agent-entities-replay.ts';
+import { installedReleaseComposition } from '../support/installed-release-composition.ts';
 
+// Deriving the release bundles every installed module. Only the release is common to the replay cases.
+const ReplayRelease = Context.Service<Effect.Success<typeof installedReleaseComposition>>('AgentReplay.Release');
+const replayLayer = Layer.merge(accessAdminTemplateLayer, Layer.effect(ReplayRelease, installedReleaseComposition));
 type Replay = Effect.Success<ReturnType<typeof makeAgentReplay>>;
 const replayCase = <A, E>(options: Parameters<typeof makeAgentReplay>[1], run: (test: Replay) => Effect.Effect<A, E>) =>
-  withAccessAdminCase((accessCase) =>
-    Effect.scoped(
-      Effect.gen(function* runReplayCase() {
-        return yield* run(yield* makeAgentReplay(accessCase, options));
-      }),
-    ),
-  );
+  Effect.gen(function* runReplayCase() {
+    const release = yield* ReplayRelease;
+    return yield* withAccessAdminCase((accessCase) =>
+      Effect.scoped(makeAgentReplay(accessCase, options, release).pipe(Effect.flatMap(run))),
+    );
+  });
 const wireAgentId = '00000000-0000-4000-8000-000000000004';
 const disableTemplate: ManageAgentEntityRequest = {
   expectedStatus: 'active',
@@ -34,7 +37,7 @@ const archiveTemplate: ManageAgentEntityRequest = {
   principalId: AgentPrincipalIdSchema.make(wireAgentId),
   reason: 'Ukončení provozu',
 };
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 seconds' })(
+it.layer(replayLayer, { excludeTestServices: true, timeout: '180 seconds' })(
   'agent cleanup replay on owned PostgreSQL and the real gate',
   (suite) => {
     suite.effect(

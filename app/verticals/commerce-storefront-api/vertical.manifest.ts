@@ -7,12 +7,19 @@ import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/contex
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
+import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
+import { StorefrontMerchandiseChannelApi } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import { StorefrontOrdersChannelApi } from '@app/commerce-storefront-api-contracts/storefront-orders';
+import { StorefrontLiveChangesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-live-changes';
+import { StorefrontCatalogReadsChannelApi } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
 import { CounterpartyPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-payment-terms';
 import { CounterpartyProfileChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-profile';
 import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
+import { PortalAccountChangesChannelApi } from '@app/commerce-storefront-api-contracts/portal-account-changes';
+import { PortalAccountChannelApi } from '@app/commerce-storefront-api-contracts/portal-account';
 import { ProductsChannelApi } from '@app/commerce-storefront-api-contracts/products';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
 import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
@@ -63,6 +70,8 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'invitation-acceptance': InvitationAcceptanceChannelApi,
       markets: MarketsChannelApi,
       me: MeChannelApi,
+      'portal-account': PortalAccountChannelApi,
+      'portal-account-changes': PortalAccountChangesChannelApi,
       products: ProductsChannelApi,
       'retail-address-book': RetailAddressBookChannelApi,
       'retail-consent-change': RetailConsentChangeChannelApi,
@@ -72,6 +81,11 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'retail-product-price': RetailProductPriceChannelApi,
       'retail-profile': RetailProfileChannelApi,
       search: SearchChannelApi,
+      'storefront-catalog-reads': StorefrontCatalogReadsChannelApi,
+      'storefront-inquiries': StorefrontInquiriesChannelApi,
+      'storefront-live-changes': StorefrontLiveChangesChannelApi,
+      'storefront-merchandise': StorefrontMerchandiseChannelApi,
+      'storefront-orders': StorefrontOrdersChannelApi,
       // </generated-module-manifest-apis>
     },
     components: {

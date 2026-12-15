@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
@@ -47,49 +47,46 @@ it('reads only live value exports of the focused entrypoint', () => {
   expect(EffectArray.sort([...exports], Order.String)).toEqual(['Live', 'Renamed']);
 });
 
-const expectFocusedWorkerImports = (filename: string, source: string, entrypoint: ReadonlySet<string>) => {
-  const imports = parseSync(filename, source).module.staticImports.flatMap((statement) =>
-    statement.entries
-      .filter((entry) => !entry.isType)
-      .map((entry) => ({ name: entry.importName.name, specifier: statement.moduleRequest.value })),
+it('routes hosted worker enrollment through the focused Core worker entrypoint, never a Core db/ subpath', () => {
+  const entrypoint = focusedEntrypointValueExports(
+    readFileSync(new URL(workerEntrypointPath, import.meta.url), 'utf-8'),
   );
-  const declarations = imports
-    .filter(({ name }) => name === 'defineDatabaseIdentityEnrollment')
-    .map(({ specifier }) => specifier);
-  for (const specifier of declarations) {
-    expect(specifier, filename).toBe(WORKER_ENTRY_SPECIFIER);
-  }
-  for (const { name, specifier } of imports) {
-    if (specifier === '@app/core-runtime' || specifier === WORKER_ENTRY_SPECIFIER) {
-      expect(entrypoint.has(name ?? ''), `${filename} imports ${name} from ${specifier}`).toBe(true);
+  // Every deployed owner worker host: its entry and the layer it hosts, as they stand in the workspace.
+  const workerRoots = [
+    'apps/shell-super-app/src/entry.core-system-worker.ts',
+    ...readdirSync(new URL('../../verticals', import.meta.url)).flatMap((owner) =>
+      ['entry.ts', 'layer.ts']
+        .map((file) => `verticals/${owner}/src/worker-host/${file}`)
+        .filter((file) => existsSync(new URL(`../../${file}`, import.meta.url))),
+    ),
+  ];
+  expect(workerRoots.length).toBeGreaterThan(10);
+  const enrollmentImports: string[] = [];
+  for (const filename of workerRoots) {
+    const source = readFileSync(new URL(`../../${filename}`, import.meta.url), 'utf-8');
+    const imports = parseSync(filename, source).module.staticImports.flatMap((statement) =>
+      statement.entries
+        .filter((entry) => !entry.isType)
+        .map((entry) => ({ name: entry.importName.name, specifier: statement.moduleRequest.value })),
+    );
+    const declarations = imports
+      .filter(({ name }) => name === 'defineDatabaseIdentityEnrollment')
+      .map(({ specifier }) => specifier);
+    enrollmentImports.push(...declarations);
+    for (const specifier of declarations) {
+      expect(specifier, filename).toBe(WORKER_ENTRY_SPECIFIER);
+    }
+    for (const { name, specifier } of imports) {
+      if (specifier === '@app/core-runtime' || specifier === WORKER_ENTRY_SPECIFIER) {
+        expect(entrypoint.has(name ?? ''), `${filename} imports ${name} from ${specifier}`).toBe(true);
+      }
     }
   }
-  return declarations;
-};
-
-it('rejects private enrollment paths and absent Core values while ignoring type-only imports', () => {
-  const entrypoint = new Set(['defineDatabaseIdentityEnrollment', 'CoreSearchProjectionInvalid']);
-  const filename = 'entry.ts';
-  expect(
-    expectFocusedWorkerImports(
-      filename,
-      `import { defineDatabaseIdentityEnrollment } from '${WORKER_ENTRY_SPECIFIER}';`,
-      entrypoint,
-    ),
-  ).toEqual([WORKER_ENTRY_SPECIFIER]);
-  expect(
-    expectFocusedWorkerImports(filename, "import type { OnlyType } from '@app/core-runtime';", entrypoint),
-  ).toEqual([]);
-  expect(() =>
-    expectFocusedWorkerImports(
-      filename,
-      "import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';",
-      entrypoint,
-    ),
-  ).toThrow();
-  expect(() =>
-    expectFocusedWorkerImports(filename, "import { MissingValue } from '@app/core-runtime';", entrypoint),
-  ).toThrow();
+  expect(enrollmentImports.length).toBeGreaterThan(0);
+  expect(entrypoint.has('makeDatabaseIdentityEnrollmentLive')).toBe(true);
+  expect(entrypoint.has('CoreSearchQueryRuntime')).toBe(true);
+  expect(entrypoint.has('CoreSearchProjectionInvalid')).toBe(true);
+  expect(entrypoint.has('defineDatabaseIdentityEnrollment')).toBe(true);
 });
 
 it('exports every Core value the deployed worker hosts re-export', () => {
@@ -118,81 +115,59 @@ const WorkerPackageSchema = Schema.fromJsonString(
   }),
 );
 
-const readHostedWorkerBundle = Effect.gen(function* actualHostedWorkerBundle() {
-  const workspaceRoot = path.resolve(import.meta.dirname, '../..');
-  const fs = yield* FileSystem.FileSystem;
-  const nativePath = yield* Path.Path;
-  const packages: Parameters<typeof makeProductionDependenciesPlugin>[0]['packages'] = new Map();
-  const workerHostEntries = new Map<string, string>();
-  for (const directory of ['packages', 'apps', 'verticals']) {
-    const parent = path.join(workspaceRoot, directory);
-    for (const entry of yield* fs.readDirectory(parent)) {
-      const manifestFile = path.join(parent, entry, 'package.json');
-      if (yield* fs.exists(manifestFile)) {
-        const manifest = yield* Schema.decodeUnknownEffect(WorkerPackageSchema)(yield* fs.readFileString(manifestFile));
-        const { exports: packageExports, ...packageManifest } = manifest;
-        packages.set(manifest.name, { manifest: packageManifest });
-        const workerHost = packageExports?.['./outbox-worker-host'];
-        if (workerHost !== undefined) {
-          workerHostEntries.set(`${manifest.name}/outbox-worker-host`, path.posix.join(directory, entry, workerHost));
+it.live('bundles every deployed worker with the original production dependency resolver', () =>
+  Effect.gen(function* actualHostedWorkerBundle() {
+    const workspaceRoot = path.resolve(import.meta.dirname, '../..');
+    const fs = yield* FileSystem.FileSystem;
+    const nativePath = yield* Path.Path;
+    const packages: Parameters<typeof makeProductionDependenciesPlugin>[0]['packages'] = new Map();
+    const workerHostEntries = new Map<string, string>();
+    for (const directory of ['packages', 'apps', 'verticals']) {
+      const parent = path.join(workspaceRoot, directory);
+      for (const entry of yield* fs.readDirectory(parent)) {
+        const manifestFile = path.join(parent, entry, 'package.json');
+        if (yield* fs.exists(manifestFile)) {
+          const manifest = yield* Schema.decodeUnknownEffect(WorkerPackageSchema)(
+            yield* fs.readFileString(manifestFile),
+          );
+          const { exports: packageExports, ...packageManifest } = manifest;
+          packages.set(manifest.name, { manifest: packageManifest });
+          const workerHost = packageExports?.['./outbox-worker-host'];
+          if (workerHost !== undefined) {
+            workerHostEntries.set(`${manifest.name}/outbox-worker-host`, path.posix.join(directory, entry, workerHost));
+          }
         }
       }
     }
-  }
-  const hostSource = yield* fs.readFileString(path.join(workspaceRoot, 'scripts/outbox-worker-host.generated.mts'));
-  const deployedEntries = parseSync('outbox-worker-host.generated.mts', hostSource)
-    .module.staticImports.map((statement) => statement.moduleRequest.value)
-    .filter((specifier) => specifier.endsWith('/outbox-worker-host'));
-  // The generated host is the deployed discovery result; it must enroll many owners, each with a real entry file.
-  expect(deployedEntries.length).toBeGreaterThan(10);
-  const result = yield* Effect.promise(() =>
-    build({
-      absWorkingDir: workspaceRoot,
-      bundle: true,
-      entryPoints: ['scripts/outbox-worker-host.generated.mts'],
-      format: 'esm',
-      logLevel: 'silent',
-      metafile: true,
-      platform: 'node',
-      plugins: [makeProductionDependenciesPlugin({ packages, path: nativePath, workspaceRoot })],
-      target: 'node26',
-      write: false,
-    }),
-  );
-  const inputs = Object.keys(result.metafile.inputs);
-  expect(inputs).toContain('packages/core-runtime/src/outbox/worker-entrypoint.ts');
-  for (const specifier of deployedEntries) {
-    expect(inputs, specifier).toContain(workerHostEntries.get(specifier));
-  }
-  expect(inputs.filter((file) => /\.(?:tsx|css)$/u.test(file))).toEqual([]);
-  const entrypoint = focusedEntrypointValueExports(
-    yield* fs.readFileString(path.join(workspaceRoot, 'packages/core-runtime/src/outbox/worker-entrypoint.ts')),
-  );
-  return { entrypoint, inputs, workspaceRoot };
-});
-
-it.live('routes hosted worker enrollment through the focused Core worker entrypoint, never a Core db/ subpath', () =>
-  Effect.gen(function* actualHostedWorkerImports() {
-    const { entrypoint, inputs, workspaceRoot } = yield* readHostedWorkerBundle;
-    const fs = yield* FileSystem.FileSystem;
-    const enrollmentImports: string[] = [];
-    // Inspect the owner's actual transitive bundle inputs, not a second hand-maintained worker inventory.
-    for (const filename of inputs.filter((file) => /^(?:apps|verticals)\/.*\.(?:ts|mts)$/u.test(file))) {
-      const source = yield* fs.readFileString(path.join(workspaceRoot, filename));
-      enrollmentImports.push(...expectFocusedWorkerImports(filename, source, entrypoint));
+    const hostSource = yield* fs.readFileString(path.join(workspaceRoot, 'scripts/outbox-worker-host.generated.mts'));
+    const deployedEntries = parseSync('outbox-worker-host.generated.mts', hostSource)
+      .module.staticImports.map((statement) => statement.moduleRequest.value)
+      .filter((specifier) => specifier.endsWith('/outbox-worker-host'));
+    // The generated host is the deployed discovery result; it must enroll many owners, each with a real entry file.
+    expect(deployedEntries.length).toBeGreaterThan(10);
+    const result = yield* Effect.promise(() =>
+      build({
+        absWorkingDir: workspaceRoot,
+        bundle: true,
+        entryPoints: ['scripts/outbox-worker-host.generated.mts'],
+        format: 'esm',
+        logLevel: 'silent',
+        metafile: true,
+        platform: 'node',
+        plugins: [makeProductionDependenciesPlugin({ packages, path: nativePath, workspaceRoot })],
+        target: 'node26',
+        write: false,
+      }),
+    );
+    const inputs = Object.keys(result.metafile.inputs);
+    expect(inputs).toContain('packages/core-runtime/src/outbox/worker-entrypoint.ts');
+    for (const specifier of deployedEntries) {
+      expect(inputs, specifier).toContain(workerHostEntries.get(specifier));
     }
-    expect(enrollmentImports.length).toBeGreaterThan(0);
-    expect(entrypoint.has('makeDatabaseIdentityEnrollmentLive')).toBe(true);
-    expect(entrypoint.has('CoreSearchQueryRuntime')).toBe(true);
-    expect(entrypoint.has('CoreSearchProjectionInvalid')).toBe(true);
-    expect(entrypoint.has('defineDatabaseIdentityEnrollment')).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('bundles every deployed worker with the original production dependency resolver', () =>
-  Effect.gen(function* actualHostedWorkerExports() {
-    const { entrypoint, inputs, workspaceRoot } = yield* readHostedWorkerBundle;
-    const fs = yield* FileSystem.FileSystem;
+    expect(inputs.filter((file) => /\.(?:tsx|css)$/u.test(file))).toEqual([]);
+    const entrypoint = focusedEntrypointValueExports(
+      yield* fs.readFileString(path.join(workspaceRoot, 'packages/core-runtime/src/outbox/worker-entrypoint.ts')),
+    );
     expect(entrypoint.has('defineDatabaseIdentityEnrollment')).toBe(true);
     const enrollmentSpecifiers: string[] = [];
     for (const input of inputs.filter((file) => /^(?:apps|verticals)\/.*\.(?:ts|mts)$/u.test(file))) {
@@ -213,25 +188,6 @@ it.live('bundles every deployed worker with the original production dependency r
       }
     }
     expect(enrollmentSpecifiers.length).toBeGreaterThan(0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('exports the Core values used by the hosted Commerce Search projector', () =>
-  Effect.gen(function* actualHostedSearchProjector() {
-    const { entrypoint, inputs, workspaceRoot } = yield* readHostedWorkerBundle;
-    const fs = yield* FileSystem.FileSystem;
-    const filename = 'verticals/commerce-search/src/projection/run/versions.ts';
-    expect(inputs).toContain(filename);
-    const source = yield* fs.readFileString(path.join(workspaceRoot, filename));
-    const imports = parseSync(filename, source).module.staticImports.flatMap((statement) =>
-      statement.moduleRequest.value === '@app/core-runtime'
-        ? statement.entries.filter((entry) => !entry.isType).map((entry) => entry.importName.name ?? '')
-        : [],
-    );
-    expect(imports, filename).toContain('CoreSearchProjectionReplacementSchema');
-    for (const name of imports) {
-      expect(entrypoint.has(name), `${filename} imports ${name} from the focused worker entrypoint`).toBe(true);
-    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

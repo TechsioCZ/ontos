@@ -1,9 +1,9 @@
 import { withOwnerOperation } from "./owner-operation";
 import "server-only";
 import { Clock, Effect, Schema } from "effect";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { FulfillmentSnapshotSchema, projectFulfillment } from "./fulfillment-model";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { MarketCatalogSchema, selectMarket } from "./market";
 import type { StorefrontConfiguration } from "./config";
 import type { CartScope } from "./cart-quote";
@@ -53,10 +53,9 @@ export const readCheckoutContext = (config: StorefrontConfiguration, locale: str
         Effect.mapError(() => new CheckoutFailure({ state: "invalid" })),
       );
       const now = yield* Clock.currentTimeMillis;
-      const catalog = yield* readOwner(
+      const catalog = yield* readStorefront(
         config,
-        "commerce-market-catalog",
-        "current-market-catalog",
+        "/catalog-reads/market-catalog",
         { at: new Date(now).toISOString() },
         CheckoutMarketCatalogSchema,
       );
@@ -76,10 +75,9 @@ export const readCheckoutContext = (config: StorefrontConfiguration, locale: str
       if (countryCodes.length === 0 || countryCodes.some((code) => !/^[A-Z]{2}$/u.test(code))) {
         return yield* new CheckoutFailure({ state: "unavailable" });
       }
-      const snapshot = yield* readOwner(
+      const snapshot = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
+        "/merchandise/records",
         {
           view: {
             storefront: true,

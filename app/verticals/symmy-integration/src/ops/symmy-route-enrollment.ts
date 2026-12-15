@@ -195,7 +195,7 @@ type SourceFamily = typeof SourceFamilySchema.Type;
 export interface SymmyRouteInventory {
   /** How the route admits work: a durable job, a synchronous admission, or none (a read). */
   readonly admission: 'job' | 'read' | 'sync';
-  readonly admissionOperations?: readonly SymmyRouteAdmissionRead[];
+  readonly admissionOperations?: readonly (SymmyRouteAdmissionRead & { readonly access: 'read' | 'write' })[];
   /** The route reads or writes a company's data and is unusable without one. */
   readonly companyRequired?: boolean;
   /** The complete owner plans of which the route enrolls at least one, each serving a request alone. */
@@ -250,15 +250,17 @@ const shellRead = (
   schemaVersion: '1',
 });
 const read = (entrypointKey: string): SymmyRouteCallRef => ({ entrypointKey, schemaVersion: '1' });
-const customerIntakeOperations: readonly SymmyRouteAdmissionRead[] = [
+const customerIntakeOperations: NonNullable<SymmyRouteInventory['admissionOperations']> = [
   // 2: the source-processing Read grew the Communications intended use (AD-1); Symmy's request is unchanged
   {
+    access: 'read',
     entrypointKey: 'privacy.core.api.source-processing-eligibility',
     legalEntityScope: 'required',
     moduleId: 'privacy.core',
     schemaVersion: '2',
   },
   {
+    access: 'write',
     entrypointKey: 'privacy.core.admit-source-processing-subject',
     legalEntityScope: 'required',
     moduleId: 'privacy.core',

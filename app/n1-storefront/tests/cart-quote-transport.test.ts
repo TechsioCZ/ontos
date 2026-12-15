@@ -820,9 +820,10 @@ for (const scenario of [
     status: 403,
   },
   {
-    calls: 1,
+    // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
+    calls: 3,
     diagnostic: "context-read-unavailable",
-    label: "arbitrary context-read 503 is terminal without an explicit admission retry contract",
+    label: "a context-read outage is read afresh as the edge declares, then unavailable",
     options: { readStatus: 503 },
     status: 503,
   },
@@ -889,7 +890,7 @@ for (const scenario of [
       expect(warnings).not.toHaveBeenCalled();
       expect(owner.calls).toHaveLength(scenario.calls);
       expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(
-        scenario.calls === 3 ? 1 : 0,
+        scenario.diagnostic.startsWith("native-") ? 1 : 0,
       );
     }),
   );
@@ -941,9 +942,9 @@ const collectQuoteLogs = (logs: CapturedQuoteLog[]) =>
 /** The two context reads each log their own timing line; the quote's own diagnostic is the rest. */
 const quoteDiagnostics = (logs: readonly CapturedQuoteLog[]) => {
   const reads = logs.filter((log) => log.message === "N1 gateway read");
-  expect(reads.map((log) => log.annotations.readName)).toEqual([
-    "current-market-catalog",
-    "records",
+  expect(reads.map((log) => log.annotations.route)).toEqual([
+    "/catalog-reads/market-catalog",
+    "/merchandise/records",
   ]);
   return logs.filter((log) => log.message !== "N1 gateway read");
 };
@@ -982,9 +983,10 @@ it.effect("correlates a public 503 to the server and native Action logs with gen
     });
     const upstreamCorrelationId = action?.headers.get("x-correlation-id");
     expect(upstreamCorrelationId).toMatch(/^[\da-f-]{36}$/u);
+    // The owner's own code stays at the edge; N1 logs the edge's declared problem.
     expect(native?.annotations).toMatchObject({
       correlationId: upstreamCorrelationId,
-      nativeCode: "merchandise_reference_unavailable",
+      nativeCode: "ACTION_COMMIT_UNCONFIRMED",
       quoteRequestId,
     });
     for (const value of [
@@ -1001,7 +1003,7 @@ for (const nativeCode of [
   "action_permission_check_failed",
   "merchandise_reference_unavailable",
 ] as const) {
-  it.effect(`logs only the typed native ${nativeCode} before sanitizing the public failure`, () =>
+  it.effect(`logs only the edge's declared problem for a native ${nativeCode}`, () =>
     Effect.gen(function* boundedNativeQuoteLog() {
       const owner = backend({
         nativeUnavailableCode: nativeCode,
@@ -1023,11 +1025,10 @@ for (const nativeCode of [
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0]?.annotations).toEqual({
         correlationId: expect.stringMatching(/^[\da-f-]{36}$/u),
-        nativeCode,
-        nativeTag: "PlaceStorefrontOrderActionUnavailableProblem",
+        nativeCode: "ACTION_COMMIT_UNCONFIRMED",
+        nativeTag: "StorefrontRouteRefusal",
         operation: "cart-quote",
-        transportReason: "none",
-        upstreamStatus: "none",
+        upstreamStatus: 503,
       });
       expect(diagnostics[0]?.cause).toBeUndefined();
       const text = JSON.stringify(logs);
@@ -1069,10 +1070,12 @@ for (const scenario of ["unknown-code", "malformed-body", "transport"] as const)
       });
       const diagnostics = quoteDiagnostics(logs);
       expect(diagnostics).toHaveLength(1);
-      expect(diagnostics[0]?.annotations.nativeCode).toBe("other");
       // An owner the edge cannot reach is the edge's own 503 refusal, as an owner outage is.
+      expect(["ACTION_COMMIT_UNCONFIRMED", "AUTHORIZATION_UNAVAILABLE"]).toContain(
+        diagnostics[0]?.annotations.nativeCode,
+      );
       expect(diagnostics[0]?.annotations.upstreamStatus).toBe(503);
-      expect(["HttpClientError", "SchemaError"]).toContain(diagnostics[0]?.annotations.nativeTag);
+      expect(diagnostics[0]?.annotations.nativeTag).toBe("StorefrontRouteRefusal");
       expect(diagnostics[0]?.cause).toBeUndefined();
       const text = JSON.stringify(logs);
       for (const value of [

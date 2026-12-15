@@ -39,8 +39,8 @@ import { reloadKeepingDrafts } from '@app/shared-contracts';
 import type { Dispatch, SetStateAction } from 'react';
 
 import type { CategoryTrail, LedgerMovement, ProductRecord } from '../../../../../shared/apis/records.ts';
-import { ProductUnitSchema } from '../../../../../shared/domain/merchandise-model.ts';
-import type { ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import { ProductUnitSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MONEY_FORMAT, WHOLE_NUMBER_FORMAT } from '../../../../form-number.ts';
 import { useProductDetailDraft } from './product-detail-save.ts';
 import { detailDraftInvalid, measurementInvalid, detailGrossOf, detailVatOf } from './product-detail-draft.ts';
@@ -66,7 +66,7 @@ import { resolveProductVariantDestination } from './product-variant-destination.
 import { CatalogContentPanel } from './product-catalog-content.tsx';
 import { SalesTermsPanel } from './product-sales-terms.tsx';
 import { MarketsPanel } from './product-markets.tsx';
-import type { ProductMarket } from '../../../../../shared/domain/market-offers.ts';
+import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
 

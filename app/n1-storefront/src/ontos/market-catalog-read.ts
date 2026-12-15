@@ -6,7 +6,7 @@ import { Clock, Effect } from "effect";
 import { createOperation, deadlineAfter, OPERATION_TIMEOUT_MS } from "@ontos/storefront-runtime";
 import type { Operation, OperationDeadline, OperationOptions } from "@ontos/storefront-runtime";
 import type { StorefrontConfiguration } from "./config";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { MarketCatalogSchema } from "./market";
 import { CurrentOperation, withOwnerOperation } from "./owner-operation";
 
@@ -28,10 +28,9 @@ const readMarketCatalog = (
     (operation) =>
       Effect.gen(function* readMarketCatalogProgram() {
         const now = yield* Clock.currentTimeMillis;
-        const markets = yield* readOwner(
+        const markets = yield* readStorefront(
           config,
-          "commerce-market-catalog",
-          "current-market-catalog",
+          "/catalog-reads/market-catalog",
           { at: new Date(now).toISOString() },
           MarketCatalogSchema,
           { operation },

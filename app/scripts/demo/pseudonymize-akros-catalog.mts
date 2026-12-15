@@ -14,7 +14,7 @@ import { ChangeProductImagesPayloadSchema } from '../../verticals/merchandise/sh
 import { ManageCatalogPayloadSchema } from '../../verticals/merchandise/shared/actions/manage-catalog.ts';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import { MediaRequestSchema, MediaResponseSchema } from '../../verticals/merchandise/shared/apis/media.ts';
-import { isMediaImageReference } from '../../verticals/merchandise/shared/domain/product-images.ts';
+import { isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';
 import type { AkrosEncodedState } from '../../verticals/merchandise/scripts/akros-baseline.ts';
 import { buildAkrosEncoded } from '../../verticals/merchandise/scripts/akros-catalog.mts';
 import {

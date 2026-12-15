@@ -23,7 +23,6 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -61,6 +60,7 @@ import {
   searchChannelEntrypoint,
 } from '../../api/ingress/search-ingress.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * The three Commerce Search questions behind the whole edge boundary over HTTP: a signed storefront token, the
@@ -214,7 +214,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 
 /** The edge's host. */
 const makeEdge = Effect.fnUntraced(function* makeEdge() {
-  yield* holdTestModuleCredentials({ 'commerce-storefront-api': 'synthetic-storefront-module-credential-0123456789' });
+  yield* handOverEdgeModuleCredential;
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);

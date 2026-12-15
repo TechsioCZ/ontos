@@ -1,16 +1,46 @@
-import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  preserveSystemPrincipalContextTrust,
+  RegisteredGatewayWorkloadSchema,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../../database/identity-enrollment.ts';
+import { installOperationalScopeAt } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import {
+  DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
+  GATEWAY_ASSERTION_TTL_SECONDS,
+  SupportedGatewayContextClaimsSchema,
+  originalAdmissionCustodyFromClaims,
+} from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Result, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { Reactivity } from 'effect/reactivity';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import {
   evaluateSourceProcessingEligibility,
+  runSourceProcessingEligibility,
+  sourceProcessingEligibilityServices,
   sourceSubjectMatchesRequest,
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
+import { OrganizationRecordFactsRequestSchema } from '@app/party-registry/apis/organization-record-facts';
+import { CustomerProfileOrganizationIcoFactsRequestSchema } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
+import { organizationProofDelegation } from '../../src/services/customer-intake-organization-proof.ts';
+import { profileSubjectDelegation } from '../../src/services/source-profile-subject.ts';
+import { sourceProcessingAuthorizationRepositoryForScope } from '../../src/persistence/source-processing-authorization-postgres-repository.ts';
+import { sourceChildBindingCommitment } from '../../src/services/source-child-binding-commitment.ts';
+import {
+  PrivacySubjectPartyCredentials,
+  PrivacySubjectPartyOwner,
+  PrivacySubjectPartyOwnerLive,
+} from '../../src/persistence/privacy-subject-party-owner.ts';
 import {
   currentProcessingIntervention,
   evaluatePrivacyEligibility,
@@ -25,21 +55,29 @@ import {
   CreateSourceProcessingAuthorizationPayloadSchema,
   SourceProcessingGrantSchema,
   sourceIsOnRoute,
+  sourceProcessingIdentityKey,
   sourceProcessingIntendedScope,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { CreatePrivacySubjectPayloadSchema } from '../../shared/actions/create-privacy-subject.ts';
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
-import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import {
+  PrivacyApplicabilityPolicySchema,
+  resolvePrivacyApplicability,
+} from '../../shared/domain/privacy-applicability.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
+import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
 
 const ids = {
   legalEntityId: '10000000-0000-4000-8000-000000000002',
   principalId: '10000000-0000-4000-8000-000000000003',
   tenantId: '10000000-0000-4000-8000-000000000001',
 };
-const fixture = makeStandingSourceFixture(ids);
+const fixture = makeStandingSourceFixture({
+  ...ids,
+  recipientRefs: ['commerce.customer-context', 'integration.symmy', 'party.registry'],
+});
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     ...ids,
@@ -247,7 +285,679 @@ const person = (
   };
 };
 
+const receiverId = '10000000-0000-4000-8000-000000000005';
+const routeRef = '10000000-0000-4000-8000-000000000006';
+const customerSource = { ...fixture.route, recordType: 'CUSTOMER', routeRef };
+const intake = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+  consumerModuleId: 'integration.symmy',
+  operation: 'CUSTOMER_SOURCE_INTAKE',
+  source: { ...oneSource, ...customerSource },
+  target: null,
+});
+const receiver = { authMethod: 'system' as const, principalId: receiverId };
+const intakeAuthorization: SourceProcessingAuthorization = {
+  ...fixture.authorization,
+  grants: [
+    {
+      allowTargetless: true,
+      consumerModuleId: 'integration.symmy',
+      operation: intake.operation,
+      targetKinds: ['RETAIL_CUSTOMER_PROFILE', 'PARTY_CONTACT_POINT'],
+    },
+  ],
+  principals: [...fixture.authorization.principals, receiver],
+  source: { ...fixture.authorization.source, recordTypes: ['CUSTOMER'], routeRef },
+};
+const selectedGroup = { routeCode: 'selected-group', routeKey: 'customerGroupCustomersBatch' };
+const nativeIntakeScope = (
+  request: SourceProcessingEligibilityRequest,
+  carrier: { routeCode?: string; routeKey: string; sourceRouteId?: string } = selectedGroup,
+  appId = 'symmy-integration',
+  originalPrincipalId = ids.principalId,
+  originalWorkloadKey = 'integration.symmy-admit',
+) => {
+  const claims = Schema.decodeUnknownSync(SupportedGatewayContextClaimsSchema)({
+    act: { appId, buildMarker: 'fixture', principalId: '10000000-0000-4000-8000-000000000010' },
+    aud: 'privacy',
+    compositionRevision: 'e'.repeat(64),
+    exp: 1 + GATEWAY_ASSERTION_TTL_SECONDS,
+    iat: 1,
+    iss: 'fixture',
+    jti: '10000000-0000-4000-8000-000000000011',
+    principal: {
+      tenantId: ids.tenantId,
+      ...receiver,
+      authContextRef: 'job:integration.symmy.route-read:run:10000000-0000-4000-8000-000000000011',
+    },
+    routeScope: {
+      legalEntityId: ids.legalEntityId,
+      nativeReadReceiver: {
+        bindingIncarnation: '10000000-0000-4000-8000-000000000007',
+        enrollmentLegalEntityId: ids.legalEntityId,
+        originalPrincipalId,
+        originalWorkloadBindingIncarnation: '10000000-0000-4000-8000-000000000008',
+        originalWorkloadKey,
+        requestHash: computeCanonicalValueHash(request),
+        workloadKey: 'privacy.core.source-processing-check',
+      },
+      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
+      principalId: receiverId,
+      routeId: '10000000-0000-4000-8000-000000000009',
+      routeRevision: '1',
+      sourceRouteId: routeRef,
+      sourceRouteRevision: '1',
+      tenantId: ids.tenantId,
+      ...carrier,
+    },
+    sub: receiverId,
+    targetBuildMarker: 'fixture',
+    ver: DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
+  });
+  if (claims.ver !== DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION) {
+    throw new Error('Expected delegated native route claims');
+  }
+  const trusted = trustVerifiedGatewayPrincipalContext(
+    claims.principal,
+    claims.compositionRevision,
+    { assertion: Redacted.make('fixture'), audience: claims.aud },
+    claims.act,
+    undefined,
+    claims.routeScope,
+    undefined,
+    undefined,
+    originalAdmissionCustodyFromClaims(claims),
+  );
+  return preserveSystemPrincipalContextTrust(trusted, {
+    ...trusted,
+    correlationId: scope.correlationId,
+    legalEntityId: ids.legalEntityId,
+  });
+};
+
+const withStandingScope = <A, E, R>(
+  caller: OperationalScope,
+  read: (scoped: ScopedTransactionExecutor) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* scopedLookup() {
+    const db = yield* testCoreDatabase;
+    return yield* db.transaction((transaction) =>
+      installOperationalScopeAt(transaction, caller, APP_DATABASE_IDENTITY_ENROLLMENT).pipe(
+        Effect.flatMap(({ scoped }) => read(scoped)),
+      ),
+    );
+  });
+
+const checkPreparedSubject = Effect.fn('Privacy.testPreparedSubject')(function* preparedSubject() {
+  const membership = { ...customerSource, recordId: 'member:one', recordType: 'CUSTOMER_GROUP_MEMBERSHIP' };
+  const key = sourceProcessingIdentityKey(membership);
+  const row = {
+    authorizationId: intakeAuthorization.authorizationRef.resourceId,
+    id: assertedId,
+    invocation: routeRef,
+  };
+  const preparation = {
+    bindingCommitment: sourceChildBindingCommitment(row.authorizationId, row.invocation, key, row.id),
+    invocationId: '10000000-0000-4000-8000-000000000022',
+    preparationId: '10000000-0000-4000-8000-000000000023',
+  };
+  const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+    ...intake,
+    preparation,
+    source: { ...membership, occurrenceId: 'occurrence:membership' },
+    target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: receiverId },
+  });
+  const connection = testSqlConnection((sql, params) => {
+    if (sql.includes('current_user')) {
+      return Effect.succeed([
+        {
+          legal_entity_id: ids.legalEntityId,
+          operation_at: new Date(fixture.evaluatedAt),
+          role: 'ontos_runtime',
+          tenant_id: ids.tenantId,
+        },
+      ]);
+    }
+    if (sql.includes('source_processing_admissions')) {
+      const matches = [
+        ids.tenantId,
+        ids.legalEntityId,
+        ids.principalId,
+        'ACTIVE',
+        'CHILD',
+        key,
+        preparation.invocationId,
+        preparation.preparationId,
+      ].every((value) => params.includes(value));
+      expect(params).not.toContain(receiverId);
+      return Effect.succeed(matches ? [row] : []);
+    }
+    return Effect.succeed([]);
+  });
+  const layer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
+  const lookup = (caller: OperationalScope, candidate = preparation) =>
+    withStandingScope(caller, (scoped) =>
+      sourceProcessingAuthorizationRepositoryForScope(scoped, caller).pipe(
+        Effect.flatMap((repo) => repo.preparedSubject(membership, candidate)),
+      ),
+    ).pipe(Effect.provide(layer));
+  const native = nativeIntakeScope(request);
+  const required = yield* withStandingScope(native, (scoped) =>
+    sourceProcessingEligibilityServices(scoped, native).pipe(
+      Effect.flatMap((current) => current.resolveSubject(request, intakeAuthorization.grants[0]?.targetAdmission)),
+      Effect.catchTag('StandingProofRequired', ({ question }) => Effect.succeed(question)),
+    ),
+  ).pipe(Effect.provide(layer), Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))));
+  expect(required).toEqual({ kind: 'membership', target: request.target });
+  expect(yield* lookup(native)).toEqual(Option.some(assertedId));
+  expect(yield* lookup(native, { ...preparation, bindingCommitment: 'a'.repeat(64) })).toEqual(Option.none());
+  expect(yield* lookup(nativeIntakeScope(request, selectedGroup, 'symmy-integration', routeRef))).toEqual(
+    Option.none(),
+  );
+  expect(yield* lookup(nativeIntakeScope(request, selectedGroup, 'party-registry'))).toEqual(Option.none());
+  expect(yield* lookup({ ...native })).toEqual(Option.none());
+});
+
 it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization', (suite) => {
+  suite.effect('finds only the child candidate prepared by the signed original API principal', checkPreparedSubject);
+  suite.effect('hashes each decoded owner request, not the incoming Privacy request or an unbound assertion', () =>
+    Effect.gen(function* onwardProofs() {
+      const source = { ...customerSource, recordId: oneSource.recordId };
+      const target = { kind: 'RETAIL_CUSTOMER_PROFILE' as const, resourceId: receiverId };
+      const membership = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        ...intake,
+        source: { ...intake.source, recordType: 'CUSTOMER_GROUP_MEMBERSHIP' },
+        target,
+      });
+      const native = nativeIntakeScope(membership);
+      const requirement = 'privacy.core.requirement.source-processing-profile-subject';
+      for (const record of [undefined, source]) {
+        const { request, subject } = yield* profileSubjectDelegation(native, target, requirement, record);
+        expect(request.personRecord).toEqual(record && { recordId: record.recordId, source: customerSource });
+        expect(Predicate.isTagged(subject, 'NativeRouteRead')).toBe(true);
+        const { _tag: _kind, ...binding } = subject;
+        expect(binding).toEqual({
+          operationRequirementKey: requirement,
+          requestHash: computeCanonicalValueHash(request),
+          scope: native,
+        });
+      }
+      const admit = yield* profileSubjectDelegation(scope, target, 'privacy.core.requirement.admit-profile-subject');
+      expect(Predicate.isTagged(admit.subject, 'Assertion')).toBe(true);
+      const registered = yield* profileSubjectDelegation(worker('commerce-customer-context'), target, requirement);
+      expect(Predicate.isTagged(registered.subject, 'RegisteredAssertion')).toBe(true);
+      const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        ...intake,
+        organizationBusinessUse: 'GROUP_MEMBERSHIP',
+        target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: receiverId },
+      });
+      const caller = nativeIntakeScope(organization);
+      const profile = Schema.decodeUnknownSync(CustomerProfileOrganizationIcoFactsRequestSchema)({
+        profileRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: receiverId,
+          resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+          tenantId: ids.tenantId,
+        },
+      });
+      const party = Schema.decodeUnknownSync(OrganizationRecordFactsRequestSchema)({
+        partyRef: {
+          moduleId: 'party.registry',
+          resourceId: ids.principalId,
+          resourceType: 'party.registry.party',
+          tenantId: ids.tenantId,
+        },
+        sourceRecord: { recordId: source.recordId, source: customerSource },
+        target: 'PARTY',
+      });
+      for (const [body, audience, owner] of [
+        [profile, 'commerce-customer-context', 'profile'],
+        [party, 'party-registry', 'party'],
+      ] as const) {
+        const delegation = organizationProofDelegation(body, caller);
+        expect(Predicate.isTagged(delegation.subject, 'NativeRouteRead')).toBe(true);
+        expect(delegation).toMatchObject({
+          audience,
+          subject: {
+            operationRequirementKey: `privacy.core.requirement.customer-intake-organization-${owner}`,
+            requestHash: computeCanonicalValueHash(body),
+            scope: caller,
+          },
+        });
+      }
+    }),
+  );
+  suite.effect('binds a native contact proof to the exact admitted customer record and contact point', () =>
+    Effect.gen(function* contactProof() {
+      const contactPointId = receiverId;
+      const admittedRecord = { recordId: oneSource.recordId, source: customerSource };
+      const native = nativeIntakeScope(
+        Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+          ...intake,
+          describedSubjectSource: { ...customerSource, recordId: oneSource.recordId },
+          source: { ...intake.source, recordId: 'contact:one' },
+          target: { kind: 'PARTY_CONTACT_POINT', resourceId: contactPointId },
+        }),
+      );
+      const requirement = 'privacy.core.requirement.source-processing-source-person';
+      const credentials = Layer.succeed(PrivacySubjectPartyCredentials, {
+        acquire: (caller, declaration, operation, hash) => {
+          expect(caller).toBe(native);
+          expect(declaration).toBe('party.registry.source-person-admission.read');
+          expect(operation).toBe(requirement);
+          expect(hash).toBe(computeCanonicalValueHash({ admittedRecord, contactPointId }));
+          return Effect.succeed({
+            authorization: Redacted.make('Bearer fixture'),
+            baseUrl: 'https://party.example.test',
+            compositionRevision: 'e'.repeat(64),
+          });
+        },
+      });
+      const owner = yield* PrivacySubjectPartyOwner.pipe(
+        Effect.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+      );
+      let calls = 0;
+      const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+        calls += 1;
+        const request = new Request(input, init);
+        expect(await request.json()).toEqual({ admittedRecord, contactPointId });
+        return Response.json({ outcome: 'NOT_ADMISSIBLE' });
+      };
+      const check = (revision: string) =>
+        owner
+          .contactPointParty(contactPointId, admittedRecord, native, requirement, revision)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch));
+      expect(Option.isNone(yield* check('e'.repeat(64)))).toBe(true);
+      expect((yield* Effect.flip(check('d'.repeat(64)))).code).toBe('privacy_operation_persistence_unavailable');
+      expect(calls).toBe(1);
+    }),
+  );
+  suite.effect('revalidates the original integration and native receiver against the same current intake grant', () =>
+    Effect.gen(function* nativeStandingIntake() {
+      yield* TestClock.setTime(Date.parse(fixture.evaluatedAt));
+      const caller = nativeIntakeScope(intake, { routeKey: 'customersBatch' });
+      const check = (grants: readonly SourceProcessingAuthorization[], authority: OperationalScope = caller) =>
+        runSourceProcessingEligibility(intake, { scope: authority, services: services(grants) }).pipe(
+          Effect.map(({ result }) => result),
+        );
+      expect(subjectOf(yield* check([intakeAuthorization]))).toBe(assertedId);
+      for (const grants of [
+        [],
+        [intakeAuthorization, intakeAuthorization],
+        [intakeAuthorization, { ...intakeAuthorization, principals: [receiver] }],
+        [
+          { ...intakeAuthorization, principals: [receiver] },
+          { ...intakeAuthorization, principals: fixture.authorization.principals },
+        ],
+        [{ ...intakeAuthorization, principals: [receiver] }],
+        [{ ...intakeAuthorization, principals: fixture.authorization.principals }],
+        [
+          {
+            ...intakeAuthorization,
+            principals: [receiver, { authMethod: 'system' as const, principalId: ids.principalId }],
+          },
+        ],
+        [
+          {
+            ...intakeAuthorization,
+            authorizationRef: { ...intakeAuthorization.authorizationRef, tenantId: receiverId },
+          },
+        ],
+        [{ ...intakeAuthorization, legalEntityId: receiverId }],
+        [
+          {
+            ...intakeAuthorization,
+            scopeTemplate: { ...intakeAuthorization.scopeTemplate, recipientRefs: ['party.registry'] },
+          },
+        ],
+        [{ ...intakeAuthorization, lifecycle: 'ENDED' as const }],
+      ]) {
+        expect((yield* check(grants)).outcome).toBe('DENIED');
+      }
+      for (const unproven of [{ ...caller }, worker('symmy-integration'), delegated('symmy-integration')]) {
+        expect((yield* check([intakeAuthorization], unproven)).outcome).toBe('DENIED');
+      }
+    }),
+  );
+  suite.effect('binds customer list, search and export to both principals and the signed customer source', () =>
+    Effect.gen(function* customerPage() {
+      yield* TestClock.setTime(Date.parse(fixture.evaluatedAt));
+      const source = { ...oneSource, ...customerSource };
+      const evidence = {
+        consumerModuleId: 'party.registry',
+        operation: 'EVIDENCE_READ',
+        source,
+        target: null,
+      } as const;
+      const party = { kind: 'PARTY', resourceId: 'party:one' };
+      const profile = {
+        consumerModuleId: 'commerce.customer-context',
+        operation: 'customer-profile-source.read',
+        partySourceReference: { occurrenceId: 'original', recordId: source.recordId, source: customerSource },
+        source,
+        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
+      } as const;
+      const grant: SourceProcessingAuthorization = {
+        ...intakeAuthorization,
+        grants: [
+          {
+            allowTargetless: true,
+            consumerModuleId: 'party.registry',
+            operation: 'EVIDENCE_READ',
+            targetKinds: ['PARTY'],
+          },
+          {
+            allowTargetless: false,
+            consumerModuleId: 'party.registry',
+            operation: 'PROFILE_EXPORT',
+            targetKinds: ['PARTY'],
+          },
+          {
+            allowTargetless: false,
+            consumerModuleId: 'commerce.customer-context',
+            operation: 'customer-profile-source.read',
+            targetKinds: ['RETAIL_CUSTOMER_PROFILE'],
+          },
+        ],
+      };
+      const page = { routeKey: 'adminCustomers' };
+      const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+      for (const [body, actor] of [
+        [evidence, 'party-registry'],
+        [{ ...evidence, target: party }, 'party-registry'],
+        [{ ...evidence, operation: 'PROFILE_EXPORT', target: party }, 'party-registry'],
+        [profile, 'commerce-customer-context'],
+      ] as const) {
+        const request = decode(body);
+        const caller = nativeIntakeScope(request, page, actor);
+        const check = (authority: OperationalScope, current = grant, input = request) =>
+          runSourceProcessingEligibility(input, { scope: authority, services: services([current]) }).pipe(
+            Effect.map(({ result }) => result),
+          );
+        expect(subjectOf(yield* check(caller))).toBe(assertedId);
+        expect(
+          subjectOf(yield* check(nativeIntakeScope(request, page, actor, ids.principalId, 'integration.symmy-poll'))),
+        ).toBe(assertedId);
+        expect((yield* check(caller, intakeAuthorization)).outcome).toBe('DENIED');
+        expect((yield* check(caller, { ...grant, lifecycle: 'ENDED' })).outcome).toBe('DENIED');
+        expect((yield* check(caller, { ...grant, principals: [receiver] })).outcome).toBe('DENIED');
+        expect((yield* check(caller, { ...grant, principals: fixture.authorization.principals })).outcome).toBe(
+          'DENIED',
+        );
+        expect(
+          (yield* check(caller, grant, decode({ ...body, source: { ...source, recordId: 'client:two' } }))).outcome,
+        ).toBe('DENIED');
+        for (const wrong of [
+          { ...page, routeCode: 'group' },
+          { ...page, sourceRouteId: receiverId },
+          { routeKey: 'adminProducts' },
+        ]) {
+          expect((yield* check(nativeIntakeScope(request, wrong, actor))).outcome).toBe('DENIED');
+        }
+      }
+      const other = decode({
+        ...profile,
+        partySourceReference: { ...profile.partySourceReference, recordId: 'client:two' },
+      });
+      expect(
+        (yield* runSourceProcessingEligibility(other, {
+          scope: nativeIntakeScope(other, page, 'commerce-customer-context'),
+          services: services([grant]),
+        })).result.outcome,
+      ).toBe('DENIED');
+    }),
+  );
+  suite.effect('requires a separate customer grant for both owner reads on the selected membership route', () =>
+    Effect.gen(function* membershipPrerequisites() {
+      yield* TestClock.setTime(Date.parse(fixture.evaluatedAt));
+      const membership = { ...selectedGroup, sourceRouteId: '10000000-0000-4000-8000-000000000020' };
+      const evidence = {
+        consumerModuleId: 'party.registry',
+        operation: 'EVIDENCE_READ',
+        source: { ...oneSource, ...customerSource },
+        target: null,
+      } satisfies SourceProcessingEligibilityRequest;
+      const profile = {
+        consumerModuleId: 'commerce.customer-context',
+        operation: 'customer-profile-source.read',
+        partySourceReference: { occurrenceId: 'original', recordId: oneSource.recordId, source: customerSource },
+        source: evidence.source,
+        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
+      } satisfies SourceProcessingEligibilityRequest;
+      const customerGrant: SourceProcessingAuthorization = {
+        ...intakeAuthorization,
+        grants: [evidence, profile].map(({ consumerModuleId, operation, target }) =>
+          Schema.decodeUnknownSync(SourceProcessingGrantSchema)({
+            allowTargetless: target === null,
+            consumerModuleId,
+            operation,
+            targetKinds: target === null ? [] : [target.kind],
+          }),
+        ),
+      };
+      const check = (body: SourceProcessingEligibilityRequest, actor: string, grant = customerGrant) => {
+        const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(body);
+        return runSourceProcessingEligibility(request, {
+          scope: nativeIntakeScope(request, membership, actor),
+          services: services([grant]),
+        }).pipe(Effect.map(({ result }) => result));
+      };
+      for (const [body, actor] of [
+        [evidence, 'party-registry'],
+        [profile, 'commerce-customer-context'],
+      ] as const) {
+        expect(subjectOf(yield* check(body, actor))).toBe(assertedId);
+        expect((yield* check(body, 'symmy-integration')).outcome).toBe('DENIED');
+        expect((yield* check(body, actor, intakeAuthorization)).outcome).toBe('DENIED');
+        expect((yield* check(body, actor, { ...customerGrant, principals: [receiver] })).outcome).toBe('DENIED');
+        expect(
+          (yield* check({ ...body, source: { ...body.source, routeRef: membership.sourceRouteId } }, actor)).outcome,
+        ).toBe('DENIED');
+      }
+      const other = { ...profile.partySourceReference, recordId: 'client:two' };
+      expect((yield* check({ ...profile, partySourceReference: other }, 'commerce-customer-context')).outcome).toBe(
+        'DENIED',
+      );
+      expect((yield* check(intake, 'symmy-integration', intakeAuthorization)).outcome).toBe('DENIED');
+    }),
+  );
+  suite.effect(
+    'distinguishes selected CUSTOMER records, described children and profile memberships from their group selector',
+    () =>
+      Effect.gen(function* selectedIntake() {
+        yield* TestClock.setTime(Date.parse(fixture.evaluatedAt));
+        const check = (
+          request: SourceProcessingEligibilityRequest,
+          current = services([intakeAuthorization]),
+          caller = nativeIntakeScope(request),
+        ) =>
+          runSourceProcessingEligibility(request, { scope: caller, services: current }).pipe(
+            Effect.map(({ result }) => result),
+          );
+        expect(subjectOf(yield* check(intake))).toBe(assertedId);
+        expect(
+          (yield* check(
+            intake,
+            services([intakeAuthorization]),
+            nativeIntakeScope(intake, { routeKey: selectedGroup.routeKey }),
+          )).outcome,
+        ).toBe('DENIED');
+        const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+        const membership = decode({
+          ...intake,
+          source: { ...intake.source, recordType: 'CUSTOMER_GROUP_MEMBERSHIP' },
+          target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
+        });
+        const contact = decode({
+          ...intake,
+          describedSubjectSource: { ...customerSource, recordId: 'client:one' },
+          source: { ...intake.source, recordId: 'contact:one' },
+          target: { kind: 'PARTY_CONTACT_POINT', resourceId: 'contact-point:one' },
+        });
+        const address = decode({
+          ...contact,
+          source: { ...intake.source, recordId: 'address:one' },
+          target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
+        });
+        const preparation = {
+          bindingCommitment: 'b'.repeat(64),
+          invocationId: ids.principalId,
+          preparationId: receiverId,
+        };
+        for (const child of [membership, contact, address]) {
+          const grant = {
+            ...intakeAuthorization,
+            source: {
+              ...intakeAuthorization.source,
+              recordTypes: [child === membership ? 'CUSTOMER_GROUP_MEMBERSHIP' : 'CUSTOMER'],
+            },
+          };
+          const current: SourceProcessingEligibilityServices = {
+            ...services([grant]),
+            resolveSubject: () =>
+              Effect.succeed(Option.some({ admittedAs: 'CHILD' as const, otherSubjectIds: [], subjectId: assertedId })),
+          };
+          const prepared = decode({ ...child, preparation });
+          expect(subjectOf(yield* check(child, current))).toBe(assertedId);
+          expect(subjectOf(yield* check(prepared, current))).toBe(assertedId);
+          expect(
+            (yield* check(child, {
+              ...current,
+              resolveSubject: () =>
+                Effect.succeed(
+                  Option.some({ admittedAs: 'SUBJECT' as const, otherSubjectIds: [], subjectId: assertedId }),
+                ),
+            })).outcome,
+          ).toBe('DENIED');
+          expect((yield* check(prepared, current, nativeIntakeScope(child))).outcome).toBe('DENIED');
+          expect(
+            (yield* check(child, { ...current, resolveSubject: () => Effect.succeed(Option.none()) })).outcome,
+          ).toBe('DENIED');
+          expect((yield* check(child, { ...current, subjectExists: () => Effect.succeed(false) })).outcome).toBe(
+            'DENIED',
+          );
+          expect(
+            (yield* check(child, { ...current, authorizations: () => Effect.succeed([{ ...grant, grants: [] }]) }))
+              .outcome,
+          ).toBe('DENIED');
+        }
+        for (const wrong of [
+          decode({ ...membership, target: null }),
+          decode({ ...membership, describedSubjectSource: contact.describedSubjectSource }),
+          decode({
+            ...contact,
+            describedSubjectSource: { ...contact.describedSubjectSource, recordType: 'CUSTOMER_GROUP' },
+          }),
+          decode({ ...intake, source: { ...intake.source, recordType: 'PRICE_GROUP' } }),
+        ]) {
+          expect(
+            (yield* check(wrong, { ...services(), authorizations: () => Effect.die('invalid carrier reached policy') }))
+              .outcome,
+          ).toBe('DENIED');
+        }
+        expect(
+          (yield* check(
+            membership,
+            { ...services(), authorizations: () => Effect.die('membership reached the wrong route') },
+            nativeIntakeScope(membership, { routeKey: 'customersBatch' }),
+          )).outcome,
+        ).toBe('DENIED');
+      }),
+  );
+  suite.effect(
+    'requires the exact original API context and current owner proof for a selected organization customer',
+    () =>
+      Effect.gen(function* selectedOrganization() {
+        const company = makeSourceProcessingFixture({ ...ids, authMethod: 'api_key' });
+        const authority = company.context.applicabilityAuthority;
+        const organizationScope = {
+          ...company.context.intendedScope,
+          operation: intake.operation,
+          recipientRefs: [intake.consumerModuleId],
+        };
+        const applicabilityScope = {
+          ...authority.scope,
+          facts: authority.scope.facts.map((fact) =>
+            fact.dimension === 'RECIPIENT' ? { ...fact, value: intake.consumerModuleId } : fact,
+          ),
+          operation: intake.operation,
+        };
+        const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+          ...company.policy,
+          scopeKey: company.policy.scopeKey.replace(/:CREATE$/u, `:${intake.operation}`),
+        });
+        const decision = resolvePrivacyApplicability({
+          authority: authority.authority,
+          authorityEvidenceRefs: authority.evidenceRefs,
+          authorityReceiptRef: authority.receiptRef,
+          evaluatedAt: company.from,
+          policies: [policy],
+          proposedActivity: true,
+          scope: applicabilityScope,
+        });
+        yield* TestClock.setTime(Date.parse(company.evaluatedAt));
+        for (const organizationBusinessUse of [
+          'COMPANY_NAME',
+          'COMPANY_ICO',
+          'PRICE_GROUP_ASSIGNMENT',
+          'GROUP_MEMBERSHIP',
+        ]) {
+          const target = {
+            kind: organizationBusinessUse === 'COMPANY_NAME' ? 'PARTY' : 'COUNTERPARTY_PURCHASING_PROFILE',
+            resourceId: 'target:one',
+          };
+          const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+            ...intake,
+            organizationBusinessUse,
+            target,
+          });
+          const exact = {
+            ...company.context,
+            applicabilityAuthority: { ...authority, scope: applicabilityScope },
+            intendedScope: organizationScope,
+            request,
+            resourceRefs: [target.resourceId],
+          };
+          const ordinary = services();
+          const current: SourceProcessingEligibilityServices = {
+            ...ordinary,
+            authorizations: () => Effect.die('A personal grant cannot authorize a business use'),
+            contexts: [exact],
+            purposes: { get: () => Effect.succeed(Option.some(company.purpose)) },
+            repository: {
+              ...ordinary.repository,
+              listApplicabilityDecisions: () => Effect.succeed([decision]),
+              listApplicabilityPolicies: () => Effect.succeed([policy]),
+              resolveEligibilityInputs: () =>
+                Effect.succeed({
+                  authoritativeReferences: [],
+                  input: { ...trustedInputs(organizationScope), applicability: decision, applicabilityScope },
+                  policyRevisions: [],
+                }),
+            },
+          };
+          const check = (ports: SourceProcessingEligibilityServices) =>
+            runSourceProcessingEligibility(request, { scope: nativeIntakeScope(request), services: ports }).pipe(
+              Effect.map(({ result }) => result.outcome),
+            );
+          expect(yield* check(current)).toBe('ALLOWED');
+          expect(yield* check({ ...current, subjectExists: () => Effect.succeed(false) })).toBe('DENIED');
+          for (const contexts of [
+            [],
+            [exact, exact],
+            [{ ...exact, authMethod: 'system', principalId: receiverId }],
+            [{ ...exact, principalId: receiverId }],
+            [
+              {
+                ...exact,
+                request: { ...request, source: { ...oneSource, ...customerSource, recordType: 'CUSTOMER_GROUP' } },
+              },
+            ],
+          ]) {
+            expect(yield* check({ ...current, contexts })).toBe('DENIED');
+          }
+        }
+      }),
+  );
   suite.effect('checks both verified owner transports, rejecting ambiguous, missing or wrong provenance', () =>
     Effect.gen(function* callerCases() {
       for (const [consumer, app, other] of [
@@ -777,20 +1487,14 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         source: oneSource,
         target: { kind: 'PARTY', resourceId: '20000000-0000-4000-8000-000000000025' },
       });
-      const unrelatedContext = makeSourceProcessingFixture({ ...ids, authMethod: scope.authMethod }).context;
-      let exactUsesCompared = 0;
+      let exactContextsRead = 0;
       const exactOnly: SourceProcessingEligibilityServices = {
         ...services(),
         authorizations: () => Effect.die('An organization business intent never consults the route authorization'),
-        contexts: [
-          {
-            ...unrelatedContext,
-            get request() {
-              exactUsesCompared += 1;
-              return unrelatedContext.request;
-            },
-          },
-        ],
+        get contexts() {
+          exactContextsRead += 1;
+          return [];
+        },
         resolveSubject: () => Effect.die('An organization business intent never resolves an admitted subject'),
       };
       expect(
@@ -801,21 +1505,18 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         ),
       ).toMatchObject({ outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' });
-      expect(exactUsesCompared).toBe(1);
+      // Every request reads the caller's contexts once for the native organization authority; only an organization
+      // business intent then also matches its exact context.
+      expect(exactContextsRead).toBe(2);
       // The same signed personal intake is governed by the route and never by an exact context.
       const { organizationBusinessUse: _use, ...personal } = company;
-      let personalExactUsesCompared = 0;
+      let personalContextsRead = 0;
       const routeOnly: SourceProcessingEligibilityServices = {
         ...services(),
-        contexts: [
-          {
-            ...unrelatedContext,
-            get request() {
-              personalExactUsesCompared += 1;
-              return personal;
-            },
-          },
-        ],
+        get contexts() {
+          personalContextsRead += 1;
+          return [];
+        },
       };
       expect(
         (yield* evaluateSourceProcessingEligibility(
@@ -825,7 +1526,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         )).outcome,
       ).toBe('DENIED');
-      expect(personalExactUsesCompared).toBe(0);
+      expect(personalContextsRead).toBe(1);
     }),
   );
   it('lets a first-contact customer name its own contact point, and only through its admission', () => {

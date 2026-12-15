@@ -63,6 +63,14 @@ const api = Effect.fn('VerificationResendHttp.api')(function* buildApi(options: 
     COMMERCE_PORTAL_AUTH_SECRET: SECRET,
     COMMERCE_PORTAL_AUTH_URL: PORTAL_ORIGIN,
   });
+  // The issuance Read and the realm share one trusted scope for this deployment.
+  const deployment = ConfigProvider.layerAdd(
+    ConfigProvider.fromUnknown({
+      COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: options.route,
+      COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID: options.tenantId,
+    }),
+    { asPrimary: true },
+  );
   const realmLive = commercePortalAuthRealmLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -77,13 +85,7 @@ const api = Effect.fn('VerificationResendHttp.api')(function* buildApi(options: 
           ),
         ),
         Layer.succeed(FetchHttpClient.Fetch, deliveryFetch),
-        ConfigProvider.layerAdd(
-          ConfigProvider.fromUnknown({
-            COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: options.route,
-            COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID: options.tenantId,
-          }),
-          { asPrimary: true },
-        ),
+        deployment,
       ),
     ),
     Layer.provideMerge(Layer.succeed(CommercePortalAuthConfig, configuration)),
@@ -91,8 +93,8 @@ const api = Effect.fn('VerificationResendHttp.api')(function* buildApi(options: 
   const runtime = yield* Effect.acquireRelease(
     Effect.sync(() =>
       makeCommerceCustomerContextApiRuntime(
-        productionReadRuntimeLive,
-        productionActionRuntimeLive,
+        productionReadRuntimeLive.pipe(Layer.provide(deployment)),
+        productionActionRuntimeLive.pipe(Layer.provide(deployment)),
         configuredGatewayAssertionRedemptionLive,
         realmLive,
         Layer.empty,
@@ -205,7 +207,10 @@ describe('the public request for a new verification e-mail (#1616)', () => {
         };
         yield* Effect.flip(enrolling.gateway.create(enrollment));
         // nothing automatic sends again
-        yield* Effect.flip(enrolling.continuation({ ownerInvocationId: enrollment.ownerInvocationId }));
+        const [created] = yield* enrolling.realm.accountOf(enrollment.email);
+        expect(yield* enrolling.continuation({ ownerInvocationId: enrollment.ownerInvocationId })).toEqual(
+          Option.some({ providerSubjectId: created?.id, verified: false }),
+        );
         expect(yield* enrolling.sent).toBe(1);
 
         const { handle, provider, requestNewMessage } = yield* api({ route: 'DIRECT', tenantId });

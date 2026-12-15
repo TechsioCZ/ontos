@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { COUNTERPARTY_INVITATION_COMMUNICATION } from '@app/counterparty-invitation-contracts/counterparty-invitation-communication';
+
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
   DATABASE_POOLS,
   ActiveApplicationCompositionService,
@@ -7,9 +11,6 @@ import {
   OutboxRuntime,
   OutboxRuntimeLive,
 } from '@app/core-runtime';
-import { randomUUID } from 'node:crypto';
-
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import type {
   OutboxCycleError,
   OutboxCycleResult,
@@ -1587,7 +1588,15 @@ describe('Built-in template defaults with the real authorization engine (SpiceDB
           // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
           expect(dayOne.entries).toHaveLength(8);
           expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          expect(dayOne.entries.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
+          const invitationType = COUNTERPARTY_INVITATION_COMMUNICATION.messageType;
+          expect(dayOne.entries.filter((entry) => entry.identity.messageType === invitationType)).toHaveLength(2);
+          for (const entry of dayOne.entries) {
+            expect(entry.builtInDefault.approval).toStrictEqual(
+              entry.identity.messageType === invitationType
+                ? { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }
+                : 'PENDING-APPROVER',
+            );
+          }
           expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);
           // DENIED: a member without the capability reads nothing
           expect((yield* review(reader)).reply.status).toBe(403);
@@ -2144,7 +2153,14 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
               'second-adapter',
               { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) },
             ],
-            // a bound adapter principal of its own: Core keeps its refusal for the principal that asked
+            [
+              'unbound-company',
+              {
+                legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
+                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []),
+              },
+            ],
+            // Core drops a selected company on tenant-wide operations; the workload binding still decides access.
             [
               'company',
               {
@@ -2197,7 +2213,7 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
           const first = delivered('2026-11-30T10:00:00.000Z');
 
           // every caller but the bound workload of this Tenant is refused, and nothing is stored
-          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
+          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'unbound-company']) {
             expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
           }
           expect(statuses).toHaveLength(5);
@@ -2221,6 +2237,7 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
           expect(yield* handOver('adapter', first)).toBe('RECORDED');
           // the same evidence under yet another principal is a duplicate, other content under the same event a conflict
           expect(yield* handOver('second-adapter', first)).toBe('DUPLICATE');
+          expect(yield* handOver('company', first)).toBe('DUPLICATE');
           expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
           expect(yield* stored).toHaveLength(1);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),

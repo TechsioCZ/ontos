@@ -21,6 +21,8 @@ import type {
 } from './slice-directory.ts';
 
 export interface DiscoveryContext {
+  /** Only on the coverage path when the same response reads Catalog titles. */
+  readonly categoryStamp?: string;
   readonly configurationGeneration: number;
   readonly guest: DiscoveryGuest;
   readonly lane: ServingLane;

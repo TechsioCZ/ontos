@@ -595,10 +595,13 @@ it.live('admits every concurrent public sign-in at the five-session cap by endin
       const before = yield* readActiveRows(fixture.database, firstSession.value.userId);
       expect(before.length).toBe(4);
 
+      // Keep the lock and observer off the four-connection provider pool. Four sign-ins can
+      // wait in PostgreSQL at once; the fifth queues for a provider connection.
+      const control = yield* makeCommercePortalAuthDatabase({ connectionString: yield* DATABASE_URL });
       const lockAcquired = yield* Deferred.make<null>();
       const releaseLock = yield* Deferred.make<null>();
       const subjectLock = yield* Effect.forkScoped(
-        fixture.database.executor.transaction((transaction) =>
+        control.executor.transaction((transaction) =>
           Effect.gen(function* holdSubjectLock() {
             const locked = yield* transaction
               .select({ id: user.id })
@@ -625,7 +628,7 @@ it.live('admits every concurrent public sign-in at the five-session cap by endin
       );
       const concurrent = yield* Effect.ensuring(
         Effect.gen(function* releaseSubjectLock() {
-          yield* awaitWaitingLocks(fixture.database, 5);
+          yield* awaitWaitingLocks(control, 4);
           yield* Deferred.succeed(releaseLock, null);
           return yield* Effect.forEach(concurrentFibers, Fiber.join, { concurrency: 'unbounded' });
         }),

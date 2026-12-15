@@ -32,8 +32,8 @@ const needsBuild = (slice: LaneWorkSlice) =>
 
 /**
  * The slices this turn works on: every live slice a REBUILD names, then every live slice without a serving
- * lane (a fresh enrollment, a recovery fence) or with an open run. A serving slice nobody asked about is left
- * alone, so an empty queue creates no new work on a current lane.
+ * lane or with an open run. Check idle serving slices last: an old document layout needs a rebuild even
+ * without an owner change, but must not jump the queue ahead of an explicit request or unfinished work.
  */
 export const laneTargets = (work: LaneWork, requests: readonly RunnerRequest[]): readonly LaneTarget[] => {
   const rebuilds = requests.flatMap(({ request }) => (request.kind === 'REBUILD' ? [request] : []));
@@ -42,6 +42,9 @@ export const laneTargets = (work: LaneWork, requests: readonly RunnerRequest[]):
     ...work.slices.flatMap((slice) => (rebuilt(slice) ? [{ rebuild: true, sliceId: slice.sliceId }] : [])),
     ...work.slices.flatMap((slice) =>
       !rebuilt(slice) && needsBuild(slice) ? [{ rebuild: false, sliceId: slice.sliceId }] : [],
+    ),
+    ...work.slices.flatMap((slice) =>
+      !rebuilt(slice) && !needsBuild(slice) ? [{ rebuild: false, sliceId: slice.sliceId }] : [],
     ),
   ];
 };
@@ -90,6 +93,7 @@ export interface LaneBuildPorts<E> {
   readonly build: (claim: ClaimedLane, descriptor: LaneDescriptor) => Effect.Effect<BuildOutcome, E>;
   readonly claim: (target: LaneTarget, descriptor: LaneDescriptor) => Effect.Effect<LaneClaim, E>;
   readonly describe: (work: LaneWork, slice: LaneWorkSlice) => Effect.Effect<LaneDescriptor, E>;
+  readonly needsDocumentRebuild: (work: LaneWork, slice: LaneWorkSlice) => Effect.Effect<boolean, E>;
   /** True once the lane is the slice's serving lane. */
   readonly promote: (lane: LaneWorkLane, descriptor: LaneDescriptor) => Effect.Effect<boolean, E>;
   readonly readWork: Effect.Effect<LaneWork, E>;
@@ -133,8 +137,13 @@ const buildTarget = Effect.fn('CommerceSearch.buildDiscoveryLaneTarget')(functio
   if (slice === undefined) {
     return done;
   }
+  const idle = !target.rebuild && !needsBuild(slice);
+  if (idle && !(yield* ports.needsDocumentRebuild(work, slice))) {
+    return done;
+  }
   const descriptor = yield* ports.describe(work, slice);
-  return yield* buildClaimed(ports, { claim: yield* ports.claim(target, descriptor), descriptor });
+  const claim = yield* ports.claim(idle ? { ...target, rebuild: true } : target, descriptor);
+  return yield* buildClaimed(ports, { claim, descriptor });
 });
 
 /** One target within the turn: nothing after the deadline, and a failure is retried at the idle wake. */

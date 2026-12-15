@@ -315,7 +315,7 @@ const RoutineRowSchema = Schema.Struct({
 });
 const IntegerSchema = Schema.Finite.check(Schema.isInt());
 const ObservationRowSchema = Schema.Struct({
-  current_event_version: Schema.BigIntFromString,
+  current_event_version: Schema.BigInt,
   outcome: Schema.String,
   payload: Schema.NullOr(Schema.Unknown),
 });

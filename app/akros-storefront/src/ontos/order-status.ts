@@ -1,6 +1,6 @@
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
-import { readRecords } from "./gateway";
+import { storefrontRead } from "./gateway";
 
 import { Option, Schema } from "effect";
 import { flow } from "effect/Function";
@@ -44,9 +44,8 @@ export const readOrderStatus = async (
   request: OrderStatusRequest,
   options: OperationOptions = {},
 ): Promise<LiveOrderStatus | null> => {
-  const raw = await readRecords(
-    "merchandise",
-    "records",
+  const raw = await storefrontRead(
+    "/merchandise/records",
     {
       view: { storefront: true, storefrontOrderStatus: request },
     },

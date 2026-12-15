@@ -1,3 +1,4 @@
+import { taxStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { taxRegistration } from '../../vertical.registration.ts';
 import {
   ActionRuntime,
@@ -104,6 +105,12 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     requestHash: '',
     status: 'received' as const,
   };
+  const installScriptedScope = (values: readonly unknown[]) => {
+    const [scopedTenantId, scopedLegalEntityId] = values;
+    if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
+      installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
+    }
+  };
   const query = Effect.fn('TaxProductionRuntimeTest.query')(function* scriptedQuery(
     statement: string,
     values: readonly unknown[],
@@ -137,10 +144,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     const installScopeSql =
       "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)";
     if (text === installScopeSql || text === installAndReadScopeSql) {
-      const [scopedTenantId, scopedLegalEntityId] = values;
-      if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
-        installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
-      }
+      installScriptedScope(values);
       return text === installScopeSql
         ? []
         : [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
@@ -163,7 +167,23 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       return [{ phase: 'active', revision: snapshot.composition.revision, subscriptionsJson: [], unexpired: true }];
     }
     if (text.includes("current_setting('transaction_isolation')")) {
+      // The governed opener's fence statement also reports the connected role.
       return [{ isolation, role: 'ontos_runtime' }];
+    }
+    if (text.startsWith("select set_config('ontos.tenant_id', $1, true)")) {
+      installScriptedScope(values);
+      return [];
+    }
+    if (text.includes("current_setting('ontos.tenant_id', true)")) {
+      // The governed opener's scope read-back also carries the trusted operation time.
+      return [
+        {
+          legal_entity_id: installed.legalEntityId,
+          operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))),
+          role: 'ontos_runtime',
+          tenant_id: installed.tenantId,
+        },
+      ];
     }
     if (text.includes('transaction_timestamp')) {
       return [{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))) }];
@@ -339,6 +359,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       expect(contract.deployment).toEqual(deployment);
       expect(contract.manifest.module.id).toBe(taxRegistration.moduleId);
       expect(contract.manifest.publicSurface.actions).toEqual(original.actions);
+      expect(contract.manifest.publicSurface.staffSearch).toEqual(taxStaffSearchDeployment);
       expect(contract.manifest.publicSurface.operationContracts).toEqual(original.operationContracts);
       expect(contract.manifest.requirements).toEqual(original.requirements);
       expect(owner?.requiredCoreCapabilities).toEqual(original.requirements?.coreCapabilities ?? []);

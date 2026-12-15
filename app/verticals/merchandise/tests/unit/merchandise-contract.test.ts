@@ -24,14 +24,11 @@ import { Effect, Layer, Schema } from 'effect';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
-import {
-  PRODUCT_DETAIL_PAGE_LIMIT,
-  RecordsRequestSchema,
-  StorefrontCatalogQuerySchema,
-} from '../../shared/apis/records.ts';
+import { PRODUCT_DETAIL_PAGE_LIMIT, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import { merchandiseMcpContribution } from '../../shared/mcp/contribution.ts';
 
-import { MinorAmountSchema } from '../../shared/domain/merchandise-model.ts';
+import { MinorAmountSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 type StorefrontCatalogQueryInput = typeof StorefrontCatalogQuerySchema.Encoded;
 

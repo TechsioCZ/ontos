@@ -79,8 +79,11 @@ import type {
 } from '../projection.ts';
 import { buildStructuredIndexDocument, structuredDocumentValueKeys } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter } from './compile.ts';
+import { emptyFacetManifest, facetManifestEntries, updateFacetManifest } from './facet-manifest.ts';
+import type { FacetManifest } from './facet-manifest.ts';
 import {
   compareCoreSearchText,
+  CoreSearchFacetDictionaryRequestSchema,
   CoreSearchPositiveBigintSchema,
   coreSearchStableDigest,
   coreSearchStableJson,
@@ -166,6 +169,7 @@ interface RetiredGeneration {
 interface ScopeView {
   /** Sorted by resource id in `compareCoreSearchText` order. */
   readonly documents: readonly StructuredIndexDocument[];
+  readonly facetManifest: FacetManifest | null;
   readonly typo: TypoCandidateSource;
   /** Term to document frequency, terms above zero only. */
   readonly typoTerms: ReadonlyMap<string, number>;
@@ -260,6 +264,7 @@ const unitKeyOf = ({ moduleId, projection, resourceType, tenantId }: CoreSearchP
 const decodeCommand = Schema.decodeUnknownResult(CoreSearchGenerationCommandSchema, ERROR_ON_EXCESS);
 const decodeInvalidation = Schema.decodeUnknownResult(CoreSearchInvalidationSchema, ERROR_ON_EXCESS);
 const decodeCheckpoint = Schema.decodeUnknownResult(CoreSearchCheckpointSchema, ERROR_ON_EXCESS);
+const decodeFacetRequest = Schema.decodeUnknownEffect(CoreSearchFacetDictionaryRequestSchema, ERROR_ON_EXCESS);
 const decodeRequest = Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema, ERROR_ON_EXCESS);
 
 /** Every vocabulary term under each of its symmetric-delete keys, as the SQL typo table holds them. */
@@ -333,7 +338,16 @@ const viewOf = (scope: Scope): ScopeView => {
     compareCoreSearchText(left.resourceId, right.resourceId),
   );
   const typoTerms = countTypoTerms(documents.map((document) => document.typoTerms));
-  return { documents, typo: typoSourceOf(scope.scopeId, typoTerms), typoTerms };
+  const binding = scope.binding.facetDictionaryBinding;
+  const facetManifest =
+    binding === undefined
+      ? null
+      : updateFacetManifest(
+          emptyFacetManifest(binding),
+          [],
+          documents.map(({ facetDictionary }) => facetDictionary),
+        );
+  return { documents, facetManifest, typo: typoSourceOf(scope.scopeId, typoTerms), typoTerms };
 };
 const activate = (generation: Generation, revision: string): ActiveGeneration =>
   generation.scope === undefined ? { generation, revision } : { generation, revision, view: viewOf(generation.scope) };
@@ -993,20 +1007,10 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         }),
       );
 
-    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
-      'CoreSearchStructuredStore.queryPageMemory',
-    )(function* queryStructuredPage(input, scope) {
-      // A schema issue retains the submitted value; keep the error identity, not customer query text.
-      const request = yield* decodeRequest(input).pipe(
-        Effect.mapError(
-          (failure) =>
-            new CoreSearchProjectionInvalid({
-              cause: { kind: failure._tag },
-              code: INVALID_CODE,
-              reason: 'Core Search structured page request is invalid',
-            }),
-        ),
-      );
+    const openPublicScope = Effect.fnUntraced(function* openPublicScope(
+      request: Pick<typeof CoreSearchStructuredPageRequestSchema.Type, 'unit' | 'profileFingerprint'>,
+      scope: OperationalScope,
+    ) {
       const generation = yield* inner.readGeneration(request.unit, scope);
       const { active } = stateOf(unitKeyOf(request.unit));
       const binding = Result.getOrUndefined(bindingOf(request.unit));
@@ -1039,6 +1043,36 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         return yield* unavailable();
       }
       const lexicon = yield* Effect.fromResult(lexiconOf(profile));
+      return { binding, generation, keyIds, lexicon, profile, scopeId, view };
+    });
+
+    const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
+      'CoreSearchStructuredStore.readFacetDictionaryMemory',
+    )(function* readFacetDictionary(input, scope) {
+      const request = yield* decodeFacetRequest(input).pipe(
+        Effect.catchTag('SchemaError', () => Effect.fail(invalid('Invalid facet dictionary request'))),
+      );
+      const { generation, scopeId, view } = yield* openPublicScope(request, scope);
+      const { activeRevision, invalidationRevision } = generation;
+      const basis = { activeRevision, invalidationRevision, scopeId };
+      return { basis, entries: facetManifestEntries(view.facetManifest, request.binding) };
+    });
+
+    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
+      'CoreSearchStructuredStore.queryPageMemory',
+    )(function* queryStructuredPage(input, scope) {
+      // A schema issue retains the submitted value; keep the error identity, not customer query text.
+      const request = yield* decodeRequest(input).pipe(
+        Effect.mapError(
+          (failure) =>
+            new CoreSearchProjectionInvalid({
+              cause: { kind: failure._tag },
+              code: INVALID_CODE,
+              reason: 'Core Search structured page request is invalid',
+            }),
+        ),
+      );
+      const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(request, scope);
       const compiled = yield* compileStructuredQuery({
         lexicalScope: binding.lexicalScope,
         lexicon: Option.getOrUndefined(lexicon),
@@ -1253,11 +1287,21 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         queryCandidates: inner.queryCandidates,
         queryPage: inner.queryPage,
         readGeneration: inner.readGeneration,
-        readGenerationForWorker: inner.readGenerationForWorker,
+        readGenerationForWorker: Effect.fnUntraced(function* readGenerationForWorker(
+          input: ProjectionWrite,
+          context: OutboxWorkerHandlerContext,
+        ) {
+          const unit = yield* decodeProjectionUnit(input);
+          const state = yield* inner.readGenerationForWorker(unit, context);
+          const manifest = trackedOf(unitKeyOf(unit), state)?.view?.facetManifest;
+          return manifest !== null && manifest !== undefined && manifest.kind !== 'invalid'
+            ? { ...state, facetDictionaryBinding: manifest.binding }
+            : state;
+        }),
         rebuildGeneration,
         replace: inner.replace,
       }),
-      structuredStore: Object.freeze({ queryPage, retireGenerations }),
+      structuredStore: Object.freeze({ queryPage, readFacetDictionary, retireGenerations }),
     });
   },
 );

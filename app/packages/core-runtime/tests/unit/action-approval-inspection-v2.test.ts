@@ -164,7 +164,7 @@ const fixture = (missing?: MissingAuthority) =>
     const authority = makeAuthority(spec).port;
     const check = makeCheck({ authority: spec }).port;
     const ports = {
-      candidates: { listCandidateIds: () => Effect.succeed([]) },
+      candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
       check: {
         checkBulk: (items: Parameters<typeof check.checkBulk>[0]) =>
           Effect.gen(function* guardedRemoteAuthority() {

@@ -201,25 +201,22 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
                 DateTime.toDateUtc(DateTime.makeUnsafe(expired.expiresAtEpochSeconds * 1000)),
               ],
             );
-            const rejected = yield* ledger.consume(expired).pipe(Effect.result);
-            expect(Result.isFailure(rejected)).toBe(true);
-            if (Result.isFailure(rejected)) {
-              expect(Schema.is(GatewayAssertionReplayError)(rejected.failure)).toBe(true);
-            }
-            expect(
-              yield* test.runtime.unsafe('select jti from storefront_registry.gateway_assertion_redemptions'),
-            ).toHaveLength(1);
-            yield* ledger.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
-            // Redemption never cleans up; the periodic sweep of the runtime removes the expired nonce.
+            const nonces = test.runtime.unsafe(
+              'select jti::text from storefront_registry.gateway_assertion_redemptions order by jti',
+            );
+            const rejectExpired = ledger.consume(expired).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(yield* rejectExpired)).toBe(true);
+            expect(yield* nonces).toEqual([{ jti: expired.jti }]);
+
+            const live = assertion('33333333-3333-4333-8333-333333333333', now + 300);
+            yield* ledger.consume(live);
+            // Redemption leaves both nonces in place. Only the sweep removes the expired one.
+            expect(yield* nonces).toEqual([{ jti: expired.jti }, { jti: live.jti }]);
             expect(yield* sweepExpiredGatewayAssertionRedemptions(test.runtime)).toBe(1);
-            expect(
-              yield* test.runtime.unsafe(
-                'select jti::text from storefront_registry.gateway_assertion_redemptions order by jti',
-              ),
-            ).toEqual([
-              { jti: '22222222-2222-4222-8222-222222222222' },
-              { jti: '33333333-3333-4333-8333-333333333333' },
-            ]);
+            expect(yield* nonces).toEqual([{ jti: live.jti }]);
+            // With no conflicting row, expiry alone must still prevent redemption.
+            expect(Schema.is(GatewayAssertionReplayError)(yield* rejectExpired)).toBe(true);
+            expect(yield* nonces).toEqual([{ jti: live.jti }]);
             const redemption = yield* test.redemption;
             yield* test.admin.unsafe('drop table storefront_registry.gateway_assertion_redemptions');
             const unavailable = yield* redemption

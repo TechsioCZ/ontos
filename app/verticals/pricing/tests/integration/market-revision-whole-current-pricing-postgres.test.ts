@@ -4,7 +4,10 @@ import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quant
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { PricingCurrentMarketEvidenceResponseSchema } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
-import { makeMarketRevisionNativeFixture } from '@app/commerce-market-catalog/testing/market-revision-native';
+import {
+  makeMarketRevisionNativeFixture,
+  marketRevisionNativeServices,
+} from '@app/commerce-market-catalog/testing/market-revision-native';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contracts/domain/source-revision-evidence';
 import { PricingEvaluationAttemptSchema } from '@app/pricing-contracts/domain/material-change';
@@ -19,9 +22,7 @@ import {
   pricingCommercialFeeCurrentSetPredicateRef,
 } from '@app/pricing-contracts/domain/commercial-fee';
 import { PricingZeroFloorCurrentAuthorizationSetSchema } from '@app/pricing-contracts/domain/line-composition';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Clock, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Clock, DateTime, Effect, Redacted, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { makeCurrentPricingDecisionExternalOwnerEvidenceLivePort } from '../../src/integrations/current-pricing-decision-external-owner-evidence-live.ts';
@@ -53,11 +54,6 @@ import {
 } from '../unit/support/unit-price-calculation.fixture.ts';
 import { authorizationSetFor } from '../unit/support/issue-779-line-value.fixture.ts';
 
-const nativeServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 type MarketFixture = Effect.Success<ReturnType<typeof makeMarketRevisionNativeFixture>>;
 
 // These are explicit non-Market owner preconditions, not claims that their native producers ran.
@@ -880,7 +876,7 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
   return { ordinals, result, selectedDefinitionRefs };
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) =>
+it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
   suite.effect(
     'whole Current Pricing publishes exact same-Market R1 then public cosmetic R2 and bounds a real owner refusal (#1250)',
     () =>
@@ -912,5 +908,7 @@ it.layer(nativeServices, { excludeTestServices: true })((suite) =>
         });
         expect(refused.selectedDefinitionRefs).toEqual([]);
       }).pipe(Effect.scoped),
+    // Match Market's real-owner tests: this case includes child startup, both revisions, refusal and shutdown.
+    60_000,
   ),
 );

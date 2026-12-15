@@ -497,8 +497,10 @@ export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationComposition
  * command's verdict for a migrated authority all ask exactly this.
  */
 const blockingDelivery = (carriedOverWorkerKeys: readonly string[]) => {
-  // Only due, running or dead work blocks a promotion; a future-scheduled wake does not (D-1).
-  const unfinished = sql`(${outboxDeliveries.status} in ('processing', 'dead') or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.availableAt} <= clock_timestamp()))`;
+  // Due, running or dead work blocks a promotion, and so does pending work this release already attempted: a
+  // retry backing off or an owner's deferral is half-done here. Only an untouched future-scheduled wake does not
+  // (D-1): nothing has run it, so the next release's worker claims it when it falls due.
+  const unfinished = sql`(${outboxDeliveries.status} in ('processing', 'dead') or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.availableAt} <= clock_timestamp()) or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.attemptsCount} > 0))`;
   const carriesOver = carriesOverToNextRelease(carriedOverWorkerKeys);
   return carriesOver === undefined ? unfinished : sql`${unfinished} and not ${carriesOver}`;
 };

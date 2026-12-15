@@ -1,7 +1,7 @@
 // The staff "E-shopy" overview (DESIGN 4): every registered e-shop with the markets it sells in, and the markets no
 // e-shop sells in yet. Pure: joins the storefront registry list, the current market catalog and the merchandise
 // market settings by their references; it never shows a technical identifier.
-import type { MarketCurrency, MarketSettings } from '@app/merchandise/domain/market-offers';
+import type { MarketCurrency, MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 import type {
   StorefrontApplicationLifecycle,
   StorefrontApplicationSummary,
@@ -40,7 +40,6 @@ declare const ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT: string | undefined;
 declare const ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT: string | undefined;
 
 const storefrontOrigin = (appId: string): string | undefined => {
-  // Only an absent lexical build constant can throw here, as in Merchandise's storefront URL boundary.
   try {
     if (appId === AKROS_STOREFRONT) {
       return ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT;

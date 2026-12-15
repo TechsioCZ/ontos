@@ -1,14 +1,22 @@
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
+import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CoreSearchStructuredCursorSchema, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Effect, Redacted, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it, rs } from 'effect-rstest';
 
 import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  commerceSearchRequestContext,
+} from '../../src/capabilities/registry.ts';
+import {
   CURSOR_KEY_DERIVATION_INFO,
   CursorKeyring,
   CursorKeyringUnavailable,
   cursorKeyringLayer,
+  moduleCursorKeyring,
 } from '../../src/query/cursor-keyring.ts';
 import {
   CursorBindingSchema,
@@ -16,6 +24,7 @@ import {
   CursorSealUnavailable,
   MAX_DISCOVERY_CURSOR_AGE_MS,
   RestartRequired,
+  authenticateDiscoveryCursor,
   openDiscoveryCursor,
   sealDiscoveryCursor,
 } from '../../src/query/cursor.ts';
@@ -97,6 +106,19 @@ it.effect('round trips the Core keyset with canonical object ordering and a fres
     expect(reorderedFilters.map(Object.keys).join(',') === filters.map(Object.keys).join(',')).toBe(false);
     const opened = yield* openDiscoveryCursor({ binding: sameMeaning, token: first });
     expect(coreSearchStableJson(opened) === coreSearchStableJson(cursor)).toBe(true);
+  }).pipe(Effect.provide(keyring)),
+);
+
+it.effect('requires the authenticated compiled plan and rechecks expiry after filter lookup', () =>
+  Effect.gen(function* compiledPlan() {
+    const requestDigest = 'b'.repeat(64);
+    const token = yield* sealDiscoveryCursor({ binding, cursor: cursorInput, requestDigest });
+    yield* expectRestart(token);
+    const open = yield* authenticateDiscoveryCursor({ binding, token });
+    yield* expectTagOnlyFailure(open(cursorInput.fingerprint), Schema.is(RestartRequired));
+    expect(yield* open(requestDigest)).toEqual(cursorInput);
+    yield* TestClock.adjust(MAX_DISCOVERY_CURSOR_AGE_MS);
+    yield* expectTagOnlyFailure(open(requestDigest), Schema.is(RestartRequired));
   }).pipe(Effect.provide(keyring)),
 );
 
@@ -266,6 +288,55 @@ it.effect('caps expiry at the owner horizon and refuses to seal an already expir
       Schema.is(CursorSealUnavailable),
     );
   }).pipe(Effect.provide(keyring)),
+);
+
+it.effect('binds continuation to the hosted Search credential through late delivery and rotation', () =>
+  Effect.gen(function* hostedRotation() {
+    const host = yield* claimHostedModuleCredentials(['commerce-search']);
+    const handOver = (value: string) =>
+      host.accept({ credentials: { 'commerce-search': Redacted.make(value) }, schemaVersion: 1 });
+    const snapshot = Effect.fnUntraced(function* snapshot(installed: boolean) {
+      const context = yield* commerceSearchRequestContext;
+      const states = yield* Context.get(context, CommerceSearchCapabilities).read;
+      expect(states['cursor.keyring'].kind).toBe(installed ? 'installed' : 'not_installed');
+      const keys = Context.getOption(context, CursorKeyring);
+      expect(Option.isSome(keys)).toBe(installed);
+      return keys;
+    });
+    const installed = snapshot(true).pipe(Effect.flatMap((keys) => Effect.fromOption(keys)));
+    yield* snapshot(false);
+    yield* handOver('synthetic-host-first-key');
+    const [first, concurrent] = yield* Effect.all([installed, installed], { concurrency: 2 });
+    expect(first).toBe(concurrent);
+    expect(Redacted.value(first.active.binding).extractable).toBe(false);
+    expect(Redacted.value(first.active.encryption).extractable).toBe(false);
+    const token = yield* seal().pipe(Effect.provideService(CursorKeyring, first));
+    const second = yield* installed;
+    expect(second).toBe(first);
+    const opened = yield* openDiscoveryCursor({ binding, token }).pipe(Effect.provideService(CursorKeyring, second));
+    expect(opened).toEqual(cursorInput);
+    yield* handOver('synthetic-host-rotated-key');
+    const replacement = yield* installed;
+    expect(replacement).not.toBe(first);
+    yield* expectRestart(token).pipe(Effect.provideService(CursorKeyring, replacement));
+    const next = yield* seal().pipe(Effect.provideService(CursorKeyring, replacement));
+    yield* expectRestart(next).pipe(Effect.provideService(CursorKeyring, first));
+    yield* openDiscoveryCursor({ binding, token: next }).pipe(Effect.provideService(CursorKeyring, yield* installed));
+    yield* handOver('');
+    yield* snapshot(false);
+    yield* handOver('synthetic-host-rotated-key');
+    const renewed = yield* installed;
+    expect(renewed).not.toBe(replacement);
+    return renewed;
+  }).pipe(
+    Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive]),
+    Effect.flatMap((previous) =>
+      Effect.gen(function* restartedHost() {
+        const separate = yield* moduleCursorKeyring.pipe(Effect.provide(GatewaySearchCursorKeysLive));
+        expect(yield* Effect.fromOption(separate)).not.toBe(previous);
+      }),
+    ),
+  ),
 );
 
 it.effect('requires a restart on rotation even when the previous credential is configured', () =>

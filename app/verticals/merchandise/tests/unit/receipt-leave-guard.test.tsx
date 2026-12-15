@@ -21,7 +21,7 @@ import { RecordStockMovementActionApi } from '../../shared/apis/record-stock-mov
 import type { RecordStockMovementPayloadSchema } from '../../shared/apis/record-stock-movement-action.ts';
 import { RecordsApi, RecordsResponseSchema, RecordsForbiddenProblemSchema } from '../../shared/apis/records.ts';
 import type { ProductRecord, RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ReceiptDialog } from '../../src/routes/[lang]/provoz/produkty/product-forms.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 

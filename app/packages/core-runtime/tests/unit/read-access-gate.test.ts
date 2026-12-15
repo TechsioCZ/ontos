@@ -225,7 +225,7 @@ const liveGate = (spec: AuthoritySpec): BoundAccessGate => {
     records: [{ assigned: principalHolder(), recordKey: RECORD_KEY }],
   });
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: check.port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => authority.port },
@@ -284,7 +284,7 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
         evidence.parameterRows.push([...values]);
         return Effect.succeed([]);
       }
-      return text.includes('current_setting')
+      return text.includes('current_setting') || text === 'select transaction_timestamp() as operation_at'
         ? Effect.succeed([{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenant }])
         : Effect.succeed([]);
     }),

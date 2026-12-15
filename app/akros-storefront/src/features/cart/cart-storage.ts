@@ -1,4 +1,4 @@
-import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Effect, Option, Result, Schema } from "effect";
 
 import type { CartLine, CartState } from "./cart-state";

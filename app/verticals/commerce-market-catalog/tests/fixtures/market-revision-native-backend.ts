@@ -1,8 +1,4 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
-import { CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { commerceMarketCatalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
-import { marketStaffIndexUnit } from '../../src/search/market.staff-index.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { OwnerActionApprovals, makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import type { MarketRevisionNativeCustomerContextState } from '../support/market-revision-native-protocol.ts';
@@ -34,7 +30,8 @@ import {
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
+import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   grantTestTenantOwnerAccess,
@@ -105,8 +102,8 @@ import {
 } from '../../api/index.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
-  GatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
+  GatewayAssertionRedemptionLive,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   MarketRevisionNativeEvidenceSchema,
@@ -118,13 +115,6 @@ import { executeAssociateStorefrontWithAuthorization } from '../../src/api/assoc
 import { executeReviseMarketDefinitionWithAuthorization } from '../../src/api/revise-market-definition-action-client.ts';
 
 export const marketRevisionNativeServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
-  Layer.provideMerge(
-    CoreSearchStaffWritersLive({
-      registrations: commerceMarketCatalogStaffSearchDeployment,
-      writerModuleKey: marketStaffIndexUnit.writerModuleKey,
-    }),
-  ),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
@@ -581,17 +571,6 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
   );
   // Build scoped Core clients once; retained Registry callbacks use this same live context.
   const baseContext = yield* Layer.build(fixture.layer.pipe(Layer.provideMerge(authorization)));
-  yield* provisionFixtureStaffSearch({
-    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-    principalId: fixture.manager.principalId,
-    snapshot,
-    tenantId: fixture.tenantId,
-  }).pipe(
-    Effect.provideService(
-      DatabaseIdentityEnrollmentContext,
-      Context.get(baseContext, DatabaseIdentityEnrollmentContext),
-    ),
-  );
   const binding = yield* shell.issueAndBind(principal).pipe(Effect.provideContext(baseContext));
   // Market's own module credential, provisioned by the platform and handed over by the host, as on every environment.
   const relayBinding = yield* shell.provisionRelaySource();
@@ -765,6 +744,8 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       Effect.provideService(AccessDecisionGate, Context.get(accessEnforcementContext, AccessDecisionGate)),
       Effect.provideService(CoreSearchQueryRuntime, Context.get(searchContext, CoreSearchQueryRuntime)),
       Effect.provideContext(redemptionContext),
+      // The Market Actions' staff entries are recorded nowhere here: the native revision proves other facts.
+      withUnrecordedStaffWrites,
     );
     const configured = defineEffectBff({
       api: runtime.api,

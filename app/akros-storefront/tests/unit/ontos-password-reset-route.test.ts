@@ -6,12 +6,8 @@ import { POST } from "@/app/api/ontos/account/route";
 import { GET as resetCallback } from "@/app/commerce-customer-context-api/api/portal-auth/reset-password/[token]/route";
 import { passwordResetToken } from "@/ontos/account";
 import { serveHttp } from "../support/http";
-import {
-  TEST_ACCESS_TOKEN,
-  ownerDouble,
-  relayedCalls,
-  stubStorefrontClient,
-} from "../support/owner-relay";
+import { TEST_ACCESS_TOKEN, stubStorefrontClient } from "../support/owner-relay";
+import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import { nextRequest } from "../support/next-request";
 
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
@@ -71,25 +67,20 @@ const followResetLink = async (token: string) => {
   }
 };
 
-const ownerRequests = async () =>
-  await relayedCalls(network.requests, (owner) => owner.path.startsWith("/api/portal-auth/"));
+const ownerRequests = async () => await routeCalls(network.requests);
 const ownerPath = async () => {
   const [first] = await ownerRequests();
   return first?.path;
 };
 const ownerBody = async () => {
   const [first] = await ownerRequests();
-  return first?.query;
+  return first?.body;
 };
 
 beforeEach(async () => {
   ownerReply = { body: {}, status: 500 };
   network = await serveHttp(
-    ownerDouble((owner) =>
-      owner.path.startsWith("/api/portal-auth/")
-        ? Response.json(ownerReply.body, { status: ownerReply.status })
-        : new Response("Unexpected route", { status: 404 }),
-    ),
+    storefrontApiDouble(() => Response.json(ownerReply.body, { status: ownerReply.status })),
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
@@ -99,9 +90,8 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     await network.idle();
-    for (const owner of await relayedCalls(network.requests)) {
-      strictEqual(owner.owner, "commerce-customer-context");
-      match(owner.path, /^\/api\/portal-auth\//u);
+    for (const owner of await routeCalls(network.requests)) {
+      match(owner.path, /^\/password-reset/u);
       strictEqual(owner.authorization, `Bearer ${TEST_ACCESS_TOKEN}`);
       strictEqual(owner.origin, origin);
     }
@@ -123,7 +113,7 @@ describe("password recovery transport", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ outcome: "ACCOUNT_RECOVERY_STARTED" });
-    expect(await ownerPath()).toBe("/api/portal-auth/request-password-reset");
+    expect(await ownerPath()).toBe("/password-reset-requests");
     expect(await ownerBody()).toEqual({ email: "real@example.test" });
     const [sent] = await ownerRequests();
     expect(sent?.cookie).toBeNull();
@@ -168,7 +158,7 @@ describe("password recovery transport", () => {
     expect(await response.json()).toEqual({ outcome: "PASSWORD_RESET_COMPLETED" });
     expect(response.headers.get("set-cookie")).toContain(`${cookieName}=;`);
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(await ownerPath()).toBe("/api/portal-auth/reset-password");
+    expect(await ownerPath()).toBe("/password-resets");
     expect(await ownerBody()).toEqual({ newPassword: password, token: "reset-token-value" });
   });
 
@@ -231,8 +221,7 @@ describe("password recovery transport", () => {
 });
 
 describe("password reset mail callback", () => {
-  it("moves an accepted token into the HttpOnly cookie and lands on the fixed reset page", async () => {
-    ownerReply = { body: { outcome: "PASSWORD_RESET_PENDING" }, status: 200 };
+  it("moves a well-formed token into the HttpOnly cookie without asking anyone and lands on the fixed reset page", async () => {
     const response = await followResetLink("reset-token-value");
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe(`${origin}/cs/obnova-hesla`);
@@ -240,15 +229,10 @@ describe("password reset mail callback", () => {
     expect(cookie).toContain(`${cookieName}=reset-token-value`);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Lax");
-    expect(await ownerPath()).toBe("/api/portal-auth/reset-password/reset-token-value");
+    // The realm decides the token once, when the new password is set with it.
+    await network.idle();
+    expect(network.requests).toHaveLength(0);
     expect(response.headers.get("location")).not.toContain("reset-token-value");
-  });
-
-  it("does not store a token the owner did not accept", async () => {
-    ownerReply = { body: {}, status: 400 };
-    const response = await followResetLink("expired-token");
-    expect(response.status).toBe(303);
-    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
   it("does not call the owner for a token that cannot be a cookie value", async () => {

@@ -28,7 +28,7 @@ export const MarketCatalogSchema = Schema.Struct({
   ),
 });
 
-class StorefrontMarketUnavailable extends Schema.TaggedError<StorefrontMarketUnavailable>()(
+export class StorefrontMarketUnavailable extends Schema.TaggedError<StorefrontMarketUnavailable>()(
   "StorefrontMarketUnavailable",
   { reason: Schema.Literals(["missing", "inactive", "ambiguous"]) },
 ) {}

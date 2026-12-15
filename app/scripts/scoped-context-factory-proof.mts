@@ -51,6 +51,8 @@ import { provesTaggedMiddlewareContext } from './tagged-middleware-context-proof
 import { provesErrorOnlyGlobalMiddleware } from './error-only-global-middleware-proof.mts';
 import { hasClosedNativeObjectNamespace } from './scoped-proof-custody.mts';
 
+const corePoolConfigurationModule = 'pool-configuration.ts';
+
 export interface NativeSqlRuntimeProofEnvironment {
   readonly imports: ReadonlyMap<string, ReadonlyMap<string, PgDecoderImportEdge>>;
 }
@@ -8058,7 +8060,7 @@ class FactoryResolver {
       init?.type === 'YieldExpression' &&
       init.delegate &&
       init.argument?.type === 'CallExpression' &&
-      this.coreDatabaseImport(module, init.argument.callee, 'configureDatabasePool', 'pool-configuration.ts');
+      this.coreDatabaseImport(module, init.argument.callee, 'configureDatabasePool', corePoolConfigurationModule);
     return (
       call.arguments.length === 1 &&
       !call.optional &&
@@ -8099,21 +8101,31 @@ class FactoryResolver {
       })
     );
   }
+  /** Creating the pinned native sampler only constructs its callback; it acquires no connection. */
+  guardedCorePoolObserverFactory(module: Module, call: CallExpression): boolean {
+    return (
+      !call.optional &&
+      call.arguments.length === 1 &&
+      call.arguments[0]?.type !== 'SpreadElement' &&
+      this.coreDatabaseImport(module, call.callee, 'observeDatabasePool', corePoolConfigurationModule)
+    );
+  }
   /** Core's reviewed native sampler consumes only pool statistics; an owner look-alike never receives this proof. */
   guardedCorePoolObservation(module: Module, call: CallExpression): boolean {
     const factory = unwrap(call.callee);
     const [statistics] = call.arguments;
     return (
-      !call.optional &&
-      call.arguments.length === 1 &&
-      statistics !== undefined &&
-      statistics.type !== 'SpreadElement' &&
-      factory.type === 'CallExpression' &&
-      !factory.optional &&
-      factory.arguments.length === 1 &&
-      factory.arguments.every((argument) => argument.type !== 'SpreadElement') &&
-      this.coreDatabaseImport(module, factory.callee, 'observeDatabasePool', 'pool-configuration.ts') &&
-      this.guardedCorePoolStatistics(module, statistics)
+      this.guardedCorePoolObserverFactory(module, call) ||
+      (!call.optional &&
+        call.arguments.length === 1 &&
+        statistics !== undefined &&
+        statistics.type !== 'SpreadElement' &&
+        factory.type === 'CallExpression' &&
+        !factory.optional &&
+        factory.arguments.length === 1 &&
+        factory.arguments.every((argument) => argument.type !== 'SpreadElement') &&
+        this.coreDatabaseImport(module, factory.callee, 'observeDatabasePool', corePoolConfigurationModule) &&
+        this.guardedCorePoolStatistics(module, statistics))
     );
   }
   /**

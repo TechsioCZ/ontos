@@ -754,6 +754,7 @@ it.effect(
         );
       expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
       expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit)).toEqual(
+        // The Consent binding and the Subject's Party, each observed before and after the retained Subject.
         Array.from({ length: 4 }, () => 'provision-evidence-first'),
       );
       expect(harness.snapshot().preparationQueries).toHaveLength(2);

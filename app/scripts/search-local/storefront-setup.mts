@@ -238,7 +238,7 @@ export const activateProduct = (input: StorefrontRun, product: StorefrontProduct
       session: input.session,
       step: `${product.step} axes`,
     });
-    yield* governedAction({
+    const confirmed = yield* governedAction({
       audience: CATALOG,
       candidate: {
         evidenceRefs,
@@ -271,6 +271,11 @@ export const activateProduct = (input: StorefrontRun, product: StorefrontProduct
       step: `${product.step} activate`,
     });
     yield* Ref.set(product.revision, activated.product.revision);
+    return {
+      axisRevision: axes.axisRevision,
+      productRevision: activated.product.revision,
+      variantRevision: confirmed.variantRevision,
+    };
   });
 
 /** Catalog: the worst-case Variant's SKU and GTIN become guest lookup keys and its identity displayable. */
@@ -497,9 +502,9 @@ const configurationHead = (input: StorefrontSetupInput) => {
 };
 
 /**
- * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
- * what no installed owner can answer here: the Category and Content groups of Full Search and suggestions (no
- * `catalog.category-public` or `content.publication` reader) and price-matched selections (no `pricing.listing-price`).
+ * The storefront's own search configuration, saved, validated and activated through Search's Actions. It serves the
+ * Category and Content groups of Full Search and suggestions (Catalog's public Categories, Content's publications), and
+ * turns off what no installed owner can answer here: price-matched selections (no `pricing.listing-price`).
  * Validation needs an ACTIVE slice of the storefront and the profile lanes it requests, so it is repeated while they
  * are still building.
  */
@@ -515,8 +520,8 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
           {
             kind: 'STOREFRONT',
             options: {
-              autocompleteLimits: { categories: 0, content: 0 },
-              fullSearch: { categories: false, content: false },
+              autocompleteLimits: { categories: 3, content: 3 },
+              fullSearch: { categories: true, content: true },
               priceAvailabilityPolicy: 'PRODUCT_LEVEL',
             },
             storefrontAppId,

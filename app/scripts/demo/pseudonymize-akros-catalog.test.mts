@@ -12,7 +12,7 @@ import {
   publicImage,
 } from './pseudonymize-akros-catalog.mts';
 import { MerchandiseCommandSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
-import { CatalogCategoryIdSchema } from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
 import { seedWriteCheckpoint } from './seed-checkpoint.mts';

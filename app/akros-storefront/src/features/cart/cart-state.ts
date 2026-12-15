@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import type { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 
 /** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
 export const CartCutRequestSchema = Schema.Struct({

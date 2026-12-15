@@ -1,5 +1,6 @@
 import { crmRegistration } from '../../vertical.registration.ts';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Layer, Predicate, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -11,7 +12,6 @@ import {
 } from '@app/core-runtime';
 import type { AgentGrantWritePolicy } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import {
   ApplyCommandPayloadSchema,

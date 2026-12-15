@@ -29,5 +29,4 @@ export const orderResourceDescriptor = {
   key: 'commerce.order.order',
   label: 'Order',
   owningModuleId: 'commerce.order',
-  recordPage: { none: 'Commerce Order has no Shell page for an order yet.' },
 } as const satisfies OntosResourceType;

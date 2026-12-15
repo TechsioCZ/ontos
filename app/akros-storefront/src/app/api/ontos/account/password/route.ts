@@ -19,7 +19,7 @@ const noStore = { "cache-control": "no-store" };
 /** The owner's message for a refusal, in the request's language; the owner's raw body never reaches the browser. */
 const refusal = (status: number, t: Dictionary, code: string | undefined) => {
   const messages = t.server.password;
-  if (code === "current_password_invalid") {
+  if (code === "PORTAL_CURRENT_PASSWORD_INVALID") {
     return messages.currentInvalid;
   }
   if (status === 401) {
@@ -64,7 +64,7 @@ export const POST = async (request: Request) => {
     }
     // The owner admits the live session, verifies the current password and never echoes either password.
     const response = await portalRequest(
-      "/change-password",
+      "passwordChange",
       origin,
       request.headers.get("cookie"),
       input,

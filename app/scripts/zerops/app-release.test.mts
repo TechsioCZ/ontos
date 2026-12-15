@@ -16,6 +16,7 @@ const LEFT_OUT = [
 ];
 const STORE = 'app/node_modules/.pnpm';
 const KEPT = [
+  // UltraModern's app-tools extensions and renderer depend on the type checkers (2519f53a10), so they ship.
   '@effect+tsgo@0.73.2',
   '@effect+tsgo-linux-x64@0.73.2',
   'tsrs@7.1.0-beta.tsrs3',

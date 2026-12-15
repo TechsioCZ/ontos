@@ -29,6 +29,7 @@ import { makeAccessChangesDrizzleStore } from '@app/core-runtime/access/changes/
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { SHARED_RUNTIME_IDENTITY } from '@app/core-runtime/db/database-identity-manifest';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import {
   deleteTestCoreOutbox,
   makeLiveOperationFixture,
@@ -640,6 +641,12 @@ it.live(
             // where CRM is installed, once per company, as the app host runs it before its boot's key provisioning.
             // The release step and the provisioning pass run as the shared runtime role, as on the app host.
             const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+            yield* provisionFixtureStaffSearch({
+              principalId: core.manager.principalId,
+              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+              snapshot: current,
+              tenantId: core.tenantId,
+            });
             const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
             const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
             const companyA = core.legalEntityId;

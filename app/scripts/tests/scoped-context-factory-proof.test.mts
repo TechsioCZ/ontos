@@ -3553,11 +3553,15 @@ const poolConfigurationEdits = {
   'pool configuration with a reworded comment': (source: string) =>
     replaceOnce(
       source,
-      '* One pool a host opens on the shared PostgreSQL node.',
-      '* One explicitly configured host pool on the shared PostgreSQL node.',
+      ' * One pool a host opens on the shared PostgreSQL node.',
+      ' * Each pool a host opens on the shared PostgreSQL node.',
     ),
   'pool configuration with a search_path startup parameter': (source: string) =>
-    replaceOnce(source, 'startupParameters,', "startupParameters: { ...startupParameters, search_path: 'attacker' },"),
+    replaceOnce(
+      source,
+      'Object.entries(serverDeadlines).flatMap(',
+      "[['search_path', 'attacker'], ...Object.entries(serverDeadlines)].flatMap(",
+    ),
 } satisfies Readonly<Record<string, (source: string) => string>>;
 /** The named pool configuration edit, or the unchanged source. */
 const poolConfigurationEdit = (name: string): ((source: string) => string) =>

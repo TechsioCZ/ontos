@@ -357,7 +357,10 @@ export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('Enrollmen
     const published = [{ appId: ultramodernApiMarker.appId, contract, contractDocument }, ...providers];
     const modules = yield* Effect.forEach(
       snapshot.composition.modules,
-      (module) => composedModule(module, published, shell.runtime.contributionAbi),
+      (module) =>
+        Object.hasOwn(relayingReleases, module.deployment.appId)
+          ? Effect.succeed(module)
+          : composedModule(module, published, shell.runtime.contributionAbi),
       { concurrency: 1 },
     );
     const composition = {

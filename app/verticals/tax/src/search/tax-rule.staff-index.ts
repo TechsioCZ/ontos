@@ -211,7 +211,11 @@ export const upsertTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.upsert'
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.tombstone')(
   function* tombstoneTaxRuleStaffIndexEntry(
     resourceId: string,
@@ -227,7 +231,11 @@ export const tombstoneTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.tomb
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginTaxRuleStaffIndexRebuild = Effect.fn('TaxRuleStaffIndex.beginRebuild')(
   function* beginTaxRuleStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -248,7 +256,11 @@ export const backfillTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.backf
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipTaxRuleStaffIndexRebuild = Effect.fn('TaxRuleStaffIndex.flipRebuild')(
   function* flipTaxRuleStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;

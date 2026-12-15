@@ -7,20 +7,7 @@ import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { sql } from 'drizzle-orm';
-import {
-  Array as EffectArray,
-  Context,
-  DateTime,
-  Deferred,
-  Effect,
-  FileSystem,
-  Layer,
-  Order,
-  Ref,
-  Result,
-  Schedule,
-  Schema,
-} from 'effect';
+import { Context, DateTime, Deferred, Effect, Layer, Ref, Result, Schedule, Schema } from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -136,7 +123,10 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/cor
 import { testOperationalScopeResolver } from '../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { createBrandAction } from '../../verticals/catalog/src/actions/create-brand.action.ts';
 import { catalogRegistration } from '../../verticals/catalog/vertical.registration.ts';
-import { publishActualCatalogOwnerComposition } from './support/actual-catalog-owner-composition.ts';
+import {
+  applyCatalogMigrations,
+  publishActualCatalogOwnerComposition,
+} from './support/actual-catalog-owner-composition.ts';
 
 /*
  * The Action runner's owner-mandate proof against a real PostgreSQL and a REAL production owner Action
@@ -422,40 +412,6 @@ const replaceDatabase = (configuration: DatabaseConfigValue, database: string): 
   url.pathname = `/${database}`;
   return url.href;
 };
-
-const catalogMigrationsDirectory = new URL('../../verticals/catalog/drizzle/', import.meta.url);
-
-/** The committed catalog schema, so the real `createBrand` handler has its own tables to write. */
-const applyCatalogMigrations = (admin: PgClient.PgClient) =>
-  Effect.gen(function* applyCatalogMigrationsEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = EffectArray.sort(
-      yield* fileSystem.readDirectory(catalogMigrationsDirectory.pathname),
-      Order.String,
-    );
-    const statements: string[] = [];
-    for (const directory of directories) {
-      const path = `${catalogMigrationsDirectory.pathname}${directory}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      for (const statement of (yield* fileSystem.readFileString(path)).split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    statements.push(
-      'grant usage on schema catalog to ontos_runtime',
-      'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime',
-      'grant usage, select on all sequences in schema catalog to ontos_runtime',
-      'grant execute on all functions in schema catalog to ontos_runtime',
-    );
-    yield* Effect.forEach(statements, (statement) => admin.unsafe(statement).pipe(Effect.orDie, Effect.asVoid), {
-      concurrency: 1,
-      discard: true,
-    });
-  });
 
 const membership = (input: { readonly id: string; readonly principalId: PrincipalId; readonly status: string }) =>
   `insert into core.access_memberships

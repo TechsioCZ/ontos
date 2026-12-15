@@ -4,8 +4,8 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { StorefrontVisibilityStatus } from '../../../../../shared/domain/storefront-visibility.ts';
-import { storefrontVisibilityStatus } from '../../../../../shared/domain/storefront-visibility.ts';
+import type { StorefrontVisibilityStatus } from '@app/merchandise-storefront-contracts/storefront-visibility';
+import { storefrontVisibilityStatus } from '@app/merchandise-storefront-contracts/storefront-visibility';
 
 /** The label of the storefront badge in the detail: it never contradicts the link next to it. */
 const storefrontBadgeLabel = (status: StorefrontVisibilityStatus) => {

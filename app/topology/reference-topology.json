@@ -13898,6 +13898,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "email-dispatch",
+      "package": "@app/email-dispatch",
+      "path": "packages/email-dispatch",
+      "description": "The demo's committed-state email dispatcher, its Cloudflare/SMTP transports and delivery receipts over @app/email-delivery."
+    },
+    {
       "id": "messaging-adapter",
       "package": "@app/messaging-adapter",
       "path": "packages/messaging-adapter",
@@ -13946,6 +13952,12 @@
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
     },
     {
+      "id": "party-registry-currentness-contracts",
+      "package": "@app/party-registry-currentness-contracts",
+      "path": "packages/party-registry-currentness-contracts",
+      "description": "Party Registry-owned published Counterparty currentness read contract and generated client."
+    },
+    {
       "id": "party-registry-identity-contracts",
       "package": "@app/party-registry-identity-contracts",
       "path": "packages/party-registry-identity-contracts",
@@ -13956,6 +13968,12 @@
       "package": "@app/availability-contracts",
       "path": "packages/availability-contracts",
       "description": "Availability-owned current availability read contract and generated client."
+    },
+    {
+      "id": "merchandise-storefront-contracts",
+      "package": "@app/merchandise-storefront-contracts",
+      "path": "packages/merchandise-storefront-contracts",
+      "description": "Demo-only Merchandise storefront-facing domain values shared by Merchandise, the Storefront API edge's demo routes and the demo storefronts."
     },
     {
       "id": "assortment-storefront-contracts",

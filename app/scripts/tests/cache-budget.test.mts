@@ -24,8 +24,9 @@ const CACHE_ACTION = /^actions\/cache(?:\/restore|\/save)?@/u;
  * per-commit or per-run part.
  */
 const PER_RUN_ALLOWED = new Map([
-  // Saved by the successful demo trunk typecheck row: the incremental tsrs state of that commit, restored by prefix.
-  ['tsrs-', 'the tsrs incremental build of one demo trunk commit, saved by its successful typecheck row only'],
+  // Saved only by demo trunk runs after the typecheck row passed: the incremental tsrs state of that commit, restored by
+  // prefix on the trunk.
+  ['tsrs-', 'the tsrs incremental build of one demo trunk commit, saved by trunk runs only'],
 ]);
 
 const StepSchema = Schema.Struct({
@@ -134,7 +135,7 @@ it.effect('saves a content-keyed cache only when the run did not restore that ex
   Effect.gen(function* savesOnlyNew() {
     const saves = (yield* cacheSteps).filter(({ key, save }) => save && allowedFor(key) === undefined);
     const always = saves.filter(({ step }) => !/cache-hit != 'true'/u.test(step.if ?? ''));
-    // The demo trunk's tsrs save is allow-listed above; every other save skips an exact hit.
+    // The trunk-only tsrs save is allow-listed above; every other save skips an exact hit.
     expect(always.map(({ label }) => label)).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

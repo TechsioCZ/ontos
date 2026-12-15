@@ -4,17 +4,14 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { getBrand } from "@/brand";
 import { readProducts } from "@/ontos/catalog-server";
-import { callAction, OntosError } from "@/ontos/gateway";
+import { OntosError, storefrontAction } from "@/ontos/gateway";
 import { guard, jsonBody, problem, RequestError, requestDictionary } from "@/ontos/http";
 import { inquiryActionPayload, parseInquirySubmission } from "@/ontos/inquiry-model";
 import type { InquiryProduct } from "@/ontos/inquiry-model";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const decodeReceipt = Schema.decodeUnknownOption(
-  Schema.Struct({
-    requestId: Schema.String,
-    taskRef: Schema.Struct({ resourceId: Schema.String.check(Schema.isMinLength(1)) }),
-  }),
+  Schema.Struct({ requestId: Schema.String, taskId: Schema.String.check(Schema.isMinLength(1)) }),
 );
 
 export const POST = async (request: Request) => {
@@ -47,21 +44,18 @@ export const POST = async (request: Request) => {
       throw new RequestError(400, t.server.inquiry.invalid);
     }
     // A new Action key lets a deliberate resend recover its receipt; Work Tasks deduplicates unchanged fields by requestId.
-    const raw = await callAction(
-      "work-tasks",
-      "submit-storefront-inquiry",
-      payload,
-      `sf-inquiry-${payload.storefrontInquiry.requestId}-${randomUUID()}`,
+    const { storefrontInquiry, ...task } = payload;
+    const raw = await storefrontAction(
+      "/inquiries",
+      { ...task, inquiry: storefrontInquiry },
+      `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
       { operation: lifetime },
     );
     const receipt = Option.getOrUndefined(decodeReceipt(raw));
     if (receipt?.requestId !== inquiry.requestId) {
       throw new Error("Task persistence was not confirmed");
     }
-    return Response.json(
-      { taskId: receipt.taskRef.resourceId },
-      { headers: { "cache-control": "no-store" } },
-    );
+    return Response.json({ taskId: receipt.taskId }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     if (OntosError.is(error) && error.status === 403) {
       storefrontRuntime.runSync(Effect.logError("[AKROS] Inquiry owner authorization denied"));

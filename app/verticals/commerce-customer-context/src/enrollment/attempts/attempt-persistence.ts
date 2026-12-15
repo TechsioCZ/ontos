@@ -1311,13 +1311,9 @@ export const commerceEnrollmentAttemptPersistenceForTransaction = (
             Effect.flatMap(withResultOriginator),
             Effect.tap((result) => validateRestartPredecessor(transaction, result.attempt)),
             Effect.tap((result) =>
-              input.retailRegistration === undefined
-                ? Effect.void
-                : writeRetailEnrollmentRegistration(
-                    transaction,
-                    result.attempt.portalEnrollmentAttemptId,
-                    input.retailRegistration,
-                  ),
+              result.outcome === 'CREATED'
+                ? writeRetailEnrollmentRegistration(transaction, result.attempt.portalEnrollmentAttemptId, input)
+                : Effect.void,
             ),
             // Recorded with the new Attempt only: an existing one keeps the storefront it started on.
             Effect.tap((result) =>

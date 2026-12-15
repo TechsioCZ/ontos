@@ -6,7 +6,8 @@ const swc = {
 
 export default defineConfig({
   projects: [
-    { include: ['tests/unit/**/*.test.ts', 'tests/unit/**/*.test.tsx'], name: 'unit', tools: { swc } },
+    // Mounted form tests (`.test.tsx`) choose happy-dom with `// @rstest-environment happy-dom`.
+    { include: ['tests/unit/**/*.test.{ts,tsx}'], name: 'unit', tools: { swc } },
     {
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',

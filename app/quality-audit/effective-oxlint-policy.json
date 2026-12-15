@@ -1094,17 +1094,6 @@
       {
         "env": null,
         "files": [
-          "scripts/generated-governed-http-boundary.mts"
-        ],
-        "globals": null,
-        "plugins": null,
-        "rules": {
-          "no-use-before-define": "allow"
-        }
-      },
-      {
-        "env": null,
-        "files": [
           "packages/core-runtime/tests/unit/search-evidence-codec.test.ts"
         ],
         "globals": null,
@@ -2031,7 +2020,7 @@
         "deny",
         {
           "excludePaths": [
-            "packages/email-delivery/**"
+            "packages/email-dispatch/**"
           ]
         }
       ],

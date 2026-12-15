@@ -22,6 +22,7 @@ const unusedReference = () => Effect.die('Unexpected reference boundary access')
 const referenceBoundary = Layer.mergeAll(
   UnrecordedStaffWritersLive,
   makeTestAccessGateLayers(),
+  UnrecordedStaffWritersLive,
   Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unusedReference())),
   Layer.succeed(GatewayPrincipalVerifierConfiguration, { configuration: unusedReference() }),
   Layer.succeed(

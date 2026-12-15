@@ -27,7 +27,7 @@ const write = (root: string, file: string, source: string) =>
     await writeFile(path.join(root, file), source);
   });
 
-// Only the mounted gateway sources are needed beyond the import fixtures: the four native
+// Only the mounted gateway sources are needed beyond the import fixtures: main's four
 // gateway issuers plus the demo capability issuers (demo exception 6) in their own groups.
 // Keeping those valid lets positive cases finish the actual checker, not merely
 // reach a later expected failure.
@@ -67,6 +67,8 @@ import { GatewayContextApiGroup } from '@app/shared-contracts';
 import { ApiKeyGatewayReadApiGroup } from '@app/shared-contracts';
 import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
 import { HttpApi } from '@modern-js/bff-effect/effect-client';
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
+import { StorefrontClientTokenBoundary } from '@app/shared-contracts/storefront-client-token';
 import { ShellDocumentContextApiGroup } from './browser-api.ts';
 import { DocumentGatewayApiGroup } from './document-gateway-api.ts';
 export const ShellAuthenticationApi = HttpApi.make('shell')
@@ -103,8 +105,8 @@ export const shellGatewayContextContract = {
 `,
   'packages/shared-contracts/src/storefront-client-token.ts': `
 import { HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
-export const StorefrontClientTokenApiGroup = HttpApiGroup.make('storefrontClientToken')
-  .add(HttpApiEndpoint.post('issueStorefrontClientToken', '/auth/oauth2/token', {}));
+export const StorefrontClientTokenApiGroup = HttpApiGroup.make('storefrontClientToken').add(HttpApiEndpoint.post('issueStorefrontClientToken', '/auth/oauth2/token', {}));
+export const StorefrontClientTokenBoundary = {};
 `,
 };
 

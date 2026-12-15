@@ -2,6 +2,7 @@ import type { ActionRegistration } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { SalesInsightsErrorSchema } from '../../shared/actions/apply-command.ts';
@@ -57,7 +58,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
     typeof updateMetricAction.descriptor.domainEvents,
     Owner,
     NonNullable<typeof updateMetricAction._services>,
-    NonNullable<typeof updateMetricAction._handlerRequirements>
+    CoreSearchStaffWriters
   >,
   command: (typeof SalesInsightsCommandPayloadSchema.Encoded)['command'],
 ) => {

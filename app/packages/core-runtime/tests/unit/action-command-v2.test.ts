@@ -94,7 +94,7 @@ const canonicalGate = (supplied: AuthoritySpec) => {
     },
   };
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: makeCheck({ authority: authoritySpec }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => makeAuthority(authoritySpec).port },

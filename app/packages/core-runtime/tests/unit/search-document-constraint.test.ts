@@ -18,9 +18,11 @@ it('the verifier accepts the schema-owned document bound but not changed, missin
     definition.replace('40000', '40001'),
     definition.replace('300', '301'),
     definition.replace('btrim', 'ltrim'),
+    definition.replace('> 0', '>= 0'),
     `${definition} or true`,
     '',
   ]) {
+    expect(invalid).not.toBe(definition);
     expect(coreSearchDocumentConstraintMatches(invalid)).toBe(false);
   }
 });

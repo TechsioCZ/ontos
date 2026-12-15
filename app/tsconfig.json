@@ -62,6 +62,9 @@
       "path": "packages/email-delivery"
     },
     {
+      "path": "packages/email-dispatch"
+    },
+    {
       "path": "packages/messaging-adapter"
     },
     {
@@ -137,6 +140,9 @@
       "path": "packages/assortment-storefront-contracts"
     },
     {
+      "path": "packages/merchandise-storefront-contracts"
+    },
+    {
       "path": "packages/catalog-customer-product-contracts"
     },
     {
@@ -147,6 +153,9 @@
     },
     {
       "path": "packages/party-registry-contracts"
+    },
+    {
+      "path": "packages/party-registry-currentness-contracts"
     },
     {
       "path": "packages/commerce-cart-contracts"

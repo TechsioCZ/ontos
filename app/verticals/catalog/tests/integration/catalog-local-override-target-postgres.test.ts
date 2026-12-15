@@ -498,10 +498,14 @@ it.live(
       assert(Schema.is(ActivateLocalOverrideActionIneligibleProblemSchema)(foreignPayloadFailure));
       expect(foreignPayloadFailure.code).toBe('catalog_source_request_invalid');
       expect(foreignPayloadFailure.status).toBe(422);
-      const forbiddenLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      // Core strips the selected company for tenant operations. The manager still sees the
+      // same active override; a company-only holder has no tenant activation assignment.
+      const selectedCompany = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      expect((yield* activate(payload, undefined, selectedCompany)).status).toBe('ALREADY_ACTIVE');
+      deniedAccess.deny(fixture.legalEntityOnly.principalId, 'commerce.catalog.local-override.activate');
       expect(
         Schema.is(ActivateLocalOverrideActionForbiddenProblemSchema)(
-          yield* activate(payload, undefined, forbiddenLegalEntity).pipe(Effect.flip),
+          yield* activate(payload, undefined, fixture.legalEntityOnly).pipe(Effect.flip),
         ),
       ).toBe(true);
       const afterTargetControls = yield* observe();

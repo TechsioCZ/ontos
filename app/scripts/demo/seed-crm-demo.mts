@@ -24,7 +24,7 @@ import { RecordsResponseSchema as Opportunities } from '../../verticals/sales-pi
 import { demoActivitySeeds } from '../siampark/fixtures.mts';
 import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
 import { seedCrmPlan } from './crm-seed.mts';
-import type { CrmSeedPlan } from './crm-seed.mts';
+import type { CrmSeedOwnerClient, CrmSeedPlan } from './crm-seed.mts';
 import {
   crmDemoLegalEntityId,
   demoId,
@@ -143,7 +143,10 @@ export const hanakCrmPlan = (now: DateTime.Utc): CrmSeedPlan => {
 const PipelineCommand = Schema.toEncoded(PipelinePayload);
 
 /** The commercial company's planned Opportunities, each created once (by title and customer) in its planned stage. */
-const seedPipeline = Effect.fn('CrmDemo.pipeline')(function* seedPipeline(client: SeedClient, now: DateTime.Utc) {
+export const seedPipeline = Effect.fn('CrmDemo.pipeline')(function* seedPipeline(
+  client: CrmSeedOwnerClient,
+  now: DateTime.Utc,
+) {
   const audience = 'sales-pipeline';
   const current = yield* client.read(audience, Schema.toEncoded(Opportunities));
   const held = new Set(current.items.map(({ partyId, title }) => `${partyId}\u0000${title}`));

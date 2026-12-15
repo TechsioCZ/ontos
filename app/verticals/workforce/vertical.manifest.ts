@@ -13,8 +13,6 @@ import { workforceMcpContribution } from './shared/mcp/contribution.ts';
 
 import { workforceRuntimeManifest } from './vertical.runtime-declaration.ts';
 
-const workforceModuleId = workforceRuntimeManifest.module.id;
-
 export const workforceManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...workforceRuntimeManifest,
   activation: {
@@ -48,12 +46,6 @@ export const workforceManifest: OntosModuleManifestInput = defineOntosModuleMani
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'legal_entity_scope',
-        key: 'demo.workforce.employees',
-        owningModuleId: workforceModuleId,
-        resourceType: employeeResourceDescriptor.key,
-      },
       // </generated-module-manifest-search>
     ],
     staffSearch: [...workforceStaffSearchRegistrations],

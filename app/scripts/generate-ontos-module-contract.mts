@@ -682,6 +682,7 @@ export const deriveOntosModuleRecordPages = (input: DeriveOntosModuleContractInp
     return {
       moduleId: manifest.module.id,
       pages: shellContributions.pages,
+      recordViews: shellContributions.resourceDetails,
       resourceTypes,
       searchableUnits: (manifest.publicSurface.staffSearch ?? []).flatMap(({ declaration, unit }) =>
         declaration.searchable ? [unit.resourceType] : [],

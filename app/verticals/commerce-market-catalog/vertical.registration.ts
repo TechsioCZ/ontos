@@ -41,7 +41,6 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
     },
     search: {
       // <generated-module-registration-search>
-      markets: () => import('./src/api/markets-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

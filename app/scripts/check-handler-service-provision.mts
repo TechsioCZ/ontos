@@ -36,8 +36,9 @@ import { Array as EffectArray, Config, Console, Effect, FileSystem, Layer, Order
  * service still type-checks and then answers each request with 500 "Service not found".
  *
  * The gate reads the compiler's own types. For every API root it walks the handler Layer composition handed to
- * `assembleEffectBffRuntime` and requires each request requirement of each handler group to be a service that a
- * Layer on the group's composition path provides, or that the BFF platform provides. A runtime factory parameter
+ * `assembleEffectBffRuntime`, or provided to the HTTP API Layer of `defineEffectBff`, and requires each request
+ * requirement of each handler group to be a service that a Layer on the group's composition path provides, that a
+ * global route middleware on that path provides to every request, or that the BFF platform provides. A runtime factory parameter
  * declares only part of what its argument provides, so the Layers the API root passes for it count as well; each of
  * them must provide the service. Transport routes resolve their services from the request, so only route middleware
  * discharges their request requirements: none may remain.
@@ -134,6 +135,9 @@ const members = (type: Type): readonly Type[] => {
   return isUnionType(type) ? type.getTypes() : [type];
 };
 
+/** `HttpRouter.Request<Kind, S>`, the request marker route middleware and handler groups type their services with. */
+const isRequestMarker = (type: Type): boolean => isTypeReference(type) && type.getSymbol()?.name === 'Request';
+
 const parametersOf = (factory: Node): readonly Node[] => (isFunctionLikeDeclaration(factory) ? factory.parameters : []);
 
 /** The Layer a property of the `assembleEffectBffRuntime` options names, e.g. `handlers: resolvedApiHandlersLive`. */
@@ -166,6 +170,20 @@ const isPlatformService = (service: Type): boolean => {
     PLATFORM_SERVICES.has(symbol.name) &&
     symbol.declarations.some((declaration) => EFFECT_DECLARATION.test(declaration.path))
   );
+};
+
+/** The options object of a `<name>({ ... })` call, e.g. `assembleEffectBffRuntime({ api, handlers })`. */
+const assemblyOptions = (node: Node, name: string): readonly Node[] | undefined => {
+  const callee = isCall(node) ? unwrap(node.expression) : undefined;
+  const [options] = isCall(node) ? node.arguments : [];
+  const assembly = options === undefined ? undefined : unwrap(options);
+  return callee !== undefined &&
+    isIdentifier(callee) &&
+    callee.text === name &&
+    assembly !== undefined &&
+    isObjectLiteralExpression(assembly)
+    ? assembly.properties
+    : undefined;
 };
 
 const analyzeApiRoot = (root: string, project: Project, file: string): readonly HandlerServiceGap[] => {
@@ -369,7 +387,7 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     visit(layer);
     return discharged;
   };
-  /** Plain build services and the request services a native router middleware provides. */
+  /** Services a Layer outputs: plain services, and the request services a global route middleware provides. */
   const outputsOf = (node: Node, visited: ReadonlySet<Node>): Services => {
     const layer = unwrap(node);
     if (visited.has(layer)) {
@@ -384,10 +402,17 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
       record(layer, `cannot read the services of the provided Layer ${describe(layer)}`);
       return new Map();
     }
+    // A global route middleware (`HttpRouter.middleware<{ provides: S }>()(..., { global: true })`) outputs
+    // `HttpRouter.Request<'Requires', S>`: it wraps every route and provides S to each request. Other request markers
+    // provide nothing.
     const declared: Services = new Map(
-      members(output)
-        .map((service) => requestRequirement(service) ?? service)
-        .map((service) => [service.id, checker.typeToString(service)] as const),
+      members(output).flatMap((service) => {
+        if (!isRequestMarker(service)) {
+          return [[service.id, checker.typeToString(service)] as const];
+        }
+        const provided = requestRequirement(service);
+        return provided === undefined ? [] : [[provided.id, checker.typeToString(provided)] as const];
+      }),
     );
     if (isIdentifier(layer)) {
       const initializer = initializerOf(layer);
@@ -511,89 +536,60 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     }
   };
 
-  // A native API Layer builds its handler providers too. Later .provide steps supply earlier
-  // providers, while a provider's own build-only inputs never become handler request services.
-  const nativePipeProviders = (
-    expression: CallExpression,
-    provided: Services,
-    seen: ReadonlySet<Node>,
-    visit: (node: Node, services: Services, visited: ReadonlySet<Node>) => void,
-  ): Services => {
-    let inner = provided;
-    for (const step of expression.arguments.toReversed()) {
-      const operation = unwrap(step);
-      const member = calledMember(operation);
-      if (isCall(operation) && member !== undefined && PROVIDING_COMBINATORS.has(member)) {
-        for (const provider of operation.arguments) {
-          visit(provider, inner, seen);
-        }
-        inner = union(inner, ...operation.arguments.map((provider) => outputsOf(provider, new Set())));
-      } else if (isCall(operation) && member === 'merge') {
-        for (const sibling of operation.arguments) {
-          visit(sibling, provided, seen);
-        }
-      }
-    }
-    return inner;
-  };
-  const walkNativeAssembly = (node: Node, provided: Services, visited: ReadonlySet<Node>): void => {
+  /**
+   * `defineEffectBff({ layer })` with `layer` = `HttpApiBuilder.layer(api).pipe(Layer.provide(handlers), ...)`: each
+   * Layer provided to or merged into the HTTP API Layer is a handler composition.
+   */
+  const walkApiLayer = (node: Node, visited: ReadonlySet<Node>): void => {
     const expression = unwrap(node);
     if (visited.has(expression)) {
       return;
     }
     const seen = new Set(visited).add(expression);
     const initializer = isIdentifier(expression) ? initializerOf(expression) : undefined;
-    const member = calledMember(expression);
     if (initializer !== undefined) {
-      walkNativeAssembly(initializer, provided, seen);
-    } else if (isCall(expression) && member === 'pipe') {
-      walkNativeAssembly(
-        calleeObject(expression),
-        nativePipeProviders(expression, provided, seen, walkNativeAssembly),
-        seen,
-      );
-    } else if (isCall(expression) && member !== undefined && MERGING_COMBINATORS.has(member)) {
-      for (const layer of expression.arguments) {
-        walkNativeAssembly(layer, provided, seen);
+      walkApiLayer(initializer, seen);
+      return;
+    }
+    const api =
+      isCall(expression) && calledMember(expression) === 'pipe' ? unwrap(calleeObject(expression)) : undefined;
+    if (api === undefined || !isCall(expression) || calledMember(api) !== 'layer') {
+      record(expression, `cannot read the HTTP API Layer ${describe(expression)}`);
+      return;
+    }
+    for (const step of expression.arguments) {
+      const operation = unwrap(step);
+      const operationMember = calledMember(operation);
+      if (
+        isCall(operation) &&
+        operationMember !== undefined &&
+        (PROVIDING_COMBINATORS.has(operationMember) || operationMember === 'merge')
+      ) {
+        for (const handlers of operation.arguments) {
+          walkHandlers(handlers, new Map(), new Set());
+        }
       }
-    } else if (
-      isCall(expression) &&
-      member !== undefined &&
-      PROVIDING_COMBINATORS.has(member) &&
-      expression.arguments.length > 1
-    ) {
-      const [self, ...providers] = expression.arguments;
-      for (const provider of providers) {
-        walkNativeAssembly(provider, provided, seen);
-      }
-      walkNativeAssembly(
-        self ?? expression,
-        union(provided, ...providers.map((provider) => outputsOf(provider, new Set()))),
-        seen,
-      );
-    } else {
-      walkHandlers(expression, provided, visited);
     }
   };
 
   let assemblies = 0;
   const visit = (node: Node): void => {
-    const callee = isCall(node) ? unwrap(node.expression) : undefined;
-    const [options] = isCall(node) ? node.arguments : [];
-    const assembly = options === undefined ? undefined : unwrap(options);
-    if (
-      callee !== undefined &&
-      isIdentifier(callee) &&
-      (callee.text === 'assembleEffectBffRuntime' || callee.text === 'defineEffectBff') &&
-      assembly !== undefined &&
-      isObjectLiteralExpression(assembly)
-    ) {
+    const defined = assemblyOptions(node, 'defineEffectBff');
+    const assembled = assemblyOptions(node, 'assembleEffectBffRuntime');
+    if (defined !== undefined) {
       assemblies += 1;
-      for (const property of assembly.properties) {
+      for (const property of defined) {
         const layer = assemblyProperty(property);
-        if (layer?.name === 'layer' && callee.text === 'defineEffectBff') {
-          walkNativeAssembly(layer.value, new Map(), new Set());
-        } else if (layer?.name === 'handlers') {
+        if (layer?.name === 'layer') {
+          walkApiLayer(layer.value, new Set());
+        }
+      }
+    }
+    if (assembled !== undefined) {
+      assemblies += 1;
+      for (const property of assembled) {
+        const layer = assemblyProperty(property);
+        if (layer?.name === 'handlers') {
           walkHandlers(layer.value, new Map(), new Set());
         } else if (layer?.name === 'transport') {
           checkTransport(layer.value);
@@ -604,7 +600,7 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
   };
   visit(source);
   if (assemblies === 0) {
-    record(source, 'the API root assembles no handler Layer through assembleEffectBffRuntime');
+    record(source, 'the API root assembles no handler Layer through assembleEffectBffRuntime or defineEffectBff');
   }
   return gaps;
 };

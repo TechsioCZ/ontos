@@ -1,23 +1,22 @@
 import { boundOwnerClient, withOwnerOperation } from "./owner-operation";
 import "server-only";
-import { edgeOwnerAccess } from "./edge";
+import { storefrontRoute } from "./edge";
+import type { StorefrontRouteRefusal } from "./edge";
 import { randomUUID } from "node:crypto";
-import { executePlaceStorefrontOrderWithAuthorization } from "@app/merchandise/clients/place-storefront-order";
-import { PlaceStorefrontOrderPayloadSchema } from "@app/merchandise/contracts/place-storefront-order";
 import {
+  PlaceStorefrontOrderPayloadSchema,
   StorefrontOrderLineRequestSchema,
   StorefrontOrderResultSchema,
-} from "@app/merchandise/contracts/apply-command";
-import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-command";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
-import { Effect, Match, Predicate, Schema, Struct } from "effect";
-import type { Cause } from "effect";
+} from "@app/merchandise-storefront-contracts/storefront-order";
+import type { StorefrontOrderResult } from "@app/merchandise-storefront-contracts/storefront-order";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
+import { Effect, Match, Schema, Struct } from "effect";
 import { CartQuoteDiagnosticSchema, CartQuoteRequestSchema, CartQuoteSchema } from "./cart-quote";
 import type { CartQuote, CartQuoteRequest, CartScope } from "./cart-quote";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
 import { readConfiguration } from "./config";
 import type { StorefrontConfiguration } from "./config";
-import { readOwner, StorefrontReadUnavailable } from "./gateway";
+import { readStorefront, StorefrontReadUnavailable } from "./gateway";
 import { readCheckoutContext } from "./checkout-context";
 import { selectMarket } from "./market";
 import { readCurrentMarketCatalog } from "./market-catalog-read";
@@ -28,15 +27,12 @@ export class CartQuoteFailure extends Schema.TaggedError<CartQuoteFailure>()("Ca
 }) {}
 const scopeMismatchState = "scope-mismatch";
 const contextReadUnavailableDiagnostic = "context-read-unavailable";
-const gatewayContextUnavailableDiagnostic = "gateway-context-unavailable";
+/** A dry run places nothing: no order id or number, and only a verdict. */
 const DryRunEvidenceSchema = Schema.Struct({
-  entityIds: Schema.Array(Schema.Never),
-  storefrontOrder: Schema.Struct({
-    ...StorefrontOrderResultSchema.fields,
-    orderId: Schema.optionalKey(Schema.Never),
-    orderNumber: Schema.optionalKey(Schema.Never),
-    outcome: Schema.Literals(["VALID", "REJECTED"]),
-  }),
+  ...StorefrontOrderResultSchema.fields,
+  orderId: Schema.optionalKey(Schema.Never),
+  orderNumber: Schema.optionalKey(Schema.Never),
+  outcome: Schema.Literals(["VALID", "REJECTED"]),
 });
 const OwnerSnapshotSchema = Schema.Struct({
   market: StorefrontMarketSchema,
@@ -51,10 +47,9 @@ const readQuoteContext = (config: StorefrontConfiguration, locale: string) =>
   Effect.gen(function* readQuoteContextProgram() {
     const { markets, now } = yield* readCurrentMarketCatalog(config);
     const market = yield* selectMarket(markets, config, locale, now);
-    const snapshot = yield* readOwner(
+    const snapshot = yield* readStorefront(
       config,
-      "merchandise",
-      "records",
+      "/merchandise/records",
       {
         view: {
           storefront: true,
@@ -109,10 +104,9 @@ const readCartStocks = (config: StorefrontConfiguration, request: CartQuoteReque
     for (let offset = 0; offset < productIds.length; offset += 24) {
       const chunk = productIds.slice(offset, offset + 24);
       const requestedIds = new Set<string>(chunk);
-      const body = yield* readOwner(
+      const body = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
+        "/merchandise/records",
         {
           view: {
             storefront: true,
@@ -176,28 +170,16 @@ export const getCartScope = (locale: string) =>
     }),
   );
 
-/** The storefront's access to merchandise through the edge, for one dry run. */
-const quoteAccess = (config: StorefrontConfiguration) =>
-  edgeOwnerAccess(config, "merchandise").pipe(
-    Effect.mapError(
-      () =>
-        new CartQuoteFailure({
-          diagnostic: gatewayContextUnavailableDiagnostic,
-          state: "unavailable",
-        }),
-    ),
-  );
-
 /** Require a dry run matching the requested shipping; goods-only callers still require zero shipping. */
 export const confirmCartQuote = (
   scope: CartScope,
-  result: ApplyCommandResult,
+  result: StorefrontOrderResult,
   shipping?: CartQuoteRequest["shipping"],
 ) =>
   Effect.gen(function* confirmCartQuoteProgram() {
-    const { storefrontOrder: order } = yield* Schema.decodeUnknownEffect(DryRunEvidenceSchema)(
-      result,
-    ).pipe(Effect.mapError(() => new CartQuoteFailure({ state: "unavailable" })));
+    const order = yield* Schema.decodeUnknownEffect(DryRunEvidenceSchema)(result).pipe(
+      Effect.mapError(() => new CartQuoteFailure({ state: "unavailable" })),
+    );
     if (
       order.market !== undefined &&
       (order.market.marketId !== scope.marketId || order.market.currency !== scope.currency)
@@ -234,66 +216,21 @@ export const confirmCartQuote = (
     );
   });
 
-type NativeQuoteFailure =
-  | Effect.Error<ReturnType<typeof executePlaceStorefrontOrderWithAuthorization>>
-  | Cause.TimeoutError;
-/** Only closed contract tags/codes enter logs, never the error, HTTP request, body or cause. */
-const logNativeQuoteFailure = (error: NativeQuoteFailure) =>
+/** Only the edge's declared code and status and closed tags enter logs, never the request, body or cause. */
+const logNativeQuoteFailure = <Failure extends { readonly _tag: string }>(error: Failure) =>
   Effect.logWarning("N1 cart quote native request failed").pipe(
     Effect.annotateLogs({
-      nativeCode: Match.value(error).pipe(
-        Match.tags({
-          PlaceStorefrontOrderActionAlreadyCommittedProblem: (problem) => problem.code,
-          PlaceStorefrontOrderActionConflictProblem: (problem) => problem.code,
-          PlaceStorefrontOrderActionForbiddenProblem: (problem) => problem.code,
-          PlaceStorefrontOrderActionIneligibleProblem: (problem) => problem.code,
-          PlaceStorefrontOrderActionNotFoundProblem: (problem) => problem.code,
-          PlaceStorefrontOrderActionUnavailableProblem: (problem) => problem.code,
-        }),
+      nativeCode: Match.value<{ readonly _tag: string }>(error).pipe(
+        Match.tag(
+          "StorefrontRouteRefusal",
+          (refusal: StorefrontRouteRefusal) => refusal.code ?? "none",
+        ),
         Match.orElse(() => "other"),
       ),
-      nativeTag: Match.value(error).pipe(
-        Match.tags({
-          HttpClientError: () => "HttpClientError",
-          PlaceStorefrontOrderActionAlreadyCommittedProblem: () =>
-            "PlaceStorefrontOrderActionAlreadyCommittedProblem",
-          PlaceStorefrontOrderActionAuthenticationProblem: () =>
-            "PlaceStorefrontOrderActionAuthenticationProblem",
-          PlaceStorefrontOrderActionCommitIndeterminateProblem: () =>
-            "PlaceStorefrontOrderActionCommitIndeterminateProblem",
-          PlaceStorefrontOrderActionConflictProblem: () =>
-            "PlaceStorefrontOrderActionConflictProblem",
-          PlaceStorefrontOrderActionForbiddenProblem: () =>
-            "PlaceStorefrontOrderActionForbiddenProblem",
-          PlaceStorefrontOrderActionIneligibleProblem: () =>
-            "PlaceStorefrontOrderActionIneligibleProblem",
-          PlaceStorefrontOrderActionInternalProblem: () =>
-            "PlaceStorefrontOrderActionInternalProblem",
-          PlaceStorefrontOrderActionInvalidProblem: () =>
-            "PlaceStorefrontOrderActionInvalidProblem",
-          PlaceStorefrontOrderActionNotFoundProblem: () =>
-            "PlaceStorefrontOrderActionNotFoundProblem",
-          PlaceStorefrontOrderActionPreconditionProblem: () =>
-            "PlaceStorefrontOrderActionPreconditionProblem",
-          PlaceStorefrontOrderActionUnavailableProblem: () =>
-            "PlaceStorefrontOrderActionUnavailableProblem",
-          SchemaError: () => "SchemaError",
-          TimeoutError: () => "TimeoutError",
-        }),
-        Match.orElse(() => "other"),
-      ),
+      nativeTag: error._tag,
       operation: "cart-quote",
-      transportReason: Match.value(error).pipe(
-        Match.tag("HttpClientError", (problem) => problem.reason._tag),
-        Match.orElse(() => "none"),
-      ),
-      upstreamStatus: Match.value(error).pipe(
-        Match.tag("HttpClientError", (problem) => {
-          const status = problem.response?.status;
-          return status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
-            ? status
-            : "none";
-        }),
+      upstreamStatus: Match.value<{ readonly _tag: string }>(error).pipe(
+        Match.tag("StorefrontRouteRefusal", (refusal: StorefrontRouteRefusal) => refusal.status),
         Match.orElse(() => "none"),
       ),
     }),
@@ -346,8 +283,6 @@ export const quoteCart = (input: CartQuoteRequest) =>
       if (!sameScope(snapshot.scope, request.scope)) {
         return yield* new CartQuoteFailure({ state: scopeMismatchState });
       }
-      // Both combined reads redeemed their assertions. The command always mints a new one.
-      const access = yield* quoteAccess(config);
       const requestId = `n1-quote-${randomUUID()}`;
       const payload = yield* Schema.decodeUnknownEffect(PlaceStorefrontOrderPayloadSchema)({
         command: {
@@ -360,26 +295,39 @@ export const quoteCart = (input: CartQuoteRequest) =>
           shippingMethod: request.shipping?.method ?? "OSOBNI_ODBER",
         },
         expectedRevision: snapshot.revision,
-      }).pipe(Effect.mapError(() => new CartQuoteFailure({ state: "invalid" })));
+      }).pipe(
+        Effect.flatMap(Schema.encodeEffect(PlaceStorefrontOrderPayloadSchema)),
+        Effect.mapError(() => new CartQuoteFailure({ state: "invalid" })),
+      );
       const correlationId = randomUUID();
-      const result = yield* executePlaceStorefrontOrderWithAuthorization(
-        payload,
-        access.authorization,
-        correlationId,
+      const result = yield* storefrontRoute(
+        config,
         {
-          baseUrl: access.baseUrl,
+          body: payload,
+          correlationId,
           idempotencyKey: requestId,
-          transformClient: (client) => boundOwnerClient(access.relay(client)),
+          method: "POST",
+          path: "/orders",
         },
+        StorefrontOrderResultSchema,
+        (client) => boundOwnerClient(client),
       ).pipe(
         Effect.tapError((error) =>
           logNativeQuoteFailure(error).pipe(Effect.annotateLogs({ correlationId })),
         ),
         Effect.catch((error) =>
           Match.value(error).pipe(
-            Match.tag("PlaceStorefrontOrderActionForbiddenProblem", () =>
+            Match.tag("StorefrontRouteRefusal", (refusal) =>
               Effect.fail(
-                new CartQuoteFailure({ diagnostic: "native-action-forbidden", state: "forbidden" }),
+                refusal.code === "ACTION_PERMISSION_DENIED"
+                  ? new CartQuoteFailure({
+                      diagnostic: "native-action-forbidden",
+                      state: "forbidden",
+                    })
+                  : new CartQuoteFailure({
+                      diagnostic: "native-action-unavailable",
+                      state: "unavailable",
+                    }),
               ),
             ),
             Match.orElse(() =>
@@ -393,12 +341,6 @@ export const quoteCart = (input: CartQuoteRequest) =>
           ),
         ),
       );
-      if (Predicate.isTagged(result, "ActionProposalAccepted")) {
-        return yield* new CartQuoteFailure({
-          diagnostic: "native-action-unavailable",
-          state: "unavailable",
-        });
-      }
       const quote = yield* confirmCartQuote(snapshot.scope, result, request.shipping);
       const stocks = request.shipping === undefined ? yield* readCartStocks(config, request) : null;
       return stocks === null || stocks === undefined ? quote : { ...quote, stocks };

@@ -7,7 +7,7 @@ import { executeRecords } from '../../../../api/records-consumer.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { RecordsRequestEncoded, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { CATEGORY_RESULT_LIMIT } from '../../../../../shared/domain/category-search.ts';
-import type { ProductId } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export const SEARCH_DEBOUNCE: Duration.Input = '250 millis';
 

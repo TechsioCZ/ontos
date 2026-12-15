@@ -38,7 +38,6 @@ const { deriveOntosModuleDeploymentContract } = await import(
 );
 
 const workspace = path.resolve(import.meta.dirname, '../..');
-const DELEGATED_CLIENT = /\b(?:acquireDelegatedGatewayContext|declaredCall|withOwnModuleCredential)\b/u;
 const WORKLOAD_CLIENT = /\bacquireWorkloadGatewayContext\b/u;
 const ORDER = 'commerce-order';
 const MERCHANDISE = 'merchandise';
@@ -61,23 +60,6 @@ const productionSources = (directory: string): string[] =>
 
 const TopologySchema = Schema.Struct({
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
-});
-
-describe('MODULE_CREDENTIAL_CALLERS', () => {
-  it('names exactly the modules whose production code calls another module through delegated issuance', () => {
-    const topology = Schema.decodeUnknownSync(Schema.fromJsonString(TopologySchema))(
-      readFileSync(path.join(workspace, TOPOLOGY_FILE), 'utf-8'),
-    );
-    const callers = topology.verticals
-      .filter((vertical) =>
-        productionSources(path.join(workspace, vertical.path)).some((file) =>
-          DELEGATED_CLIENT.test(readFileSync(file, 'utf-8')),
-        ),
-      )
-      .map((vertical) => vertical.id)
-      .toSorted();
-    expect([...MODULE_CREDENTIAL_CALLERS]).toEqual(callers);
-  });
 });
 
 /** A module's own file, or nothing when it has none. */

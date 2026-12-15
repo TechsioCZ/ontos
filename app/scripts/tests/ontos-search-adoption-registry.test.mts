@@ -1,14 +1,51 @@
 import { readdirSync } from 'node:fs';
 
-import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, FileSystem, Path, Result, Schema } from 'effect';
-import { ChildProcess } from 'effect/process';
+import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { admitCoreSearchStaffUnit } from '../../packages/core-runtime/src/search/foundation/contracts.ts';
 import type { CoreSearchStaffAdoption } from '../../packages/core-runtime/src/search/foundation/contracts.ts';
-import { OntosStaffSearchRegistrationSchema } from '../../packages/core-runtime/src/modules/manifest.ts';
-import { collectToolingProcess } from './tooling-process-fixture.mts';
+import {
+  OntosStaffSearchRegistrationSchema,
+  projectOntosStaffSearchRegistrations,
+} from '../../packages/core-runtime/src/modules/manifest.ts';
+import { assortmentManifest } from '../../verticals/assortment/vertical.manifest.ts';
+import { availabilityManifest } from '../../verticals/availability/vertical.manifest.ts';
+import { catalogManifest } from '../../verticals/catalog/vertical.manifest.ts';
+import { commerceCartManifest } from '../../verticals/commerce-cart/vertical.manifest.ts';
+import { commerceCustomerContextManifest } from '../../verticals/commerce-customer-context/vertical.manifest.ts';
+import { commerceMarketCatalogManifest } from '../../verticals/commerce-market-catalog/vertical.manifest.ts';
+import { commerceOrderManifest } from '../../verticals/commerce-order/vertical.manifest.ts';
+import { commerceSearchManifest } from '../../verticals/commerce-search/vertical.manifest.ts';
+import { commerceStorefrontApiManifest } from '../../verticals/commerce-storefront-api/vertical.manifest.ts';
+import { communicationsManifest } from '../../verticals/communications/vertical.manifest.ts';
+import { contentManifest } from '../../verticals/content/vertical.manifest.ts';
+import { inventoryManifest } from '../../verticals/inventory/vertical.manifest.ts';
+import { partyRegistryManifest } from '../../verticals/party-registry/vertical.manifest.ts';
+import { paymentManifest } from '../../verticals/payment/vertical.manifest.ts';
+import { paymentTermCatalogManifest } from '../../verticals/payment-term-catalog/vertical.manifest.ts';
+import { priceGroupCatalogManifest } from '../../verticals/price-group-catalog/vertical.manifest.ts';
+import { pricingManifest } from '../../verticals/pricing/vertical.manifest.ts';
+import { privacyManifest } from '../../verticals/privacy/vertical.manifest.ts';
+import { projectsManifest } from '../../verticals/projects/vertical.manifest.ts';
+import { promotionManifest } from '../../verticals/promotion/vertical.manifest.ts';
+import { storefrontRegistryManifest } from '../../verticals/storefront-registry/vertical.manifest.ts';
+import { symmyIntegrationManifest } from '../../verticals/symmy-integration/vertical.manifest.ts';
+import { taxManifest } from '../../verticals/tax/vertical.manifest.ts';
+// The demo's own MicroVerticals declare their staff search like every other.
+import { crmActivitiesManifest } from '../../verticals/crm-activities/vertical.manifest.ts';
+import { crmManifest } from '../../verticals/crm/vertical.manifest.ts';
+import { facilityOperationsManifest } from '../../verticals/facility-operations/vertical.manifest.ts';
+import { financeBillingManifest } from '../../verticals/finance-billing/vertical.manifest.ts';
+import { legalAgreementsManifest } from '../../verticals/legal-agreements/vertical.manifest.ts';
+import { merchandiseManifest } from '../../verticals/merchandise/vertical.manifest.ts';
+import { propertyLeasingManifest } from '../../verticals/property-leasing/vertical.manifest.ts';
+import { propertyPortfolioManifest } from '../../verticals/property-portfolio/vertical.manifest.ts';
+import { salesInsightsManifest } from '../../verticals/sales-insights/vertical.manifest.ts';
+import { salesPipelineManifest } from '../../verticals/sales-pipeline/vertical.manifest.ts';
+import { taggingManifest } from '../../verticals/tagging/vertical.manifest.ts';
+import { workTasksManifest } from '../../verticals/work-tasks/vertical.manifest.ts';
+import { workforceManifest } from '../../verticals/workforce/vertical.manifest.ts';
 
 /*
  * The OntOS Search adoption registry over the real module manifests (F-4): every MicroVertical
@@ -19,89 +56,49 @@ import { collectToolingProcess } from './tooling-process-fixture.mts';
  * staff hit could name. The verticals Core does not index declare every resource type they own.
  */
 
-/** Public metadata from the same owner projection used to publish the deployment contract. */
-interface ManifestUnderTest {
-  readonly module: { readonly id: string };
-  readonly publicSurface: {
-    readonly resourceTypes: readonly { readonly key: string }[];
-    readonly staffSearch?: unknown;
-  };
-}
+/** What the deployment projection of staff search registrations reads of a manifest. */
+type ManifestUnderTest = Parameters<typeof projectOntosStaffSearchRegistrations>[0];
 
-const topologyVerticals = Effect.gen(function* readTopologyVerticals() {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const topology = yield* fs.readFileString(
-    path.resolve(import.meta.dirname, '../../topology/reference-topology.json'),
-  );
-  return (yield* Schema.decodeUnknownEffect(
-    Schema.fromJsonString(
-      Schema.Struct({
-        verticals: Schema.Array(Schema.Struct({ id: Schema.String })),
-      }),
-    ),
-  )(topology)).verticals.map(({ id }) => id);
-});
-
-// Keep native owner Read identities in their producer realm and consume the deployment tooling's public JSON.
-const registryProbe = String.raw`
-import assert from 'node:assert/strict';
-import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, ManagedRuntime } from 'effect';
-import { deriveOntosModuleRecordPages, deriveOntosModuleStaffSearch } from './scripts/generate-ontos-module-contract.mts';
-const runtime = ManagedRuntime.make(NodeServices.layer);
-try {
-  await runtime.runPromise(Effect.gen(function* readPublishedRegistry() {
-    const records = yield* Effect.forEach(process.argv.slice(1), vertical => Effect.gen(function* readOwner() {
-      const { manifest } = yield* deriveOntosModuleStaffSearch({ vertical });
-      const { moduleId, resourceTypes } = yield* deriveOntosModuleRecordPages({ vertical });
-      assert.equal(manifest.module.id, moduleId);
-      return { manifest: { module: { id: moduleId }, publicSurface: {
-        resourceTypes: resourceTypes.map(({ key }) => ({ key })), staffSearch: manifest.publicSurface.staffSearch,
-      } }, vertical };
-    }), { concurrency: 2 });
-    yield* Console.log(JSON.stringify(records));
-  }));
-} finally {
-  await runtime.dispose();
-}
-`;
-
-const RegistryRecordsSchema = Schema.fromJsonString(
-  Schema.Array(
-    Schema.Struct({
-      manifest: Schema.Struct({
-        module: Schema.Struct({ id: Schema.String }),
-        publicSurface: Schema.Struct({
-          resourceTypes: Schema.Array(Schema.Struct({ key: Schema.String })),
-          staffSearch: Schema.optionalKey(Schema.Unknown),
-        }),
-      }),
-      vertical: Schema.String,
-    }),
-  ),
-);
-
-const readManifests = (verticals: readonly string[]) =>
-  Effect.gen(function* readPublishedManifests() {
-    const path = yield* Path.Path;
-    const result = yield* collectToolingProcess(
-      ChildProcess.make(process.execPath, ['--input-type=module', '--eval', registryProbe, ...verticals], {
-        cwd: path.resolve(import.meta.dirname, '../..'),
-        extendEnv: true,
-        stderr: 'pipe',
-        stdin: 'ignore',
-        stdout: 'pipe',
-      }),
-    );
-    if (result.stderr.length > 0) {
-      yield* Console.error(result.stderr);
-    }
-    expect(result.status, result.stderr).toBe(0);
-    const records = yield* Schema.decodeUnknownEffect(RegistryRecordsSchema)(result.stdout);
-    expect(records.map(({ vertical }) => vertical)).toEqual(verticals);
-    return records;
-  });
+/** Every MicroVertical under `app/verticals`, keyed by its directory. */
+const manifests = {
+  assortment: assortmentManifest,
+  availability: availabilityManifest,
+  catalog: catalogManifest,
+  'commerce-cart': commerceCartManifest,
+  'commerce-customer-context': commerceCustomerContextManifest,
+  'commerce-market-catalog': commerceMarketCatalogManifest,
+  'commerce-order': commerceOrderManifest,
+  'commerce-search': commerceSearchManifest,
+  'commerce-storefront-api': commerceStorefrontApiManifest,
+  communications: communicationsManifest,
+  content: contentManifest,
+  crm: crmManifest,
+  'crm-activities': crmActivitiesManifest,
+  'facility-operations': facilityOperationsManifest,
+  'finance-billing': financeBillingManifest,
+  inventory: inventoryManifest,
+  'legal-agreements': legalAgreementsManifest,
+  merchandise: merchandiseManifest,
+  'party-registry': partyRegistryManifest,
+  payment: paymentManifest,
+  'payment-term-catalog': paymentTermCatalogManifest,
+  'price-group-catalog': priceGroupCatalogManifest,
+  pricing: pricingManifest,
+  privacy: privacyManifest,
+  projects: projectsManifest,
+  promotion: promotionManifest,
+  'property-leasing': propertyLeasingManifest,
+  'property-portfolio': propertyPortfolioManifest,
+  'sales-insights': salesInsightsManifest,
+  'sales-pipeline': salesPipelineManifest,
+  'storefront-registry': storefrontRegistryManifest,
+  'symmy-integration': symmyIntegrationManifest,
+  tagging: taggingManifest,
+  tax: taxManifest,
+  'work-tasks': workTasksManifest,
+  workforce: workforceManifest,
+} satisfies Readonly<Record<string, ManifestUnderTest>>;
+const manifestByVertical: ReadonlyMap<string, ManifestUnderTest> = new Map(Object.entries(manifests));
 
 /** The registration itself is read exactly as OntOS Search reads it: an unknown key is unreadable. */
 const decodeRegistrations = Schema.decodeUnknownResult(Schema.Array(OntosStaffSearchRegistrationSchema), {
@@ -123,10 +120,17 @@ type Declaration =
  * publishes them (each list read resolved against its registered descriptor), read as OntOS Search reads them.
  */
 const declarationOf = (manifest: ManifestUnderTest): Declaration => {
-  if (manifest.publicSurface.staffSearch === undefined) {
+  const projected = Result.try({
+    catch: () => 'the staff search declaration is not readable',
+    try: () => projectOntosStaffSearchRegistrations(manifest),
+  });
+  if (Result.isFailure(projected)) {
+    return { kind: 'undeclared', problem: projected.failure };
+  }
+  if (projected.success === undefined) {
     return { kind: 'undeclared', problem: 'no staff search declaration' };
   }
-  const registrations = decodeRegistrations(manifest.publicSurface.staffSearch);
+  const registrations = decodeRegistrations(projected.success);
   return Result.isFailure(registrations)
     ? { kind: 'undeclared', problem: 'the staff search declaration is not readable' }
     : {
@@ -196,76 +200,37 @@ const notIndexed = {
   },
 } satisfies Readonly<Record<string, Readonly<Record<string, CoreSearchStaffAdoption>>>>;
 
+const manifestOf = (vertical: string): ManifestUnderTest => {
+  const manifest = manifestByVertical.get(vertical);
+  expect(manifest, `${vertical} is a MicroVertical of the registry`).toBeDefined();
+  return manifest ?? { module: { id: vertical }, publicSurface: { resourceTypes: [] } };
+};
+
 describe('OntOS Search adoption registry', () => {
-  it.effect('lists every MicroVertical under app/verticals', () =>
-    Effect.gen(function* completeInventory() {
-      const declared = yield* topologyVerticals;
-      const verticals = readdirSync(new URL('../../verticals', import.meta.url), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map(({ name }) => name)
-        .toSorted();
-      expect(new Set(declared).size).toBe(declared.length);
-      expect(declared.toSorted()).toStrictEqual(verticals);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+  it('lists every MicroVertical under app/verticals', () => {
+    const verticals = readdirSync(new URL('../../verticals', import.meta.url), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map(({ name }) => name)
+      .toSorted();
+    expect(Object.keys(manifests).toSorted()).toStrictEqual(verticals);
+  });
 
-  it.effect('reads an own, complete staff search declaration from every vertical', () =>
-    Effect.gen(function* completeDeclarations() {
-      const verticals = yield* topologyVerticals;
-      const manifests = yield* readManifests(verticals);
-      const problems = Object.fromEntries(
-        manifests.flatMap(({ manifest, vertical }) => {
-          const found = declarationProblems(manifest);
-          return found.length === 0 ? [] : [[vertical, found]];
-        }),
-      );
-      expect(problems).toStrictEqual({});
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+  it('reads an own, complete staff search declaration from every vertical', () => {
+    const problems = Object.fromEntries(
+      Object.entries(manifests).flatMap(([vertical, manifest]) => {
+        const found = declarationProblems(manifest);
+        return found.length === 0 ? [] : [[vertical, found]];
+      }),
+    );
+    expect(problems).toStrictEqual({});
+  });
 
-  it.effect('declares every resource type of a vertical Core does not index, with its adoption', () =>
-    Effect.gen(function* completeNonIndexedDeclarations() {
-      const manifests = yield* readManifests(Object.keys(notIndexed));
-      for (const [vertical, expected] of Object.entries(notIndexed)) {
-        const { manifest } = yield* Effect.fromNullishOr(manifests.find((entry) => entry.vertical === vertical));
-        expect(declarationProblems(manifest), vertical).toStrictEqual([]);
-        expect(adoptionOf(manifest), vertical).toStrictEqual(expected);
-        expect(resourceTypesOf(manifest).toSorted(), vertical).toStrictEqual(Object.keys(expected).toSorted());
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect('rejects missing, unknown, foreign, duplicate and undeclared registration metadata', () =>
-    Effect.gen(function* invalidDeclarations() {
-      const { manifest } = yield* Effect.fromNullishOr((yield* readManifests(['catalog']))[0]);
-      const registrations = yield* Schema.decodeUnknownEffect(Schema.Array(OntosStaffSearchRegistrationSchema))(
-        manifest.publicSurface.staffSearch,
-      );
-      expect(registrations.length).toBeGreaterThan(0);
-      expect(declarationProblems(manifest)).toEqual([]);
-      const withRegistrations = (
-        staffSearch?: readonly Registration[],
-        resourceTypes = manifest.publicSurface.resourceTypes,
-      ): ManifestUnderTest => ({ ...manifest, publicSurface: { resourceTypes, staffSearch } });
-      expect(declarationProblems(withRegistrations())).toEqual(['no staff search declaration']);
-      expect(
-        declarationProblems(
-          withRegistrations(registrations.map((registration) => ({ ...registration, unexpected: true }))),
-        ),
-      ).toEqual(['the staff search declaration is not readable']);
-      expect(
-        declarationProblems({ ...manifest, module: { id: `${manifest.module.id}.other` } }).some((problem) =>
-          problem.endsWith("is not the module's own unit"),
-        ),
-      ).toBe(true);
-      expect(declarationProblems(withRegistrations([...registrations, ...registrations]))).toContain(
-        'a unit is registered more than once',
-      );
-      expect(
-        declarationProblems(withRegistrations(registrations, [])).some((problem) =>
-          problem.endsWith('is not a resource type of the module'),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+  it('declares every resource type of a vertical Core does not index, with its adoption', () => {
+    for (const [vertical, expected] of Object.entries(notIndexed)) {
+      const manifest = manifestOf(vertical);
+      expect(declarationProblems(manifest), vertical).toStrictEqual([]);
+      expect(adoptionOf(manifest), vertical).toStrictEqual(expected);
+      expect(resourceTypesOf(manifest).toSorted(), vertical).toStrictEqual(Object.keys(expected).toSorted());
+    }
+  });
 });

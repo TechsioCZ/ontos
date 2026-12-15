@@ -19,7 +19,6 @@ import { Cause, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   hasCompleteGeneratedModuleApiSeam,
-  hasOwnerLocalReadRequirementsStaged,
   hasValidGovernedHttpCompositionRoot,
 } from '../generated-governed-http-boundary.mts';
 
@@ -151,64 +150,6 @@ it.live('counts the actual published Pricing read shim in exact owner inventory 
     expect(
       hasCompleteGeneratedModuleApiSeam(new Map([...sources, [readPath, actorNonProtected]]), shared, 'pricing'),
     ).toBe(false);
-    const pricingReadFile = 'verticals/pricing/src/api/current-pricing-decision.read.ts';
-    const requirementsFile = 'verticals/pricing/src/integrations/pricing-operation-requirements.ts';
-    const pricingRead = sources.get(pricingReadFile) ?? '';
-    const requirements = sources.get(requirementsFile) ?? '';
-    // Exception 3: Current Pricing Decision is a staged Read without a service factory, so its phases bind the
-    // owner requirements record directly instead of passing it as main's factory option.
-    const requirementsBinding = 'currentPricingDecisionRequirements';
-    const acceptsFactory = (changed: ReadonlyMap<string, string>) =>
-      hasOwnerLocalReadRequirementsStaged(changed, pricingReadFile, 'verticals/pricing', requirementsBinding);
-    expect(acceptsFactory(sources)).toBe(true);
-    const invalidOptions: readonly (readonly [string, string])[] = [
-      [pricingReadFile, `${pricingRead}\n${requirementsBinding} = suppliedRequirements;`],
-      [pricingReadFile, `${pricingRead}\nconst { ${requirementsBinding} } = supplied;`],
-      [
-        pricingReadFile,
-        pricingRead.replace(
-          `  ${requirementsBinding},\n  requirePricingSubjectOperation,`,
-          `  ${requirementsBinding} as requirements,\n  requirePricingSubjectOperation,`,
-        ),
-      ],
-      [pricingReadFile, pricingRead.replace('  () => Effect.succeed({}),\n);', '  foreignServices,\n);')],
-      [
-        pricingReadFile,
-        pricingRead.replace(
-          "from '../integrations/pricing-operation-requirements.ts'",
-          "from '../../../foreign/pricing-operation-requirements.ts'",
-        ),
-      ],
-      [
-        requirementsFile,
-        requirements.replace(
-          'export const currentPricingDecisionRequirements',
-          'export let currentPricingDecisionRequirements',
-        ),
-      ],
-      [requirementsFile, requirements.replace('assignedGroupCompatibility:', '[computedRequirement]:')],
-      [
-        requirementsFile,
-        requirements.replace(
-          "assignedGroupCompatibility: 'commerce.pricing.requirement.current-pricing-decision-assigned-group-compatibility'",
-          'assignedGroupCompatibility: () => capability',
-        ),
-      ],
-      [
-        requirementsFile,
-        requirements.replace(
-          'export const currentPricingDecisionRequirements = {',
-          'export const currentPricingDecisionRequirements = { ...unproven,',
-        ),
-      ],
-      [requirementsFile, requirements.replace('} as const;', '};')],
-      [requirementsFile, `${requirements}\nconst escaped = currentPricingDecisionRequirements;`],
-      [requirementsFile, `${requirements}\ncapture(currentPricingDecisionRequirements);`],
-    ];
-    for (const [file, invalid] of invalidOptions) {
-      expect(invalid).not.toBe(sources.get(file));
-      expect(acceptsFactory(new Map([...sources, [file, invalid]])), invalid).toBe(false);
-    }
     const invalidSources: readonly (readonly [string, string])[] = [
       // The forwarder the owner kept before the read was published from its package alone, and its escapes.
       [ownerContractFile, "export * from '@app/pricing-contracts/quotation-verification';"],

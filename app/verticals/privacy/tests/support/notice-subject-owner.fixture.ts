@@ -12,6 +12,8 @@ import {
 } from '../../src/persistence/privacy-subject-party-owner.ts';
 
 const customerContextModule = 'commerce.customer-context';
+const bindingMutation = 'mutation:notice-unit';
+const consentPermission = 'retail.consent.manage';
 
 /**
  * Published HTTP response facts for the real CCC and Party adapters. Neither authority service is
@@ -48,6 +50,12 @@ export const noticeSubjectOwnerFixture = (input: {
     resourceType: 'core.identity.legal-entity',
     tenantId: scope.tenantId,
   };
+  const principalRef = {
+    moduleId: 'core.identity',
+    resourceId: scope.principalId,
+    resourceType: 'core.identity.principal',
+    tenantId: scope.tenantId,
+  };
   const bindingRef = {
     moduleId: customerContextModule,
     resourceId: 'binding:notice-unit',
@@ -67,14 +75,80 @@ export const noticeSubjectOwnerFixture = (input: {
         enrollmentEvidenceRef: 'enrollment:notice-unit',
         freshness: freshness(customerContextModule, '2'),
         partyRef,
-        principalRef: {
-          moduleId: 'core.identity',
-          resourceId: scope.principalId,
-          resourceType: 'core.identity.principal',
-          tenantId: scope.tenantId,
-        },
+        principalRef,
         profileRef,
         sellingLegalEntityRef,
+      },
+    ],
+    [
+      'customer-profile-read',
+      {
+        _tag: 'PROFILE_AVAILABLE',
+        completeness: 'PARTIAL',
+        profile: {
+          createdAt: at,
+          kind: 'RETAIL',
+          profileRef,
+          revision: 3,
+          state: 'ACTIVE',
+          stateChangedAt: at,
+          subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
+          updatedAt: at,
+        },
+        provenance: [{ freshness: freshness(customerContextModule, '3'), projection: 'PROFILE' }],
+        unavailableSections: ['PARTY_IDENTITY', 'AUTHORIZATION', 'COMMERCE_SETTINGS'],
+      },
+    ],
+    [
+      'retail-principal-resolution',
+      {
+        _tag: 'RETAIL_PRINCIPAL_BOUND',
+        bindingRef,
+        profileRef,
+        provenance: [{ freshness: freshness(customerContextModule, '2'), projection: 'PROFILE' }],
+      },
+    ],
+    [
+      'retail-portal-profile-binding-read',
+      {
+        _tag: 'BINDING_AVAILABLE',
+        authorizationFreshness: freshness(customerContextModule, bindingMutation),
+        binding: {
+          authorizationOperation: 'grant',
+          authorizationState: 'ACTIVE',
+          bindingRef,
+          createdAt: at,
+          enrollmentAuthorityGroup: 'RETAIL_PORTAL_SELF_SERVICE',
+          enrollmentEvidenceRef: 'enrollment:notice-unit',
+          lastTransitionReason: 'Original unit owner binding',
+          principalRef,
+          profileRef,
+          revision: 2,
+          sellingLegalEntityRef,
+          state: 'ACTIVE',
+          updatedAt: at,
+        },
+        completeness: 'FULL',
+        grantedPermissions: ['retail.profile.read', consentPermission],
+        permissionsFreshness: freshness(customerContextModule),
+        provenance: [{ freshness: freshness(customerContextModule, '2'), projection: 'PROFILE' }],
+      },
+    ],
+    [
+      'retail-access-decision',
+      {
+        authorizationFreshness: freshness(customerContextModule, bindingMutation),
+        bindingRef,
+        bindingState: 'ACTIVE',
+        decision: { allowed: true, outcome: 'ALLOWED' },
+        evaluatedAt: at,
+        profileRef,
+        provenance: [
+          { freshness: freshness(customerContextModule, '2'), projection: 'PROFILE' },
+          { freshness: freshness(customerContextModule, bindingMutation), projection: 'RETAIL_BINDING' },
+          { freshness: freshness(customerContextModule), projection: 'OWNING_CAPABILITY' },
+        ],
+        requiredPermission: consentPermission,
       },
     ],
     [
@@ -112,8 +186,19 @@ export const noticeSubjectOwnerFixture = (input: {
     ],
   ]);
   const expectedRequests = new Map<string, object>([
-    ['party-detail', { partyRef }],
+    // Privacy names the Subject's Party; Commerce confirms the profile is that Party's.
     ['retail-consent-binding', { partyRef, profileRef }],
+    ['party-detail', { partyRef }],
+    [
+      'customer-profile-read',
+      {
+        authorizationSubject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
+        profileRef: { ...profileRef, kind: 'RETAIL' },
+      },
+    ],
+    ['retail-principal-resolution', { profileRef }],
+    ['retail-portal-profile-binding-read', { bindingRef, profileRef }],
+    ['retail-access-decision', { profileRef, requiredPermission: consentPermission }],
   ]);
   const calls: string[] = [];
   const correlations: string[] = [];

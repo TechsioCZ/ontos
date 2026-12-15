@@ -15,6 +15,9 @@
     "./context": "./src/context.ts",
     "./customer-enrollment-detail": "./src/customer-enrollment-detail.ts",
     "./customer-enrollments": "./src/customer-enrollments.ts",
+    "./portal-account": "./src/portal-account.ts",
+    "./portal-account-changes": "./src/portal-account-changes.ts",
+    "./portal-realm": "./src/portal-realm.ts",
     "./markets": "./src/markets.ts",
     "./annotations": "./src/annotations.ts",
     "./storefront-api": "./src/storefront-api.ts",
@@ -47,13 +50,20 @@
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./search": "./src/search.ts"
+    "./search": "./src/search.ts",
+    "./storefront-inquiries": "./src/storefront-inquiries.ts",
+    "./storefront-merchandise": "./src/storefront-merchandise.ts",
+    "./storefront-orders": "./src/storefront-orders.ts",
+    "./storefront-live-changes": "./src/storefront-live-changes.ts",
+    "./storefront-catalog-reads": "./src/storefront-catalog-reads.ts",
+    "./demo-storefront-groups": "./src/demo-storefront-groups.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },

@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import diagnosticsChannel from 'node:diagnostics_channel';
 
 // Exercise the installed framework, not a second implementation of its middleware.
 const fromTools = createRequire(import.meta.resolve('@modern-js/app-tools'));
@@ -22,8 +23,24 @@ const { injectResourcePlugin } =
   format === 'cjs'
     ? fromServer('@modern-js/server-core/node')
     : await import(pathToFileURL(path.join(root, 'dist', format, 'adapters/node/plugins/resource.mjs')).href);
+// Production installs the runtime extensions' render-resources plugin first: it sets the loading mode from the
+// environment and publishes each render bundle load on its diagnostics channel.
+const extensionRoot = path.resolve(path.dirname(fromTools.resolve('@modern-js/server-runtime-extensions')), '../..');
+const { injectRenderResourcesPlugin } =
+  format === 'cjs'
+    ? fromTools(path.join(extensionRoot, 'dist/cjs/render-resources/plugin.js'))
+    : await import(pathToFileURL(path.join(extensionRoot, 'dist/esm-node/render-resources/plugin.mjs')).href);
+const withRenderResources = (context) => {
+  injectRenderResourcesPlugin().setup({
+    getServerContext: () => context,
+    onPrepare: () => {},
+    updateServerContext: (patch) => Object.assign(context, patch),
+  });
+  return context;
+};
 const directory = await mkdtemp(path.join(tmpdir(), 'ontos-render-resources-'));
 const bundleSamples = [];
+diagnosticsChannel.channel('modern-js:server:render-bundle-load').subscribe((sample) => bundleSamples.push(sample));
 try {
   await mkdir(path.join(directory, 'bundles'));
   await writeFile(path.join(directory, 'index.html'), '<html>owner template</html>');
@@ -35,7 +52,7 @@ try {
     path.join(directory, 'bundles/index-server-loaders.js'),
     'exports.loadModules = async () => { globalThis.ontosLoaderLoads = (globalThis.ontosLoaderLoads || 0) + 1; return { fixture: true }; };',
   );
-  const context = {
+  const context = withRenderResources({
     distDirectory: directory,
     middlewares: [],
     renderMiddlewares: [],
@@ -48,7 +65,7 @@ try {
       },
     },
     routes: [{ bundle: 'bundles/index.js', entryName: 'index', entryPath: 'index.html', isSSR: true, urlPath: '/' }],
-  };
+  });
   let prepare;
   injectResourcePlugin().setup({
     getServerContext: () => context,
@@ -85,7 +102,7 @@ try {
     await prepareOther();
     assert.deepEqual(await (await app.request('/document')).json(), { owner: 'fixture' });
     assert.equal(bundleSamples.length, 2);
-    assert.ok(bundleSamples.every(sample => sample.requestPath === '/document' && sample.outcome === 'loaded' && sample.durationMs >= 0));
+    assert.ok(bundleSamples.every(sample => sample.triggerPath === '/document' && sample.outcome === 'loaded' && sample.durationMs >= 0));
     assert.equal(globalThis.ontosOtherRenderLoads, undefined);
   } else {
     assert.equal(context.renderMiddlewares.length, 0);
@@ -103,7 +120,7 @@ try {
   if (mode !== 'development') assert.equal(globalThis.ontosRenderLoads, 1);
   assert.equal(globalThis.ontosLoaderLoads, mode === 'development' ? 3 : 1);
   assert.equal(bundleSamples.length, mode === 'development' ? 6 : 2);
-  assert.ok(bundleSamples.every(sample => sample.requestPath === (mode === 'eager' ? undefined : '/document') && sample.outcome === 'loaded' && sample.durationMs >= 0));
+  assert.ok(bundleSamples.every(sample => sample.triggerPath === (mode === 'eager' ? '<startup>' : '/document') && sample.outcome === 'loaded' && sample.durationMs >= 0));
   assert.deepEqual(new Set(bundleSamples.map(sample => sample.filepath)), new Set([
     path.join(directory, 'bundles/index.js'), path.join(directory, 'bundles/index-server-loaders.js'),
   ]));
@@ -139,6 +156,7 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
         const result = yield* collectToolingProcess(
           ChildProcess.make(process.execPath, ['--input-type=module', '--eval', renderResourcesProbe, format, mode], {
             env: {
+              MODERN_SERVER_RENDER_RESOURCES: mode,
               NODE_ENV: mode === 'development' ? 'development' : 'production',
             },
             extendEnv: true,

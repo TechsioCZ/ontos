@@ -5,7 +5,6 @@ import type {
   MarketReadOperation,
   createMarketReadOperation,
   hasMarketData,
-  isMarketOwnerNotProvisioned,
   marketOfferOf,
   resolveActiveStorefrontMarket,
   resolveStorefrontMarket,
@@ -17,7 +16,7 @@ import type {
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   relayedAnswer,
   relayedRequest,
@@ -159,7 +158,6 @@ const CatalogQuery = Schema.Struct({ at: Schema.String });
 let market$: {
   createMarketReadOperation: typeof createMarketReadOperation;
   hasMarketData: typeof hasMarketData;
-  isMarketOwnerNotProvisioned: typeof isMarketOwnerNotProvisioned;
   marketOfferOf: typeof marketOfferOf;
   resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
   resolveStorefrontMarket: typeof resolveStorefrontMarket;
@@ -173,7 +171,7 @@ let catalogBody: Pick<typeof catalog, "associations" | "markets">;
 let failure: { _tag?: string; code: string; status: number } | null;
 let beforeOffer: ((marketId: string) => Promise<Response | undefined>) | null;
 const verifyGatewayRequest = (request: Request) => {
-  expect(new URL(request.url).pathname).toBe(RELAY_PATH);
+  expect(new URL(request.url).pathname).toBe(OWNER_DOUBLE_PATH);
   expect(request.method).toBe("POST");
   expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
 };
@@ -796,26 +794,6 @@ describe("before any market exists", () => {
       locale: "cs",
     });
   });
-
-  it.each([
-    [
-      "the market owner is not active (gateway audience rejected)",
-      400,
-      "GatewayAudienceInvalidProblem",
-    ],
-  ])(
-    "serves /cs without a market when %s, sharing the answer across operations",
-    async (_case: string, status: number, tag: string) => {
-      failure = { _tag: tag, code: "rejected", status };
-      expect(await market$.resolveStorefrontMarket("cs")).toEqual(unmarketed);
-      await network.idle();
-      // An audience rejection is definitive, not a transient read admission failure.
-      expect(catalogReads()).toBe(1);
-      expect(await market$.storefrontMarketKind("en")).toBe("unknown");
-      await network.idle();
-      expect(catalogReads()).toBe(1);
-    },
-  );
 
   it("reports a market owner outage instead of falling back", async () => {
     failure = { code: "down", status: 503 };

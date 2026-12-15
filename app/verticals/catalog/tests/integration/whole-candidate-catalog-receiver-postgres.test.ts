@@ -150,8 +150,8 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       (value) => value.close().pipe(Effect.orDie),
     );
     yield* provisionFixtureStaffSearch({
-      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       principalId: fixture.manager.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
       snapshot: composition,
       tenantId: fixture.tenantId,
     }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));

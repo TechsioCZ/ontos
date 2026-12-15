@@ -23,8 +23,8 @@ import {
   RecordsRequestSchema,
   RecordsResponseSchema,
 } from '../../verticals/merchandise/shared/apis/records.ts';
-import { MarketIdSchema, MarketSettingsSchema } from '../../verticals/merchandise/shared/domain/market-offers.ts';
-import { shownPhotosOf } from '../../verticals/merchandise/shared/domain/product-images.ts';
+import { MarketIdSchema, MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { shownPhotosOf } from '@app/merchandise-storefront-contracts/product-images';
 import {
   CatalogCategorySchema,
   ProductMetadataSchema,
@@ -32,7 +32,7 @@ import {
   ProductSchema,
   ProductIdReferenceSchema,
   VariantIdReferenceSchema,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   StorefrontApplicationsRequestSchema,
   StorefrontApplicationsResponseSchema,

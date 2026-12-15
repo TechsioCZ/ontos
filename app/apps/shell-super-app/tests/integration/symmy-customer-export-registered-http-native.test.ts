@@ -51,7 +51,7 @@ import {
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '@app/symmy-integration/api/manage-symmy-routes-action';
 import { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Effect, Redacted, Ref, Schema, Stream } from 'effect';
-import { Cookies, HttpBody, HttpClient } from 'effect/http';
+import { Cookies, HttpBody, HttpClient, HttpClientRequest } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
@@ -288,8 +288,16 @@ it.live(
       const humanHeaders = { origin: human.origin };
       const issuedCookies = Cookies.fromSetCookie(Redacted.value(human.cookie).split('; '));
       expect(Object.hasOwn(issuedCookies.cookies, '__Secure-better-auth.session_token')).toBe(true);
-      const humanCookies = yield* Ref.make<readonly Cookies.Cookie[]>(Object.values(issuedCookies.cookies));
-      const humanClient = HttpClient.withCookiesRef(client, humanCookies);
+      // The fixture supplies a Cookie header, not domain-scoped Set-Cookie records. Replay it only to this Shell.
+      const humanCookies = yield* Ref.make(issuedCookies);
+      const humanClient = client.pipe(
+        HttpClient.mapRequestEffect((request) =>
+          Ref.get(humanCookies).pipe(
+            Effect.map((cookies) => HttpClientRequest.setHeader(request, 'cookie', Cookies.toCookieHeader(cookies))),
+          ),
+        ),
+        HttpClient.tap((response) => Ref.update(humanCookies, (cookies) => Cookies.merge(cookies, response.cookies))),
+      );
       const selectCompany = (legalEntityId: string) =>
         Effect.gen(function* selectActualSessionCompany() {
           return yield* humanClient.post(`${compiled.origin}/shell-super-app-api/auth/legal-entity/switch`, {
@@ -837,6 +845,11 @@ it.live(
       const [finalJobs] = yield* admin<{ count: number }>`select count(*)::integer as count
       from symmy_integration.import_jobs where tenant_id=${tenantId}`;
       expect(finalJobs).toEqual({ count: 0 });
-    }).pipe(Effect.scoped, Effect.provide(customerFixtureServices), Effect.provide(UnrecordedStaffWritersLive)),
+    }).pipe(
+      Effect.scoped,
+      // The Privacy setup Actions write staff entries; this case proves the export, not a provisioned staff corpus.
+      Effect.provide(UnrecordedStaffWritersLive),
+      Effect.provide(customerFixtureServices),
+    ),
   300_000,
 );

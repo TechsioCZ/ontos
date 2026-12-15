@@ -82,6 +82,9 @@ const memoKey = (principal: TrustedPrincipalContext, compositionRevision: string
     principal.authContextRef ?? '',
     principal.authMethod,
     principal.authenticationNamespaceId ?? '',
+    // A connected application's admission is narrowed to its grant and decided for its operator.
+    principal.connection ?? null,
+    principal.delegatedByPrincipalId ?? '',
     principal.impersonatedByPrincipalId ?? '',
     principal.trustedStorefrontId ?? '',
     compositionRevision,

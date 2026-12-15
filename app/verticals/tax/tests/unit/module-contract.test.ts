@@ -103,7 +103,7 @@ describe('Tax module contract', () => {
         reason: expect.any(String),
         subject: 'identity',
         subjectWorkloadCallers: ['merchandise'],
-        subjectWorkloads: ['demo.storefront-client'],
+        subjectWorkloads: ['commerce.storefront-client', 'demo.storefront-client'],
       });
       expect(descriptor.legalEntityScope).toBe('required');
     }

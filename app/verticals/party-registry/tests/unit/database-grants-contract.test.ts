@@ -193,5 +193,6 @@ it('keeps every grant explained, qualified, unique and inside its declared schem
   }
   expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.schemas).not.toContain('contacts');
   expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.schemas).not.toContain('trust');
-  expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.routines).toEqual(STRUCTURED_SEARCH_STAFF_ROUTINES);
+  // The worker runs the Party unit's first staff search build and holds exactly the staff search routines.
+  expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.routines).toEqual([...STRUCTURED_SEARCH_STAFF_ROUTINES]);
 });

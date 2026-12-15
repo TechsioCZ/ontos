@@ -2,7 +2,7 @@
 // one draft sends.
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import type { ProductId, ShippingMethod, VariantId } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { moneyInputText } from '../../../../form-number.ts';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 

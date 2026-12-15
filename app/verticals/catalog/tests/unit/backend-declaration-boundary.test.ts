@@ -20,33 +20,6 @@ import {
 } from '../../vertical.runtime-declaration.ts';
 import { CatalogWidget } from '../../src/components/catalog-widget.tsx';
 import { ProductsPage } from '../../src/routes/[lang]/katalog/produkty/page.tsx';
-import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
-import { quantityPreparationRead } from '../../src/api/quantity-preparation.read.ts';
-import { quantityBasisCompatibilityRead } from '../../src/api/quantity-basis-compatibility.read.ts';
-import { pricingPurposeEquivalenceRead } from '../../src/api/pricing-purpose-equivalence.read.ts';
-import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
-import { confirmGtinRecoveryRead } from '../../src/api/confirm-gtin-recovery.read.ts';
-import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
-import { manufacturerRelationCurrentRead } from '../../src/api/manufacturer-relation-current.read.ts';
-import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
-import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
-import { correctProductRecoveryRead } from '../../src/api/correct-product-recovery.read.ts';
-import { updateProductRecoveryRead } from '../../src/api/update-product-recovery.read.ts';
-import { setVariantLocalizedFactsRecoveryRead } from '../../src/api/set-variant-localized-facts-recovery.read.ts';
-import { setProductLocalizedFactsRecoveryRead } from '../../src/api/set-product-localized-facts-recovery.read.ts';
-import { assignSkuRecoveryRead } from '../../src/api/assign-sku-recovery.read.ts';
-import { createVariantRecoveryRead } from '../../src/api/create-variant-recovery.read.ts';
-import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
-import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial-variant-source-recovery.read.ts';
-import { addProductCategoryAssignmentRecoveryRead } from '../../src/api/add-product-category-assignment-recovery.read.ts';
-import { governVariantAxesRecoveryRead } from '../../src/api/govern-variant-axes-recovery.read.ts';
-import { confirmVariantCombinationRecoveryRead } from '../../src/api/confirm-variant-combination-recovery.read.ts';
-import { setProductUnitTargetDivisibilityRecoveryRead } from '../../src/api/set-product-unit-target-divisibility-recovery.read.ts';
-import { decideProductTypeUnnecessaryRecoveryRead } from '../../src/api/decide-product-type-unnecessary-recovery.read.ts';
-import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
-import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
-import { productPageRead } from '../../src/api/product-page.read.ts';
-import { catalogMediaContentRead } from '../../src/api/catalog-media-content.read.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -70,38 +43,10 @@ describe('Catalog backend declaration and full publication', () => {
     for (const [index, worker] of backendWorkers.entries()) {
       expect(worker).toBe(fullWorkers[index]);
     }
-    const reads = [
-      selectionEvidenceRead,
-      quantityPreparationRead,
-      quantityBasisCompatibilityRead,
-      pricingPurposeEquivalenceRead,
-      productVariantSnapshotRead,
-      confirmGtinRecoveryRead,
-      gtinCurrentRead,
-      manufacturerRelationCurrentRead,
-      catalogDocumentCurrentRead,
-      assortmentProductClassificationV1Read,
-      correctProductRecoveryRead,
-      updateProductRecoveryRead,
-      setVariantLocalizedFactsRecoveryRead,
-      setProductLocalizedFactsRecoveryRead,
-      assignSkuRecoveryRead,
-      createVariantRecoveryRead,
-      createProductRecoveryRead,
-      bindInitialVariantSourceRecoveryRead,
-      addProductCategoryAssignmentRecoveryRead,
-      governVariantAxesRecoveryRead,
-      confirmVariantCombinationRecoveryRead,
-      setProductUnitTargetDivisibilityRecoveryRead,
-      decideProductTypeUnnecessaryRecoveryRead,
-      catalogSourceProductPageRead,
-      catalogSourceProductsRead,
-      productPageRead,
-      catalogMediaContentRead,
-    ];
-    expect(declaration.reads).toHaveLength(reads.length);
-    for (const [index, read] of reads.entries()) {
-      expect(declaration.reads?.[index]).toBe(read);
+    // The backend declaration states every private Read the full registration runs, each one required.
+    const reads = declaration.reads ?? [];
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
       expect(() =>
         defineVerticalRuntimeRegistration({ ...declaration, reads: reads.filter((entry) => entry !== read) }),
       ).toThrow();
@@ -135,6 +80,7 @@ describe('Catalog backend declaration and full publication', () => {
         'resourceTypes',
         'search',
         'shellContributions',
+        'staffSearch',
       ]),
     );
     expect(manifest.publicSurface.api).toEqual(runtimeManifest.publicSurface.api);

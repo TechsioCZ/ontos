@@ -18,5 +18,4 @@ export const closedAssortmentBoundaryResourceDescriptor = {
   key: 'commerce.assortment.closed-assortment-boundary',
   label: 'Closed Assortment Boundary',
   owningModuleId: 'commerce.assortment',
-  recordPage: { none: 'Assortment has no Shell page for a closed assortment boundary yet.' },
 } as const satisfies OntosResourceType;

@@ -1,9 +1,18 @@
 // Market projection of storefront product records and orders: prices converted into the market currency
 // (shared/domain/market-offers.ts) and the per-market offer a storefront order is checked against.
 import { Option } from 'effect';
-import type { MarketId, MarketPricing, OrderMarket, StorefrontMarket } from '../../shared/domain/market-offers.ts';
-import { convertGrossMinor } from '../../shared/domain/market-offers.ts';
-import type { ProductRecord, SearchVariantOffer, VariantRecord } from '../../shared/domain/merchandise-model.ts';
+import type {
+  MarketId,
+  MarketPricing,
+  OrderMarket,
+  StorefrontMarket,
+} from '@app/merchandise-storefront-contracts/market-offers';
+import { convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import type {
+  ProductRecord,
+  SearchVariantOffer,
+  VariantRecord,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
 type PriceTiers = NonNullable<ProductRecord['priceTiers']>;
 

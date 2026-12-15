@@ -96,7 +96,7 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
         ...options,
       },
     );
-    const requestContext = yield* Layer.build(Layer.mergeAll(gateway.requestLayer, UnrecordedStaffWritersLive));
+    const requestContext = yield* Layer.build(Layer.merge(gateway.requestLayer, UnrecordedStaffWritersLive));
     const router = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(

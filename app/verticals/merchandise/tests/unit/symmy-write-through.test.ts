@@ -25,8 +25,8 @@ import { claimKeptDraft, observeKeptDraft, persistKeptDraft, reloadKeepingDrafts
 import type { RecordStockMovementResultSchema } from '../../shared/actions/record-stock-movement.ts';
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
-import { checkedStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { checkedStockDelta, normalizeQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import { runStockProjection } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { MovementForm } from '../../src/routes/[lang]/provoz/produkty/product-movements.tsx';
 import { VariantsPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop.tsx';

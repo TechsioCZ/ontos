@@ -13,8 +13,8 @@ import {
   isOfferedInMarket,
   normalizeExchangeRate,
   offeredByDefault,
-} from '../../shared/domain/market-offers.ts';
-import { EntityIdSchema } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
+import { EntityIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   deleteExceptionsEqualTo,
   deleteMarket,

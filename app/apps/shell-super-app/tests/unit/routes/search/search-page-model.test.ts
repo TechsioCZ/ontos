@@ -7,13 +7,11 @@ import {
   ResourceIdSchema,
   ShellReloadRequiredProblemSchema,
   ShellTargetForbiddenProblemSchema,
-  TenantIdSchema,
 } from '../../../../shared/browser-api.ts';
-import type { OntosSearchResponse, OntosSearchResult } from '../../../../shared/browser-api.ts';
+import type { OntosSearchReadInput, OntosSearchResponse, OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { resetBrowserSessionCache } from '../../../../src/routes/[lang]/home-page-model.ts';
-import { groupSearchResults, loader } from '../../../../src/routes/[lang]/search/search-page-model.ts';
+import { groupSearchResults, loader, searchPageHref } from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import {
-  adaSelectingCompany,
   adaSignedIn,
   makeShellBff,
   shellCompositionRevision,
@@ -21,126 +19,116 @@ import {
 } from '../../../support/shell-bff-double.ts';
 import type { ShellBffScript } from '../../../support/shell-bff-double.ts';
 
-const hit = (moduleId: string, title: string): OntosSearchResult => ({
+const hit = (moduleId: string, resourceId: string, title: string): OntosSearchResult => ({
   kind: 'resource',
+  opens: { kind: 'record-view' },
   ref: {
     moduleId: Schema.decodeUnknownSync(ModuleIdSchema)(moduleId),
-    resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(title),
+    resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
     resourceType: `${moduleId}.record`,
-    tenantId: Schema.decodeUnknownSync(TenantIdSchema)('00000000-0000-4000-8000-000000000101'),
   },
   title,
 });
-const response: OntosSearchResponse = {
-  partial: false,
-  reports: [],
-  results: [hit('demo.crm', 'Morava')],
-  total: 1,
-};
-const searchBff = (
-  search: NonNullable<ShellBffScript['search']> = () => Effect.succeed(response),
-  session: Parameters<typeof signedInShellReads>[0] = adaSignedIn,
-) => makeShellBff({ ...signedInShellReads(session), search });
-const request = (query: string) => new Request(`https://ontos.test/en/search?q=${encodeURIComponent(query)}`);
 
-test('groups keep the first-hit ranking and use navigation labels with an id fallback', () => {
-  const first = hit('work.tasks', 'First task');
-  const second = hit('demo.crm', 'Customer');
-  const third = hit('work.tasks', 'Second task');
-  expect(groupSearchResults([first, second, third], [{ label: 'Tasks', moduleId: 'work.tasks' }])).toEqual([
-    { label: 'Tasks', moduleId: 'work.tasks', results: [first, third] },
-    { label: 'demo.crm', moduleId: 'demo.crm', results: [second] },
+const answered = (results: readonly OntosSearchResult[], next?: string): OntosSearchResponse =>
+  next === undefined
+    ? { partial: false, reports: [], results, total: results.length }
+    : { next, partial: false, reports: [], results, total: results.length + 1 };
+
+test('hits group by module in the order their first hit ranks, labelled by navigation or by module id', () => {
+  const groups = groupSearchResults(
+    [hit('demo.crm', 'c-1', 'Client'), hit('work.tasks', 't-1', 'Task'), hit('demo.crm', 'c-2', 'Second client')],
+    [{ label: 'CRM', moduleId: 'demo.crm' }],
+  );
+  expect(groups.map(({ label, results }) => [label, results.map(({ title }) => title)])).toEqual([
+    ['CRM', ['Client', 'Second client']],
+    ['work.tasks', ['Task']],
   ]);
-  expect(groupSearchResults([], [{ label: 'Tasks', moduleId: 'work.tasks' }])).toEqual([]);
 });
 
-it.live('the browser loader sends the trimmed query and current composition through the real client', () => {
-  const bff = searchBff();
-  return Effect.gen(function* browserSearch() {
+test('the next-page href keeps the query and carries the opaque continuation', () => {
+  expect(searchPageHref('/en/search', 'novák & co', 'opaque_1')).toBe('/en/search?cursor=opaque_1&q=nov%C3%A1k+%26+co');
+});
+
+/** A signed-in browser whose BFF answers each search with `answer` and records the payloads it received, in order. */
+const searchBff = (answer: ShellBffScript['search']) => {
+  const payloads: OntosSearchReadInput[] = [];
+  const bff = makeShellBff({
+    ...signedInShellReads(adaSignedIn),
+    search: (payload) =>
+      Effect.suspend(() => {
+        payloads.push(payload);
+        return answer === undefined ? Effect.die('unscripted search') : answer(payload);
+      }),
+  });
+  return { ...bff, payloads };
+};
+
+const load = (url: string) =>
+  Effect.gen(function* loadSearchPage() {
     yield* resetBrowserSessionCache;
-    const model = yield* Effect.promise(() => loader({ request: request('  Morava  ') }));
-    expect(bff.requests.filter(({ endpoint }) => endpoint === 'search').map(({ body }) => body)).toEqual([
-      { compositionRevision: shellCompositionRevision, query: 'Morava' },
-    ]);
-    expect(model).toMatchObject({ query: 'Morava', response, state: 'ready' });
+    return yield* Effect.promise(() => loader({ request: new Request(url) }));
+  });
+
+it.live('a query is searched once and the answer is shown with its next-page link', () => {
+  const bff = searchBff(() => Effect.succeed(answered([hit('demo.crm', 'c-1', 'Morava a.s.')], 'opaque_2')));
+  return Effect.gen(function* browserSearch() {
+    const model = yield* load('https://ontos.test/en/search?q=%20Morava%20');
+    expect(bff.payloads).toEqual([{ compositionRevision: shellCompositionRevision, query: 'Morava' }]);
+    expect(model).toMatchObject({
+      nextPageHref: '/en/search?cursor=opaque_2&q=Morava',
+      query: 'Morava',
+      state: 'ready',
+    });
+    expect(model.state === 'ready' ? model.response.results.map(({ title }) => title) : []).toEqual(['Morava a.s.']);
   }).pipe(Effect.provide(bff.browser));
 });
 
-it.live('an empty query returns an empty page without asking search', () => {
-  const bff = searchBff();
-  return Effect.gen(function* emptySearch() {
-    yield* resetBrowserSessionCache;
-    const model = yield* Effect.promise(() => loader({ request: request('   ') }));
+it.live('the continuation of the URL is sent with the same query', () => {
+  const bff = searchBff(() => Effect.succeed(answered([])));
+  return Effect.gen(function* continuedSearch() {
+    const model = yield* load('https://ontos.test/en/search?q=Morava&cursor=opaque_2');
+    expect(bff.payloads).toEqual([
+      { compositionRevision: shellCompositionRevision, cursor: 'opaque_2', query: 'Morava' },
+    ]);
+    expect(model).toMatchObject({ query: 'Morava', state: 'ready' });
+    expect(model).not.toHaveProperty('nextPageHref');
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.live('a page without a query asks nothing and is ready with an empty answer', () => {
+  const bff = searchBff(() => Effect.die('a blank query must not search'));
+  return Effect.gen(function* blankSearch() {
+    const model = yield* load('https://ontos.test/en/search?q=%20%20');
+    expect(bff.payloads).toEqual([]);
     expect(model).toMatchObject({
       query: '',
       response: { partial: false, reports: [], results: [], total: 0 },
       state: 'ready',
     });
-    expect(bff.requests.filter(({ endpoint }) => endpoint === 'search')).toEqual([]);
   }).pipe(Effect.provide(bff.browser));
 });
 
-for (const session of [{ state: 'anonymous' } as const, adaSelectingCompany]) {
-  it.live(`a ${session.state} session cannot issue a search`, () => {
-    const bff = searchBff(undefined, session);
-    return Effect.gen(function* missingContext() {
-      yield* resetBrowserSessionCache;
-      const model = yield* Effect.promise(() => loader({ request: request('Morava') }));
-      expect(model.state).toBe('selection_required');
-      expect(bff.requests.filter(({ endpoint }) => endpoint === 'search')).toEqual([]);
-    }).pipe(Effect.provide(bff.browser));
+it.live('a stale release asks for a reload and a refused search is unavailable, never an empty answer', () => {
+  const reload = Schema.decodeUnknownSync(ShellReloadRequiredProblemSchema)({
+    _tag: 'ShellReloadRequiredProblem',
+    detail: 'The composition changed.',
+    status: 409,
+    title: 'Reload required',
+    type: 'https://ontos.dev/problems/reload-required',
   });
-}
-
-it.live('a forbidden search fails closed without displaying a ready response', () => {
-  const bff = searchBff(() =>
-    Effect.fail(
-      ShellTargetForbiddenProblemSchema.make({
-        detail: 'Search is not granted.',
-        status: 403,
-        title: 'Forbidden',
-        type: 'about:blank',
-      }),
-    ),
-  );
-  return Effect.gen(function* forbiddenSearch() {
-    yield* resetBrowserSessionCache;
-    const model = yield* Effect.promise(() => loader({ request: request('Morava') }));
-    expect(model).toMatchObject({ query: 'Morava', state: 'unavailable' });
-    expect(model).not.toHaveProperty('response');
-  }).pipe(Effect.provide(bff.browser));
-});
-
-it.live('a composition change asks for reload instead of presenting stale results', () => {
-  const bff = searchBff(() =>
-    Effect.fail(
-      ShellReloadRequiredProblemSchema.make({
-        detail: 'The composition changed.',
-        status: 409,
-        title: 'Reload required',
-        type: 'about:blank',
-      }),
-    ),
-  );
-  return Effect.gen(function* changedComposition() {
-    yield* resetBrowserSessionCache;
-    const model = yield* Effect.promise(() => loader({ request: request('Morava') }));
-    expect(model.state).toBe('reload_required');
-    expect(model).not.toHaveProperty('response');
-  }).pipe(Effect.provide(bff.browser));
-});
-
-it.live('partial coverage reports and the exact total survive the browser contract', () => {
-  const partial: OntosSearchResponse = {
-    ...response,
-    partial: true,
-    reports: [{ moduleId: ModuleIdSchema.make('work.tasks'), state: 'not-ready' }],
-    total: 17,
-  };
-  const bff = searchBff(() => Effect.succeed(partial));
-  return Effect.gen(function* partialSearch() {
-    yield* resetBrowserSessionCache;
-    const model = yield* Effect.promise(() => loader({ request: request('Morava') }));
-    expect(model).toMatchObject({ response: partial, state: 'ready' });
+  const forbidden = Schema.decodeUnknownSync(ShellTargetForbiddenProblemSchema)({
+    _tag: 'ShellTargetForbiddenProblem',
+    detail: 'The principal cannot search here.',
+    status: 403,
+    title: 'Shell target forbidden',
+    type: 'https://ontos.dev/problems/shell-target-forbidden',
+  });
+  const failures = [reload, forbidden];
+  const bff = searchBff(() => Effect.fail(failures.shift() ?? forbidden));
+  return Effect.gen(function* refusedSearch() {
+    expect(yield* load('https://ontos.test/en/search?q=Morava')).toMatchObject({ state: 'reload_required' });
+    expect(yield* load('https://ontos.test/en/search?q=Morava')).toMatchObject({ state: 'unavailable' });
+    expect(bff.payloads).toHaveLength(2);
   }).pipe(Effect.provide(bff.browser));
 });

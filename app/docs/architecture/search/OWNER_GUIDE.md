@@ -54,11 +54,20 @@ which decide it at the instant asked.
 A hit opens where its resource type says: `recordPage` on the resource type descriptor names the module's own page
 contribution that shows one record and how that page takes the record's ID, in its route
 (`{ page, parameter: { in: 'path', name: 'orderId' } }` for `/prodej/objednavky/:orderId`) or in its query
-(`{ in: 'query', name: 'documentId' }`). An ID stored as `<company>.<id>` adds `recordId: 'company-prefixed'`. A
-type with no such page declares `{ none: '<why>' }`; the Shell then opens its own record view when the module
-contributes a `resourceDetails` read for the type, and otherwise shows the hit without a link. The module manifest
-rejects a page that is not the module's own or whose route does not take exactly that parameter, and
-`scripts/staff-search-record-pages.test.mts` fails for a searchable unit whose type declares neither.
+(`{ in: 'query', name: 'documentId' }`). An ID stored as `<company>.<id>` adds `recordId: 'company-prefixed'`.
+
+A type without a page of its own opens in the Shell's record view. The module contributes it in
+`shellContributions.resourceDetails` with `shellRecordViewContribution(<its detail read>, '<resource type>', view)`:
+the Shell asks that read through the module's BFF as the caller, so the read's own access declaration and field read
+groups decide what the page shows, and its 403 and 404 are the page's. `view.request` names the read's input: `'ref'`
+or `'id'` (or `'refs'`/`'ids'` for a one-item list) for the record, `'now'` for the current instant, `{ value }` for a
+fixed value. `view.record` is the dotted path of the record in the answer (`0`/`last` pick a list item) and
+`view.title` its title field; the page shows every other plain field the read returned. Declaring a view whose input
+the read does not accept fails when the module is defined.
+
+A type whose owner has no read of the record alone declares `{ none: '<why>' }` and its hits show without a link. The
+module manifest rejects a page that is not the module's own or whose route does not take exactly that parameter, and
+`scripts/staff-search-record-pages.test.mts` fails for a searchable unit that opens nowhere without saying why.
 
 ## 2. Generate the contribution
 

@@ -1,4 +1,5 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
@@ -93,6 +94,7 @@ const SETTLE_POLL_ATTEMPTS = 2400;
 export const observeCustomerFixtureUntil = <Value, Failure, Requirements>(
   observe: Effect.Effect<Value, Failure, Requirements>,
   ready: (value: Value) => boolean,
+  stage = 'customer owner dependency graph',
 ) =>
   Effect.gen(function* observeCustomerJob() {
     for (let attempt = 0; attempt < SETTLE_POLL_ATTEMPTS; attempt += 1) {
@@ -102,7 +104,7 @@ export const observeCustomerFixtureUntil = <Value, Failure, Requirements>(
       }
       yield* Effect.sleep(Duration.millis(50));
     }
-    return yield* unavailable('The actual customer owner dependency graph did not settle');
+    return yield* unavailable(`The actual ${stage} did not settle`);
   });
 
 const assignmentAction = 'commerce.customer-context.assign-customer-price-group';
@@ -325,6 +327,12 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, runtime, tenantId });
+    yield* provisionFixtureStaffSearch({
+      principalId: systemId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot,
+      tenantId,
+    });
     for (const principalId of [integration.principalId, systemId]) {
       for (const workload of configuration.workloads) {
         const bindingId = yield* uuid;

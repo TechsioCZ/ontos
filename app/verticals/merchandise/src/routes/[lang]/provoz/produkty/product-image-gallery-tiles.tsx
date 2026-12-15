@@ -6,7 +6,7 @@ import { Meter } from '@techsio/ui-kit/atoms/meter';
 import { surfaceTileClassName } from '@app/admin-ui';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import type { DragEvent } from 'react';
-import type { ProductId } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { GalleryTranslate, PendingUpload } from './product-image-gallery-model.ts';
 import { useImageSource } from './product-image-source.ts';
 

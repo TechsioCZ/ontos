@@ -17,7 +17,7 @@ import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-co
 import { loadDatabaseConnectionPair, SHELL_GATEWAY_ISSUER_IDENTITY } from '@app/core-runtime';
 import type { DatabaseIdentity, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -488,6 +488,13 @@ const makeTemporalNative = Effect.fn('TemporalNative.make')(function* makeTempor
     }),
     (resource) => Effect.orDie(resource.close()),
   );
+  // The receiver creates a Party through its real owner, which writes the staff index in the same transaction.
+  yield* provisionFixtureStaffSearch({
+    principalId: fixture.manager.principalId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+    snapshot,
+    tenantId: fixture.tenantId,
+  });
   const actor = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const authority = yield* makeAuthority(
     actor,

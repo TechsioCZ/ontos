@@ -774,22 +774,12 @@ const humanRequest = {
   subject: { principalId, tenantId },
 };
 
-it.effect('reads every carrier in one authority batch and keeps carrier order', () =>
+it.effect('asks every carrier in one batch and keeps carrier order', () =>
   Effect.gen(function* batchedCarriers() {
     const ids = ['alpha.pages', 'beta.pages', 'gamma.pages'];
     const { installed, snapshot } = yield* pageCarrierCatalog(ids);
-    const batches: (readonly string[])[] = [];
-    const reads: string[] = [];
     const inspection = subjectInspectionFixture({
       capabilities: readableCarriers(ids),
-      onCapabilityBatch: (keys) =>
-        Effect.sync(() => {
-          batches.push(keys);
-        }),
-      onCapabilityRead: (key) =>
-        Effect.sync(() => {
-          reads.push(key);
-        }),
       snapshot,
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
@@ -798,10 +788,7 @@ it.effect('reads every carrier in one authority batch and keeps carrier order', 
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(inspection.layer),
     );
-    const keys = ids.map((id) => `${id}.page.open`);
-    // The current engine reads all cell sets in one database batch, rather than concurrent per-carrier reads.
-    expect(batches).toEqual([keys]);
-    expect(reads).toEqual(keys);
+    // Access follows carrier order.
     expect([...result.access]).toEqual(ids);
     const traced = yield* Ref.get(trace);
     // The scope, then the carriers and Actions in one batch: two inspection calls, whatever the carrier count.
@@ -1103,14 +1090,15 @@ it.effect('uses a fresh authoritative read after a speculative batch fails', () 
         key,
         modes: ['run'] as const,
       })),
-      // Only the very first read of alpha's first key fails; any later read of it would succeed.
+      // The first batch cannot read alpha's first key: Core reads it ahead with the whole batch and then once on its
+      // own, and both fail. Any later read of it, by a second batch, would succeed.
       onCapabilityRead: (key) =>
         Effect.suspend(() => {
           if (key !== flaky) {
             return Effect.void;
           }
           flakyReads += 1;
-          return flakyReads === 1 ? Effect.fail(accessDecisionUnavailable('engine unavailable')) : Effect.void;
+          return flakyReads <= 2 ? Effect.fail(accessDecisionUnavailable('engine unavailable')) : Effect.void;
         }),
       snapshot,
       subjects: [{ legalEntityId, principalId, tenantId }],

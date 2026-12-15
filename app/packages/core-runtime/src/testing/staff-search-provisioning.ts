@@ -42,20 +42,22 @@ export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconci
   );
 });
 
-/** `reconcileFixtureStaffSearch` over the fixture's admin connection, for the published `snapshot`. */
+/**
+ * `reconcileFixtureStaffSearch` over the fixture's shared runtime connection, for the published `snapshot`. The
+ * reconcile installs a scope, and only an enrolled session-setting login installs one: an admin login has no
+ * scope authority.
+ */
 export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provision')(function* provision(input: {
-  readonly adminConnectionString: Redacted.Redacted;
-  /** The identities the admin connection's scoped writes are verified against; by default none beyond Core's own. */
-  readonly enrollment?: DatabaseIdentityEnrollment;
   readonly principalId: string;
+  /** The shared runtime login (`ontos_runtime`) of the fixture database. */
+  readonly runtimeConnectionString: Redacted.Redacted;
   readonly snapshot: ActiveApplicationCompositionSnapshot;
   readonly tenantId: string;
 }) {
-  const enrollment = input.enrollment ?? defineDatabaseIdentityEnrollment([]);
   const { composition, configuration } = yield* Effect.all(
     {
       composition: buildApplicationCompositionCatalog(input.snapshot.composition),
-      configuration: parseDatabaseConfig({ DATABASE_URL: Redacted.value(input.adminConnectionString) }),
+      configuration: parseDatabaseConfig({ DATABASE_URL: Redacted.value(input.runtimeConnectionString) }),
     },
     { concurrency: 1 },
   );
@@ -64,7 +66,7 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
       Effect.flatMap(({ executor }) =>
         reconcileFixtureStaffSearch(executor, {
           composition,
-          enrollment,
+          enrollment: defineDatabaseIdentityEnrollment([]),
           principalId: input.principalId,
           tenantId: input.tenantId,
         }),

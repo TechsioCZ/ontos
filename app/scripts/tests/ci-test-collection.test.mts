@@ -178,6 +178,26 @@ const akrosBrowserManualReason =
   'Manual AKROS browser suite against an operator-prepared site and shared browser; no CI job invokes test:browser.';
 const manual = new Map([
   ...[
+    'content-acceptance.test.mts',
+    'support/content-acceptance-clients.spec.mts',
+    'support/content-acceptance-journeys.spec.mts',
+    'support/content-acceptance-outbox.spec.mts',
+    'support/content-acceptance-processes.spec.mts',
+    'support/content-acceptance-relay.spec.mts',
+    'support/content-acceptance-world.spec.mts',
+  ].map((file): [string, string] => [
+    `scripts/integration/${file}`,
+    "The Content acceptance needs the Core Media object store demo's CI does not provision; run-integration-suites.sh excludes it.",
+  ]),
+  ...[
+    'scripts/integration/support/invitation-restart-worker.spec.mts',
+    'verticals/commerce-customer-context/tests/support/invitation-communications-world.spec.ts',
+    'verticals/commerce-customer-context/tests/support/invitation-owner-reads.spec.ts',
+  ].map((file): [string, string] => [
+    file,
+    'Support world loaded through a package testing export or as a child worker by the invitation communications suites, not a suite of its own.',
+  ]),
+  ...[
     'commerce-storefront',
     'commerce',
     'communications',
@@ -601,6 +621,7 @@ const understoodAndLists = new Set([
   contentIntegrationCommand,
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration',
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration',
   'ultramodern-create ultramodern typecheck --project tests/tsconfig.json && ultramodern-create ultramodern typecheck --project tests/client-runtime-types.tsconfig.json',
 ]);
 const supportedDoubleQuote = (literal: string, terminalExec: boolean) =>

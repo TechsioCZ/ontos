@@ -11,7 +11,7 @@ import { Config, Console, Effect, Layer, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
-import { AKROS_LEGAL_ENTITY_ID, DEMO_TENANT_ID, isTestRecipient } from '@app/email-delivery/contract';
+import { AKROS_LEGAL_ENTITY_ID, DEMO_TENANT_ID, isTestRecipient } from '@app/email-dispatch/contract';
 
 export const MailpitMessageSchema = Schema.Struct({
   Created: Schema.String,

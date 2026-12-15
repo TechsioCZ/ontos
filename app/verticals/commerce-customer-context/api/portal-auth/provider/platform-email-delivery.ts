@@ -1,6 +1,6 @@
 import { EmailDeliveryService } from '@app/email-delivery/server';
 import type { EmailDeliveryError, EmailDeliveryMessage, EmailDeliveryReceipt } from '@app/email-delivery/server';
-import { emailEnvironment, emailTransport } from '@app/email-delivery/transport';
+import { emailEnvironment, emailTransport } from '@app/email-dispatch/transport';
 import { Config, ConfigProvider, Effect, Layer, Option, Schema, String as EffectString } from 'effect';
 
 /** Portal mail goes out as the deployment's own sender: `ONTOS_EMAIL_FROM` on a Worker, the SMTP sender on Node. */

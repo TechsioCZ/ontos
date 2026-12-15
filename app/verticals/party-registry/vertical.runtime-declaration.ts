@@ -8,6 +8,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
@@ -41,6 +42,8 @@ import { ContactPointOriginalEmailApi } from './shared/apis/contact-point-origin
 import { contactPointOriginalEmailRead } from './src/api/contact-point-original-email.read.ts';
 import { correctPartyFactAction } from './src/actions/correct-party-fact.action.ts';
 import { counterpartyCreateAction } from './src/actions/counterparty-create.action.ts';
+import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
+import { counterpartyCurrentRead } from './src/api/counterparty-current.read.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
 import { CounterpartyIdentitiesApi } from './shared/apis/counterparty-identities.ts';
 import { counterpartyIdentitiesRead } from './src/api/counterparty-identities.read.ts';
@@ -243,6 +246,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'ares-lookup': AresLookupApi,
       'contact-point-counterparty-link': ContactPointCounterpartyLinkApi,
       'contact-point-original-email': ContactPointOriginalEmailApi,
+      'counterparty-current': CounterpartyCurrentApi,
       'counterparty-identities': CounterpartyIdentitiesApi,
       'counterparty-migration-correlation': CounterpartyMigrationCorrelationApi,
       'counterparty-organization-ico-facts': CounterpartyOrganizationIcoFactsApi,
@@ -328,6 +332,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'contact-point-original-email',
         operationKey: 'contactPointOriginalEmail.execute',
         registration: contactPointOriginalEmailRead,
+      },
+      {
+        apiKey: 'counterparty-current',
+        operationKey: 'counterpartyCurrent.execute',
+        registration: counterpartyCurrentRead,
       },
       {
         apiKey: 'counterparty-identities',
@@ -577,7 +586,13 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(partyDetailRead, 'party.registry.party', {
+          record: 'party',
+          request: { partyRef: 'ref' },
+          title: 'displayName',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         searchContribution({
@@ -696,7 +711,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: 'privacy.core',
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -942,6 +957,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     // <generated-module-registration-reads>
     contactPointCounterpartyLinkRead,
     contactPointOriginalEmailRead,
+    counterpartyCurrentRead,
     counterpartyIdentitiesRead,
     counterpartyMigrationCorrelationRead,
     counterpartyOrganizationIcoFactsRead,

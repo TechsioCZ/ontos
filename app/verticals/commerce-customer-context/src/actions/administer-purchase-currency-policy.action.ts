@@ -17,7 +17,7 @@ import {
   outboxProducerModuleKey as MODULE_KEY,
   outboxTopic as EVENT_TYPE,
 } from '../../shared/outbox/commerce-customer-context-purchase-currency-policy-changed.ts';
-import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
+import { customerCommercePolicyAdministrationServiceOver } from '../services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationService } from '../services/customer-commerce-policy-administration.service.ts';
 import { createAdministerPurchaseCurrencyPolicyCommerceCustomerContextPurchaseCurrencyPolicyChangedOutboxMessage as createOutboxMessage } from './administer-purchase-currency-policy-commerce-customer-context-purchase-currency-policy-changed.outbox-message.ts';
 
@@ -150,7 +150,7 @@ export const administerPurchaseCurrencyPolicyAction = defineAction(
     schemaVersion: '1',
   },
   handleAdministerPurchaseCurrencyPolicy,
-  (transaction, scope) => customerCommercePolicyAdministrationServiceFactory(transaction, scope),
+  (transaction, scope) => customerCommercePolicyAdministrationServiceOver(transaction, scope),
 );
 
 // <generated-outbox-message-exports>

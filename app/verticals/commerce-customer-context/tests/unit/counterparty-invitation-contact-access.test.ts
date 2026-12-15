@@ -19,7 +19,7 @@ import {
 import { NodeCrypto } from '@effect/platform-node';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -294,8 +294,11 @@ it.effect('asks only the one Read the rule names and answers which rule admitted
         Effect.map((admitted) => ({ admitted, asked: [...asked] })),
       );
     };
-    expect(yield* ask('COMPANY_TIE')).toStrictEqual({ admitted: 'COMPANY_TIE', asked: ['link'] });
-    expect(yield* ask('PARTY_READ')).toStrictEqual({ admitted: 'PARTY_READ', asked: ['contact'] });
+    expect(yield* ask('COMPANY_TIE')).toStrictEqual({ admitted: { rule: 'COMPANY_TIE' }, asked: ['link'] });
+    expect(yield* ask('PARTY_READ')).toStrictEqual({
+      admitted: { rule: 'PARTY_READ', validFrom: DateTime.toEpochMillis(detail.validFrom), validUntil: Infinity },
+      asked: ['contact'],
+    });
   }),
 );
 
@@ -313,6 +316,6 @@ it.effect('admits a staff inviter through a contact they may read that is not ti
       inviter: { principalId: '30000000-0000-4000-8000-000000000001', tenantId },
       scope: { kind: 'counterparty' },
     });
-    expect(admitted).toBe('PARTY_READ');
+    expect(admitted.rule).toBe('PARTY_READ');
   }),
 );

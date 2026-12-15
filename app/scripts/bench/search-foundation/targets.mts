@@ -13,9 +13,10 @@ import { GatewayContextResponseSchema } from '../../../packages/shared-contracts
 import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
 import type { OperatorOperation, StaffAccount, StaffRef } from './manifest.mts';
-import type { AttemptOutcome, AttemptRecord } from './measure.mts';
+import type { AttemptOutcome, AttemptRecord, CapacityStop, MeasuredAttempt } from './measure.mts';
 import { judgeAnswer } from './oracles.mts';
-import type { ScheduledAttempt } from './schedule.mts';
+import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT } from './schedule.mts';
+import type { ScheduledAttempt, ScheduleSegment } from './schedule.mts';
 
 /*
  * The real entries the capacity job measures, to the last byte: the Commerce Storefront API edge (D24 identity: the
@@ -490,31 +491,148 @@ const prepareSend = (
     }),
   );
 
+/** Error texts of a connection the server or a proxy closed mid-exchange: counted as resets, apart from other faults. */
+const RESET = /ECONNRESET|EPIPE|UND_ERR_SOCKET|other side closed|socket hang up|connection reset/iu;
+
+/** One link of an error's cause chain: what tells a reset apart, and where the chain goes on. */
+const CauseLinkSchema = Schema.Struct({
+  cause: Schema.optionalKey(Schema.Unknown),
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.Unknown),
+});
+const decodeCauseLink = Schema.decodeUnknownOption(CauseLinkSchema);
+
+/** The messages and codes along a failure's cause chain (at most six links deep). */
+const causeText = (error: HttpClientError.HttpClientError): string => {
+  const parts: string[] = [];
+  let links = [decodeCauseLink(error)];
+  for (let depth = 0; depth < 6; depth += 1) {
+    const present = links.flatMap((link) => Option.toArray(link));
+    parts.push(...present.flatMap(({ code = '', message = '' }) => [message, code]));
+    links = present.flatMap(({ cause, reason }) => [decodeCauseLink(cause), decodeCauseLink(reason)]);
+  }
+  return parts.join(' ');
+};
+
+export const transportOutcome = (error: HttpClientError.HttpClientError): AttemptOutcome =>
+  RESET.test(causeText(error)) ? { kind: 'reset', reason: error._tag } : { kind: 'transport', reason: error._tag };
+
 const finishedOutcome = (
   attempt: ScheduledAttempt,
   result: Result.Result<Option.Option<Exchange>, HttpClientError.HttpClientError>,
 ): AttemptOutcome => {
   if (Result.isFailure(result)) {
-    return { kind: 'transport', reason: result.failure._tag };
+    return transportOutcome(result.failure);
   }
   return Option.isSome(result.success) ? outcomeOf(attempt, result.success.value) : { kind: 'timeout' };
 };
+
+/** The public route an attempt asks, as the report groups it. */
+export const routeOf = (question: ScheduledAttempt['question']): string =>
+  Match.value(question).pipe(
+    Match.discriminatorsExhaustive('class')({
+      operator: ({ operation }) =>
+        operation.kind === 'open-hit'
+          ? `${shellApi}/shell/resource`
+          : `commerce-search /reads/search-${operation.kind}`,
+      'staff.full': () => `${shellApi}/shell/search`,
+      'staff.suggestions': () => `${shellApi}/shell/search-suggestions`,
+      'storefront.full': () => `${storefrontApi}${storefrontRoutes['storefront.full']}`,
+      'storefront.listing': () => `${storefrontApi}${storefrontRoutes['storefront.listing']}`,
+      'storefront.suggestions': () => `${storefrontApi}${storefrontRoutes['storefront.suggestions']}`,
+    }),
+  );
 
 /**
  * Runs one scheduled attempt exactly once. The clock covers sending the request and reading the last byte of the
  * answer; decoding and the oracle run after it stops. A timeout ends the attempt as a failure at the timeout.
  */
-export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+const measureSend = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send) =>
   Effect.gen(function* attemptOnce() {
-    const send = yield* prepareSend(target, clients, attempt);
     const { elapsedMs, result } = yield* timed(send.pipe(Effect.timeoutOption(target.timeout)));
     return {
       capacityClass: attempt.question.class,
       cohort: attempt.cohort,
       elapsedMs,
       outcome: finishedOutcome(attempt, result),
+      phase: attempt.phase,
       questionId: attempt.question.id,
+      route: routeOf(attempt.question),
       sequence: attempt.sequence,
       window: attempt.window,
     } satisfies AttemptRecord;
   });
+
+export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+  prepareSend(target, clients, attempt).pipe(Effect.flatMap((send) => measureSend(target, attempt, send)));
+
+/** Bracket only the timed HTTP attempt (including a governed read's mint), never setup or the oracle. */
+const observeAttempt = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send, segment: { active: number }) =>
+  Effect.gen(function* observe() {
+    let inFlightAtStart = 0;
+    const observed = Effect.suspend(() => {
+      segment.active += 1;
+      inFlightAtStart = segment.active;
+      return send.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            segment.active -= 1;
+          }),
+        ),
+      );
+    });
+    const record = yield* measureSend(target, attempt, observed);
+    return { ...record, inFlightAtStart };
+  });
+
+/** One safety latch for the whole run, including failures separated by successes or segment boundaries. */
+export const capacityDispatcher = (target: CapacityTarget, clients: CapacityClients) => {
+  let failures = 0;
+  let stop: CapacityStop | null = null;
+  return (segment: ScheduleSegment) =>
+    Effect.gen(function* dispatchSegment() {
+      const records: MeasuredAttempt[] = [];
+      let next = 0;
+      const inFlight = { active: 0 };
+      const dispatch = Effect.gen(function* dispatchNext() {
+        const attempt = segment.attempts[next];
+        next += 1;
+        if (attempt === undefined || stop !== null) {
+          return null;
+        }
+        const send = yield* prepareSend(target, clients, attempt);
+        // The worker may have been preparing a body when another request tripped the latch.
+        return stop === null ? yield* observeAttempt(target, attempt, send, inFlight) : null;
+      });
+      // Stop pulling, not the workers already in HTTP. Their original deadlines still bound the drain.
+      const worker = Effect.whileLoop({
+        body: () => dispatch,
+        step: (record) => {
+          if (record === null) {
+            return;
+          }
+          records.push(record);
+          if (record.outcome.kind === 'answered') {
+            return;
+          }
+          failures += 1;
+          if (failures === CAPACITY_FAILURE_STOP) {
+            stop = {
+              failureCount: failures,
+              label: segment.label,
+              outcome: record.outcome.kind,
+              sequence: record.sequence,
+              window: segment.window,
+            };
+          }
+        },
+        while: () => stop === null && next < segment.attempts.length,
+      });
+      yield* Effect.forEach(segment.attempts.slice(0, CAPACITY_IN_FLIGHT), () => worker, {
+        concurrency: CAPACITY_IN_FLIGHT,
+        discard: true,
+      });
+      return { records: records.toSorted((a, b) => a.sequence - b.sequence), stop };
+    });
+};

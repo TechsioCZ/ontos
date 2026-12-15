@@ -22,7 +22,7 @@ const ids = {
   principalId: '30000000-0000-4000-8000-000000000003',
   tenantId: '30000000-0000-4000-8000-000000000001',
 };
-const base = makeStandingSourceFixture(ids);
+const base = makeStandingSourceFixture({ ...ids, recipientRefs: ['integration.symmy', 'party.registry'] });
 const fixture = {
   ...base,
   authorization: {
@@ -255,6 +255,33 @@ describe('source processing subject admission', () => {
       );
       const before = new Map(admissions);
       const candidatesBefore = new Map(candidates);
+      const membershipRoute = { ...authorization, source: { ...authorization.source, routeRef: 'memberships' } };
+      for (const [index, grants] of [
+        [],
+        [authorization, authorization],
+        [{ ...authorization, lifecycle: 'ENDED' as const }],
+        [{ ...authorization, legalEntityId: ids.tenantId }],
+        [{ ...authorization, authorizationRef: { ...authorization.authorizationRef, tenantId: ids.legalEntityId } }],
+        [{ ...authorization, principals: [] }],
+        [{ ...authorization, grants: [] }],
+      ].entries()) {
+        const refused = yield* handleAdmitSourceProcessingSubject(
+          { ...member, membershipCustomer: root, source: { ...member.source, routeRef: 'memberships' } },
+          admitContext(
+            {
+              ...renewed,
+              authorizations: {
+                ...renewed.authorizations,
+                activeForRoute: ({ routeRef }) =>
+                  Effect.succeed(routeRef === root.routeRef ? grants : [membershipRoute]),
+              },
+              profileSource: () => Effect.succeed(Option.some(root)),
+            },
+            `30000000-0000-4000-8000-0000000000c${String(index)}`,
+          ),
+        ).pipe(Effect.flip);
+        expect(refused).toBeInstanceOf(PrivacyActionRejected);
+      }
       for (const [index, membershipCustomer] of [
         other,
         customer('customer:never-admitted'),

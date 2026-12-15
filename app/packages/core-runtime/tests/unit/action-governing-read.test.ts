@@ -178,7 +178,7 @@ const nativeGoverningGate = (
     const check = makeCheck({ authority: spec }).port;
     const intent = { authorityFor: () => authority, joined: () => ({ authorityFor: () => authority }) };
     const ports = {
-      candidates: { listCandidateIds: () => Effect.succeed([]) },
+      candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
       check: {
         checkBulk: Effect.fn('GoverningReadFixture.remote')(function* remoteCheck(
           items: Parameters<typeof check.checkBulk>[0],
@@ -337,7 +337,7 @@ const revocableGoverningGate = Effect.fn('GoverningReadFixture.revocable')(funct
     };
     const authority = makeAuthority(spec).port;
     return makeCanonicalActionTestAccessGate({
-      candidates: { listCandidateIds: () => Effect.succeed([]) },
+      candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
       check: makeCheck({ authority: spec }).port,
       currentness: { read: () => Effect.succeed([{ revision: 1, scopeId: 'governing-read-replay-revision' }]) },
       decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },

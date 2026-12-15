@@ -7,7 +7,7 @@ import { POST as inquiry } from "../src/app/api/inquiries/route";
 import { GET as image } from "../src/app/obrazky/[product]/[asset]/route";
 import { ownerServer } from "./support/owner-server";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
   storefrontClientEnvironment,
@@ -110,7 +110,7 @@ const backend = (phase: "read" | "mint" | "action", malformed = false) => {
   };
   const relay = HttpRouter.add(
     "POST",
-    RELAY_PATH,
+    OWNER_DOUBLE_PATH,
     Effect.gen(function* relayOwnerRequest() {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
@@ -238,7 +238,7 @@ describe("actual product image route retains the owner status the edge states", 
         tokenRoute,
         HttpRouter.add(
           "POST",
-          RELAY_PATH,
+          OWNER_DOUBLE_PATH,
           Effect.sync(() => {
             reads += 1;
             return HttpServerResponse.text("Not an image response", { headers: ownerHead(status) });
@@ -258,7 +258,8 @@ describe("actual product image route retains the owner status the edge states", 
           status === 403 || status === 404 ? null : "5",
         );
         expect(response.headers.get("cache-control")).toBe("no-store");
-        expect(reads).toBe(1);
+        // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
+        expect(reads).toBe(status === 503 ? 3 : 1);
       }).pipe(Effect.provide(ownerServer(owner, environment)));
     });
   }

@@ -2,6 +2,7 @@ import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref } from 'effect
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
+import { StorefrontProductsDetailResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/products.ts';
 import {
   StorefrontProductSearchResponseSchema,
   StorefrontSearchResponseSchema,
@@ -17,14 +18,20 @@ import { executeCreateApplicabilityBindingWithAuthorization } from '../../vertic
 import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/src/api/create-rule-action-client.ts';
 import { AssignSkuPayloadSchema } from '../../verticals/catalog/shared/actions/assign-sku.ts';
 import { ConfirmGtinPayloadSchema } from '../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import { CreateProductUnitPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-unit.ts';
+import { DecideProductTypeUnnecessaryPayloadSchema } from '../../verticals/catalog/shared/actions/decide-product-type-unnecessary.ts';
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
+import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../verticals/catalog/shared/actions/set-product-unit-target-divisibility.ts';
 import { validateGtin } from '../../verticals/catalog/shared/domain/commercial-code.ts';
 import { executeAssignSkuWithAuthorization } from '../../verticals/catalog/src/api/assign-sku-action-client.ts';
 import { executeConfirmGtinWithAuthorization } from '../../verticals/catalog/src/api/confirm-gtin-action-client.ts';
+import { executeCreateProductUnitWithAuthorization } from '../../verticals/catalog/src/api/create-product-unit-action-client.ts';
+import { executeDecideProductTypeUnnecessaryWithAuthorization } from '../../verticals/catalog/src/api/decide-product-type-unnecessary-action-client.ts';
 import { executeGovernDiscoveryAuthorityWithAuthorization } from '../../verticals/catalog/src/api/govern-discovery-authority-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
-import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
+import { executeSetProductUnitTargetDivisibilityWithAuthorization } from '../../verticals/catalog/src/api/set-product-unit-target-divisibility-action-client.ts';
+import { describeFailure, ownerRefused, stepFailed } from '../search-local/outcomes.mts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
@@ -185,6 +192,114 @@ const tenantRef = (session: StaffSession, moduleId: string, resourceType: string
   resourceType,
   tenantId: session.tenantId,
 });
+
+// A single, stable piece unit per DEV tenant. The Catalog payload and its idempotency key do not change between runs.
+const PIECE_ID = '05769239-acac-4036-a650-8bbc5d74d8f4';
+export const readyForDetail = (runId: string, session: StaffSession, product: SeededProduct) =>
+  Effect.gen(function* prepareDetail() {
+    const run = { runId, session };
+    const { productId, variantId } = product;
+    const revision = yield* Ref.make(product.revision);
+    const { axisRevision, productRevision, variantRevision } = yield* activateProduct(run, {
+      productId,
+      revision,
+      step: 'storefront product',
+      variantId,
+    });
+    if (variantRevision === undefined) {
+      return yield* stepFailed(PHASE, 'storefront product', 'a confirmed Variant revision', 'absent');
+    }
+    const owner = { audience: CATALOG, phase: PHASE, session } as const;
+    const { unit } = yield* governedAction({
+      ...owner,
+      candidate: {
+        code: 'D26-KS',
+        evidenceRefs: [`${OWNER_ACTOR}:${PIECE_ID}`],
+        label: 'Kus',
+        reason: 'Shared piece unit for DEV storefront search proofs',
+        rule: { rounding: 'DOWN', step: '1' },
+        unitRef: tenantRef(session, CATALOG_MODULE, 'commerce.catalog.product-unit', PIECE_ID),
+      },
+      execute: executeCreateProductUnitWithAuthorization,
+      idempotencyKey: idempotencyKey({ runId: PIECE_ID }, 'storefront piece'),
+      schema: CreateProductUnitPayloadSchema,
+      step: 'storefront piece',
+    });
+    const productRef = tenantRef(session, CATALOG_MODULE, CATALOG_PRODUCT, productId);
+    const variantRef = tenantRef(session, CATALOG_MODULE, 'commerce.catalog.variant', variantId);
+    const evidence = { evidenceRefs: [`${OWNER_ACTOR}:${runId}`], reason: reason(run) };
+    yield* governedAction({
+      ...owner,
+      candidate: {
+        ...evidence,
+        divisible: false,
+        expectedSources: {
+          product: { resourceRef: productRef, revision: productRevision },
+          variant: { resourceRef: variantRef, revision: variantRevision },
+        },
+        target: { targetId: variantId, targetType: variantRef.resourceType, tenantId: session.tenantId, unit },
+      },
+      execute: executeSetProductUnitTargetDivisibilityWithAuthorization,
+      idempotencyKey: idempotencyKey(run, 'storefront variant unit'),
+      schema: SetProductUnitTargetDivisibilityPayloadSchema,
+      step: 'storefront variant unit',
+    });
+    yield* governedAction({
+      ...owner,
+      candidate: {
+        ...evidence,
+        decisionState: 'CONFIRMED',
+        expectedAxisRevision: axisRevision,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: productRevision,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${variantId}:${variantRevision}`],
+        productRef,
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      },
+      execute: executeDecideProductTypeUnnecessaryWithAuthorization,
+      idempotencyKey: idempotencyKey(run, 'storefront product type'),
+      schema: DecideProductTypeUnnecessaryPayloadSchema,
+      step: 'storefront product type',
+    });
+    return { productRevision, unitId: unit.resourceId, variantId };
+  });
+
+/** Recheck the actual public destination, not a staff read or the cached Search name. */
+const openProduct = (config: DevProofConfig, client: StorefrontClient, product: SeededProduct, marker: string) =>
+  Effect.gen(function* openDetail() {
+    const issued = yield* issueToken(config, client);
+    const step = `open the guest detail for "${marker}"`;
+    if (Option.isNone(issued.token)) {
+      return yield* record(
+        check(PHASE, step, 'FAIL', { expected: 'a storefront token', ...statusField(issued.answer) }),
+      );
+    }
+    const answer = yield* exchange(
+      yield* HttpClient.HttpClient,
+      HttpClientRequest.get(`${config.storefrontApi}/storefront/v1/products/${product.productId}`).pipe(
+        HttpClientRequest.bearerToken(Redacted.make(issued.token.value.access_token)),
+        HttpClientRequest.setHeader('ontos-channel', 'B2C'),
+        HttpClientRequest.setUrlParams({ locale: STOREFRONT_LOCALE, marketId: client.marketId }),
+      ),
+    );
+    const matches = Option.exists(
+      decodeAnswer(StorefrontProductsDetailResponseSchema, answer),
+      (detail) =>
+        detail.productId === product.productId &&
+        detail.locale === STOREFRONT_LOCALE &&
+        detail.name === productFacts(marker, product.ordinal).name &&
+        detail.variants.some(({ unitId, variantId }) => variantId === product.variantId && unitId === PIECE_ID),
+    );
+    return yield* record(
+      check(PHASE, step, matches && answer.status === 200 ? 'PASS' : 'FAIL', {
+        expected: 'the current public Product, localized name, Variant and piece unit',
+        fields: { elapsedMs: Math.round(answer.elapsedMs), matches },
+        ...statusField(answer),
+      }),
+    );
+  });
 
 /**
  * Assortment: one VISIBILITY ALLOW rule for the Product, in the Tenant context of demo-owner's API key, and one shared
@@ -348,11 +463,15 @@ const assignCodes = (runId: string, session: StaffSession, product: SeededProduc
     return yield* governedAction({
       audience: CATALOG,
       candidate: {
-        // A Variant is a public member only by its identity grant; only a public member carries its codes.
+        // These synthetic codes may be found, explained and shown. Identity is a separate decision.
         changes: (
           [
             ['SKU', 'LOOKUP'],
+            ['SKU', 'MATCH'],
+            ['SKU', 'DISPLAY'],
             ['GTIN', 'LOOKUP'],
+            ['GTIN', 'MATCH'],
+            ['GTIN', 'DISPLAY'],
             ['VARIANT_IDENTITY', 'DISPLAY'],
           ] as const
         ).map(([field, use]) => ({
@@ -390,6 +509,44 @@ const codePrefixes = (codes: RunCodes) => ({
   gtin: codes.gtin.slice(0, 10),
   sku: codes.sku.toLowerCase().slice(0, 11),
 });
+
+const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, product: SeededProduct, codes: RunCodes) =>
+  Effect.gen(function* exactCodes() {
+    const issued = yield* issueToken(config, client);
+    if (Option.isNone(issued.token)) {
+      return yield* record(
+        check(PHASE, 'exact codes', 'FAIL', { expected: 'a storefront token', ...statusField(issued.answer) }),
+      );
+    }
+    const bearer = Redacted.make(issued.token.value.access_token);
+    const http = yield* HttpClient.HttpClient;
+    for (const [kind, query] of [
+      ['SKU', codes.sku],
+      ['GTIN', codes.gtin],
+    ] as const) {
+      const answer = yield* exchange(http, edgeRequest(config, 'listing', bearer, questionOf('listing', query)));
+      const matches = Option.exists(decodeAnswer(StorefrontProductSearchResponseSchema, answer), (page) => {
+        if (page.state !== 'results') {
+          return false;
+        }
+        const [first] = page.items;
+        return (
+          first?.productId === product.productId &&
+          first.target?.kind === 'variant' &&
+          first.target.variantId === product.variantId &&
+          first.matches.some((match) => match.kind === 'code' && match.code === kind && !match.historical)
+        );
+      });
+      yield* record(
+        check(PHASE, `exact ${kind} opens the assigned Variant`, matches && answer.status === 200 ? 'PASS' : 'FAIL', {
+          expected: 'current code match ranked first, with the exact disclosed Variant',
+          fields: { matches },
+          ...statusField(answer),
+        }),
+      );
+    }
+    return yield* Effect.void;
+  });
 
 interface PollOutcome {
   readonly answer: Exchange;
@@ -610,16 +767,9 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     const found = (productIds: readonly string[]) => productIds.includes(product.productId);
     const activated = yield* ownerStep(
       PHASE,
-      `catalog activates product ${product.productId}`,
-      Effect.gen(function* activate() {
-        const revision = yield* Ref.make(product.revision);
-        yield* activateProduct(
-          { runId: input.runId, session },
-          { productId: product.productId, revision, step: 'storefront product', variantId: product.variantId },
-        );
-        return yield* Ref.get(revision);
-      }),
-      (revision) => ({ revision, variantId: product.variantId }),
+      `catalog prepares product ${product.productId} for guest detail`,
+      readyForDetail(input.runId, session, product),
+      (ready) => ready,
     );
     const codes = runCodes(yield* Clock.currentTimeMillis);
     // Catalog admits codes only on an active Variant: the Product is active now but not yet published.
@@ -670,6 +820,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       full,
     );
     const prefix = typedPrefix(product.marker);
+    yield* openProduct(config, client, product, product.marker);
     const suggested = yield* pollRoute(config, client, 'suggestions', prefix, found, once);
     yield* recordPoll(
       `suggestions name the run Product for "${prefix}"`,
@@ -679,6 +830,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     );
 
     if (Option.isSome(coded)) {
+      yield* checkExactCodes(config, client, product, codes);
       // Codes are found by their start as they are typed: the SKU's in any case and up to its dash, the GTIN's digits.
       yield* codeSearches(
         config,
@@ -730,6 +882,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       renamed,
       { ...byNewName, passes: byNewName.passes && byNewName.non200 === 0 },
     );
+    yield* openProduct(config, client, product, renamed);
     const oldGone = yield* pollRoute(
       config,
       client,

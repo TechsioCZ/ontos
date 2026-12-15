@@ -16,7 +16,7 @@ import {
   ShellTargetForbiddenProblemSchema,
   shellAuthenticationApiContract,
 } from '../../shared/browser-api.ts';
-import { createAuthenticationFixture } from './auth-fixture.ts';
+import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 import { onOwnConnection } from './own-connection.ts';
 
@@ -133,10 +133,16 @@ const reportBrowserError = (event: ConsoleMessage | Error) => {
 
 const test = base.extend<object, { authentication: AuthenticationFixture }>({
   authentication: [
-    async ({ browserName: _browserName }, use) => {
+    async ({ browserName: _browserName }, use, workerInfo) => {
       await Effect.runPromise(
         Effect.gen(function* useAuthenticationFixture() {
-          const fixture = yield* Effect.timeout(createAuthenticationFixture(), workerFixtureAcquisitionTimeout);
+          const fixture = yield* Effect.timeout(
+            createAuthenticationFixture(
+              Schema.decodeUnknownSync(CompositionFixtureMetadataSchema)(workerInfo.config.metadata)
+                .activeApplicationCompositionUrl.href,
+            ),
+            workerFixtureAcquisitionTimeout,
+          );
           yield* Effect.tryPromise(async () => await use(fixture));
         }).pipe(Effect.scoped),
       );
@@ -356,22 +362,20 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
   const header = page.locator('header[aria-label="Dashboard header"]');
   const searchbox = header.getByRole('searchbox', { exact: true, name: 'Search' });
   await searchbox.fill('Unit 1');
-  // This authentication fixture has no served staff-search corpus. Its unavailable answer must preserve
-  // the authenticated frame and must never be presented as a successful search with no matches.
-  const searchResponsePromise = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname ===
-        `${shellAuthenticationApiContract.apiPrefix}${ShellAuthenticationApi.groups.resources.endpoints.search.path}` &&
-      response.request().method() === 'POST',
-  );
-  await searchbox.press('Enter');
+  // The authorized search is answered, not refused: OntOS Search reads the tenant's provisioned staff corpus and
+  // finds no record named "Unit 1".
+  const [searched] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/shell/search'),
+    ),
+    searchbox.press('Enter'),
+  ]);
+  expect(searched.status()).toBe(200);
+  expect(await searched.json()).toMatchObject({ results: [] });
   await expect(page).toHaveURL(/\/en\/search\?q=Unit%201$/u);
-  const searchResponse = await searchResponsePromise;
-  expect(searchResponse.status()).toBe(503);
-  await expect(page.getByText('Search is temporarily unavailable. Try again.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Nothing found for “Unit 1”.', { exact: true })).toHaveCount(0);
-  await expect(header).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
+  await expect(page.getByText('No authorized results found.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Search is temporarily unavailable. Try again.', { exact: true })).toHaveCount(0);
 
   const expectPersistentShell = async (path: string, status: string) => {
     await page.goto(path);
@@ -379,9 +383,6 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
     await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
     await expect(page.getByText(status)).toBeVisible();
   };
-  await expectPersistentShell('/en/search', 'Search clients, tasks, invoices, contracts…');
-  await expect(page.getByText('No authorized results found.', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('Nothing found for “Unit 1”.', { exact: true })).toHaveCount(0);
   await expectPersistentShell('/en/modules/not-installed', 'This module is not available in the current context.');
   await expectPersistentShell(
     '/en/resources/not-installed/example/missing',
@@ -393,6 +394,7 @@ const contactsRenderInitializationFault = 'ontos-e2e-contacts-render-initializat
 const contactsSectionSelector = 'section[aria-labelledby="contacts-heading"]';
 const compositionRevisionSelector = 'meta[name="ontos-composition-revision"]';
 const moduleTargetPath = `${shellAuthenticationApiContract.apiPrefix}${ShellAuthenticationApi.groups.composition.endpoints.resolveModuleTarget.path}`;
+const searchPath = `${shellAuthenticationApiContract.apiPrefix}${ShellAuthenticationApi.groups.resources.endpoints.search.path}`;
 const ApprovedRemoteManifestSchema = Schema.fromJsonString(
   Schema.Struct({
     exposes: Schema.Array(
@@ -549,6 +551,16 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         const deniedBody = await deniedResponse.json();
         Schema.decodeUnknownSync(ShellTargetForbiddenProblemSchema)(deniedBody);
         expect(deniedBody).not.toHaveProperty('federation');
+        // The revoked Contacts right narrows the person's search instead of breaking it: the search still answers.
+        const narrowedSearch = await page.request.post(
+          searchPath,
+          onOwnConnection({
+            data: { compositionRevision: approved.compositionRevision, query: 'Unit 1' },
+            headers: requestOptions.headers,
+          }),
+        );
+        expect(narrowedSearch.status()).toBe(200);
+        expect(await narrowedSearch.json()).toMatchObject({ results: [] });
         await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
         await expect(sidebar).toBeVisible();
         const tenant = page.getByRole('combobox', { name: 'Current tenant' });
@@ -596,7 +608,6 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   );
 });
 
-const CompositionFixtureMetadataSchema = Schema.Struct({ activeApplicationCompositionUrl: Schema.URLFromString });
 const RetainedPartyPromotionSchema = Schema.Struct({
   compositionRevision: ResolvedModuleTargetSchema.fields.compositionRevision,
   previousRevision: ResolvedModuleTargetSchema.fields.compositionRevision,

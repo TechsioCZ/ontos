@@ -43,7 +43,6 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
-
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSink, NodeStream } from '@effect/platform-node';
 import { Socket } from 'node:net';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
@@ -98,6 +97,7 @@ import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { ActionRepository, makeActionRuntime } from '@app/core-runtime/testing/actions';
 import { CatalogScriptedAccess, catalogScriptedAccessLayer } from './catalog-scripted-access-seam.ts';
+import { UnrecordedStaffWritersLive } from './recording-staff-writers.ts';
 
 const readOnlyBootstrapType = 'bootstrap-read-only' as const;
 const configurationChoiceKey = 'fixture-finish';
@@ -907,13 +907,8 @@ const childProgram = Effect.gen(function* wholeCandidateCatalogChild() {
   );
 });
 const services = NodeServices.layer.pipe(
-  // Catalog's Actions write their staff search entries in their own transactions, as the Catalog API host binds them.
-  Layer.provideMerge(
-    CoreSearchStaffWritersLive({
-      registrations: catalogStaffSearchDeployment,
-      writerModuleKey: productStaffIndexUnit.writerModuleKey,
-    }),
-  ),
+  // These isolated product fixtures have no provisioned staff corpus. Keep the owner transactions real.
+  Layer.provideMerge(UnrecordedStaffWritersLive),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
   Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),

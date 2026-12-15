@@ -29,10 +29,8 @@ describe("Portal cookies at native header receipt", () => {
       return new Response("x".repeat(RESPONSE_BYTES + 1), { headers });
     });
     const response = await portalWeb.handler(
-      new Request("https://n1.example/api/account/logout", {
-        body: "{}",
-        headers: { "content-type": "application/json", origin: "https://n1.example" },
-        method: "POST",
+      new Request("https://n1.example/api/account", {
+        headers: { cookie: "commerce-portal.session_token=old" },
       }),
       Context.make(FetchHttpClient.Fetch, fetch),
     );

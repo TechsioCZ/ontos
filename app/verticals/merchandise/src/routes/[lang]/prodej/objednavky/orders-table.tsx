@@ -6,7 +6,7 @@ import { DateTime } from 'effect';
 import type { Order } from '../../../../../shared/apis/records.ts';
 import { TagsCell } from '../../../../list-cells.tsx';
 import { formatOrderTotal } from '../../../../list-format.ts';
-import { orderCurrency } from '../../../../../shared/domain/merchandise-model.ts';
+import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { TagsOf } from '../../../../tags/subject-tags.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { orderCustomerName } from './order-eshop.ts';

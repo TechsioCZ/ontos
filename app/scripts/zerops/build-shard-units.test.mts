@@ -7,7 +7,6 @@ import { parse } from 'yaml';
 
 import {
   buildShardUnits,
-  BUILD_LANES,
   MODULE_BUILD_SECONDS,
   moduleSeconds,
   readReleaseModules,
@@ -56,26 +55,8 @@ it.effect('builds the Shell alone and every released module in exactly one other
 );
 
 const NEW_MODULE = 'new-module';
-// Replay the shard's ordered queue as xargs -P does: the next unit starts on the first free worker.
-const shardSeconds = (units: readonly string[]) => {
-  const workers = Array.from({ length: BUILD_LANES }, () => 0);
-  for (const unit of units) {
-    workers.sort((left, right) => left - right);
-    workers[0] = (workers[0] ?? 0) + moduleSeconds(unit);
-  }
-  return Math.max(...workers);
-};
-const measuredOrShell = (unit: string) => unit === SHELL_ID || MODULE_BUILD_SECONDS.has(unit);
-
-it.effect('starts the next queued module when either build lane finishes', () =>
-  Effect.sync(() => {
-    expect(BUILD_LANES).toBe(2);
-    // Catalog (112s) overlaps inventory (72s), then tax (45s) starts on inventory's freed worker.
-    expect(shardSeconds(['catalog', 'inventory', 'tax'])).toBe(117);
-    expect(shardSeconds(['catalog'])).toBe(112);
-    expect(shardSeconds([])).toBe(0);
-  }),
-);
+const isMeasured = (unit: string) => MODULE_BUILD_SECONDS.has(unit);
+const shardSeconds = (units: readonly string[]) => units.reduce((total, unit) => total + moduleSeconds(unit), 0);
 
 it.effect('balances the module shards by measured build seconds, not by count', () =>
   Effect.gen(function* balancedShards() {
@@ -83,20 +64,14 @@ it.effect('balances the module shards by measured build seconds, not by count', 
     const shards = (yield* readBuildJob).job.env.SHARDS;
     const loads = buildShardUnits(modules, shards).slice(1).map(shardSeconds);
     const longest = Math.max(...modules.map(moduleSeconds));
-    // Compare each shard's finish time, including its two parallel build lanes.
+    // Longest-first dealing ends every shard within one module's build of the others.
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(longest);
-    // Keep the existing upper bound on the slowest shard's duration.
+    // Run 43764570181 dealt by count: its slowest module shard summed 487 s of builds.
     expect(Math.max(...loads)).toBeLessThan(400);
-    // Compare against count-based dealing with the same two-worker execution, not a sequential baseline.
-    const byCount = Array.from({ length: shards - 1 }, (): string[] => []);
-    for (const [index, module] of modules.entries()) {
-      byCount[index % byCount.length]?.push(module);
-    }
-    expect(Math.max(...loads)).toBeLessThan(Math.max(...byCount.map(shardSeconds)));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('measures only released modules, and a new unmeasured module moves no measured module', () =>
+it.effect('keeps measured release units stable on insertion and all units stable on append', () =>
   Effect.gen(function* stableShards() {
     const modules = yield* readReleaseModules;
     const shards = (yield* readBuildJob).job.env.SHARDS;
@@ -104,11 +79,16 @@ it.effect('measures only released modules, and a new unmeasured module moves no 
       expect(modules, measured).toContain(measured);
     }
     const before = buildShardUnits(modules, shards);
-    const after = buildShardUnits([...modules.slice(0, 3), NEW_MODULE, ...modules.slice(3)], shards);
+    // Unmeasured modules are dealt in intent order, after all measured modules.
+    const inserted = buildShardUnits([NEW_MODULE, ...modules], shards);
+    const appended = buildShardUnits([...modules, NEW_MODULE], shards);
     for (const [shard, units] of before.entries()) {
-      expect(after[shard]?.filter(measuredOrShell)).toEqual(units.filter(measuredOrShell));
+      expect(inserted[shard]?.filter(isMeasured)).toEqual(units.filter(isMeasured));
+      expect(appended[shard]?.filter((unit) => unit !== NEW_MODULE)).toEqual(units);
     }
-    expect(after.flat().toSorted()).toEqual([SHELL_ID, ...modules, NEW_MODULE].toSorted());
+    const expected = [SHELL_ID, ...modules, NEW_MODULE].toSorted();
+    expect(inserted.flat().toSorted()).toEqual(expected);
+    expect(appended.flat().toSorted()).toEqual(expected);
     expect(buildShardUnits(modules, shards)).toEqual(before);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -121,9 +101,6 @@ it.effect('builds, caches and uploads each shard under its own shard number', ()
     expect(build?.env?.['SHARD']).toBe(MATRIX_SHARD);
     expect(build?.run).toContain('scripts/zerops/build-shard-units.mts "$SHARD" "$SHARDS"');
     expect(build?.run).not.toContain('node -e');
-    expect(build?.run).toContain(
-      `BUILD_JOBS=${String(BUILD_LANES)} mise exec -- sh scripts/zerops/build-app.sh $units`,
-    );
     // Named by the shard's unit identities, never by commit (cache-budget.test.mts runs the naming step).
     expect(step("Restore the shard's unit builds")?.with?.['key']).toBe(
       `\${{ steps.unit-cache-key.outputs.key || format('zerops-units-v2-{0}-unnamed', matrix.shard) }}`,

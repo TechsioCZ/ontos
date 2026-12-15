@@ -9,7 +9,7 @@ import { Effect } from 'effect';
 import { useState } from 'react';
 import { DocumentTitle, PageHeader, Toaster } from '@app/admin-ui';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
+import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { storefrontBrandOf } from '../../../../../shared/domain/storefront-brand.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';

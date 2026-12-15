@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import type { VariantRecordSchema } from "@app/merchandise/domain/merchandise-model";
-import type { StorefrontOrderResultSchema } from "@app/merchandise/contracts/apply-command";
+import type { VariantRecordSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type { StorefrontOrderResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";

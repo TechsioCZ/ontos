@@ -181,6 +181,24 @@
       }
     },
     {
+      "id": "email-dispatch",
+      "package": "@app/email-dispatch",
+      "path": "packages/email-dispatch",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/wave2/core-runtime.md",
+        "adrRef": "docs/super-app-rfc-adr/wave2/reference-topology.md#shared-packages",
+        "blastRadius": {
+          "tier": "tier-0-core-infrastructure",
+          "references": [
+            "docs/super-app-rfc-adr/wave2/blast-radius.md#shared-packages"
+          ]
+        }
+      }
+    },
+    {
       "id": "messaging-adapter",
       "package": "@app/messaging-adapter",
       "path": "packages/messaging-adapter",
@@ -847,6 +865,24 @@
       }
     },
     {
+      "id": "party-registry-currentness-contracts",
+      "package": "@app/party-registry-currentness-contracts",
+      "path": "packages/party-registry-currentness-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/party-registry.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#party-registry",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#party-registry"
+          ]
+        }
+      }
+    },
+    {
       "id": "availability-contracts",
       "package": "@app/availability-contracts",
       "path": "packages/availability-contracts",
@@ -860,6 +896,24 @@
           "tier": "tier-1-shared-contract",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#availability"
+          ]
+        }
+      }
+    },
+    {
+      "id": "merchandise-storefront-contracts",
+      "package": "@app/merchandise-storefront-contracts",
+      "path": "packages/merchandise-storefront-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/merchandise.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#merchandise",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#merchandise"
           ]
         }
       }

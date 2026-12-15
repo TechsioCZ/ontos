@@ -1,4 +1,4 @@
-import { ShippingMethodSchema } from "@app/merchandise/domain/merchandise-model";
+import { ShippingMethodSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { makeProblemDetailsSchema } from "@app/shared-contracts/problem-details";
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";

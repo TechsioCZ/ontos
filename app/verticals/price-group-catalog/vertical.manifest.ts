@@ -2,7 +2,11 @@
 // @ontos-deployment-app-id price-group-catalog
 // @ontos-module-id pricing.price-group-catalog
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
-import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
+import {
+  defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
+  shellRecordViewContribution,
+} from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { createPriceGroupAction } from './src/actions/create-price-group.action.ts';
@@ -156,7 +160,13 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(priceGroupDefinitionRead, 'pricing.price-group-catalog.price-group', {
+          record: 'definition',
+          request: { priceGroupRef: 'ref', trustedOperationAt: 'now' },
+          title: 'displayName',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

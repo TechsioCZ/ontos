@@ -1,4 +1,4 @@
-import { normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { normalizeQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import type { AgentHistoryRequest } from '@app/shared-contracts/agent-proposals';
 // Row mapping between the merchandise domain values and the normalized tables (src/database/schema.ts), plus the
@@ -24,14 +24,14 @@ import {
   StockMovementSchema,
   grossUnitPriceMinor,
   StorefrontCatalogSettingsSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   CatalogCategory,
   Order,
   Product,
   StockMovement,
   StorefrontCatalogSettings,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ORDER_NUMBER_PREFIX } from '../../shared/domain/order-totals.ts';
 import {
   catalogHeads,

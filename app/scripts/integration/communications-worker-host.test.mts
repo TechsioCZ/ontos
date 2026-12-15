@@ -1,3 +1,4 @@
+import { claimHostedModuleCredentials } from '../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -336,6 +337,9 @@ describe('one Auth e-mail through the real Communications worker host and its HT
                   : HttpServerResponse.empty({ status: 401 });
               }
               if (pathname.endsWith('/auth/delegated/gateway-context')) {
+                if (request.headers['x-api-key'] !== MODULE_KEY) {
+                  return HttpServerResponse.empty({ status: 401 });
+                }
                 const asked = yield* Schema.decodeUnknownEffect(GatewayDelegatedContextRequestSchema)(body);
                 return yield* issued(`/${asked.audience}-api`, OWNER_TOKEN);
               }
@@ -364,11 +368,12 @@ describe('one Auth e-mail through the real Communications worker host and its HT
 
         const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
         const caCertificate = yield* Effect.fromOption(Option.fromUndefinedOr(spiceDb.caCertificate));
+        const receiver = yield* claimHostedModuleCredentials(['communications']);
+        yield* receiver.accept({ credentials: { communications: Redacted.make(MODULE_KEY) }, schemaVersion: 1 });
         const configuration = {
           DATABASE_URL: connections.runtime.connectionString,
           ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `${peer}/active`,
           ONTOS_GATEWAY_ISSUER: ISSUER,
-          ONTOS_GATEWAY_MODULE_API_KEY: MODULE_KEY,
           ONTOS_GATEWAY_PUBLIC_JWKS: json({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: KEY_ID, use: 'sig' }] }),
           ONTOS_SHELL_GATEWAY_BASE_URL: `${peer}${SHELL_PREFIX}`,
           SPICEDB_CA_CERT: caCertificate,
@@ -450,11 +455,20 @@ describe('one Auth e-mail through the real Communications worker host and its HT
               absWorkingDir: path.join(workspaceRoot, 'verticals/communications'),
               banner: { js: bundleBanner(peer) },
               bundle: true,
-              entryPoints: ['src/worker-host/main.ts'],
               format: 'esm',
               logLevel: 'error',
               outfile: bundle,
               platform: 'node',
+              stdin: {
+                contents: `
+                  import { Effect, Redacted } from 'effect';
+                  import { claimHostedModuleCredentials } from '../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
+                  const receiver = await Effect.runPromise(claimHostedModuleCredentials(['communications']));
+                  await Effect.runPromise(receiver.accept({ credentials: { communications: Redacted.make(${json(MODULE_KEY)}) }, schemaVersion: 1 }));
+                  await import('./src/worker-host/main.ts');
+                `,
+                resolveDir: path.join(workspaceRoot, 'verticals/communications'),
+              },
               target: 'node26',
             }),
         );
@@ -480,7 +494,6 @@ describe('one Auth e-mail through the real Communications worker host and its HT
                   tenantId,
                 },
               ]),
-              ONTOS_GATEWAY_MODULE_API_KEY: MODULE_KEY,
               ONTOS_SHELL_GATEWAY_BASE_URL: `${peer}${SHELL_PREFIX}`,
               OUTBOX_WORKER_POLL_INTERVAL_MS: '100',
             },

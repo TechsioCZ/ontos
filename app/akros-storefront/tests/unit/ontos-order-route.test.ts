@@ -1,13 +1,14 @@
 import type { CartLine } from "@/features/cart/cart-state";
 // @vitest-environment node
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import { testMarket } from "../support/market-fixture";
 import { serveHttp } from "../support/http";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import type { OwnerCall } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
@@ -83,90 +84,93 @@ beforeEach(async () => {
   unmarketed = false;
   customerOrders = { orders: [], totalOrders: 0 };
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
-  // The owners as the edge relays them: the portal realm, the Market catalog and merchandise.
-  const owners = ownerDouble((owner) => {
-    const { path } = owner;
-    if (path === "/api/portal-auth/customer-account") {
-      return Response.json(
-        owner.cookie === "commerce-portal.session_token=admitted"
-          ? { account, state: "authenticated" }
-          : { state: "anonymous" },
-      );
-    }
-    if (owner.readName !== undefined) {
-      const input = readOf(owner);
-      const headers = {};
-      if (input.audience === "commerce-market-catalog") {
-        const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
-        const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
-        const entries = [
-          { locale: "cs", marketId: testMarket.marketId },
-          { locale: "sk", marketId: "71000000-0000-4000-8000-000000000026" },
-          { locale: "en", marketId: "71000000-0000-4000-8000-000000000027" },
-        ].map(({ locale, marketId }) => ({
-          effectivePeriod,
-          lifecycle: "ACTIVE",
-          marketCode: `AKROS-${locale.toUpperCase()}`,
-          marketRef: { resourceId: marketId },
-          sellingLegalEntityRef,
-          supportedLocales: [locale],
-        }));
-        return Response.json(
-          {
-            associations: unmarketed
-              ? []
-              : entries.map((entry) => ({
-                  channel: "B2C",
-                  effectivePeriod,
-                  marketRef: entry.marketRef,
-                  sellingLegalEntityRef,
-                  storefrontRef: { appId: "akros-storefront", tenantId: account.tenantId },
-                })),
-            markets: unmarketed ? [] : entries,
-          },
-          { headers },
-        );
-      }
-      if (input.audience === "merchandise" && input.readName === "records") {
-        if (input.query.view?.storefrontCustomerOrders !== undefined) {
-          return Response.json(customerOrders, { headers });
+  // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
+  const owners = storefrontApiDouble(
+    (call) =>
+      call.route === "GET /portal-account"
+        ? Response.json(
+            call.cookie === "commerce-portal.session_token=admitted"
+              ? { account, state: "authenticated" }
+              : { state: "anonymous" },
+          )
+        : new Response(null, { status: 404 }),
+    ownerDouble((owner) => {
+      const { path } = owner;
+      if (owner.readName !== undefined) {
+        const input = readOf(owner);
+        const headers = {};
+        if (input.audience === "commerce-market-catalog") {
+          const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
+          const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
+          const entries = [
+            { locale: "cs", marketId: testMarket.marketId },
+            { locale: "sk", marketId: "71000000-0000-4000-8000-000000000026" },
+            { locale: "en", marketId: "71000000-0000-4000-8000-000000000027" },
+          ].map(({ locale, marketId }) => ({
+            effectivePeriod,
+            lifecycle: "ACTIVE",
+            marketCode: `AKROS-${locale.toUpperCase()}`,
+            marketRef: { resourceId: marketId },
+            sellingLegalEntityRef,
+            supportedLocales: [locale],
+          }));
+          return Response.json(
+            {
+              associations: unmarketed
+                ? []
+                : entries.map((entry) => ({
+                    channel: "B2C",
+                    effectivePeriod,
+                    marketRef: entry.marketRef,
+                    sellingLegalEntityRef,
+                    storefrontRef: { appId: "akros-storefront", tenantId: account.tenantId },
+                  })),
+              markets: unmarketed ? [] : entries,
+            },
+            { headers },
+          );
         }
-        const marketId = input.query.view?.storefrontCatalog?.marketId;
-        const catalog = {
-          checkout: {
-            carrierTrackingAvailable: false,
-            paymentAvailable: false,
-            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
-          },
-          products: [],
-          revision: 7,
-          totalProducts: 0,
-        };
-        if (marketId === undefined) {
-          return Response.json(catalog, { headers });
+        if (input.audience === "merchandise" && input.readName === "records") {
+          if (input.query.view?.storefrontCustomerOrders !== undefined) {
+            return Response.json(customerOrders, { headers });
+          }
+          const marketId = input.query.view?.storefrontCatalog?.marketId;
+          const catalog = {
+            checkout: {
+              carrierTrackingAvailable: false,
+              paymentAvailable: false,
+              shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+            },
+            products: [],
+            revision: 7,
+            totalProducts: 0,
+          };
+          if (marketId === undefined) {
+            return Response.json(catalog, { headers });
+          }
+          return Response.json(
+            {
+              ...catalog,
+              market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId },
+            },
+            { headers },
+          );
         }
-        return Response.json(
-          {
-            ...catalog,
-            market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId },
-          },
-          { headers },
-        );
       }
-    }
-    if (path === actionPath) {
-      return Response.json({
-        storefrontOrder: {
-          orderId: "order-1",
-          orderNumber: "OBJ-2026-0022",
-          outcome: "PLACED",
-          totalMinor: 13_425,
-          totalVatMinor: 2330,
-        },
-      });
-    }
-    throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
-  });
+      if (path === actionPath) {
+        return Response.json({
+          storefrontOrder: {
+            orderId: "order-1",
+            orderNumber: "OBJ-2026-0022",
+            outcome: "PLACED",
+            totalMinor: 13_425,
+            totalVatMinor: 2330,
+          },
+        });
+      }
+      throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
+    }),
+  );
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/api/ontos/orders") {
@@ -328,8 +332,8 @@ describe("real order boundary", () => {
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {
     const response = await submit();
     expect(response.status).toBe(200);
-    const admissionSource = await relayedCalls(network.requests);
-    const admission = admissionSource.find((owner) => owner.path.endsWith("/customer-account"));
+    const admissionSource = await routeCalls(network.requests);
+    const admission = admissionSource.find((call) => call.route === "GET /portal-account");
     expect(admission?.origin).toBe(network.origin);
     expect(admission?.cookie).toBe("commerce-portal.session_token=admitted");
     // The storefront client is admitted only on the narrow storefront-order Action, never on apply-command.

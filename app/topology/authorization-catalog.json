@@ -14514,34 +14514,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.market-catalog.market.search",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "markets",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.search.markets",
-            "moduleKey": "commerce.market-catalog",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.market-catalog.market.suspend",
             "kind": "action",
             "modes": [
@@ -14565,34 +14537,6 @@
             "entrypointKey": "commerce.market-catalog.suspend-market",
             "moduleKey": "commerce.market-catalog",
             "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.market-catalog.markets.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "markets",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.search.markets",
-            "moduleKey": "commerce.market-catalog",
-            "role": "search",
             "scope": "tenant"
           }
         },
@@ -14655,32 +14599,6 @@
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.market-catalog.search-index.rebuild",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "maintenance",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.market-catalog.request-search-rebuild",
-            "moduleKey": "commerce.market-catalog",
-            "role": "action",
-            "scope": "tenant"
           }
         },
         {
@@ -17616,6 +17534,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17843,6 +17762,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -17936,6 +17856,7 @@
               "merchandise"
             ],
             "subjectWorkloads": [
+              "commerce.storefront-client",
               "demo.storefront-client"
             ]
           }
@@ -22229,35 +22150,6 @@
             "role": "page",
             "scope": "tenant"
           }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.workforce.search-employees.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "workforce",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all",
-              "assigned"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.workforce.search.employees",
-            "moduleKey": "demo.workforce",
-            "role": "search",
-            "scope": "tenant"
-          }
         }
       ],
       "moduleId": "demo.workforce"
@@ -22898,118 +22790,6 @@
             "entrypointKey": "facility.operations.update-personal-agenda",
             "moduleKey": "facility.operations",
             "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "facility.operations.search-assets.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "facility-operations",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "facility.operations.search.assets",
-            "moduleKey": "facility.operations",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "facility.operations.search-devices.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "facility-operations",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "facility.operations.search.devices",
-            "moduleKey": "facility.operations",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "facility.operations.search-documents.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "facility-operations",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "facility.operations.search.documents",
-            "moduleKey": "facility.operations",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "facility.operations.search-meters.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "facility-operations",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "facility.operations.search.meters",
-            "moduleKey": "facility.operations",
-            "role": "search",
             "scope": "tenant"
           }
         }
@@ -24074,6 +23854,38 @@
             "moduleKey": "party.registry",
             "role": "page",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.counterparty-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-current",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.counterparty-current",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "identity"
           }
         },
         {
@@ -30555,35 +30367,6 @@
             "entrypointKey": "work.tasks.page.work-tasks-home",
             "moduleKey": "work.tasks",
             "role": "page",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "work.tasks.search-tasks.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "work-tasks",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all",
-              "assigned"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "work.tasks.search.tasks",
-            "moduleKey": "work.tasks",
-            "role": "search",
             "scope": "tenant"
           }
         },

@@ -8,8 +8,8 @@ import { Cause, Console, Effect, Layer, Match, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 import { OrderSchema } from '../shared/apis/records.ts';
-import { MarketIdSchema } from '../shared/domain/market-offers.ts';
-import { ProductIdSchema } from '../shared/domain/merchandise-model.ts';
+import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,

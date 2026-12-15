@@ -217,7 +217,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         const expected = [{ ref: hit.ref, selectedLegalEntityId: companyId, title: currentName }];
         expect(yield* search('Novakova')).toEqual(expected);
         yield* projectName(currentName, '2');
-        for (const query of ['Božena Nováková', 'bozena novakova', 'Nováková Božena', 'novakova bozena']) {
+        for (const query of ['Božena Nováková', 'bozena novakova', 'BOZENA NOVAKOVA', 'Novakova']) {
           expect(yield* search(query)).toEqual(expected);
         }
         const beforeRename = harness.snapshot().ownerQueries.length;

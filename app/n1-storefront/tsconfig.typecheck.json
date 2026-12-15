@@ -21,6 +21,7 @@
   "include": ["**/*.ts", "**/*.mts", "**/*.tsx", "src/**/*.json"],
   "exclude": ["node_modules", "next-env.d.ts", ".next"],
   "references": [
+    { "path": "../packages/merchandise-storefront-contracts" },
     { "path": "../packages/shared-contracts" },
     { "path": "../verticals/commerce-customer-context" },
     { "path": "../verticals/merchandise" },

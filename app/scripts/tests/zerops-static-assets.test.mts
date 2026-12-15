@@ -26,6 +26,9 @@ const core = format === 'cjs' ? fromServer(staticModule)
 const extensionFormat = format === 'cjs' ? 'cjs' : 'esm-node';
 const extensionFile = path.join(extensionRoot, 'dist', extensionFormat, 'static-serving', format === 'cjs' ? 'responders.js' : 'responders.mjs');
 const { createStaticExtensionResponders } = format === 'cjs' ? fromTools(extensionFile) : await import(pathToFileURL(extensionFile).href);
+// The package's own static-serving plugin hands the responders the environment it parsed; so does the probe.
+const envFile = path.join(extensionRoot, 'dist', extensionFormat, format === 'cjs' ? 'env.js' : 'env.mjs');
+const { parseServerRuntimeExtensionsEnv } = format === 'cjs' ? fromTools(envFile) : await import(pathToFileURL(envFile).href);
 const { Hono } = fromTools('hono');
 const { fs } = fromServer('@modern-js/utils');
 const directory = await mkdtemp(path.join(tmpdir(), 'ontos-static-assets-'));
@@ -44,7 +47,7 @@ try {
   const originalStat = fs.stat, originalExists = fs.pathExists;
   fs.stat = (...args) => { if (args[0] === filename) stats++; return originalStat(...args); };
   fs.pathExists = (...args) => { if (args[0] === filename + '.br' || args[0] === filename + '.gz') probes++; return originalExists(...args); };
-  const responders = createStaticExtensionResponders({ immutableAssets: optimized, precompressedAssets: !optimized });
+  const responders = createStaticExtensionResponders(parseServerRuntimeExtensionsEnv());
   const app = new Hono();
   app.use('*', core.createStaticMiddleware({
     pwd: directory, routes: [], output: {}, html: {}, server: {},
@@ -104,6 +107,8 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
         const result = yield* collectToolingProcess(
           ChildProcess.make(process.execPath, ['--input-type=module', '--eval', staticAssetsProbe, format, mode], {
             env: {
+              MODERN_SERVER_IMMUTABLE_ASSETS: mode === 'optimized' ? 'true' : 'false',
+              MODERN_SERVER_PRECOMPRESSED_ASSETS: mode === 'optimized' ? 'false' : 'true',
               NODE_ENV: 'production',
             },
             extendEnv: true,

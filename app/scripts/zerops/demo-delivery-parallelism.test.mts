@@ -7,7 +7,7 @@ import { Schema } from 'effect';
 const read = (name: string) => readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), 'utf-8');
 const branches = Schema.Struct({ branches: Schema.Array(Schema.String) });
 
-await test('demo pushes deploy to dev while stable is dispatch-only and main retains its engineering gates', () => {
+await test('demo pushes deploy to dev and run the gates while stable is dispatch-only and main retains its engineering gates', () => {
   const gates = Schema.decodeUnknownSync(
     Schema.Struct({
       on: Schema.Struct({
@@ -27,14 +27,14 @@ await test('demo pushes deploy to dev while stable is dispatch-only and main ret
       on: Schema.Record(Schema.String, Schema.Unknown),
     }),
   )(parse(read('zerops-stage.yml')));
-  deepStrictEqual(gates.on.push.branches, ['main']);
+  deepStrictEqual(gates.on.push.branches, ['main', 'demo/sales-crm']);
   deepStrictEqual(gates.on.pull_request.branches, ['main']);
   deepStrictEqual(gates.on.merge_group.types, ['checks_requested']);
   deepStrictEqual(dev.on.push.branches, ['demo/sales-crm']);
   deepStrictEqual(Object.keys(stable.on), ['workflow_dispatch']);
 });
 
-await test('all eight build shards can finish and deployment still requires their success', () => {
+await test('all nine build shards can finish and deployment still requires their success', () => {
   const stage = Schema.decodeUnknownSync(
     Schema.Struct({
       jobs: Schema.Struct({
@@ -49,6 +49,6 @@ await test('all eight build shards can finish and deployment still requires thei
     }),
   )(parse(read('zerops-stage.yml')));
   equal(stage.jobs.build.strategy['fail-fast'], false);
-  deepStrictEqual(stage.jobs.build.strategy.matrix.shard, [0, 1, 2, 3, 4, 5, 6, 7]);
+  deepStrictEqual(stage.jobs.build.strategy.matrix.shard, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
   deepStrictEqual(stage.jobs.deliver_app.needs, ['deliver', 'build', 'lint']);
 });

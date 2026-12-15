@@ -13,6 +13,7 @@ import { AresLookupApi } from './apis/ares-lookup.ts';
 import { ContactPointCounterpartyLinkApi } from './apis/contact-point-counterparty-link.ts';
 import { ContactPointOriginalEmailApi } from './apis/contact-point-original-email.ts';
 import { CounterpartiesSearchApi } from './apis/counterparties-search.ts';
+import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { CounterpartyIdentitiesApi } from './apis/counterparty-identities.ts';
 import { CounterpartyMigrationCorrelationApi } from './apis/counterparty-migration-correlation.ts';
 import { CounterpartyOrganizationIcoFactsApi } from './apis/counterparty-organization-ico-facts.ts';
@@ -208,7 +209,6 @@ export {
   EngagementProfileConflict,
   EngagementProfilePersistenceUnavailable,
   PartyRegistryReferenceUnavailable,
-  EngagementIsoTimestampSchema,
   OrganizationEngagementProfileSchema,
   PersonEngagementProfileSchema,
   AttachOrganizationEngagementPayloadSchema,
@@ -638,6 +638,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(ContactPointCounterpartyLinkApi)
   .addHttpApi(ContactPointOriginalEmailApi)
   .addHttpApi(CounterpartiesSearchApi)
+  .addHttpApi(CounterpartyCurrentApi)
   .addHttpApi(CounterpartyIdentitiesApi)
   .addHttpApi(CounterpartyMigrationCorrelationApi)
   .addHttpApi(CounterpartyOrganizationIcoFactsApi)
@@ -850,8 +851,9 @@ export type {
   LegacyIcoInventoryResponse,
 } from './apis/legacy-ico-inventory.ts';
 
+// The proposal-capable Actions re-export Core's accepted-proposal schema; the module API names Core's one directly.
+export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 export {
-  ActionProposalAcceptedSchema,
   FenceLegacyIcoAuthorityActionAlreadyCommittedProblemSchema,
   FenceLegacyIcoAuthorityActionApi,
   FenceLegacyIcoAuthorityActionAuthenticationProblemSchema,

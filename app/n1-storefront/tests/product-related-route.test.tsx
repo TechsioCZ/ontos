@@ -7,10 +7,9 @@ import ProductPage from "../src/app/[locale]/produkt/[slug]/page";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 import { getDictionary } from "../src/i18n";
 import {
-  RELAY_PATH,
+  STOREFRONT_API_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
-  ownerHead,
   storefrontClientEnvironment,
 } from "./support/owner-relay";
 
@@ -66,7 +65,6 @@ let relatedStatus = 200;
 let relatedGate: Promise<null> | null = null;
 const reads: (typeof CatalogQuery.Type)[] = [];
 let previousInterceptor: typeof window.happyDOM.settings.fetch.interceptor;
-const gatewayHeaders = ownerHead();
 beforeAll(() => {
   // Exercise getCatalog, configuration, market admission and gateway decoding, not an internal catalog replacement.
   previousInterceptor = window.happyDOM.settings.fetch.interceptor;
@@ -75,17 +73,16 @@ beforeAll(() => {
       if (request.url === `https://shell.example${TOKEN_PATH}`) {
         return window.Response.json({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
       }
-      expect(request.url).toBe(`https://shell.example${RELAY_PATH}`);
-      const relayed = await request.json();
+      // The edge's governed reads, answered as the edge answers them.
+      const route = request.url.replace(`https://shell.example${STOREFRONT_API_PATH}`, "");
       const read = Schema.decodeUnknownSync(GatewayRead)({
-        audience: relayed.owner,
-        query: relayed.body,
-        readName: String(relayed.path).replace(/^\/reads\//u, ""),
+        query: await request.json(),
+        readName: route === "/catalog-reads/market-catalog" ? "current-market-catalog" : route,
       });
       if (read.readName === "current-market-catalog") {
-        return window.Response.json(marketCatalog, { headers: gatewayHeaders });
+        return window.Response.json(marketCatalog);
       }
-      expect(read.readName).toBe("records");
+      expect(read.readName).toBe("/merchandise/records");
       const query = read.query.view?.storefrontCatalog;
       if (query === undefined) {
         throw new Error("Expected a storefront catalog query");
@@ -103,7 +100,7 @@ beforeAll(() => {
           market: { configured: true, currency: "CZK", marketId },
           products: query.categorySlug === undefined ? products : related,
         },
-        { headers: ownerHead(query.categorySlug === undefined ? 200 : relatedStatus) },
+        { status: query.categorySlug === undefined ? 200 : relatedStatus },
       );
     },
   };

@@ -1,5 +1,5 @@
 "use client";
-import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { Schema } from "effect";

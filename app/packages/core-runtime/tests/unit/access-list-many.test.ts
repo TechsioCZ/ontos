@@ -166,7 +166,7 @@ const harness = (options: HarnessOptions = {}) => {
         return Effect.void;
       },
     },
-    legalEntities: { listCandidateIds: () => Effect.succeed([companyId]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [companyId] }) },
     principalKinds: options.kinds ?? kindSource(Option.some('human')),
   });
   return { authority, check, entries, gate, writes };
@@ -699,4 +699,38 @@ it.effect('answers a finite governance unit by list itself, while the ordinary u
       expect(batched.check.calls.checkBulk).toBe(1 + alone.check.calls.checkBulk);
     }
   }),
+);
+
+it.effect(
+  "asks the engine at least as fresh as the tenant's token its own scope and company reads saw, with no read of its own",
+  () =>
+    Effect.gen(function* tokenFromTheRequestReads() {
+      const authority = makeAuthority(authoritySpec);
+      const check = makeCheck({ authority: authoritySpec });
+      const asked: (string | undefined)[] = [];
+      const gate = makeAccessDecisionService({
+        authorityFor: () => ({
+          ...authority.port,
+          readScope: (query) =>
+            authority.port
+              .readScope(query)
+              .pipe(Effect.map(Option.map((scope) => ({ ...scope, projectionToken: 'token-of-the-scope-read' })))),
+        }),
+        check: {
+          checkBulk: (items, atLeastAsFresh) => {
+            asked.push(atLeastAsFresh);
+            return check.port.checkBulk(items, atLeastAsFresh);
+          },
+        },
+        decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
+        legalEntities: {
+          listCandidateIds: () =>
+            Effect.succeed({ legalEntityIds: [companyId], projectionToken: 'token-of-the-company-read' }),
+        },
+        principalKinds: kindSource(Option.some('human')),
+      });
+      yield* gate.listMany(units);
+      yield* gate.selectableLegalEntities({ now, scope: scopeOf() });
+      expect(asked).toEqual(['token-of-the-scope-read', 'token-of-the-company-read']);
+    }),
 );

@@ -493,7 +493,10 @@ it("pins Core's reviewed pool configuration without exempting its code from the 
   expect(
     isReviewedCoreDatabaseModule(
       module(
-        source.replace('startupParameters,', "startupParameters: { ...startupParameters, search_path: 'attacker' },"),
+        source.replace(
+          'Object.entries(serverDeadlines).flatMap(',
+          "[['search_path', 'attacker'], ...Object.entries(serverDeadlines)].flatMap(",
+        ),
       ),
       coreDatabaseDirectory,
     ),

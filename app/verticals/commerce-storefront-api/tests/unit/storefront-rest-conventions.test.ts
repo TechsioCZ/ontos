@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import { StorefrontCounterpartyAccessChangeGrantResponseSchema } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { storefrontProblemCatalogue } from '@app/commerce-storefront-api-contracts/error-catalogue';
@@ -26,10 +27,13 @@ import { channelRoutes } from '../../api/ingress/channel-routes.ts';
  * change are read from its stated error codes (`x-ontos-error-codes`) and the catalogue's statuses for them.
  */
 
-const { endpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+const { endpoints: definedEndpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+// Demo divergence: the demo groups are held by their own tests.
+const endpoints = definedEndpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId));
 const document = storefrontOpenApiDocument(StorefrontApi, '/commerce-storefront-api-api');
 
 const OperationSchema = Schema.Struct({
+  operationId: Schema.optionalKey(Schema.String.pipe(Schema.brand('StorefrontOperationId'))),
   parameters: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -107,7 +111,13 @@ const routeOf = (endpoint: StorefrontEndpoint): Route => {
   };
 };
 
-const routes = endpoints.map(routeOf);
+/**
+ * Demo divergence (demo/sales-crm only): the demo storefronts' Commerce Portal realm routes (`portal-realm.ts` of the
+ * contracts) relay fixed realm operations and are held to their own conventions at the end of this file.
+ */
+const isPortalRoute = (id: string) => id.startsWith('portal-account');
+const routes = endpoints.map(routeOf).filter(({ id }) => !isPortalRoute(id));
+const portalRoutes = endpoints.map(routeOf).filter(({ id }) => isPortalRoute(id));
 const changes = routes.filter(({ isChange }) => isChange);
 const questions = routes.filter(({ isQuestion: question }) => question);
 const reads = routes.filter(({ isChange, isQuestion: question }) => !isChange && !question);
@@ -577,16 +587,93 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('states each header inline, with no schema component the document would have to carry', () => {
     const headerSchemas = Object.values(document.paths).flatMap((item) =>
-      Object.values(decodePathItem(item)).flatMap(({ parameters = [] }) =>
-        parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
-      ),
+      Object.values(decodePathItem(item))
+        // Demo divergence: the demo groups are held by their own tests.
+        .filter(({ operationId }) => operationId === undefined || !isDemoStorefrontRoute(operationId))
+        .flatMap(({ parameters = [] }) =>
+          parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
+        ),
     );
-    expect(headerSchemas).toHaveLength(242);
+    expect(headerSchemas).toHaveLength(326);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 
   it('declares no header the edge does not read, and every header the definition names', () => {
     const declared = new Set(routes.flatMap(({ headers }) => [...headers.keys()]));
     expect([...declared].toSorted()).toStrictEqual(Object.values(storefrontHeaderNames).toSorted());
+  });
+});
+
+const portalCreates = new Set([
+  'portal-account-changes.enrollment-restart',
+  'portal-account-changes.enrollment-resumption',
+  'portal-account-changes.sign-in',
+]);
+
+/** A portal change answers 201 where it creates what `Location` names, 204 when it signs out and 200 otherwise. */
+const portalStatusOf = ({ endpoint, id }: Route) => {
+  if (endpoint.method === 'DELETE') {
+    return 204;
+  }
+  return portalCreates.has(id) ? 201 : 200;
+};
+
+describe('the demo portal routes (demo divergence)', () => {
+  const ids = idsOf(portalRoutes);
+  const portalChanges = portalRoutes.filter(({ isChange }) => isChange);
+  const portalReads = portalRoutes.filter(({ isChange }) => !isChange);
+
+  it('states 18 routes under /storefront/v1/ with no verb in a path', () => {
+    expect(ids).toHaveLength(18);
+    expect(portalRoutes.every(({ endpoint }) => endpoint.path.startsWith('/storefront/v1/'))).toBe(true);
+    const verbal = portalRoutes.flatMap((route) =>
+      segmentsOf(route)
+        .flatMap((segment) => segment.split('-'))
+        .filter((word) => ['change', 'create', 'get', 'send', 'set', 'sign', 'update', 'verify'].includes(word)),
+    );
+    expect(verbal).toStrictEqual([]);
+  });
+
+  it('answers a create 201 with Location, any other POST 200 without one, a PUT 200 and the DELETE 204 without a body', () => {
+    for (const route of portalChanges) {
+      expect(statusesOf(route), route.id).toStrictEqual([portalStatusOf(route)]);
+      expect(declaresHeader(route, 'location'), route.id).toBe(portalCreates.has(route.id));
+      expect(declaresHeader(route, 'idempotent-replayed'), route.id).toBe(false);
+    }
+    expect(portalRoutes.find(({ id }) => id === 'portal-account-changes.sign-out')?.successes.get(204)?.body).toBe(
+      false,
+    );
+  });
+
+  it('requires an Idempotency-Key on every change and none on a read; the realm itself never answers a repeat', () => {
+    for (const route of portalChanges) {
+      expect(route.headers.get(storefrontHeaderNames.idempotencyKey), route.id).toBe(true);
+      expect(hasCode(route, 'ACTION_IDEMPOTENCY_KEY_REQUIRED'), route.id).toBe(true);
+      expect(hasCode(route, 'ACTION_REVISION_REQUIRED'), route.id).toBe(false);
+      expect(route.headers.has(storefrontHeaderNames.ifMatch), route.id).toBe(false);
+    }
+    for (const route of portalReads) {
+      expect(route.headers.has(storefrontHeaderNames.idempotencyKey), route.id).toBe(false);
+      expect(
+        [...route.codes].filter((code) => code.startsWith('ACTION_')),
+        route.id,
+      ).toStrictEqual([]);
+    }
+  });
+
+  it('asks the catalogue page prices as the one portal question', () => {
+    expect(idsOf(portalRoutes.filter(({ isQuestion: question }) => question))).toStrictEqual(['portal-account.prices']);
+  });
+
+  it('declares Ontos-Customer-Session optional on every portal route: the realm, not the edge, proves it', () => {
+    for (const route of portalRoutes) {
+      expect(route.headers.get(storefrontHeaderNames.customerSession), route.id).toBe(false);
+    }
+  });
+
+  it('declares the realm cookies in Ontos-Portal-Set-Cookies on every answer', () => {
+    for (const route of portalRoutes) {
+      expect(declaresHeader(route, 'ontos-portal-set-cookies'), route.id).toBe(true);
+    }
   });
 });

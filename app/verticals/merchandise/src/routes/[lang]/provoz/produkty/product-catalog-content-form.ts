@@ -19,7 +19,10 @@ import type { FC, ReactNode } from 'react';
 import { jsx } from 'react/jsx-runtime';
 import { CategoryTrailSchema } from '../../../../../shared/apis/records.ts';
 import type { CategoryTrail } from '../../../../../shared/apis/records.ts';
-import { CatalogCategoryIdSchema, ProductIdReferenceSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import {
+  CatalogCategoryIdSchema,
+  ProductIdReferenceSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { ContentExtras, DocumentDraft } from './product-content-extras-draft.ts';
 

@@ -1,5 +1,5 @@
-import { getEmailProvider, listEmailDeliveries } from '@app/email-delivery/receipt-client';
-import type { EmailProviderViewSchema } from '@app/email-delivery/contract';
+import { getEmailProvider, listEmailDeliveries } from '@app/email-dispatch/receipt-client';
+import type { EmailProviderViewSchema } from '@app/email-dispatch/contract';
 import { DateTime, Effect, Option, Schedule } from 'effect';
 import { financeBrowserRuntime } from '../../../runtime/browser.ts';
 // Delivery receipts of payment-reminder e-mails from the demo e-mail dispatcher (same-origin Shell API).

@@ -1,9 +1,9 @@
-import { ProfileCuttingSchema } from "@app/merchandise/domain/merchandise-model";
+import { ProfileCuttingSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Schema, Struct } from "effect";
 import { isStoreCurrency } from "@/lib/format";
 import type { StoreCurrency } from "@/lib/format";
 import type { ProductStockStatus, StockBelowPackage } from "@/lib/product-stock";
-import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
+import type { OrderQuantityMode } from "@app/merchandise-storefront-contracts/merchandise-model";
 
 export interface CatalogCategory {
   description?: string;

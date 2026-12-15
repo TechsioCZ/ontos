@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -32,26 +31,9 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const workTasksPlacementGroup = 'work-tasks';
 const moduleKey = 'work.tasks';
 const recordsPageKey = 'work.tasks.page.records';
-
-const workFamily = {
-  icon: 'icon-[mdi--account-multiple-check-outline]',
-  key: 'work',
-  label: { cs: 'Lidé a úkoly', en: 'People and tasks' },
-  order: 60,
-} as const;
-
-const taskGroup = {
-  icon: 'icon-[mdi--checkbox-marked-circle-outline]',
-  key: 'task',
-  label: { cs: 'Úkoly', en: 'Tasks' },
-  order: 100,
-} as const;
 
 export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -163,40 +145,6 @@ export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'work.tasks.search-tasks.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: workTasksPlacementGroup, level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all', 'assigned'],
-          },
-          contributionKey: 'work.tasks.search.tasks',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'work.tasks.search.tasks',
-            moduleKey: 'work.tasks',
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: workFamily,
-            group: taskGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'work.tasks.tasks',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],

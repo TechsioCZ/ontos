@@ -2,11 +2,8 @@ import { expect, it } from 'effect-rstest';
 import { pageDataPending } from '@app/shared-contracts/page-data';
 import { Option, Schema } from 'effect';
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
-import {
-  RecordsRequestSchema,
-  RecordsResponseSchema,
-  StorefrontCatalogQuerySchema,
-} from '../../shared/apis/records.ts';
+import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import {
   detailInput,
@@ -22,7 +19,7 @@ import {
   ProductRecordSchema,
   VariantSummarySchema,
   sameSku,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { productResourceDescriptor } from '../../shared/resources/product.ts';
 
 it('owns its primary resource type', () => {

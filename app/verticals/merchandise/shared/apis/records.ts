@@ -8,13 +8,10 @@ import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref'
 import {
   CatalogCategoryIdSchema,
   ClientRequestIdSchema,
-  CustomerAccountIdSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
-  OrderIdReferenceSchema,
   OrderIdSchema,
   PartyIdSchema,
-  VariantIdReferenceSchema,
   CatalogCategorySchema,
   CategoryNodeSchema,
   OrderSchema,
@@ -26,79 +23,36 @@ import {
   StockMovementIdSchema,
   StockMovementSchema,
   ShippingMethodSchema,
-  StorefrontAppIdSchema,
   StorefrontCatalogSettingsSchema,
-} from '../domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   MarketIdSchema,
   MarketSettingsSchema,
   ProductMarketSchema,
   StorefrontMarketSchema,
-} from '../domain/market-offers.ts';
+} from '@app/merchandise-storefront-contracts/market-offers';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import {
+  StorefrontCatalogQuerySchema,
+  StorefrontCustomerOrdersLookupSchema,
+  StorefrontOrderStatusLookupSchema,
+  StorefrontOrderStatusSchema,
+} from '@app/merchandise-storefront-contracts/storefront-records';
 
-export { OrderSchema, ProductRecordSchema, ProductSchema, StockMovementSchema } from '../domain/merchandise-model.ts';
-export type { Order, OrderLine, Product, ProductRecord, StockMovement } from '../domain/merchandise-model.ts';
+export {
+  OrderSchema,
+  ProductRecordSchema,
+  ProductSchema,
+  StockMovementSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+export type {
+  Order,
+  OrderLine,
+  Product,
+  ProductRecord,
+  StockMovement,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
-/**
- * Storefront catalog page (only with `storefront: true`). Filters combine with AND; `featured` lists the homepage
- * products (`homepageFeaturedProductIds` order, then `isRecommended`). Defaults: page 1, pageSize 24, fields `full`,
- * includeCategories true, source order unless `sort`. `availability` in-stock = IN_STOCK|LOW_STOCK,
- * out-of-stock = OUT_OF_STOCK|UNKNOWN. `minMinor`/`maxMinor` compare the gross `grossPriceMinor`.
- * `fields: 'card'` omits variantRecords, description, descriptionParagraphs and parameters (listing pages); every
- * product carries `variantSummary`. A `full` page holds at most 2 products unless `variantIds` narrows the variants.
- * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
- * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
- * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
- * category selection, publication visibility and ordering are unchanged. Default mode: `products`.
- * `marketId` (commerce market): every mode returns only the products offered in that market (unknown market: none),
- * every price field is in the market currency, `minMinor`/`maxMinor` are market-currency bounds, and the response
- * carries `market`. With `storefrontCheckout` it also converts the shipping prices.
- */
-export const StorefrontCatalogQuerySchema = Schema.Struct({
-  availability: Schema.optionalKey(Schema.Literals(['in-stock', 'out-of-stock'])),
-  categorySlug: Schema.optionalKey(Schema.String),
-  featured: Schema.optionalKey(Schema.Boolean),
-  fields: Schema.optionalKey(Schema.Literals(['card', 'full'])),
-  label: Schema.optionalKey(Schema.Literals(['action', 'recommended', 'sale', 'new'])),
-  marketId: Schema.optionalKey(MarketIdSchema),
-  maxMinor: Schema.optionalKey(MinorAmountSchema),
-  minMinor: Schema.optionalKey(MinorAmountSchema),
-  mode: Schema.optionalKey(Schema.Literals(['products', 'categories'])),
-  page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
-  pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
-  productIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(200))),
-  q: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-  slug: Schema.optionalKey(Schema.String),
-  sort: Schema.optionalKey(Schema.Literals(['name', 'price-asc', 'price-desc'])),
-  /** Selects this company's saved listing policy for this storefront; omitted lists every published product. */
-  storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
-  /**
-   * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants and up to 50
-   * products are returned. Without it a `full` page holds at most 2 products (one product can carry 400 variants).
-   */
-  includeCategories: Schema.optionalKey(Schema.Boolean),
-  variantIds: Schema.optionalKey(Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(200))),
-  /** With includeCategories false: only the active category and its children, not the navigation tree. */
-  includeCategoryContent: Schema.optionalKey(Schema.Boolean),
-});
-export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
-
-/** Customer-safe order status: no contact, address, lines or totals. `statusLabel` is Czech. */
-export const StorefrontOrderStatusSchema = Schema.Struct({
-  id: OrderIdReferenceSchema,
-  number: Schema.String,
-  status: OrderStatusSchema,
-  statusLabel: Schema.String,
-  updatedAt: Schema.DateTimeUtcFromString,
-});
-export type StorefrontOrderStatus = typeof StorefrontOrderStatusSchema.Type;
-
-/** Storefront status lookup: both the order id and the secret clientRequestId the storefront generated must match. */
-export const StorefrontOrderStatusLookupSchema = Schema.Struct({
-  clientRequestId: ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120)),
-  orderId: OrderIdSchema,
-});
 export type StorefrontOrderStatusLookup = typeof StorefrontOrderStatusLookupSchema.Type;
 
 const ProductIdListSchema = Schema.Array(ProductIdSchema).check(Schema.isMaxLength(250));
@@ -174,13 +128,7 @@ export const RecordsViewSchema = Schema.Struct({
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
-  storefrontCustomerOrders: Schema.optionalKey(
-    Schema.Struct({
-      customerAccountId: CustomerAccountIdSchema,
-      offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-      orderId: Schema.optionalKey(OrderIdSchema),
-    }),
-  ),
+  storefrontCustomerOrders: Schema.optionalKey(StorefrontCustomerOrdersLookupSchema),
   /** Storefront catalog page; response adds total/page/pageSize/categories/homepageFeaturedProductIds. */
   storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
   /** Storefront order status; response `orderStatus` (null when not found) and `products: []`. */

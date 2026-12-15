@@ -214,55 +214,52 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const migrationRoot = new URL('../../drizzle/', import.meta.url).pathname;
       const upgrade = '20261127230734_membership-source-orders';
+      // Stage only the journal prefix. Later migrations restore the route trigger's security attributes
+      // after the ledger replaces it, so they must run after the upgrade, not before the historical inserts.
+      const directories = yield* fs.readDirectory(migrationRoot);
+      expect(directories).toContain(upgrade);
       const migrationsFolder = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-membership-upgrade-' });
-      for (const directory of yield* fs.readDirectory(migrationRoot)) {
-        if (directory !== upgrade) {
+      for (const directory of directories) {
+        if (directory < upgrade) {
           yield* fs.copy(`${migrationRoot}${directory}`, `${migrationsFolder}/${directory}`);
         }
       }
-      // Use the deployment's drizzle-kit runner: historical Symmy migrations contain SQL batches that its pg
-      // driver accepts, while the Effect driver's prepared statements intentionally reject multiple commands.
       const migrationConfig = `${migrationsFolder}/drizzle.config.ts`;
-      const configHelper = new URL(
-        '../../../../packages/core-runtime/src/environment/drizzle-config.ts',
-        import.meta.url,
-      ).pathname;
+      const ownerConfig = new URL('../../drizzle.config.ts', import.meta.url).pathname;
       yield* fs.writeFileString(
         migrationConfig,
-        `import { defineWorkspaceDrizzleConfig } from ${JSON.stringify(configHelper)};
-export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFolder)}, schema: ${JSON.stringify(new URL('../../src/db/schema.ts', import.meta.url).pathname)}, table: '__drizzle_migrations_symmy_integration' });
+        `import config from ${JSON.stringify(ownerConfig)};
+export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
 `,
       );
-      const migrateOwner = Effect.fn('MembershipOrderFixture.migrateOwner')(function* migrateOwner() {
-        const migration = yield* ChildProcess.make(
-          'mise',
+      const migrateOwner = Effect.fn('MembershipOrderFixture.migrateOwner')(function* migrateOwner(
+        owner: '@app/commerce-customer-context' | '@app/symmy-integration',
+        config?: string,
+      ) {
+        const command = config === undefined ? ['db:migrate'] : ['exec', 'drizzle-kit', 'migrate', '--config', config];
+        const migration = yield* ChildProcess.make('mise', ['exec', '--', 'pnpm', '--filter', owner, ...command], {
+          cwd: new URL('../../../../', import.meta.url).pathname,
+          env: { APP_ENV_PATH: '/dev/null', DATABASE_ADMIN_URL: connections.admin.connectionString },
+          extendEnv: true,
+          stderr: 'pipe',
+          stdout: 'pipe',
+        });
+        const [status, stderr] = yield* Effect.all(
           [
-            'exec',
-            '--',
-            'pnpm',
-            '--filter',
-            '@app/symmy-integration',
-            'exec',
-            'drizzle-kit',
-            'migrate',
-            '--config',
-            migrationConfig,
+            migration.exitCode,
+            migration.stderr.pipe(Stream.decodeText(), Stream.mkString),
+            Stream.runDrain(migration.stdout),
           ],
-          {
-            cwd: new URL('../../../../', import.meta.url).pathname,
-            env: { APP_ENV_PATH: '/dev/null', DATABASE_ADMIN_URL: connections.admin.connectionString },
-            extendEnv: true,
-            stderr: 'pipe',
-            stdout: 'pipe',
-          },
-        );
-        const [status] = yield* Effect.all(
-          [migration.exitCode, Stream.runDrain(migration.stdout), Stream.runDrain(migration.stderr)],
           { concurrency: 3 },
         );
-        expect(Number(status)).toBe(0);
+        const sqlState = /\bcode: ['"](?<state>[0-9A-Z]{5})['"]/u.exec(stderr)?.groups?.['state'];
+        const detail = sqlState === undefined ? '' : ` (SQLSTATE ${sqlState})`;
+        const phase = config === undefined ? 'full' : 'pre-ledger';
+        expect(Number(status), `${owner} ${phase} migration failed${detail}`).toBe(0);
       });
-      yield* migrateOwner();
+      // Symmy's demo membership trigger is installed on Commerce's group definition source bindings.
+      yield* migrateOwner('@app/commerce-customer-context');
+      yield* migrateOwner('@app/symmy-integration', migrationConfig);
       const tenantId = crypto.randomUUID();
       const legalEntityId = crypto.randomUUID();
       const principalId = crypto.randomUUID();
@@ -608,12 +605,11 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       const beforeJobs = yield* retainedJobs;
       const beforeUpgrade = yield* retainedRows;
       expect(beforeUpgrade).toHaveLength(5);
-      yield* fs.copy(`${migrationRoot}${upgrade}`, `${migrationsFolder}/${upgrade}`);
-      yield* migrateOwner();
+      yield* migrateOwner('@app/symmy-integration');
       expect(yield* retainedRows).toEqual(beforeUpgrade);
       expect(yield* admin.select().from(symmyMembershipSourceOrders)).toEqual([]);
       // Re-running the same deployment migrator is an exact no-op, including its journal receipt.
-      yield* migrateOwner();
+      yield* migrateOwner('@app/symmy-integration');
       expect(yield* retainedRows).toEqual(beforeUpgrade);
       expect(yield* admin.select().from(symmyMembershipSourceOrders)).toEqual([]);
       expect(yield* retainedJobs).toEqual(beforeJobs);
@@ -940,6 +936,6 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         ),
       ),
     ),
-  // The journaled deployment runner applies the whole pre-upgrade chain twice on a fresh database.
+  // The fresh database runs Commerce, the Symmy journal prefix, the upgrade and a no-op replay.
   120_000,
 );

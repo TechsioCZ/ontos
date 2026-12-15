@@ -1,9 +1,9 @@
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { salesPipelineRegistration } from '../../vertical.registration.ts';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { ActionPermissionDenied, ContextAccess } from '@app/core-runtime';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
@@ -42,7 +42,7 @@ const accessForMutation = (decision: 'denied' | 'unavailable', checkOutsideSql: 
   };
 };
 
-it.layer(Layer.mergeAll(makeTestAccessGateLayers(), UnrecordedStaffWritersLive))('owner preflight', (suite) => {
+it.layer(Layer.merge(makeTestAccessGateLayers(), UnrecordedStaffWritersLive))('owner preflight', (suite) => {
   for (const decision of ['denied', 'unavailable'] as const) {
     suite.effect(`the registered sales-pipeline Action prepares ${decision} permissions before SQL`, () =>
       Effect.scoped(

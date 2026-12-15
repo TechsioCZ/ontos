@@ -2,8 +2,8 @@ import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Effect, Option } from 'effect';
 
-import type { Order } from '../../shared/domain/merchandise-model.ts';
-import { orderCurrency } from '../../shared/domain/merchandise-model.ts';
+import type { Order } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { catalogHeads, orders, productVariants, products } from '../database/schema.ts';
 import { decodeOrderDocument, query, whereScope } from './merchandise-store.ts';
 import type { MerchandiseDb, StoreScope } from './merchandise-store.ts';

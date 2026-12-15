@@ -278,7 +278,7 @@ it('schemas publish only the required public field names', () => {
 });
 
 it('classifies every Shell token-issuing endpoint as a capability issuer with its credential', () => {
-  // The registered Storefront Client's OAuth token issuer is classified beside the other gateway issuers.
+  // Main's gateway issuers stay in main's array; the demo's are classified beside them.
   expect(gatewayContextAuthorizationEntrypoints.map(({ entrypointKey }) => entrypointKey)).toEqual([
     'shell.gateway-context.issue.delegated',
     'shell.gateway-context.issue.session',

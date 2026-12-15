@@ -1,5 +1,6 @@
 import { Array as EffectArray, Effect, FileSystem, Option, Result, Schema } from 'effect';
 import { SyntaxKind } from 'tsrs/ast';
+import { nativeHttpApiTopology } from '../../native-http-api-topology.mts';
 import {
   GOVERNED_HTTP_API_ADDITION_SLOT_END,
   GOVERNED_HTTP_API_ADDITION_SLOT_START,
@@ -92,7 +93,6 @@ import {
   hasGeneratedModuleApiContract,
   hasNamedImportBinding,
   hasGeneratedProviderApiContract,
-  generatedProviderClientHasHeaders,
   hasGeneratedOperationPrincipalContract,
   hasUniqueExactNamedImport,
   tokenizeGovernedClient,
@@ -210,12 +210,9 @@ const normalizeSupportImport = (candidate: string): string =>
     );
 const governedRedemptionDatabaseImport =
   "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive, gatewayAssertionRedemptionPgClient } from './auth/gateway-assertion-redemption.ts';";
-const governedNativeRedemptionDatabaseImport =
+// Demo owners whose redemption database layer is built by their own runtime import it without the pool client.
+const governedRedemptionDatabaseLayerImport =
   "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
-const isGovernedRedemptionImport = (entry: string) =>
-  entry === governedRedemptionImport ||
-  entry === governedRedemptionDatabaseImport ||
-  entry === governedNativeRedemptionDatabaseImport;
 // Demo-only exception 1 (owner-action approvals): an owner that publishes the approval API keeps main's principal
 // verifier import and adds only the approval authenticator binding to it. It stands in for the principal import.
 const ownerApprovalPrincipalImport = OWNER_APPROVAL_AUTHENTICATION_SUPPORT_IMPORT;
@@ -226,7 +223,7 @@ const supportedGovernedImports = new Set([
   ownerApprovalPrincipalImport,
   governedRedemptionImport,
   governedRedemptionDatabaseImport,
-  governedNativeRedemptionDatabaseImport,
+  governedRedemptionDatabaseLayerImport,
 ]);
 
 const compositionIdentity = (source: string): string | undefined => {
@@ -643,6 +640,9 @@ interface ModuleApiClientRenderOptions extends ModuleApiClientPolicy {
   readonly contractImport?: string;
 }
 
+/** The request a generated client sends when its contract declares no header codec. */
+const PAYLOAD_ONLY_REQUEST = '{ payload }';
+
 export const renderApiClient = (
   vertical: Pick<OntosVerticalMetadata, 'appId'>,
   name: string,
@@ -651,6 +651,7 @@ export const renderApiClient = (
     contractImport = `../../shared/apis/${name}.ts`,
     requestCache,
   }: ModuleApiClientRenderOptions = {},
+  requestEnvelope = PAYLOAD_ONLY_REQUEST,
 ): string => {
   const acceptsRedacted = authorizationCredential === 'redacted';
   const type = toPascalCase(name);
@@ -690,7 +691,7 @@ export const execute${type}WithAuthorization = (
 ) =>
   ${clientName}(${acceptsRedacted ? 'credential' : 'Redacted.make(credential)'}, requestCorrelation, options).pipe(
     Effect.flatMap((client) =>
-      client.${toCamelCase(name)}.execute({ payload }),
+      client.${toCamelCase(name)}.execute(${requestEnvelope}),
     ),
   );
 
@@ -772,7 +773,7 @@ const renderProviderClient = (
   kind: ProviderContributionKind,
   vertical: OntosVerticalMetadata,
   name: string,
-  hasHeaders: boolean,
+  requestEnvelope = PAYLOAD_ONLY_REQUEST,
 ): string => {
   const type = toPascalCase(name);
   const apiValue = `${type}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`;
@@ -810,7 +811,7 @@ export const load${type}ClientWithAuthorization = (
   ...[credential, requestCorrelation, options = {}]: ${invocationTypePrefix}AuthorizedInvocation
 ) =>
   ${clientName}(Redacted.make(credential), requestCorrelation, options).pipe(
-    Effect.flatMap((client) => client.${group}.execute({ ${hasHeaders ? 'headers: {}, ' : ''}payload })),
+    Effect.flatMap((client) => client.${group}.execute(${requestEnvelope})),
   );
 
 export const load${type}Client = (
@@ -1097,7 +1098,12 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
         if (
           supportEntries.some((entry) => !supportedGovernedImports.has(entry)) ||
           supportEntries.filter(isGovernedPrincipalImport).length > 1 ||
-          supportEntries.filter(isGovernedRedemptionImport).length > 1
+          supportEntries.filter(
+            (entry) =>
+              entry === governedRedemptionImport ||
+              entry === governedRedemptionDatabaseImport ||
+              entry === governedRedemptionDatabaseLayerImport,
+          ).length > 1
         ) {
           return raiseScaffoldFailure(
             `generated owner slot contains unsupported developer content: ${GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START}`,
@@ -1107,7 +1113,9 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
           if (
             supportEntries.includes(supportImport) ||
             (supportImport === governedPrincipalImport && supportEntries.includes(ownerApprovalPrincipalImport)) ||
-            (supportImport === governedRedemptionImport && supportEntries.some(isGovernedRedemptionImport))
+            (supportImport === governedRedemptionImport &&
+              (supportEntries.includes(governedRedemptionDatabaseImport) ||
+                supportEntries.includes(governedRedemptionDatabaseLayerImport)))
           ) {
             continue;
           }
@@ -1488,7 +1496,7 @@ const hasExistingOperationBoundary = (
     ]).pipe(Effect.mapError((cause) => scaffoldFailure('failed to read operation boundary', cause)));
     const header = `// @generated by OntOS Codesmith MicroVertical Action Boundary v1\n// @ontos-action-boundary-owner ${vertical.appId}\n`;
     return (
-      principal.replaceAll('\r\n', '\n').startsWith(header) &&
+      principal.startsWith(header) &&
       hasGeneratedOperationPrincipalContract(principal) &&
       hasGeneratedOperationGatewayContract(gateway, vertical.appId)
     );
@@ -1571,44 +1579,54 @@ const acceptsGovernedArtifact = (
   return acceptsGeneratedRead(kind, vertical, name, config);
 };
 
-const providerClientHeaders = Effect.fn('GovernedContributionScaffold.providerHeaders')(function* providerClientHeaders(
-  kind: ProviderContributionKind,
-  vertical: OntosVerticalMetadata,
-  name: string,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const contractPath = yield* tryScaffold('failed to resolve provider contract path', () =>
-    resolveContainedPath(
-      vertical.directory,
-      'shared',
-      'apis',
-      `${name}-${kind === REPORT_KIND ? REPORT_KIND : 'search'}.ts`,
-    ),
-  );
-  if (
-    !(yield* fileSystem
-      .exists(contractPath)
-      .pipe(Effect.mapError((cause) => scaffoldFailure('failed to inspect provider contract', cause))))
+/** Preserve an existing owner contract; derive the generated request from its native codec declaration. */
+const governedClientRequestEnvelope = Effect.fn('GovernedContributionScaffold.clientRequestEnvelope')(
+  function* governedClientRequestEnvelope(
+    kind: typeof MODULE_API_KIND | ProviderContributionKind,
+    vertical: OntosVerticalMetadata,
+    name: string,
+    artifact: string,
+    publicContractPackage: PublicContractPackage | undefined,
   ) {
-    return false;
-  }
-  const source = yield* fileSystem
-    .readFileString(contractPath)
-    .pipe(Effect.mapError((cause) => scaffoldFailure('failed to read provider contract', cause)));
-  const hasHeaders = generatedProviderClientHasHeaders(
-    source,
-    `${toPascalCase(name)}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`,
-    vertical.moduleId,
-    name,
-    kind === REPORT_KIND ? 'report' : 'search',
-  );
-  if (hasHeaders === undefined) {
-    return yield* scaffoldFailure(
-      `refusing to overwrite existing business file: ${contractPath}; provider ${name} has no provable endpoint request codec`,
+    const isApi = kind === MODULE_API_KIND;
+    const providerSuffix = kind === REPORT_KIND ? 'report' : 'search';
+    const contractStem = isApi ? name : `${name}-${providerSuffix}`;
+    const contractPath =
+      publicContractPackage?.contractPath ??
+      (yield* tryScaffold('failed to resolve client contract', () =>
+        resolveContainedPath(vertical.directory, 'shared', 'apis', `${contractStem}.ts`),
+      ));
+    const fileSystem = yield* FileSystem.FileSystem;
+    const exists = yield* fileSystem
+      .exists(contractPath)
+      .pipe(Effect.mapError((cause) => scaffoldFailure('failed to inspect client contract', cause)));
+    const generatedSource = isApi ? artifact : renderProviderApiContract(kind, vertical, name);
+    const source = exists
+      ? yield* fileSystem
+          .readFileString(contractPath)
+          .pipe(Effect.mapError((cause) => scaffoldFailure('failed to read client contract', cause)))
+      : generatedSource;
+    const apiSuffix = { [MODULE_API_KIND]: '', [REPORT_KIND]: 'Report', [SEARCH_PROVIDER_KIND]: 'Search' }[kind];
+    const apiValue = `${toPascalCase(name)}${apiSuffix}Api`;
+    const topology = nativeHttpApiTopology(source, apiValue);
+    const options = topology?.options;
+    if (
+      options?.type !== 'ObjectExpression' ||
+      options.properties.some(
+        (property) => property.type !== 'Property' || property.computed || property.method || property.kind !== 'init',
+      )
+    ) {
+      return yield* scaffoldFailure(`client contract ${contractPath} has no bounded native endpoint options`);
+    }
+    const keys = options.properties.flatMap((property) =>
+      property.type === 'Property' && property.key.type === 'Identifier' ? [property.key.name] : [],
     );
-  }
-  return hasHeaders;
-});
+    if (new Set(keys).size !== options.properties.length) {
+      return yield* scaffoldFailure(`client contract ${contractPath} has ambiguous endpoint options`);
+    }
+    return keys.includes('headers') ? '{ headers: {}, payload }' : PAYLOAD_ONLY_REQUEST;
+  },
+);
 
 const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport')(function* planGovernedTransport(
   workspaceRoot: string,
@@ -1617,47 +1635,13 @@ const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport'
   name: string,
   clientPolicy: ModuleApiClientPolicy,
   publicContractPackage: PublicContractPackage | undefined,
+  artifact: string,
 ) {
   const isApi = kind === MODULE_API_KIND;
   const mutations: Mutation[] = [];
   let clientPath: string | undefined;
   let serverPath: string | undefined;
   if (kind !== PUBLIC_COMPONENT_KIND) {
-    const suffix = {
-      [MODULE_API_KIND]: 'client',
-      [REPORT_KIND]: 'report-client',
-      [SEARCH_PROVIDER_KIND]: 'search-client',
-    }[kind];
-    if (isApi && publicContractPackage !== undefined) {
-      ({ clientPath } = publicContractPackage);
-      const clientOptions = { ...clientPolicy, contractImport: `../apis/${name}.ts` };
-      const canonicalClientMutation = yield* createOrAcceptGeneratedMutationEffect(
-        publicContractPackage.clientPath,
-        renderApiClient(vertical, name, clientOptions),
-        acceptsGeneratedClient(kind, vertical, name, clientOptions),
-      );
-      const packageGatewayPath = yield* tryScaffold('failed to resolve public contract operation gateway path', () =>
-        resolveContainedPath(publicContractPackage.directory, 'src', 'api', 'action-gateway.ts'),
-      );
-      const packageGatewayMutation = yield* createOrAcceptGeneratedMutationEffect(
-        packageGatewayPath,
-        renderActionGatewayClient(vertical),
-        (current) => hasGeneratedOperationGatewayContract(current, vertical.appId),
-      );
-      mutations.push(...EffectArray.getSomes([canonicalClientMutation, packageGatewayMutation]));
-    } else {
-      clientPath = yield* tryScaffold('failed to resolve governed client path', () =>
-        resolveContainedPath(vertical.directory, 'src', 'api', `${name}-${suffix}.ts`),
-      );
-      const clientMutation = yield* createOrAcceptGeneratedMutationEffect(
-        clientPath,
-        isApi
-          ? renderApiClient(vertical, name, clientPolicy)
-          : renderProviderClient(kind, vertical, name, yield* providerClientHeaders(kind, vertical, name)),
-        acceptsGeneratedClient(kind, vertical, name, clientPolicy),
-      );
-      mutations.push(...EffectArray.getSomes([clientMutation]));
-    }
     if (isProviderContribution(kind)) {
       const providerContractPath = yield* tryScaffold('failed to resolve provider contract path', () =>
         resolveContainedPath(
@@ -1681,6 +1665,42 @@ const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport'
           ),
       );
       mutations.push(...EffectArray.getSomes([providerContractMutation]));
+    }
+    const requestEnvelope = yield* governedClientRequestEnvelope(kind, vertical, name, artifact, publicContractPackage);
+    const suffix = {
+      [MODULE_API_KIND]: 'client',
+      [REPORT_KIND]: 'report-client',
+      [SEARCH_PROVIDER_KIND]: 'search-client',
+    }[kind];
+    if (isApi && publicContractPackage !== undefined) {
+      ({ clientPath } = publicContractPackage);
+      const clientOptions = { ...clientPolicy, contractImport: `../apis/${name}.ts` };
+      const canonicalClientMutation = yield* createOrAcceptGeneratedMutationEffect(
+        publicContractPackage.clientPath,
+        renderApiClient(vertical, name, clientOptions, requestEnvelope),
+        acceptsGeneratedClient(kind, vertical, name, clientOptions),
+      );
+      const packageGatewayPath = yield* tryScaffold('failed to resolve public contract operation gateway path', () =>
+        resolveContainedPath(publicContractPackage.directory, 'src', 'api', 'action-gateway.ts'),
+      );
+      const packageGatewayMutation = yield* createOrAcceptGeneratedMutationEffect(
+        packageGatewayPath,
+        renderActionGatewayClient(vertical),
+        (current) => hasGeneratedOperationGatewayContract(current, vertical.appId),
+      );
+      mutations.push(...EffectArray.getSomes([canonicalClientMutation, packageGatewayMutation]));
+    } else {
+      clientPath = yield* tryScaffold('failed to resolve governed client path', () =>
+        resolveContainedPath(vertical.directory, 'src', 'api', `${name}-${suffix}.ts`),
+      );
+      const clientMutation = yield* createOrAcceptGeneratedMutationEffect(
+        clientPath,
+        isApi
+          ? renderApiClient(vertical, name, clientPolicy, requestEnvelope)
+          : renderProviderClient(kind, vertical, name, requestEnvelope),
+        acceptsGeneratedClient(kind, vertical, name, clientPolicy),
+      );
+      mutations.push(...EffectArray.getSomes([clientMutation]));
     }
     serverPath = yield* tryScaffold('failed to resolve governed server path', () =>
       resolveContainedPath(
@@ -2041,6 +2061,7 @@ export const planGovernedContributionScaffold = Effect.fn('GovernedContributionS
       name,
       clientPolicy ?? {},
       publicContractPackage,
+      artifact,
     );
     const { clientPath, serverPath } = transport;
     mutations.push(...transport.mutations);

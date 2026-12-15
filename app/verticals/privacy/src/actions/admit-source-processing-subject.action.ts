@@ -2,7 +2,12 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug admit-source-processing-subject
 import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
-import type { ActionHandlerContext } from '@app/core-runtime';
+import type {
+  ActionHandlerContext,
+  ActionServiceFactory,
+  ActionServicePreparationContext,
+  OperationalScope,
+} from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -34,6 +39,7 @@ import {
   requirePrivacyActionScope,
 } from './privacy-operation-action-support.ts';
 
+import { privacySubjectPreparationScopeMatches } from '../persistence/privacy-subject-preparation.ts';
 import { sourceChildBindingCommitment } from '../services/source-child-binding-commitment.ts';
 import { readProfileSubject } from '../services/source-profile-subject.ts';
 import type { ProfileTarget } from '../services/source-profile-subject.ts';
@@ -46,11 +52,53 @@ type Services = Pick<PrivacyOperationRepositoryService, 'createSubject'> & {
   readonly nextSubjectId: Effect.Effect<string, PrivacyOperationPersistenceError>;
   readonly profileSource: (
     target: ProfileTarget,
+    invocationId: string,
+    authorizationId: string,
+    revision: number,
   ) => Effect.Effect<Option.Option<PrivacySourceRecordIdentity>, PrivacyOperationPersistenceError>;
 };
 
 const privacyModuleId = 'privacy.core' as const;
 const rejected = (reason: string) => new PrivacyActionRejected({ code: 'privacy_action_rejected', reason });
+
+const intakeAuthorization = Effect.fn('AdmitSourceProcessingSubjectAction.intakeAuthorization')(
+  function* currentAuthorization(
+    payload: AdmitSourceProcessingSubjectPayload,
+    scope: OperationalScope,
+    authorizations: Pick<Services['authorizations'], 'activeForRoute'>,
+    lock?: 'admission',
+  ) {
+    if (
+      (payload.membershipProfile !== undefined || payload.childSources.length > 0) !==
+      (payload.preparation !== undefined)
+    ) {
+      return yield* rejected('Child records require the exact intake preparation');
+    }
+    const active = yield* authorizations.activeForRoute(payload.source, lock);
+    const [authorization] = active;
+    if (
+      active.length !== 1 ||
+      authorization === undefined ||
+      authorization.lifecycle !== 'ACTIVE' ||
+      authorization.authorizationRef.tenantId !== scope.tenantId ||
+      authorization.legalEntityId !== scope.legalEntityId ||
+      !authorization.scopeTemplate.recipientRefs.includes(SymmyCustomerSourceIntakeConsumerModule) ||
+      !authorization.principals.some(
+        (principal) => principal.authMethod === scope.authMethod && principal.principalId === scope.principalId,
+      ) ||
+      !authorization.grants.some(
+        (grant) =>
+          grant.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
+          grant.operation === SymmyCustomerSourceIntakeOperation &&
+          (payload.membershipProfile === undefined || grant.targetKinds.includes(payload.membershipProfile.kind)),
+      ) ||
+      ![payload.source, ...payload.childSources].every((source) => sourceIsOnRoute(authorization.source, source))
+    ) {
+      return yield* rejected('The source route has no active authorization for this principal and these record kinds');
+    }
+    return authorization;
+  },
+);
 
 const requireMembershipCustomer = Effect.fn('AdmitSourceProcessingSubjectAction.requireMembershipCustomer')(
   function* requireMembershipCustomer(
@@ -62,22 +110,12 @@ const requireMembershipCustomer = Effect.fn('AdmitSourceProcessingSubjectAction.
     if (customerSource !== undefined) {
       // Never use the membership authorization as a grant over the independently enrolled customer.
       // Pin that route in this transaction too, and require its admitted subject to be the owner-bound one.
-      const [customerAuth] = yield* authorizations.activeForRoute(customerSource, 'admission');
-      if (
-        customerAuth === undefined ||
-        !sourceIsOnRoute(customerAuth.source, customerSource) ||
-        !customerAuth.principals.some(
-          ({ authMethod, principalId }) =>
-            authMethod === context.scope.authMethod && principalId === context.scope.principalId,
-        ) ||
-        !customerAuth.grants.some(
-          ({ consumerModuleId, operation }) =>
-            consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
-            operation === SymmyCustomerSourceIntakeOperation,
-        )
-      ) {
-        return yield* rejected('The customer source has no current intake authorization');
-      }
+      yield* intakeAuthorization(
+        { childSources: [], source: customerSource },
+        context.scope,
+        authorizations,
+        'admission',
+      );
       const customer = yield* authorizations.admission(customerSource);
       if (
         Option.isNone(known) ||
@@ -104,37 +142,17 @@ export const handleAdmitSourceProcessingSubject = Effect.fn('AdmitSourceProcessi
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
     const { authorizations } = context.services;
-    if (
-      (payload.membershipProfile !== undefined || payload.childSources.length > 0) !==
-      (payload.preparation !== undefined)
-    ) {
-      return yield* rejected('Child records require the exact intake preparation');
-    }
-    const active = yield* authorizations.activeForRoute(payload.source, 'admission');
-    const [authorization] = active;
-    if (
-      active.length !== 1 ||
-      authorization === undefined ||
-      authorization.lifecycle !== 'ACTIVE' ||
-      !authorization.principals.some(
-        (principal) =>
-          principal.authMethod === context.scope.authMethod && principal.principalId === context.scope.principalId,
-      ) ||
-      !authorization.grants.some(
-        (grant) =>
-          grant.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
-          grant.operation === SymmyCustomerSourceIntakeOperation &&
-          (payload.membershipProfile === undefined || grant.targetKinds.includes(payload.membershipProfile.kind)),
-      ) ||
-      ![payload.source, ...payload.childSources].every((source) => sourceIsOnRoute(authorization.source, source))
-    ) {
-      return yield* rejected('The source route has no active authorization for this principal and these record kinds');
-    }
+    const authorization = yield* intakeAuthorization(payload, context.scope, authorizations, 'admission');
     const authorizationId = authorization.authorizationRef.resourceId;
     const profileSource =
       payload.membershipProfile === undefined
         ? Option.none<PrivacySourceRecordIdentity>()
-        : yield* context.services.profileSource(payload.membershipProfile);
+        : yield* context.services.profileSource(
+            payload.membershipProfile,
+            context.actionInvocationId,
+            authorizationId,
+            authorization.revision,
+          );
     if (payload.membershipProfile !== undefined && Option.isNone(profileSource)) {
       return yield* rejected('The membership Profile has no unique owner source');
     }
@@ -202,6 +220,88 @@ export const handleAdmitSourceProcessingSubject = Effect.fn('AdmitSourceProcessi
   },
 );
 
+const profileUnavailable = (cause?: unknown) =>
+  Object.defineProperty(
+    new PrivacyOperationPersistenceError({
+      code: 'privacy_operation_persistence_unavailable',
+      reason: 'Membership profile subject could not be verified',
+    }),
+    'cause',
+    { value: cause },
+  );
+
+const admissionServices = (
+  profileSource: Services['profileSource'] = () => Effect.fail(profileUnavailable()),
+): ActionServiceFactory<Services, SecureRandom.SecureRandom> =>
+  Effect.fn('AdmitSourceProcessingSubjectAction.services')(function* makeServices(transaction, scope) {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const { authorizations, operations } = yield* Effect.all(
+      {
+        authorizations: sourceProcessingAuthorizationRepositoryForScope(transaction, scope),
+        operations: privacyOperationRepositoryForScope(transaction, scope),
+      },
+      { concurrency: 2 },
+    );
+    return {
+      authorizations,
+      createSubject: operations.createSubject,
+      nextSubjectId: crypto.uuidV4(),
+      profileSource,
+    };
+  });
+
+// Check the grant before querying Commerce, then lock and recheck it in the write transaction. The
+// owner proof is usable only by that invocation, for that profile, in the same scope and release.
+const prepareAdmission = Effect.fn('AdmitSourceProcessingSubjectAction.prepareServices')(function* prepare(
+  payload: AdmitSourceProcessingSubjectPayload,
+  context: ActionServicePreparationContext,
+) {
+  const target = payload.membershipProfile;
+  if (target === undefined) {
+    return admissionServices();
+  }
+  yield* requirePrivacyActionScope(context.scope);
+  const admission = yield* context.transaction((transaction) =>
+    sourceProcessingAuthorizationRepositoryForScope(transaction, context.scope).pipe(
+      Effect.flatMap((authorizations) => intakeAuthorization(payload, context.scope, authorizations)),
+      Effect.map(({ authorizationRef, revision }) => ({
+        authorizationId: authorizationRef.resourceId,
+        revision,
+        target,
+      })),
+    ),
+  );
+  const source = yield* readProfileSubject(
+    context.scope,
+    admission.target,
+    'privacy.core.requirement.admit-profile-subject',
+    yield* SecureRandom.SecureRandom,
+    undefined,
+    context.compositionRevision,
+  ).pipe(
+    Effect.mapError(profileUnavailable),
+    Effect.map(
+      Option.map(({ sourceReference }) => ({ ...sourceReference.source, recordId: sourceReference.recordId })),
+    ),
+  );
+  const factory: ActionServiceFactory<Services, SecureRandom.SecureRandom> = (transaction, scope, revision) =>
+    admissionServices((requested, invocationId, authorizationId, grantRevision) => {
+      if (
+        revision !== context.compositionRevision ||
+        !privacySubjectPreparationScopeMatches(context.scope, scope) ||
+        invocationId !== context.actionInvocationId ||
+        authorizationId !== admission.authorizationId ||
+        grantRevision !== admission.revision ||
+        requested.kind !== admission.target.kind ||
+        requested.resourceId !== admission.target.resourceId
+      ) {
+        return Effect.fail(profileUnavailable());
+      }
+      return Effect.succeed(source);
+    })(transaction, scope, revision);
+  return factory;
+});
+
 export const admitSourceProcessingSubjectAction = defineAction(
   {
     accessActor: {
@@ -248,37 +348,8 @@ export const admitSourceProcessingSubjectAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSourceProcessingSubject,
-  Effect.fn('AdmitSourceProcessingSubjectAction.services')(function* makeServices(transaction, scope) {
-    const crypto = yield* SecureRandom.SecureRandom;
-    const { authorizations, operations } = yield* Effect.all(
-      {
-        authorizations: sourceProcessingAuthorizationRepositoryForScope(transaction, scope),
-        operations: privacyOperationRepositoryForScope(transaction, scope),
-      },
-      { concurrency: 2 },
-    );
-    return {
-      authorizations,
-      createSubject: operations.createSubject,
-      nextSubjectId: crypto.uuidV4(),
-      profileSource: (target: ProfileTarget) =>
-        readProfileSubject(scope, target, 'privacy.core.requirement.admit-profile-subject', crypto).pipe(
-          Effect.map(
-            Option.map(({ sourceReference }) => ({ ...sourceReference.source, recordId: sourceReference.recordId })),
-          ),
-          Effect.mapError((cause) =>
-            Object.defineProperty(
-              new PrivacyOperationPersistenceError({
-                code: 'privacy_operation_persistence_unavailable',
-                reason: 'Membership profile subject could not be verified',
-              }),
-              'cause',
-              { value: cause },
-            ),
-          ),
-        ),
-    } satisfies Services;
-  }),
+  admissionServices(),
+  { prepareServices: prepareAdmission },
 );
 
 // <generated-outbox-message-exports>

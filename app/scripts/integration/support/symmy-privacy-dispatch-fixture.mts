@@ -138,8 +138,8 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
   }
   // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
   yield* provisionFixtureStaffSearch({
-    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     principalId: system.principalId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
     snapshot,
     tenantId,
   });

@@ -79,6 +79,10 @@ const fixture = (selectedCompany: string) =>
       if (sql === 'select current_user::text as role') {
         return Effect.succeed([{ role: 'ontos_runtime' }]);
       }
+      // A session-setting role installs its scope and reads it back in one statement.
+      if (sql.startsWith("select current_user::text as role, set_config('ontos.tenant_id'")) {
+        return Effect.succeed([{ legal_entity_id: selectedCompany, role: 'ontos_runtime', tenant_id: tenantId }]);
+      }
       if (sql.includes("current_setting('ontos.tenant_id'")) {
         return Effect.succeed([{ legal_entity_id: selectedCompany, role: 'ontos_runtime', tenant_id: tenantId }]);
       }

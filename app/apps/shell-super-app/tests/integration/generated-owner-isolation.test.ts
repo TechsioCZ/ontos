@@ -714,7 +714,7 @@ it.live(
     );
     const generated = yield* loadGeneratedOwner(fixture.verticalRoot, readRuntime, loggerLayer, verifierConfigLayer);
     const handlers: OwnerHttpHandler[] = [generated.detail, generated.list, generated.search];
-    let assertionCount = 0;
+    const issuedJtis = new Set<string>();
     const issueAuthorization = Effect.fnUntraced(function* runIntegration10(
       principalContext: TrustedPrincipalContext,
       compositionRevision = catalog.composition.revision,
@@ -730,8 +730,9 @@ it.live(
               Effect.map((milliseconds) => Math.floor(milliseconds / 1000)),
             ),
             generateJti: Effect.sync(() => {
-              assertionCount += 1;
-              return randomUUID();
+              const jti = randomUUID();
+              issuedJtis.add(jti);
+              return jti;
             }),
             loadAdmission: Effect.succeed({
               audiences: new Map([[GENERATED_OWNER.appId, contract.deployment.buildMarker]]),
@@ -1012,11 +1013,19 @@ it.live(
         }),
       ),
     );
+    const providerAttempts: string[] = [];
+    const providerTokens = new Set<string>();
+    const recordAttempt = (operation: string, authorization: string) => {
+      providerAttempts.push(operation);
+      providerTokens.add(authorization);
+    };
+    const probeAuthorization = yield* issueAuthorization(principalA1);
+    recordAttempt('owner-search', probeAuthorization);
     const ownerSearchProbe = yield* requestOwner(
       generated.search,
       `/${GENERATED_OWNER.moduleId}/search/records`,
       { query: 'searchable' },
-      yield* issueAuthorization(principalA1),
+      probeAuthorization,
       randomUUID(),
     );
     const ownerSearchProbeBody = yield* decodeResponse(ownerSearchProbe, OwnerSearchSchema);
@@ -1030,6 +1039,7 @@ it.live(
             correlationId,
             ref,
           }: Parameters<ShellResourceGateways['resource']['detail']>[0]) {
+            recordAttempt('detail', authorization);
             const response = yield* requestOwner(
               generated.detail,
               '/reads/resource-detail',
@@ -1050,6 +1060,7 @@ it.live(
             correlationId,
             ref,
           }: Parameters<ShellResourceGateways['resource']['timeline']>[0]) {
+            recordAttempt('timeline', authorization);
             const response = yield* requestOwner(
               generated.list,
               '/reads/resource-list',
@@ -1073,6 +1084,7 @@ it.live(
             correlationId,
             query,
           }: Parameters<ShellResourceGateways['search']['search']>[0]) {
+            recordAttempt('search', authorization);
             const response = yield* requestOwner(
               generated.search,
               `/${GENERATED_OWNER.moduleId}/search/records`,
@@ -1132,6 +1144,8 @@ it.live(
         title: 'A1 searchable',
       },
     ]);
+    expect(providerAttempts).toEqual(['owner-search', 'search']);
+    const directGatewayAttempts = providerAttempts.length;
     const directShellSearch = makeShellSearch(
       {
         access: accessGate,
@@ -1315,12 +1329,20 @@ it.live(
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);
     expect(detailB.detail.title).toBe('B1 searchable');
     expect(detailB.timeline.map(({ summary }) => summary)).toEqual(['Tenant B list']);
-    // The owner search probe and the four provider calls of the two Shell resource reads; search calls no owner.
-    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(5);
-    expect(providerRevisions).toEqual(Array.from({ length: 4 }, () => catalog.composition.revision));
+    const resourceAttempts = ['detail', 'timeline'];
+    const expectFreshProviderAttempts = () => {
+      expect(providerTokens.size, 'each provider attempt must use a distinct bearer').toBe(providerAttempts.length);
+      expect(issuedJtis.size, 'every provider attempt must receive a fresh assertion').toBe(providerAttempts.length);
+      expect(providerRevisions).toEqual(
+        providerAttempts.slice(directGatewayAttempts).map(() => catalog.composition.revision),
+      );
+    };
+    // Only the explicit gateway and direct Shell probes search the generated owner.
+    expect(providerAttempts).toEqual(['owner-search', 'search', 'search', ...resourceAttempts, ...resourceAttempts]);
+    expectFreshProviderAttempts();
     capturedLogs.length = 0;
+    const beforeForgedAttempts = providerAttempts.length;
     const beforeForgedShell = { ...generated.counts };
-    const assertionsBeforeForgedShell = assertionCount;
     expect(
       isOperationContextDenied(
         yield* Effect.flip(
@@ -1344,7 +1366,10 @@ it.live(
       ),
     ).toBe(true);
     expect(generated.counts).toEqual(beforeForgedShell);
-    expect(assertionCount).toBe(assertionsBeforeForgedShell);
+    expect(providerAttempts, 'forged scopes must be denied before provider dispatch').toHaveLength(
+      beforeForgedAttempts,
+    );
+    expectFreshProviderAttempts();
     yield* Effect.all(
       [principal(tenantA, entityA2, principalA, bindingA), principal(tenantB, entityB1, principalA, bindingA)].map(
         Effect.fnUntraced(function* runIntegration31(forgedPrincipal) {

@@ -17,9 +17,9 @@ const n1Origin = Config.String('ONTOS_N1_STOREFRONT_ORIGIN').pipe(Effect.orElseS
 
 const storefront = (storefrontAppId: string, origin: string | undefined) => {
   const url = URL.parse(origin ?? '');
-  return url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')
-    ? undefined
-    : { origin: `${url.origin}/cs`, storefrontAppId };
+  return url !== null && (url.protocol === 'https:' || url.protocol === 'http:')
+    ? { origin: `${url.origin}/cs`, storefrontAppId }
+    : undefined;
 };
 
 /** Staff product links and listing filters only. Deployment routing does not grant access to a company. */

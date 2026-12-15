@@ -1,0 +1,163 @@
+/**
+ * Demo divergence (demo/sales-crm only): the storefront views of Merchandise's records read and their answers, the
+ * only views a storefront may ask for (`storefront: true`): a catalog page, the checkout options, a guest order's
+ * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
+ * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
+ */
+import { Schema } from 'effect';
+
+import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
+import {
+  CategoryNodeSchema,
+  ClientRequestIdSchema,
+  CustomerAccountIdSchema,
+  MinorAmountSchema,
+  OrderIdReferenceSchema,
+  OrderIdSchema,
+  OrderSchema,
+  OrderStatusSchema,
+  ProductIdReferenceSchema,
+  ProductRecordSchema,
+  ShippingMethodSchema,
+  StorefrontAppIdSchema,
+  VariantIdReferenceSchema,
+} from './domain/merchandise-model.ts';
+
+/**
+ * Storefront catalog page (only with `storefront: true`). Filters combine with AND; `featured` lists the homepage
+ * products (`homepageFeaturedProductIds` order, then `isRecommended`). Defaults: page 1, pageSize 24, fields `full`,
+ * includeCategories true, source order unless `sort`. `availability` in-stock = IN_STOCK|LOW_STOCK,
+ * out-of-stock = OUT_OF_STOCK|UNKNOWN. `minMinor`/`maxMinor` compare the gross `grossPriceMinor`.
+ * `fields: 'card'` omits variantRecords, description, descriptionParagraphs and parameters (listing pages); every
+ * product carries `variantSummary`. A `full` page holds at most 2 products unless `variantIds` narrows the variants.
+ * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
+ * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
+ * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
+ * category selection, publication visibility and ordering are unchanged. Default mode: `products`.
+ * `marketId` (commerce market): every mode returns only the products offered in that market (unknown market: none),
+ * every price field is in the market currency, `minMinor`/`maxMinor` are market-currency bounds, and the response
+ * carries `market`. With `storefrontCheckout` it also converts the shipping prices.
+ */
+export const StorefrontCatalogQuerySchema = Schema.Struct({
+  availability: Schema.optionalKey(Schema.Literals(['in-stock', 'out-of-stock'])),
+  categorySlug: Schema.optionalKey(Schema.String),
+  featured: Schema.optionalKey(Schema.Boolean),
+  fields: Schema.optionalKey(Schema.Literals(['card', 'full'])),
+  label: Schema.optionalKey(Schema.Literals(['action', 'recommended', 'sale', 'new'])),
+  marketId: Schema.optionalKey(MarketIdSchema),
+  maxMinor: Schema.optionalKey(MinorAmountSchema),
+  minMinor: Schema.optionalKey(MinorAmountSchema),
+  mode: Schema.optionalKey(Schema.Literals(['products', 'categories'])),
+  page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
+  productIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(200))),
+  q: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  slug: Schema.optionalKey(Schema.String),
+  sort: Schema.optionalKey(Schema.Literals(['name', 'price-asc', 'price-desc'])),
+  /** Selects this company's saved listing policy for this storefront; omitted lists every published product. */
+  storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
+  /**
+   * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants and up to 50
+   * products are returned. Without it a `full` page holds at most 2 products (one product can carry 400 variants).
+   */
+  includeCategories: Schema.optionalKey(Schema.Boolean),
+  variantIds: Schema.optionalKey(Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(200))),
+  /** With includeCategories false: only the active category and its children, not the navigation tree. */
+  includeCategoryContent: Schema.optionalKey(Schema.Boolean),
+});
+export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
+
+/** Customer-safe order status: no contact, address, lines or totals. `statusLabel` is Czech. */
+export const StorefrontOrderStatusSchema = Schema.Struct({
+  id: OrderIdReferenceSchema,
+  number: Schema.String,
+  status: OrderStatusSchema,
+  statusLabel: Schema.String,
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+export type StorefrontOrderStatus = typeof StorefrontOrderStatusSchema.Type;
+
+/** Storefront status lookup: both the order id and the secret clientRequestId the storefront generated must match. */
+export const StorefrontOrderStatusLookupSchema = Schema.Struct({
+  clientRequestId: ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120)),
+  orderId: OrderIdSchema,
+});
+
+/** A signed-in customer's own orders: the account the portal session admits, newest first, or one of them. */
+export const StorefrontCustomerOrdersLookupSchema = Schema.Struct({
+  customerAccountId: CustomerAccountIdSchema,
+  offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  orderId: Schema.optionalKey(OrderIdSchema),
+});
+export type StorefrontCustomerOrdersLookup = typeof StorefrontCustomerOrdersLookupSchema.Type;
+
+/** A guest order's receipt by the secret submission id the storefront generated: at most that one order. */
+const StorefrontGuestReceiptViewSchema = Schema.Struct({
+  includeCategories: Schema.Literal(false),
+  limit: Schema.Literal(0),
+  orderClientRequestId: ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120)),
+  ordersLimit: Schema.Literal(1),
+  storefront: Schema.Literal(true),
+});
+
+/** A catalog page, the checkout options (with a catalog `categories` page for the market) or an order status. */
+const StorefrontCatalogViewSchema = Schema.Struct({
+  storefront: Schema.Literal(true),
+  storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
+  storefrontCheckout: Schema.optionalKey(Schema.Literal(true)),
+  storefrontOrderStatus: Schema.optionalKey(StorefrontOrderStatusLookupSchema),
+});
+
+/** The customer's own orders; the edge admits it only for the account the presented portal session proves. */
+const StorefrontCustomerOrdersViewSchema = Schema.Struct({
+  storefront: Schema.Literal(true),
+  storefrontCustomerOrders: StorefrontCustomerOrdersLookupSchema,
+});
+
+/** The storefront views of the records read; any other field of the staff view is refused. */
+export const StorefrontRecordsViewSchema = Schema.Union([
+  StorefrontCustomerOrdersViewSchema,
+  StorefrontGuestReceiptViewSchema,
+  StorefrontCatalogViewSchema,
+]);
+export type StorefrontRecordsView = typeof StorefrontRecordsViewSchema.Type;
+
+export const StorefrontRecordsRequestSchema = Schema.Struct({ view: StorefrontRecordsViewSchema });
+export type StorefrontRecordsRequest = typeof StorefrontRecordsRequestSchema.Type;
+
+/**
+ * The views a storefront asks for without naming a customer: a catalog page, the checkout options, a guest order's
+ * receipt or status. A customer's own orders are asked for separately, for the account a portal session proves.
+ */
+export const StorefrontPublicRecordsRequestSchema = Schema.Struct({
+  view: Schema.Union([StorefrontGuestReceiptViewSchema, StorefrontCatalogViewSchema]),
+});
+export type StorefrontPublicRecordsRequest = typeof StorefrontPublicRecordsRequestSchema.Type;
+
+/** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
+export const StorefrontCheckoutOptionsSchema = Schema.Struct({
+  carrierTrackingAvailable: Schema.Boolean,
+  paymentAvailable: Schema.Boolean,
+  shippingMethods: Schema.Array(
+    Schema.Struct({ id: ShippingMethodSchema, priceMinor: MinorAmountSchema, title: Schema.String }),
+  ),
+});
+
+/** What a storefront view answers: the storefront fields of the records read, never a staff field. */
+export const StorefrontRecordsAnswerSchema = Schema.Struct({
+  categories: Schema.optionalKey(Schema.Array(CategoryNodeSchema)),
+  checkout: Schema.optionalKey(StorefrontCheckoutOptionsSchema),
+  hasCategoryTree: Schema.optionalKey(Schema.Boolean),
+  homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
+  market: Schema.optionalKey(StorefrontMarketSchema),
+  orders: Schema.Array(OrderSchema),
+  orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
+  page: Schema.optionalKey(Schema.Int),
+  pageSize: Schema.optionalKey(Schema.Int),
+  products: Schema.Array(ProductRecordSchema),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  storefrontOrigin: Schema.optionalKey(Schema.String),
+  total: Schema.optionalKey(Schema.Int),
+  totalOrders: Schema.optionalKey(Schema.Int),
+});
+export type StorefrontRecordsAnswer = typeof StorefrontRecordsAnswerSchema.Type;

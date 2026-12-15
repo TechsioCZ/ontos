@@ -2449,8 +2449,8 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     // The native owners write OntOS Search staff entries, so the tenant's staff corpus is provisioned as an
     // activation leaves it.
     yield* provisionFixtureStaffSearch({
-      adminConnectionString: Redacted.make(owned.connections.admin.connectionString),
       principalId: core.manager.principalId,
+      runtimeConnectionString: Redacted.make(owned.connections.runtime.connectionString),
       snapshot,
       tenantId: core.tenantId,
     }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT));

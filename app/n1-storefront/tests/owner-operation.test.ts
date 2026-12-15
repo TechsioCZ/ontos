@@ -8,7 +8,7 @@ import {
   OWNER_WORK_LIMIT,
 } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { readOwner } from "../src/ontos/gateway";
+import { readStorefront } from "../src/ontos/gateway";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
 import { ownerHead, storefrontClient, withAccessToken } from "./support/owner-relay";
 
@@ -21,10 +21,9 @@ const config = {
 };
 const headers = ownerHead();
 const read = (operation?: Operation) =>
-  readOwner(
+  readStorefront(
     config,
-    "merchandise",
-    "records",
+    "/merchandise/records",
     { at: "2026-01-01" },
     Schema.Struct({ ok: Schema.Boolean }),
     { operation },

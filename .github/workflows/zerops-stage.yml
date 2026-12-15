@@ -165,7 +165,7 @@ jobs:
       ZEROPS_SHOP_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID }}
       ZEROPS_N1_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_N1_STOREFRONT_SERVICE_ID }}
       # Must equal the build job's SHARDS and its matrix: this job prints the shard lists the build shards read.
-      SHARDS: 8
+      SHARDS: 9
     steps:
       # Depth 1: the plan reads its changes from GitHub's compare API, and the app push ships this checkout's .git.
       - name: Checkout
@@ -328,8 +328,10 @@ jobs:
   # builds at a time. A unit whose committed inputs are unchanged reuses its last build from the Actions cache
   # (scripts/zerops/build-app.sh), and Zerops then keeps every unit the push carries.
   # The Shell builds alone in shard 0 (measured 74-116 s, no longer the longest unit); the modules are dealt over the
-  # two build lanes of shards 1-7 by scripts/zerops/build-shard-units.mts, by their measured build seconds.
-  # SHARDS must equal the matrix below and the one in the planning job `deliver`. Seven module shards, not six: over the five
+  # two build lanes of shards 1-8 by scripts/zerops/build-shard-units.mts, by their measured build seconds.
+  # SHARDS must equal the matrix below and the one in the planning job `deliver`. Eight module shards since the five
+  # Commerce and Promotion modules (32 modules, 2,471 measured s): seven left two shards with six modules and 409 s while
+  # the lightest held 317 s; eight deal four modules each, 299-346 s. Seven module shards, not six, already: over the five
   # runs that rebuilt every unit, 27 modules over six shards left the slowest lane 14% above the average lane because
   # 4-5 modules pack into two lanes unevenly, and the seventh shard takes the predicted slowest shard from 5.3 to
   # 4.5 min. It adds one runner slot and no cache: a shard's entry holds only its own units, so an extra shard splits
@@ -347,9 +349,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      SHARDS: 8
+      SHARDS: 9
       ONTOS_PUBLIC_ORIGIN: https://ontos-stage.web-revolution.cz
       ONTOS_SHOP_STOREFRONT_ORIGIN: https://ontos-stage-shop.web-revolution.cz
       ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz

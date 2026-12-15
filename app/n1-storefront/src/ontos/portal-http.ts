@@ -17,12 +17,6 @@ import {
   PortalApi,
   PortalCredentialsProblem,
   PortalInvalidProblem,
-  PortalMfaAuthenticationProblem,
-  PortalMfaInvalidProblem,
-  PortalMfaRateLimitedProblem,
-  PortalMfaRefusedProblem,
-  PortalMfaResultSchema,
-  PortalMfaUnavailableProblem,
   PortalOutcomeSchema,
   PortalRateLimitedProblem,
   PortalRefusedProblem,
@@ -31,7 +25,7 @@ import {
   PortalUnconfirmedProblem,
   PortalVerificationQuerySchema,
 } from "./portal";
-import type { PortalMfaResult, PortalOutcome } from "./portal";
+import type { PortalOutcome } from "./portal";
 import { isPortalOrigin } from "./portal-model";
 import { normalizePublicRequest } from "./request-origin";
 import {
@@ -39,9 +33,6 @@ import {
   loginPortalServer,
   logoutPortalServer,
   portalFailureOutcome,
-  portalMfaFailureOutcome,
-  requestPortalMfaOtpServer,
-  verifyPortalMfaServer,
   portalRequestContext,
   registerPortalServer,
   verifyPortalEmailServer,
@@ -146,52 +137,11 @@ const responseForOutcome = (outcome: PortalOutcome) =>
     ),
     Match.orElse((value) => HttpServerResponse.schemaJson(PortalOutcomeSchema)(value)),
   );
-const responseForMfa = (result: PortalMfaResult) => {
-  if (result.state !== "mfa-error") {
-    return HttpServerResponse.schemaJson(PortalMfaResultSchema)(result);
-  }
-  const base = { ...details, state: "mfa-error" as const };
-  return Match.value(result.reason).pipe(
-    Match.when("invalid", (reason) =>
-      HttpServerResponse.schemaJson(PortalMfaInvalidProblem)(
-        PortalMfaInvalidProblem.make({ ...base, reason, status: 400 }),
-        { contentType: problemContentType, status: 400 },
-      ),
-    ),
-    Match.when(
-      (reason) =>
-        reason === "expired" || reason === "rejected" || reason === "authentication-required",
-      (reason) =>
-        HttpServerResponse.schemaJson(PortalMfaAuthenticationProblem)(
-          PortalMfaAuthenticationProblem.make({ ...base, reason, status: 401 }),
-          { contentType: problemContentType, status: 401 },
-        ),
-    ),
-    Match.when("throttled", (reason) =>
-      HttpServerResponse.schemaJson(PortalMfaRateLimitedProblem)(
-        PortalMfaRateLimitedProblem.make({ ...base, reason, status: 429 }),
-        { contentType: problemContentType, status: 429 },
-      ),
-    ),
-    Match.when("refused", (reason) =>
-      HttpServerResponse.schemaJson(PortalMfaRefusedProblem)(
-        PortalMfaRefusedProblem.make({ ...base, reason, status: 403 }),
-        { contentType: problemContentType, status: 403 },
-      ),
-    ),
-    Match.orElse((reason) =>
-      HttpServerResponse.schemaJson(PortalMfaUnavailableProblem)(
-        PortalMfaUnavailableProblem.make({ ...base, reason, status: 503 }),
-        { contentType: problemContentType, status: 503 },
-      ),
-    ),
-  );
-};
 /** Every account operation shares the exact Origin, no-store and realm-cookie transport. */
 const channel = <A, E, R>(
   request: HttpServerRequest.HttpServerRequest,
   program: (context: PortalRequestContext) => Effect.Effect<A, E, R>,
-  failure: (error: E) => A,
+  failure: (error: E, context: PortalRequestContext) => A,
   respond: (value: A) => ReturnType<typeof responseForOutcome>,
 ) =>
   Effect.gen(function* portalChannel() {
@@ -211,7 +161,10 @@ const channel = <A, E, R>(
             Effect.orDie,
           )
         : yield* program(context).pipe(
-            Effect.match({ onFailure: failure, onSuccess: (value) => value }),
+            Effect.match({
+              onFailure: (error) => failure(error, context),
+              onSuccess: (value) => value,
+            }),
             Effect.flatMap(respond),
             Effect.orDie,
           );
@@ -225,8 +178,8 @@ const channel = <A, E, R>(
   });
 const handlers = HttpApiBuilder.group(PortalApi, "portal", (group) =>
   group
-    .handle("verifyEmail", ({ query }) =>
-      verifyPortalEmailServer(query.token).pipe(
+    .handle("verifyEmail", ({ query, request }) =>
+      verifyPortalEmailServer(query.token, new URL(request.originalUrl).origin).pipe(
         Effect.catchTags({
           OperationError: () => Effect.succeed("unconfirmed" as const),
           SchemaError: () => Effect.succeed("unconfirmed" as const),
@@ -240,17 +193,6 @@ const handlers = HttpApiBuilder.group(PortalApi, "portal", (group) =>
         (context) => loginPortalServer(payload, context),
         portalFailureOutcome,
         responseForOutcome,
-      ),
-    )
-    .handle("requestMfaOtp", ({ request }) =>
-      channel(request, requestPortalMfaOtpServer, portalMfaFailureOutcome, responseForMfa),
-    )
-    .handle("verifyMfa", ({ payload, request }) =>
-      channel(
-        request,
-        (context) => verifyPortalMfaServer(payload, context),
-        portalMfaFailureOutcome,
-        responseForMfa,
       ),
     )
     .handle("register", ({ payload, request }) =>

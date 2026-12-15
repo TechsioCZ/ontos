@@ -324,9 +324,9 @@ importers:
       '@app/crm-activities':
         specifier: workspace:*
         version: link:verticals/crm-activities
-      '@app/email-delivery':
+      '@app/email-dispatch':
         specifier: workspace:*
-        version: link:packages/email-delivery
+        version: link:packages/email-dispatch
       '@app/facility-operations':
         specifier: workspace:*
         version: link:verticals/facility-operations
@@ -342,6 +342,9 @@ importers:
       '@app/merchandise':
         specifier: workspace:*
         version: link:verticals/merchandise
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:packages/merchandise-storefront-contracts
       '@app/party-registry':
         specifier: workspace:*
         version: link:verticals/party-registry
@@ -580,6 +583,9 @@ importers:
       '@app/merchandise':
         specifier: workspace:*
         version: link:../verticals/merchandise
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../packages/merchandise-storefront-contracts
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../packages/pricing-contracts
@@ -680,15 +686,18 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
+      '@app/email-dispatch':
         specifier: workspace:*
-        version: link:../../packages/email-delivery
+        version: link:../../packages/email-dispatch
       '@app/inventory':
         specifier: workspace:*
         version: link:../../verticals/inventory
       '@app/merchandise':
         specifier: workspace:*
         version: link:../../verticals/merchandise
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/merchandise-storefront-contracts
       '@app/party-registry':
         specifier: workspace:*
         version: link:../../verticals/party-registry
@@ -900,6 +909,9 @@ importers:
       '@app/merchandise':
         specifier: workspace:*
         version: link:../verticals/merchandise
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../packages/merchandise-storefront-contracts
       '@app/shared-contracts':
         specifier: 'catalog:'
         version: link:../packages/shared-contracts
@@ -1260,6 +1272,9 @@ importers:
 
   packages/commerce-storefront-api-contracts:
     dependencies:
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../merchandise-storefront-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -1489,6 +1504,25 @@ importers:
 
   packages/email-delivery:
     dependencies:
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
+      '@types/node':
+        specifier: ^26.4.1
+        version: 26.6.3
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
+
+  packages/email-dispatch:
+    dependencies:
+      '@app/email-delivery':
+        specifier: workspace:*
+        version: link:../email-delivery
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -1510,7 +1544,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
       '@types/node':
         specifier: ^26.4.1
-        version: 26.6.3
+        version: 26.6.11
       effect-rstest:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
@@ -1543,6 +1577,22 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
 
+  packages/merchandise-storefront-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+
   packages/messaging-adapter:
     dependencies:
       '@app/communications-contracts':
@@ -1570,6 +1620,25 @@ importers:
 
   packages/party-registry-contracts:
     dependencies:
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+
+  packages/party-registry-currentness-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/party-registry-contracts':
+        specifier: workspace:*
+        version: link:../party-registry-contracts
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -1801,6 +1870,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/party-registry-currentness-contracts':
+        specifier: workspace:*
+        version: link:../../packages/party-registry-currentness-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -2315,6 +2387,9 @@ importers:
       '@app/email-delivery':
         specifier: workspace:*
         version: link:../../packages/email-delivery
+      '@app/email-dispatch':
+        specifier: workspace:*
+        version: link:../../packages/email-dispatch
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
@@ -2454,6 +2529,9 @@ importers:
       '@app/merchandise':
         specifier: workspace:*
         version: link:../merchandise
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/merchandise-storefront-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -2811,6 +2889,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/merchandise-storefront-contracts
       '@app/payment-term-catalog-contracts':
         specifier: workspace:*
         version: link:../../packages/payment-term-catalog-contracts
@@ -3353,9 +3434,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
+      '@app/email-dispatch':
         specifier: workspace:*
-        version: link:../../packages/email-delivery
+        version: link:../../packages/email-dispatch
       '@app/finance-billing':
         specifier: workspace:*
         version: link:../finance-billing
@@ -3510,9 +3591,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
+      '@app/email-dispatch':
         specifier: workspace:*
-        version: link:../../packages/email-delivery
+        version: link:../../packages/email-dispatch
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
@@ -3969,15 +4050,18 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
-      '@app/email-delivery':
+      '@app/email-dispatch':
         specifier: workspace:*
-        version: link:../../packages/email-delivery
+        version: link:../../packages/email-dispatch
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
       '@app/inventory':
         specifier: workspace:*
         version: link:../inventory
+      '@app/merchandise-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/merchandise-storefront-contracts
       '@app/party-registry':
         specifier: workspace:*
         version: link:../party-registry
@@ -4138,6 +4222,9 @@ importers:
       '@app/party-registry-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-contracts
+      '@app/party-registry-currentness-contracts':
+        specifier: workspace:*
+        version: link:../../packages/party-registry-currentness-contracts
       '@app/party-registry-identity-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-identity-contracts

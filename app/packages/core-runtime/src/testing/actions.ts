@@ -5,7 +5,6 @@ import { DateTime, Deferred, Effect, flow, Layer, Option, Predicate, Schema } fr
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
-import { loadActiveApplicationComposition } from '../modules/active-application-composition.ts';
 
 import type { ActionRegistration, ActionServiceFactory, AnyActionRegistration } from '../actions/definition.ts';
 import { getActionServiceFactory, getActionServicePreflight } from '../actions/definition.ts';
@@ -71,6 +70,7 @@ import { makeScriptedBoundAccessGate, makeTestOperationalScopeAccess } from './a
 import type { TestAccessOutcome } from './access-gate.ts';
 import { scriptedPgClientLayer, testSqlConnection } from './scripted-pg-client.ts';
 import { makeOwnerApplicationCompositionFixture } from './module-contract.ts';
+import { loadActiveApplicationComposition } from '../modules/active-application-composition.ts';
 import { ActionTestPreparationScope, executeActionTestPreparationRead } from './action-preparation-reads.ts';
 import type { ActionTestAccessFences } from './action-access-fences.ts';
 import type { ActionTestPreparationRead, ActionTestPreparationReadScript } from './action-preparation-reads.ts';
@@ -133,11 +133,36 @@ const INSTALL_AND_READ_TEST_SCOPE_SQL =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const READ_TEST_SCOPE_SQL =
   "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id";
-const LOCK_TEST_COMPOSITION_SQL =
-  "select current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = $1 then pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) end as publication_lock";
-const READ_TEST_COMPOSITION_SQL =
-  'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1';
 /** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
+/**
+ * The publication fence of a governed transaction, matched by exact text: the READ COMMITTED-guarded shared lock and
+ * the active authority read after it (fence columns only, or with the subscriptions a match consumes).
+ */
+const GUARDED_PUBLICATION_LOCK_SQL =
+  "select current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = $1 then pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) end as publication_lock";
+const COMPOSITION_AUTHORITY_SQL = new Map<string, readonly never[] | null>([
+  [
+    'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+    null,
+  ],
+  [
+    'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+    [],
+  ],
+]);
+const COMPOSITION_FENCE_STATEMENTS = new Set([GUARDED_PUBLICATION_LOCK_SQL, ...COMPOSITION_AUTHORITY_SQL.keys()]);
+const compositionFenceRows = (statement: string, revision: string): readonly object[] =>
+  statement === GUARDED_PUBLICATION_LOCK_SQL
+    ? [{ isolation: 'read committed', publication_lock: null }]
+    : [
+        {
+          phase: 'active',
+          revision,
+          subscriptionsJson: COMPOSITION_AUTHORITY_SQL.get(statement) ?? null,
+          unexpired: true,
+        },
+      ];
+
 const OBSERVED_OPERATION_TIME = ', statement_timestamp() as operation_at';
 const OBSERVED_SCOPE_READ_BACKS: ReadonlySet<string> = new Set([
   `${READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
@@ -369,41 +394,25 @@ const actionTestDefaults = (options: ActionTestHarnessOptions) => ({
   transactionTime: options.transactionTime ?? completionTime,
 });
 
-/** Core's exact admission and time statements are infrastructure; owner SQL keeps its own closed script seam. */
-const testInfrastructureStatementRows = Effect.fn('ActionTestHarness.infrastructureStatementRows')(
-  function* testInfrastructureStatementRows(
-    statement: string,
-    params: ActionTestPreparationRead['params'],
-    composition: ActionRuntimeOptions['applicationComposition'],
-    fallbackRevision: string,
-    transactionTime: () => Date,
-  ): Effect.fn.Return<
-    Option.Option<{ readonly rows: readonly object[] }>,
-    Effect.Error<ReturnType<typeof loadActiveApplicationComposition>> | Schema.SchemaError
-  > {
-    if (statement === LOCK_TEST_COMPOSITION_SQL) {
-      yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Literal('read committed')]))(params);
-      return Option.some({ rows: [{ isolation: 'read committed', publication_lock: null }] });
-    }
-    if (statement === READ_TEST_COMPOSITION_SQL) {
-      yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Literal('active')]))(params);
-      const revision =
-        composition === undefined
-          ? fallbackRevision
-          : (yield* loadActiveApplicationComposition(composition)).composition.revision;
-      return Option.some({ rows: [{ phase: 'active', revision, subscriptionsJson: [], unexpired: true }] });
-    }
-    if (statement === 'select transaction_timestamp() as operation_at') {
-      return Option.some({ rows: [{ operation_at: transactionTime() }] });
-    }
-    return Option.none();
-  },
-);
+/** The publication fence answers the active composition's revision, the one the runtime admitted. */
+const activeFenceRevision = (
+  applicationComposition: ActionTestHarnessOptions['applicationComposition'],
+  compositionRevision: string | undefined,
+) => {
+  const testRevision = compositionRevision ?? 'a'.repeat(64);
+  return applicationComposition === undefined
+    ? Effect.succeed(testRevision)
+    : loadActiveApplicationComposition(applicationComposition).pipe(
+        Effect.map((snapshot) => snapshot.composition.revision),
+        Effect.orElseSucceed(() => testRevision),
+      );
+};
 
 const actionTestHarness = Effect.fn('ActionTestHarness.make')(
   function* actionTestHarness(options: ActionTestHarnessOptions = {}) {
     const crypto = yield* SecureRandom.SecureRandom;
     const { applicationComposition, expectedDeployment } = yield* actionTestComposition(options);
+    const fenceRevision = activeFenceRevision(applicationComposition, options.compositionRevision);
     const { databaseIdentities, transactionTime } = actionTestDefaults(options);
     const invocations = new Map<string, ActionTestInvocation>();
     const idempotency = new Map<string, string>();
@@ -589,17 +598,6 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       // Normalize only for complete known infrastructure statements. Owner scripts still match
       // their exact original driver SQL below; this never admits a broader SELECT.
       const statement = sql.trim().replaceAll(/\s+/gu, ' ').toLowerCase();
-      const params = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(values ?? []);
-      const infrastructure = yield* testInfrastructureStatementRows(
-        statement,
-        params,
-        applicationComposition,
-        options.compositionRevision ?? 'a'.repeat(64),
-        transactionTime,
-      );
-      if (Option.isSome(infrastructure)) {
-        return infrastructure.value;
-      }
       if (statement === 'begin') {
         transactionCount += 1;
       } else if (statement === 'commit') {
@@ -617,6 +615,8 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         pendingCommit = [];
       } else if (statement === 'select current_user::text as role') {
         return { rows: [{ role: scope.role }] };
+      } else if (COMPOSITION_FENCE_STATEMENTS.has(statement)) {
+        return { rows: compositionFenceRows(statement, yield* fenceRevision) };
       } else if (statement === ESTABLISH_GATEWAY_SCOPE_SQL) {
         return yield* establishTestGatewayScope(
           scope,
@@ -639,7 +639,12 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
             },
           ],
         };
+      } else if (statement === 'select transaction_timestamp() as operation_at') {
+        return {
+          rows: [{ operation_at: transactionTime() }],
+        };
       } else {
+        const params = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(values ?? []);
         const fence = options.accessFences?.read({
           params,
           scope: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },

@@ -5,7 +5,7 @@ import { SelectTemplate } from '@app/admin-ui/select-template';
 import { selectItem } from '../../../../ui/select-item.ts';
 import { formatMoney, formatNumber, surfaceTileClassName } from '@app/admin-ui';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { VariantId } from '../../../../../shared/domain/merchandise-model.ts';
+import type { VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { loadProductRecord } from '../../provoz/produkty/product-reads.ts';
 import type { ProductRecordState } from '../../provoz/produkty/product-reads.ts';
 import { ProductSearchCombobox } from '../../provoz/produkty/product-search.tsx';

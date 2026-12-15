@@ -1,3 +1,4 @@
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
   RegisteredGatewayRouteScopeSchema,
@@ -10,7 +11,7 @@ import { TestClock } from 'effect/testing';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../../database/identity-enrollment.ts';
@@ -32,6 +33,7 @@ import {
   evaluateSourceProcessingEligibility,
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
+import { sourceProcessingEligibilitySetRead } from '../../src/api/source-processing-eligibility-set.read.ts';
 import { makeSourceSyncProcessingFixture } from '../support/source-sync-processing.fixture.ts';
 
 const policy = Schema.decodeUnknownSync(SourceSyncProcessingPolicySchema)({
@@ -226,6 +228,22 @@ const matches = (
     scope,
   );
 
+it('never substitutes sync authority for a business context or the subject of a described child', () => {
+  const { occurrenceId: _occurrence, ...customer } = source;
+  for (const use of [
+    { ...request, organizationBusinessUse: 'COMPANY_NAME', target: { kind: 'PARTY', resourceId: 'company' } },
+    { ...request, describedSubjectSource: { ...customer, recordId: 'root' } },
+  ]) {
+    expect(
+      sourceSyncProcessingPolicyMatches(
+        policy,
+        Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(use),
+        scope,
+      ),
+    ).toBe(false);
+  }
+});
+
 it('separates group intake records from owner membership records on the same enrolled route', () => {
   expect(matches('integration.symmy', 'CUSTOMER_SOURCE_INTAKE', 'CUSTOMER_GROUP')).toBe(true);
   expect(matches('integration.symmy', 'CUSTOMER_SOURCE_INTAKE', 'CUSTOMER_GROUP_MEMBERSHIP')).toBe(false);
@@ -242,6 +260,7 @@ const runSourceSyncRead = (
   authority: OperationalScope,
   granted: SourceSyncProcessingPolicy,
   input: SourceProcessingEligibilityRequest,
+  mode: 'single' | 'set' = 'single',
 ) => {
   const { layer } = makeSourceSyncProcessingFixture(authority, at, granted);
   return Effect.gen(function* sourceSyncRead() {
@@ -249,16 +268,28 @@ const runSourceSyncRead = (
     return yield* executor.transaction((transaction) =>
       Effect.gen(function* scopedSourceSyncRead() {
         const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
-        const scopedServices = yield* getReadServiceFactory(sourceProcessingEligibilityRead)(
-          scoped,
-          authority,
-          'offline-composition',
-        );
-        return yield* getReadHandler(sourceProcessingEligibilityRead)(input, {
+        const makeServices =
+          mode === 'set'
+            ? getReadServiceFactory(sourceProcessingEligibilitySetRead)
+            : getReadServiceFactory(sourceProcessingEligibilityRead);
+        const scopedServices = yield* makeServices(scoped, authority, 'offline-composition');
+        if (mode === 'set') {
+          const page = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
+            { requests: [input] },
+            {
+              readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+              scope: authority,
+              services: scopedServices,
+            },
+          );
+          return page.result.decisions[0]?.outcome;
+        }
+        const decision = yield* getReadHandler(sourceProcessingEligibilityRead)(input, {
           readKey: sourceProcessingEligibilityRead.descriptor.readKey,
           scope: authority,
           services: scopedServices,
         });
+        return decision.result.outcome;
       }),
     );
   }).pipe(Effect.provide(layer));
@@ -293,7 +324,7 @@ it.effect(
         originalWorkloadBindingIncarnation: scope.principalId,
         originalWorkloadKey: 'integration.symmy-admit',
         runReference: scope.principalId,
-        schemaVersion: '1',
+        schemaVersion: '2',
         sourceAppId: 'commerce-customer-context',
         sourceBuildMarker: 'test',
         sourceMode: 'worker',
@@ -316,13 +347,39 @@ it.effect(
           { ...policy, callers: [{ authMethod: 'system', principalId: policy.callers[0].principalId }] },
           { ...request, consumerModuleId, operation },
         );
-      expect(
-        (yield* checked(authorized, 'commerce.customer-context', 'customer-profile-source.read')).result.outcome,
-      ).toBe('ALLOWED');
-      expect((yield* checked(authorized, 'party.registry', 'EVIDENCE_READ')).result.outcome).toBe('DENIED');
-      expect(
-        (yield* checked(receiver, 'commerce.customer-context', 'customer-profile-source.read')).result.outcome,
-      ).toBe('DENIED');
+      expect(yield* checked(authorized, 'commerce.customer-context', 'customer-profile-source.read')).toBe('ALLOWED');
+      const stale = trustVerifiedGatewayPrincipalContext(
+        { ...receiver },
+        'a'.repeat(64),
+        undefined,
+        undefined,
+        Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({ ...owner, schemaVersion: '1' }),
+      );
+      expect(yield* checked(stale, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
+      const set = trustVerifiedGatewayPrincipalContext(
+        { ...receiver },
+        'a'.repeat(64),
+        undefined,
+        undefined,
+        Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+          ...owner,
+          declarationKey: 'privacy.core.source-processing-eligibility-set.read',
+          entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
+          schemaVersion: '1',
+        }),
+      );
+      expect(yield* checked(set, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
+      const setCheck = (caller: OperationalScope) =>
+        runSourceSyncRead(
+          caller,
+          { ...policy, callers: [{ authMethod: 'system', principalId: policy.callers[0].principalId }] },
+          { ...request, consumerModuleId: 'commerce.customer-context', operation: 'customer-profile-source.read' },
+          'set',
+        );
+      expect(yield* setCheck(set)).toBe('ALLOWED');
+      expect(yield* setCheck(authorized)).toBe('DENIED');
+      expect(yield* checked(authorized, 'party.registry', 'EVIDENCE_READ')).toBe('DENIED');
+      expect(yield* checked(receiver, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
     }),
 );
 
@@ -346,9 +403,10 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
         originalPrincipalId: scope.principalId,
         originalWorkloadBindingIncarnation: scope.principalId,
         originalWorkloadKey: 'integration.symmy-admit',
+        requestHash: computeCanonicalValueHash(request),
         workloadKey: 'privacy.core.source-processing-check',
       },
-      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '1' }],
+      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
       principalId: native.principalId,
       routeId: policy.customerRouteId,
       routeKey: 'customersBatch',
@@ -362,8 +420,18 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
       buildMarker: 'test-build',
       principalId: '72000000-0000-4000-8000-000000000029',
     };
-    const seal = (proof: typeof route, by?: typeof actor) =>
-      trustVerifiedGatewayPrincipalContext({ ...caller }, 'a'.repeat(64), undefined, by, undefined, proof);
+    const seal = (proof: typeof route, by?: typeof actor, audience = 'privacy', withCustody = true) =>
+      trustVerifiedGatewayPrincipalContext(
+        { ...caller },
+        'a'.repeat(64),
+        { assertion: Redacted.make('fixture'), audience },
+        by,
+        undefined,
+        proof,
+        undefined,
+        undefined,
+        withCustody ? 'native_tenant' : undefined,
+      );
     const redeemed = seal(route, actor);
     const receiver: SourceSyncProcessingPolicy['callers'][number] = {
       authMethod: 'system',
@@ -371,13 +439,40 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
     };
     const both: SourceSyncProcessingPolicy = { ...policy, callers: [...policy.callers, receiver] };
     const outcome = (authority: typeof caller, granted = both, input = request) =>
-      runSourceSyncRead(authority, granted, input).pipe(Effect.map(({ result }) => result.outcome));
+      runSourceSyncRead(authority, granted, input);
     expect(yield* outcome(redeemed)).toBe('ALLOWED');
     expect(yield* outcome(redeemed, { ...both, callers: [receiver] })).toBe('DENIED');
     expect(yield* outcome(redeemed, { ...both, callers: [...policy.callers] })).toBe('DENIED');
     expect(yield* outcome(seal(route))).toBe('DENIED');
     expect(yield* outcome(seal(route, { ...actor, appId: 'party-registry' }))).toBe('DENIED');
     const proof = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema);
+    expect(yield* outcome(seal(route, actor, 'commerce-customer-context'))).toBe('DENIED');
+    expect(yield* outcome(seal(route, actor, 'privacy', false))).toBe('DENIED');
+    expect(yield* outcome(redeemed, both, { ...request, source: { ...source, recordId: 'other' } })).toBe('DENIED');
+    const { requestHash: _hash, ...unbound } = route.nativeReadReceiver ?? {};
+    for (const changed of [
+      { tenantId: scope.principalId },
+      { legalEntityId: scope.principalId },
+      { principalId: scope.principalId },
+    ]) {
+      expect(() => seal(proof({ ...route, ...changed }), actor)).toThrow();
+    }
+    for (const changed of [
+      { nativeReadReceiver: unbound },
+      {
+        operations: [
+          ...route.operations,
+          { entrypointKey: 'privacy.core.api.source-processing-eligibility-set', schemaVersion: '1' },
+        ],
+      },
+      { operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '1' }] },
+      { operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility-set', schemaVersion: '1' }] },
+      { routeCode: 'group', routeKey: 'customerGroupCustomersBatch' },
+      { routeCode: 'unexpected' },
+      { nativeReadReceiver: { ...route.nativeReadReceiver, enrollmentLegalEntityId: scope.principalId } },
+    ]) {
+      expect(yield* outcome(seal(proof({ ...route, ...changed }), actor))).toBe('DENIED');
+    }
     expect(
       yield* outcome(
         seal(

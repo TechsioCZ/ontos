@@ -1,0 +1,30 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/packages__party-registry-currentness-contracts",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__party-registry-currentness-contracts.tsbuildinfo",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../shared-contracts"
+    },
+    {
+      "path": "../core-runtime"
+    },
+    {
+      "path": "../party-registry-contracts"
+    }
+  ]
+}

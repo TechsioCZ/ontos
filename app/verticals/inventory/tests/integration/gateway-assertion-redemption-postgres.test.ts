@@ -173,7 +173,7 @@ it.layer(services, { excludeTestServices: true })('Inventory durable gateway red
             .pipe(Effect.result);
           expect(Result.isFailure(foreignAudience)).toBe(true);
           if (Result.isFailure(foreignAudience)) {
-            expect(Schema.is(GatewayAssertionRedemptionUnavailableError)(foreignAudience.failure)).toBe(true);
+            expect(Schema.is(GatewayAssertionReplayError)(foreignAudience.failure)).toBe(true);
           }
           const rows = yield* test.runtime.unsafe(
             'select audience from inventory.gateway_assertion_redemptions order by audience',

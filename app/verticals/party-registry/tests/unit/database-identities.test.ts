@@ -1,11 +1,9 @@
 import {
   ASSORTMENT_REQUEST_IDENTITY,
   ASSORTMENT_WORKER_IDENTITY,
-  STRUCTURED_SEARCH_STAFF_ROUTINES,
-} from '@app/core-runtime';
-import {
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
 } from '@app/core-runtime/db/database-identity-manifest';
 import { expect, it } from 'effect-rstest';
 
@@ -60,6 +58,8 @@ it('publishes the complete Party identity contract without changing its roles or
   });
   expect(PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT.owners).toEqual([PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR]);
   expect(PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT.dedicatedModuleKeys).toEqual(['party.registry']);
+  // Every enrollment carries the platform identities, the Assortment logins among them (demo: Assortment builds
+  // its staff search units as its own worker), before the owner's own.
   expect(PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT.identities).toEqual([
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -92,7 +92,7 @@ it('re-exports the same pure identity facts while retaining validated runtime en
   expect(PARTY_REGISTRY_WORKER_IDENTITY).toBe(pureDescriptor.worker);
 });
 
-it('grants only request-scope trust routines and grants none to the worker', () => {
+it('grants request-scope trust routines, and both logins only the staff search writer routines besides', () => {
   expect(PARTY_REGISTRY_REQUEST_DATABASE_GRANTS.routines).toEqual([
     'trust.lock_source_execution_fence(uuid,uuid)',
     'trust.read_source_execution_fence(uuid,uuid)',
@@ -105,7 +105,8 @@ it('grants only request-scope trust routines and grants none to the worker', () 
     'contacts.sweep_expired_gateway_assertion_redemptions(double precision,integer)',
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
+    // Party Actions write their OntOS Search staff entries in their own transactions; the worker builds the unit.
     ...STRUCTURED_SEARCH_STAFF_ROUTINES,
   ]);
-  expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.routines).toEqual(STRUCTURED_SEARCH_STAFF_ROUTINES);
+  expect(PARTY_REGISTRY_WORKER_DATABASE_GRANTS.routines).toEqual([...STRUCTURED_SEARCH_STAFF_ROUTINES]);
 });

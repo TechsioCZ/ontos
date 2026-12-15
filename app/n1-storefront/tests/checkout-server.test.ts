@@ -3,7 +3,7 @@ import { it } from "effect-rstest";
 import { Effect, Fiber, Result, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import type { OrderSchema } from "@app/merchandise/domain/merchandise-model";
+import type { OrderSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { StorefrontConfiguration } from "../src/ontos/config";
 import { CheckoutRequestSchema, CheckoutResultSchema } from "../src/ontos/checkout";
 import type { CheckoutRequest } from "../src/ontos/checkout";
@@ -310,8 +310,9 @@ describe("checkout derives customer ownership from fresh native Portal admission
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         );
         expect(result.outcome).toBe(mode === "quote" ? "VALID" : "PLACED");
+        // N1 admits the shopper and the edge proves the same account again before placing.
         const admission = owner.calls.filter((call) => call.url.endsWith("/customer-account"));
-        expect(admission).toHaveLength(1);
+        expect(admission).toHaveLength(2);
         expect(admission[0]?.headers.get("cookie")).toContain("commerce-portal.session");
         expect(admission[0]?.headers.get("cookie")).not.toContain("staff.session");
         const actions = owner.calls.filter((call) => call.url.endsWith("/place-storefront-order"));

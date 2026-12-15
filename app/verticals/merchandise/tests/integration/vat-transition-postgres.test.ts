@@ -3,8 +3,8 @@
 // rows, the storefront `records` responses before and after checkout, and the orders. The captured responses include
 // only these later response additions: mega-menu category fields, the public Symmy count and first orderable quantity.
 //
-// 1. The migration runs on those rows with Tax not installed. Storefront reads match the fixture exactly without
-//    asking Tax, and the same storefront orders are placed with the same lines and totals.
+// 1. The migration runs on those rows with Tax not installed. Storefront reads match the fixture exactly (the first
+//    one asks Tax once and is refused), and the same storefront orders are placed with the same lines and totals.
 // 2. Tax gets installed and seeded; the first staff read syncs the company. Storefront reads still match the fixture
 //    except that BOOK-IT (stored at 10 %, now reduced) shows 12 %; no price changes.
 import { readFileSync } from 'node:fs';
@@ -25,10 +25,11 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { MerchandiseCommandPayloadSchema, StorefrontOrderResultSchema } from '../../shared/actions/apply-command.ts';
+import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
+import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../shared/apis/records.ts';
-import { TaxRuleRevisionIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { merchandiseRelations } from '../../src/database/schema.ts';
 import { persistenceService, prepareCommandTax } from '../../src/services/persistence.service.ts';
@@ -305,11 +306,12 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
           { concurrency: 1 },
         ).pipe(Effect.map(Object.fromEntries));
 
-        // 1. Right after the migration, Tax not installed: the same bytes as before, and no call to Tax.
+        // 1. Right after the migration, Tax not installed: the same bytes as before. The first storefront read asks Tax
+        //    (a read syncs a company that has no fresh answer) and is refused; the others wait out the refusal.
         const migrated = yield* storefront;
         expect(migrated).toEqual(fixture.before);
         expectJacketAtVariantPrice(migrated);
-        expect(yield* Ref.get(taxCalls)).toBe(0);
+        expect(yield* Ref.get(taxCalls)).toBe(1);
 
         // The same storefront order, placed by Merchandise's persistence in a runtime-role transaction.
         const runtimeDb = yield* makeTestDatabaseFromClient(

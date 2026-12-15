@@ -22,8 +22,6 @@ import { facilityOperationsMcpContribution } from './shared/mcp/contribution.ts'
 
 import { facilityOperationsRuntimeManifest } from './vertical.runtime-declaration.ts';
 
-const moduleKey = facilityOperationsRuntimeManifest.module.id;
-
 export const facilityOperationsManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...facilityOperationsRuntimeManifest,
   activation: {
@@ -62,30 +60,6 @@ export const facilityOperationsManifest: OntosModuleManifestInput = defineOntosM
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'facility.operations.assets',
-        owningModuleId: moduleKey,
-        resourceType: 'facility.operations.asset',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'facility.operations.devices',
-        owningModuleId: moduleKey,
-        resourceType: 'facility.operations.device',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'facility.operations.documents',
-        owningModuleId: moduleKey,
-        resourceType: 'facility.operations.document',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'facility.operations.meters',
-        owningModuleId: 'facility.operations',
-        resourceType: 'facility.operations.meter',
-      },
       // </generated-module-manifest-search>
     ],
     staffSearch: [...facilityOperationsStaffSearchRegistrations],

@@ -24,7 +24,7 @@ import {
   TenantIdSchema,
 } from '../../../../shared/browser-api.ts';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
-import type { ResolvedModuleTarget, OntosSearchSuggestionsResponse } from '../../../../shared/browser-api.ts';
+import type { OntosSearchSuggestionsResponse, ResolvedModuleTarget } from '../../../../shared/browser-api.ts';
 import type { AuthenticatedHomePageModel, HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
 import ShellHome from '../../../../src/routes/[lang]/page.tsx';
@@ -368,48 +368,55 @@ const partyRef = {
   moduleId: 'party.registry',
   resourceId: '00000000-0000-4000-8000-000000000301',
   resourceType: 'party.registry.party',
-  tenantId: tenantId1,
 };
 const counterpartyRef = {
   ...partyRef,
   resourceId: '00000000-0000-4000-8000-000000000302',
   resourceType: 'party.registry.counterparty',
 };
-const searchAnswer = Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema)({
+const suggestionsAnswer = Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema)({
   suggestions: [
     { kind: 'resource', opens: { kind: 'record-view' }, ref: counterpartyRef, title: 'Jana Dvořáková' },
     { kind: 'resource', opens: { kind: 'record-view' }, ref: partyRef, title: 'Dvořák Stavby' },
   ],
 });
 
+/** An answer for an earlier keystroke's text: one contact of its own, so it would be visible if it were applied. */
 const earlierAnswer = (title: string) =>
   Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema)({
     suggestions: [
-      { kind: 'resource', opens: { kind: 'record-view' }, ref: { ...partyRef, resourceId: 'earlier' }, title },
+      {
+        kind: 'resource',
+        opens: { kind: 'record-view' },
+        ref: { ...partyRef, resourceId: '00000000-0000-4000-8000-000000000304' },
+        title,
+      },
     ],
   });
 
-/** A search the BFF receives and then holds open until the test releases its answer. */
-const heldSearch = Effect.gen(function* makeHeldSearch() {
+/** A typeahead read the BFF receives and then holds open until the test releases its answer. */
+const heldSuggestions = Effect.gen(function* makeHeldSuggestions() {
   const received = yield* Deferred.make<boolean>();
   const release = yield* Deferred.make<OntosSearchSuggestionsResponse>();
   const answered = yield* Deferred.make<boolean>();
   const answer = Deferred.succeed(received, true).pipe(
     Effect.andThen(Deferred.await(release)),
-    Effect.ensuring(Deferred.succeed(answered, true)),
+    Effect.tap(() => Deferred.succeed(answered, true)),
   );
   return { answer, answered, received, release };
 });
 
 it.live('top-bar typeahead searches each typed text, shows only the latest answer and moves by keyboard', () =>
   Effect.gen(function* topBarTypeahead() {
-    const dv = yield* heldSearch;
-    const dvo = yield* heldSearch;
+    const dv = yield* heldSuggestions;
+    const dvo = yield* heldSuggestions;
     const held = new Map([
       ['dv', dv.answer],
       ['dvo', dvo.answer],
     ]);
-    const bff = switchingBff({ suggestions: ({ query }) => held.get(query) ?? Effect.succeed(searchAnswer) });
+    const bff = switchingBff({
+      suggestions: ({ query }) => held.get(query) ?? Effect.succeed(suggestionsAnswer),
+    });
     yield* Effect.gen(function* typeAndRead() {
       const user = userEvent.setup();
       yield* renderHome(authenticatedModel());
@@ -420,9 +427,9 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
       yield* Effect.promise(() => user.keyboard('o'));
       yield* Deferred.await(dvo.received);
       yield* Effect.promise(() => user.keyboard('r'));
-      const customers = yield* Effect.promise(() => screen.findByRole('list', { name: 'party.registry' }));
-      const customer = within(customers).getByRole('link', { name: /Jana Dvořáková/u });
-      expect(customer.textContent).toBe('Jana Dvořáková');
+      // A module the navigation does not name is headed by its id.
+      const party = yield* Effect.promise(() => screen.findByRole('list', { name: 'party.registry' }));
+      const customer = within(party).getByRole('link', { name: 'Jana Dvořáková' });
 
       // The answers for the earlier texts arrive only now, after the answer for the final text is on screen.
       yield* Deferred.succeed(dv.release, earlierAnswer('Answer for dv'));
@@ -436,9 +443,8 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
         { compositionRevision, purpose: 'suggestions', query: 'dvo' },
         { compositionRevision, purpose: 'suggestions', query: 'dvor' },
       ]);
-      const contacts = screen.getByRole('list', { name: 'party.registry' });
       expect(
-        within(contacts)
+        within(screen.getByRole('list', { name: 'party.registry' }))
           .getAllByRole('link')
           .map(({ textContent }) => textContent),
       ).toEqual(['Jana Dvořáková', 'Dvořák Stavby']);

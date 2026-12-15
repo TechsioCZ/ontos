@@ -67,9 +67,16 @@ it('reaches module releases only through the guarded module transport', () => {
 
 it('keeps raw Core PostgreSQL constructors inside the guarded client factories', () => {
   expect(
-    sourcesMatching(['packages/core-runtime/src'], 'packages/core-runtime/src/db/client.ts', (source) =>
-      /\bPgClient\.make\(/u.test(source),
-    ).filter((file) => file !== 'packages/core-runtime/src/db/database-client.ts'),
+    sourcesMatching(
+      ['packages/core-runtime/src'],
+      'packages/core-runtime/src/db/client.ts',
+      (source) => /\b(?:PgClient\.make|openDatabaseClient)\(/u.test(source),
+      // The native client opener itself, and the host-pool opener for the separately named non-Core pools.
+    ).filter(
+      (file) =>
+        file !== 'packages/core-runtime/src/db/database-client.ts' &&
+        file !== 'packages/core-runtime/src/db/pool-configuration.ts',
+    ),
   ).toEqual([]);
 });
 

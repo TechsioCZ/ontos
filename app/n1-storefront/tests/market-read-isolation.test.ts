@@ -13,7 +13,7 @@ import { createOperation, REQUEST_LIMIT } from "@ontos/storefront-runtime";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
 import { ownerServer } from "./support/owner-server";
 import {
-  RELAY_PATH,
+  OWNER_DOUBLE_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
   storefrontClient,
@@ -100,7 +100,7 @@ const fixture = () => {
     tokenRoute,
     HttpRouter.add(
       "POST",
-      RELAY_PATH,
+      OWNER_DOUBLE_PATH,
       Effect.gen(function* answerOwnerRead() {
         const read = yield* relayedRead;
         requests.push(read);
@@ -440,7 +440,7 @@ const pendingMarketOwner = () => {
     tokenRoute,
     HttpRouter.add(
       "POST",
-      RELAY_PATH,
+      OWNER_DOUBLE_PATH,
       Effect.gen(function* pendingMarketRead() {
         requests += 1;
         started.resolve(null);

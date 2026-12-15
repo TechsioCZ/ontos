@@ -40,3 +40,9 @@ export const delegationNamespaceRegistryOf = (providerKeyId: string) =>
       }).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable'))),
     ),
   );
+
+/** Only for rechecking the human who dispatched the proven Privacy event, never the calling module. */
+export const privacyDispatchOriginatorNamespaces = staffAuthenticationNamespaceRegistration(['privacy']).pipe(
+  Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
+  Effect.mapError(delegationUnavailable('scope_unavailable')),
+);

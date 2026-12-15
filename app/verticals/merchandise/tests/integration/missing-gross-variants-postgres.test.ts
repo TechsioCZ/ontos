@@ -16,7 +16,7 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { grossUnitPriceMinor } from '../../shared/domain/merchandise-model.ts';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   merchandiseRelations,

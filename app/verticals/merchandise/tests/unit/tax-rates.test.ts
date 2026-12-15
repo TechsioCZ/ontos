@@ -26,7 +26,7 @@ import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 
-import { TaxRuleRevisionIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { baseGrossOf } from '../../shared/domain/unit-price.ts';
 import {
   TaxRateSource,
@@ -43,7 +43,7 @@ import {
   TAX_CALL_TIMEOUT,
   TAX_NEGATIVE_FRESHNESS,
   shownTaxRates,
-  staffTaxRateBook,
+  readTaxRateBook,
   taxCallFailureOf,
   taxRateViews,
 } from '../../src/services/tax-rates.ts';
@@ -695,7 +695,7 @@ it.effect('the first staff read after Tax is set up takes its answer over itself
         }),
     };
     // As stage after the seed: no answer in this process yet. A burst of staff reads, nothing read afterwards.
-    const reads = yield* Effect.all([staffTaxRateBook(company), staffTaxRateBook(company), staffTaxRateBook(company)], {
+    const reads = yield* Effect.all([readTaxRateBook(company), readTaxRateBook(company), readTaxRateBook(company)], {
       concurrency: 'unbounded',
     }).pipe(Effect.provideService(TaxRateSource, source));
     for (const read of reads) {
@@ -729,7 +729,7 @@ it.effect('a staff read waits a few seconds at most: without an answer it serves
   Effect.gen(function* staffReadBounded() {
     const { release, source } = yield* gatedSource;
     const company = scopeOf(randomUUID());
-    const read = yield* Effect.forkChild(staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source)));
+    const read = yield* Effect.forkChild(readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source)));
     yield* TestClock.adjust('3 seconds');
     expect((yield* Fiber.join(read)).fetched).toBeUndefined();
     yield* Deferred.succeed(release, TEST_TAX_BOOK);
@@ -743,17 +743,17 @@ it.effect("a session that ended mid-call is the caller's refusal: no outage, no 
       taxCallFailureOf({ _tag: 'GatewayForbiddenProblem', reason: 'subject_authentication_ended', status: 403 }),
     );
     const source = { read: () => answer };
-    const refused = yield* staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const refused = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect([refused.fetched, refused.waiting, refused.refused]).toEqual([undefined, false, false]);
     // The next caller asks Tax again at once (no back-off), and gets the company's answer.
     yield* Effect.yieldNow;
     answer = Effect.succeed(TEST_TAX_BOOK);
-    const next = yield* staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const next = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect(next.fetched?.book).toBe(TEST_TAX_BOOK);
     // Tax unreachable is an outage: the company waits before the next attempt.
     const offline = scopeOf(randomUUID());
     const down = { read: () => Effect.fail(new TaxRatesFailure({ kind: 'UNAVAILABLE' })) };
-    yield* staffTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down));
+    yield* readTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down));
     expect((yield* knownTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down))).waiting).toBe(true);
   }),
 );
@@ -771,15 +771,15 @@ it.effect('an answer that does not price the company is used one minute, one tha
           return book;
         }),
     };
-    yield* staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     // The company is set up in Tax: a minute later the next staff read sees it.
     book = TEST_TAX_BOOK;
     yield* TestClock.adjust(TAX_NEGATIVE_FRESHNESS);
-    const after = yield* staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const after = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect([after.fetched?.book, asked]).toEqual([TEST_TAX_BOOK, 2]);
     // A pricing answer is kept for the full window: eleven minutes later Tax is not asked again.
     yield* TestClock.adjust('11 minutes');
-    yield* staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect(asked).toBe(2);
   }),
 );
@@ -796,7 +796,7 @@ it.effect(
             asked += 1;
           }).pipe(Effect.andThen(Effect.never)),
       };
-      const read = staffTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, hung));
+      const read = readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, hung));
       // The first read waits its 3 seconds and serves the stored rates.
       const first = yield* Effect.forkChild(read);
       yield* TestClock.adjust('3 seconds');

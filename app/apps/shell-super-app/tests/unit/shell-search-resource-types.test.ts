@@ -20,7 +20,6 @@ import type {
   ShellSearchPresentationIndex,
   ShellSearchPresentationPage,
 } from '../../src/routes/shell-search-resource-types.ts';
-import { groupShellSearchSuggestions } from '../../src/routes/shell-search-suggestions.ts';
 
 const tenantId = Schema.decodeUnknownSync(TenantIdSchema)('00000000-0000-4000-8000-000000000101');
 const selectedLegalEntityId = Schema.decodeUnknownSync(LegalEntityIdSchema)('00000000-0000-4000-8000-000000000201');
@@ -454,21 +453,4 @@ test('families, groups and exact resource types come from the validated inventor
   expect(shellSearchResourceTypesForGroups(index, ['counterparty'])).toEqual(['party.registry.counterparty']);
   expect(shellSearchResourceTypesForGroups(index, ['unknown'])).toEqual([]);
   expect(shellSearchResourceTypesForGroups(undefined, ['counterparty'])).toEqual([]);
-});
-
-test('suggestions group by module in first-hit rank order and preserve every released hit', () => {
-  const results = [
-    resourceHit('inventory.stock', 'inventory.stock.item', 'Sklad'),
-    resourceHit('work.tasks', 'work.tasks.task', 'Zavolat'),
-    resourceHit('party.registry', 'party.registry.counterparty', 'Odběratel'),
-    resourceHit('work.tasks', 'work.tasks.task', 'Revize'),
-  ];
-  const groups = groupShellSearchSuggestions(results);
-  expect(groups.map(({ moduleId }) => moduleId)).toEqual(['inventory.stock', 'work.tasks', 'party.registry']);
-  expect(groups.find(({ moduleId }) => moduleId === 'work.tasks')?.suggestions.map(({ title }) => title)).toEqual([
-    'Zavolat',
-    'Revize',
-  ]);
-  expect(groups[0]?.suggestions).toEqual([results[0]]);
-  expect(groupShellSearchSuggestions([])).toEqual([]);
 });

@@ -140,7 +140,7 @@ const logWriter = (fail = false) => {
 };
 
 const legalEntityCandidates = (ids: readonly LegalEntityId[]): AccessLegalEntityCandidates => ({
-  listCandidateIds: () => Effect.succeed(ids),
+  listCandidateIds: () => Effect.succeed({ legalEntityIds: ids }),
 });
 
 /** The one workload key the gate suites register; a binding for it is the only way in (O73). */
@@ -743,7 +743,7 @@ it.effect('refuses a workload in a company its tenant does not own, even one its
       { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, ours) },
     ]);
     expect(listed.map(({ decision }) => decision.outcome)).toEqual(['DENIED', 'ALLOWED']);
-    expect(listed[0]?.predicate).toBeUndefined();
+    expect(listed[0]?.predicate).toEqual(Option.none());
   }),
 );
 
@@ -1465,7 +1465,8 @@ it.effect("never shares a scope read through a caller's transaction across a pag
     });
     const page = Array.from({ length: 3 }, () => listPage[0]).filter((one) => one !== undefined);
     yield* gate.listResolutions(page);
-    // Each LIST reads its scope itself (the gate's check and the engine's resolution), as `list` would.
-    expect(scopeReads.count).toBe(6);
+    // Each LIST's gate check reads its scope itself, as `list` would: nothing is memoized across a caller's
+    // transaction. The engine answers the page's LISTs of one request scope together, in one read (685808fbd7).
+    expect(scopeReads.count).toBe(page.length + 1);
   }),
 );

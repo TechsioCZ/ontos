@@ -7,7 +7,7 @@ import {
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
 import { Effect, Metric, Option, Schema, Struct } from 'effect';
 
-import { edgeRoute, edgeRouteKeys } from './channel-routes.ts';
+import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -61,6 +61,12 @@ const outcomeClasses = {
   ORIGIN_NOT_ALLOWED: 'rejected',
   OWNER_SERVICE_TIMEOUT: 'limit',
   PARTIAL: 'partial',
+  PORTAL_ACCOUNT_DISABLED: 'rejected',
+  PORTAL_CREDENTIALS_INVALID: 'rejected',
+  PORTAL_CURRENT_PASSWORD_INVALID: 'rejected',
+  PORTAL_EMAIL_UNVERIFIED: 'rejected',
+  PORTAL_LINK_INVALID: 'rejected',
+  PORTAL_SESSION_LIMIT_REACHED: 'rejected',
   PRODUCT_DATA_UNAVAILABLE: 'owner_unavailable',
   PRODUCT_NOT_FOUND_OR_VISIBLE: 'rejected',
   PROFILE_ACCESS_DENIED: 'rejected',
@@ -115,7 +121,7 @@ const ChannelRequestRecordSchema = Schema.Struct({
   ownerCapability: omittedWhenUnusable(identifier),
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
-  routeKey: Schema.Literals([...edgeRouteKeys, 'unmatched']),
+  routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),
@@ -128,12 +134,17 @@ const ownerCapabilityPrefixes = {
   availability: 'commerce.availability.',
   catalog: 'commerce.catalog.',
   'commerce-customer-context': 'commerce.customer-context.',
+  'commerce-market-catalog': 'commerce.market-catalog.',
   'commerce-search': 'commerce.search.',
   content: 'commerce.content.',
   'payment-term-catalog': 'payment.term-catalog.',
   pricing: 'commerce.pricing.',
   privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
+  // Demo divergence: the owners only the demo storefronts reach (`demo-storefront-groups.ts`).
+  merchandise: 'demo.merchandise.',
+  'shell-super-app': 'shell-super-app.',
+  'work-tasks': 'work.tasks.',
 } as const;
 
 /**
@@ -172,7 +183,7 @@ export const ownerFactsOf = (
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
-    const declared = routeKey === 'unmatched' ? [] : edgeRoute(routeKey).ownerCalls;
+    const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
     const capability = ownerCapabilityOf(declared, trail.failed.owner);
     if (capability !== undefined) {
       facts.ownerCapability = capability;

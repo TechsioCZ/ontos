@@ -1,5 +1,5 @@
 import { DATABASE_POOLS, loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import type { CoreSearchStructuredBinding, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
@@ -8,261 +8,290 @@ import {
   coreSearchStaffRegistrationFingerprint,
   CoreSearchStaffWriters,
 } from '@app/core-runtime/search/foundation/contracts';
-import type {
-  CoreSearchStaffAuthorization,
-  CoreSearchStaffWritersService,
-} from '@app/core-runtime/search/foundation/contracts';
-import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '@app/core-runtime/search/foundation/contracts';
 import {
-  CoreSearchProjectionUnitSchema,
-  coreSearchStableJson,
-  coreSearchStructuredProfileFingerprint,
-  CoreSearchStructuredProfileSchema,
-} from '@app/core-runtime/search/structured/contracts';
+  ontosSearchCorpusDeployment,
+  ontosSearchCorpusUnit,
+  ontosSearchLexicalScope,
+} from '@app/core-runtime/search/foundation/staff-corpus';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
-import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
+import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
+import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { sql } from 'drizzle-orm';
+import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { NodeCrypto } from '@effect/platform-node';
+import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
+import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
-import type { ApplyCommandPayload } from '../../shared/actions/apply-command.ts';
 import { propertyStaffIndexUnit } from '../../src/search/property.staff-index.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
 import { writePortfolioStaffEntries } from '../../src/services/portfolio-staff-index.service.ts';
 import { propertyPortfolioManifest } from '../../vertical.manifest.ts';
 
 /*
- * The Property unit of the OntOS Search staff corpus over the Portfolio aggregate on native PostgreSQL. Every command
- * runs the module's own write path in a company-scoped runtime-role transaction: the persistence service applies the
- * command to the company's portfolio at its next revision and the Action writes the staff entries the command changed
- * in that transaction. The staff writer is Core's in-memory staff corpus (the oracle of Core's page routines, whose
- * PostgreSQL behaviour Core tests), admitting exactly the units the manifest publishes. A staff member granted
- * `property.portfolio.property.read` in the company finds the Property by its name and by the first letters of its
- * code as soon as the command commits; without the grant, or with another company selected, the page has no hit and a
- * zero total. Archiving the Property takes it out of staff search in the archive's commit.
+ * The Property unit of the OntOS Search staff corpus on native PostgreSQL: Core's staff store and the Portfolio
+ * aggregate in one database. Every command runs the module's own write path in a company-scoped runtime-role
+ * transaction: the persistence service applies the command at the portfolio's next revision and the Action writes the
+ * staff entries the command changed in that transaction, through Core's production staff writers. Every search is
+ * Core's production staff page, asked as OntOS Search asks it. A staff member granted
+ * `property.portfolio.property.read` in the company finds the Property by its name, its address and the first letters
+ * of its code as soon as the command commits, finds it under its new name in the commit that renames it and loses it
+ * in the commit that archives it; a command that rolls back leaves nothing to find. Without the grant, or with another
+ * company selected, the page has no hit and a zero total.
  */
 
 const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
-const CONSUMER = 'ontos-search';
-
 const registrations = projectOntosStaffSearchRegistrations(propertyPortfolioManifest) ?? [];
-const propertyRegistration = registrations.find(
+const foundPropertyRegistration = registrations.find(
   ({ unit }) => unit.resourceType === propertyStaffIndexUnit.resourceType,
 );
-if (propertyRegistration === undefined) {
+if (foundPropertyRegistration === undefined) {
   throw new Error('Property Portfolio registers no staff search unit for a Property');
 }
-
-const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
-  analyzer: { kind: 'none' },
-  exactTitle: true,
-  formatVersion: 2,
-  language: 'cs',
-  metrics: [],
-  roles: [
-    { key: 'title', typo: true, weightClass: 'A' },
-    { key: 'secondary', typo: true, weightClass: 'B' },
-    { key: 'body', typo: false, weightClass: 'C' },
-  ],
+const propertyRegistration = foundPropertyRegistration;
+const staffWriters = makeCoreSearchStaffWriters({
+  registrations,
+  writerModuleKey: propertyStaffIndexUnit.writerModuleKey,
 });
-const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
+const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
-const searchHarness = (tenantId: string) => {
-  const lexicalScopeInput = {
-    actualLanguage: 'cs',
-    consumer: CONSUMER,
-    consumerScope: 'staff-corpus',
-    tenantId,
-  } as const;
-  const lexicalScope = Schema.decodeSync(LexicalScopeSchema)(lexicalScopeInput);
-  const binding: CoreSearchStructuredBinding = {
-    fingerprint: profileFingerprint,
-    lexicalScope,
-    profile,
-    slicePin: coreSearchStableJson(lexicalScope),
-  };
-  const corpusInput = {
-    moduleId: CONSUMER,
-    projection: { projectionKey: 'ontos-search.staff', sliceKey: 'corpus-1', writerModuleKey: CONSUMER },
-    resourceType: 'ontos-search.entry',
-    tenantId,
-  } as const;
-  const textQuery = (text: string): CoreSearchStructuredPageRequestInput => ({
-    binding: 'property-staff-search-postgres',
-    // Identifiers are looked up by prefix as they are typed, as OntOS Search asks (e6afe193a2).
-    codes: { compatibility: 'strict', prefix: true, probes: [text] },
-    counts: [],
-    filters: [],
-    include: { matchedMembers: 0, total: true },
-    lexical: {
-      query: text,
-      request: {
-        policy: { morphology: { kind: 'disabled' }, prefix: true, synonyms: false, typo: { kind: 'disabled' } },
-        rules: [],
-        scope: lexicalScopeInput,
-        slots: [{ alternatives: [{ kind: 'token', text }], id: 'slot-0' }],
-      },
+class RolledBack extends Schema.TaggedError<RolledBack>()('RolledBack', {}) {}
+
+/** The discovery page request of one search word, as OntOS Search asks it: text and code by prefix. */
+const pageRequest = (tenantId: string, fingerprint: string, text: string): CoreSearchStructuredPageRequestInput => ({
+  binding: 'ontos-search.discovery',
+  codes: { compatibility: 'strict', prefix: true, probes: [text] },
+  counts: [],
+  filters: [],
+  include: { matchedMembers: 0, total: true },
+  lexical: {
+    query: text,
+    request: {
+      policy: { morphology: { kind: 'disabled' }, prefix: true, synonyms: false, typo: { kind: 'disabled' } },
+      rules: [],
+      scope: ontosSearchLexicalScope(tenantId),
+      slots: [{ alternatives: [{ kind: 'token', text }], id: 'slot-0' }],
     },
-    order: { kind: 'name' },
-    pageSize: 10,
-    profileFingerprint,
-    unit: corpusInput,
-  });
-  return { binding, corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput), textQuery };
-};
-
-/** A staff member whose `property.portfolio.property.read` decision admits every Property of `legalEntityIds`. */
-const grantedIn = (...legalEntityIds: readonly string[]): CoreSearchStaffAuthorization => ({
-  units: [
-    {
-      hiddenTitle: false,
-      hiddenWeightClasses: [],
-      legalEntityIds,
-      predicate: { groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }] },
-      registrationFingerprint: coreSearchStaffRegistrationFingerprint(propertyRegistration, profileFingerprint),
-      tenantWide: false,
-      unit: propertyStaffIndexUnit,
-    },
-  ],
-});
-/** A staff member without the Property read: Core is asked with no Property unit at all. */
-const ungranted: CoreSearchStaffAuthorization = { units: [] };
-
-type RawTransaction = Parameters<
-  Parameters<Effect.Success<ReturnType<typeof makeCoreDatabase>>['executor']['transaction']>[0]
->[0];
-
-/** The command that creates the Property: its note is not a register label and is never indexed. */
-const createPayload = Schema.decodeUnknownSync(ApplyCommandPayloadSchema)({
-  command: {
-    _tag: 'CreateProperty',
-    address: 'Loretánská 7, Praha 1',
-    code: 'VH2041',
-    name: 'Vila Hradčany',
-    note: 'Klíče u správce',
-    propertyType: 'Rodinný dům',
   },
-  expectedRevision: 0,
+  order: { kind: 'name' },
+  pageSize: 10,
+  profileFingerprint: fingerprint,
+  unit: ontosSearchCorpusUnit(tenantId),
 });
 
-/** The command that archives the Property at the portfolio's second revision. */
-const archivePayload = (tenantId: string, propertyId: string) =>
-  Schema.decodeUnknownSync(ApplyCommandPayloadSchema)({
-    command: {
-      _tag: 'ArchiveProperty',
-      propertyRef: {
-        moduleId: 'property.portfolio',
-        resourceId: propertyId,
-        resourceType: 'property.portfolio.property',
-        tenantId,
-      },
-      reason: 'Prodáno',
-    },
-    expectedRevision: 1,
-  });
+/** What a page shows a caller: the hits and the count. */
+const shown = (page: CoreSearchStaffPage) => ({
+  hits: page.hits.map(({ document }) => document.ref.resourceId),
+  total: page.total,
+});
 
-type CoreDatabaseOf = Effect.Success<ReturnType<typeof makeCoreDatabase>>;
+const propertyRefOf = (tenantId: string, propertyId: string) =>
+  ({
+    moduleId: 'property.portfolio',
+    resourceId: propertyId,
+    resourceType: 'property.portfolio.property',
+    tenantId,
+  }) as const;
 
-/** One runtime-role transaction in `scope` with the staff writers bound; it commits when `work` succeeds. */
-const inScope = <Value, Failure>(
-  runtime: CoreDatabaseOf,
-  scope: OperationalScope,
-  writers: CoreSearchStaffWritersService,
-  work: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
-) =>
-  runtime.executor
-    .transaction((raw: RawTransaction) =>
-      installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)),
-    )
-    .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
-
-const propertyStaffSearch = Effect.gen(function* propertyStaffSearchScenario() {
-  const crypto = yield* SecureRandom.SecureRandom;
-  const tenantId = yield* crypto.uuidV4();
-  const companyA = yield* crypto.uuidV4();
-  const companyB = yield* crypto.uuidV4();
-  const propertyId = yield* crypto.uuidV4();
+/** A Tenant with two companies on native PostgreSQL, the Portfolio's units serving, and its command and search. */
+const makePortfolioDatabase = Effect.fn('PropertyStaffSearchPostgres.database')(function* portfolioDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
   const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+  const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  const [tenantId, legalEntityId, otherCompanyId, principalId] = yield* Effect.all([nextId, nextId, nextId, nextId], {
+    concurrency: 1,
+  });
+  const slug = ['property-staff', tenantId].join('-');
+  yield* owner.executor.execute(
+    sql`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+        values (${tenantId}::uuid, ${slug}, 'Property staff search', 'active', 'cs')`,
+  );
+  for (const companyId of [legalEntityId, otherCompanyId]) {
+    yield* owner.executor.execute(
+      sql`insert into core.legal_entities
+            (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+          values (${companyId}::uuid, ${tenantId}::uuid, 'Reality s.r.o.', 'CZ', ${companyId}, 'active')`,
+    );
+  }
+  // What Core does when Property Portfolio is activated: the Tenant's corpus and the module's units.
+  yield* owner.executor.transaction((transaction) =>
+    provisionOntosSearchStaffCorpus(transaction, {
+      moduleKey: propertyStaffIndexUnit.moduleId,
+      registrations,
+      tenantId,
+    }),
+  );
   const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-    authBindingId: yield* crypto.uuidV4(),
-    authContextRef: 'better-auth-session:property-staff-search-postgres',
-    authMethod: 'session',
-    principalId: yield* crypto.uuidV4(),
+    authContextRef: 'job:property-staff-search-postgres:run:1',
+    authMethod: 'system',
+    principalId,
     tenantId,
   });
-  const tenantScope: OperationalScope = { ...principal, correlationId: 'property-staff-search-postgres' };
-  const scopeOf = (legalEntityId: string): OperationalScope => ({ ...tenantScope, legalEntityId });
+  const tenant: OperationalScope = { ...principal, correlationId: 'property-staff-search-postgres' };
+  const company: OperationalScope = { ...tenant, legalEntityId };
+  const writers = yield* staffWriters;
+  /** One runtime-role transaction in `scope`; it commits when `work` succeeds and rolls back otherwise. */
+  const inScope = <Value, Failure>(
+    scope: OperationalScope,
+    work: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
+  ) =>
+    runtime.executor
+      .transaction((raw) => installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)))
+      .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
 
-  const { binding, corpus: corpusUnit, textQuery } = searchHarness(tenantId);
-  const corpus = yield* makeInMemoryCoreSearchStaffCorpus({ binding, corpus: corpusUnit, units: registrations });
-  const writer = corpus.writer(propertyStaffIndexUnit.writerModuleKey);
-  const writers: CoreSearchStaffWritersService = { forTransaction: () => Effect.succeed(writer) };
-  // The unit serves: the first build of a Tenant without Properties.
-  const { buildingEpoch } = yield* writer.changeEpoch(
-    { kind: 'begin-first', unit: propertyStaffIndexUnit },
-    tenantScope,
-  );
-  yield* writer.changeEpoch(
-    {
-      expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
-      kind: 'flip',
-      nextEpoch: buildingEpoch ?? '',
-      unit: propertyStaffIndexUnit,
-    },
-    tenantScope,
+  // The units serve before any Property: the first build of an empty Tenant.
+  yield* inScope(tenant, (transaction) =>
+    Effect.gen(function* firstBuild() {
+      const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+      for (const { unit } of registrations) {
+        const { buildingEpoch } = yield* writer.changeEpoch({ kind: 'begin-first', unit }, tenant);
+        yield* writer.changeEpoch(
+          { expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH, kind: 'flip', nextEpoch: buildingEpoch ?? '', unit },
+          tenant,
+        );
+      }
+    }),
   );
 
-  /** One Portfolio command in company A: the module's own apply and staff write in one transaction. */
-  const command = (payload: ApplyCommandPayload, resourceId: string) =>
-    inScope(runtime, scopeOf(companyA), writers, (transaction) =>
+  /** One Portfolio command in the company: the module's apply and its staff write in one transaction. */
+  const command = (encoded: typeof ApplyCommandPayloadSchema.Encoded, resourceId: string, fail = false) =>
+    inScope(company, (transaction) =>
       Effect.gen(function* portfolioCommand() {
-        const persistence = yield* persistenceService(transaction, scopeOf(companyA));
+        const payload = yield* Schema.decodeUnknownEffect(ApplyCommandPayloadSchema)(encoded);
+        const persistence = yield* persistenceService(transaction, company);
         const { after, before, revision } = yield* persistence.apply({
           ...payload,
           now: '2026-12-12T10:00:00.000Z',
           resourceId,
         });
-        yield* writePortfolioStaffEntries(transaction, scopeOf(companyA), before, after, revision);
+        yield* writePortfolioStaffEntries(transaction, company, before, after, revision);
+        return yield* fail ? Effect.fail(new RolledBack()) : Effect.void;
       }),
     );
-  const search = (text: string, authorization: CoreSearchStaffAuthorization, legalEntityId = companyA) =>
-    corpus.queryPage(textQuery(text), authorization, scopeOf(legalEntityId)).pipe(
-      Effect.map((page) => ({
-        hits: page.hits.map(({ document }) => document.ref.resourceId),
-        total: page.total,
-      })),
-    );
+
+  const deployment = yield* ontosSearchCorpusDeployment(tenantId);
+  const corpus = makePostgresCoreSearchStaffCorpus(runtime, { ...deployment, enrollment: ENROLLMENT });
+  /** A staff member whose Property read admits every Property of the company. */
+  const granted: CoreSearchStaffAuthorization = {
+    units: [
+      {
+        hiddenTitle: false,
+        hiddenWeightClasses: [],
+        legalEntityIds: [legalEntityId],
+        predicate: { groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }] },
+        registrationFingerprint: coreSearchStaffRegistrationFingerprint(
+          propertyRegistration,
+          deployment.binding.fingerprint,
+        ),
+        tenantWide: false,
+        unit: propertyStaffIndexUnit,
+      },
+    ],
+  };
+  /** What a staff member finds for `text` with company `selected` selected. */
+  const search = (text: string, authorization: CoreSearchStaffAuthorization, selected = legalEntityId) =>
+    corpus
+      .queryPage(pageRequest(tenantId, deployment.binding.fingerprint, text), authorization, {
+        ...tenant,
+        legalEntityId: selected,
+      })
+      .pipe(Effect.map(shown));
+  return { command, granted, otherCompanyId, search, tenantId };
+});
+
+/** A staff member without the Property read: Core is asked with no Property unit at all. */
+const ungranted: CoreSearchStaffAuthorization = { units: [] };
+
+const propertyStaffSearch = Effect.fn('PropertyStaffSearchPostgres.run')(function* propertyStaffSearch() {
+  const { command, granted, otherCompanyId, search, tenantId } = yield* makePortfolioDatabase();
+  const propertyId = yield* nextId;
   const found = { hits: [propertyId], total: 1 };
   const nothing = { hits: [], total: 0 };
 
-  // Nothing is found before the command; the command's commit serves the entry.
-  expect(yield* search('Hradčany', grantedIn(companyA))).toEqual(nothing);
-  yield* command(createPayload, propertyId);
-  expect(yield* search('Hradčany', grantedIn(companyA))).toEqual(found);
-  expect(yield* search('VH20', grantedIn(companyA))).toEqual(found);
-  expect(yield* search('Loretánská', grantedIn(companyA))).toEqual(found);
-  // The note is not indexed.
-  expect(yield* search('správce', grantedIn(companyA))).toEqual(nothing);
-  // Without the grant nothing is found and nothing is counted, though the Property is indexed.
-  expect(yield* search('Hradčany', ungranted)).toEqual(nothing);
-  expect(yield* search('VH20', ungranted)).toEqual(nothing);
-  // A grant in company A admits nothing while company B is selected, nor does company B's own grant.
-  expect(yield* search('Hradčany', grantedIn(companyA), companyB)).toEqual(nothing);
-  expect(yield* search('Hradčany', grantedIn(companyB), companyB)).toEqual(nothing);
+  // Nothing is found before the command; the command's commit serves the entry. Its note is never indexed.
+  expect(yield* search('Hradčany', granted)).toEqual(nothing);
+  yield* command(
+    {
+      command: {
+        _tag: 'CreateProperty',
+        address: 'Loretánská 7, Praha 1',
+        code: 'VH2041',
+        name: 'Vila Hradčany',
+        note: 'Klíče u správce',
+        propertyType: 'Rodinný dům',
+      },
+      expectedRevision: 0,
+    },
+    propertyId,
+  );
+  expect(yield* search('Hradčany', granted)).toEqual(found);
+  expect(yield* search('VH20', granted)).toEqual(found);
+  expect(yield* search('Loretánská', granted)).toEqual(found);
+  expect(yield* search('správce', granted)).toEqual(nothing);
 
-  // Archiving the Property takes it out of every register, and out of staff search in the same commit.
-  yield* command(archivePayload(tenantId, propertyId), yield* crypto.uuidV4());
-  expect(yield* search('Hradčany', grantedIn(companyA))).toEqual(nothing);
-  expect(yield* search('VH20', grantedIn(companyA))).toEqual(nothing);
+  // A creation that rolls back leaves no Property and nothing to find.
+  yield* Effect.flip(
+    command(
+      {
+        command: {
+          _tag: 'CreateProperty',
+          address: 'Nerudova 3, Praha 1',
+          code: 'ZT7001',
+          name: 'Dům Ztracený',
+          propertyType: 'Bytový dům',
+        },
+        expectedRevision: 1,
+      },
+      yield* nextId,
+      true,
+    ),
+  );
+  expect(yield* search('Ztracený', granted)).toEqual(nothing);
+  expect(yield* search('ZT70', granted)).toEqual(nothing);
+
+  // Without the grant, or with another company selected, nothing is found and nothing is counted.
+  for (const text of ['Hradčany', 'VH20', 'Loretánská']) {
+    expect(yield* search(text, ungranted)).toEqual(nothing);
+    expect(yield* search(text, granted, otherCompanyId)).toEqual(nothing);
+  }
+
+  // Renaming the Property serves the new name in the commit that renames it; the old name finds nothing.
+  yield* command(
+    {
+      command: {
+        _tag: 'UpdateProperty',
+        address: 'Loretánská 7, Praha 1',
+        name: 'Vila Petřín',
+        note: null,
+        propertyRef: propertyRefOf(tenantId, propertyId),
+      },
+      expectedRevision: 1,
+    },
+    yield* nextId,
+  );
+  expect(yield* search('Petřín', granted)).toEqual(found);
+  expect(yield* search('Hradčany', granted)).toEqual(nothing);
+
+  // Archiving the Property takes it out of staff search in the archive's commit.
+  yield* command(
+    {
+      command: { _tag: 'ArchiveProperty', propertyRef: propertyRefOf(tenantId, propertyId), reason: 'Prodáno' },
+      expectedRevision: 2,
+    },
+    yield* nextId,
+  );
+  expect(yield* search('Petřín', granted)).toEqual(nothing);
+  expect(yield* search('VH20', granted)).toEqual(nothing);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Property staff search on PostgreSQL', (suite) => {
+it.layer(services, { excludeTestServices: true })('Property staff search on native PostgreSQL', (suite) => {
   suite.effect(
-    'finds a Property right after its command commits, only for staff granted the Property read in its company',
-    () => propertyStaffSearch,
+    'finds a Property in the commit that creates or renames it, only for staff granted its read, and loses it archived',
+    () => propertyStaffSearch().pipe(Effect.scoped),
   );
 });

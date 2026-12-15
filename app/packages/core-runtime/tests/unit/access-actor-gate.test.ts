@@ -162,7 +162,7 @@ const logWriter = (fail = false) => {
   return { log, state };
 };
 
-const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed([]) };
+const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) };
 
 /**
  * The scope read of a real intent loader: a holder with no live membership resolves no scope (R5a-1). `members`
@@ -1054,7 +1054,8 @@ it.effect('runs the real workload-only Action lifecycle but rejects propose befo
 
 /** The company list of the tenant: two companies, before any selection narrows them. */
 const twoCompanies: AccessLegalEntityCandidates = {
-  listCandidateIds: () => Effect.succeed([uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id))),
+  listCandidateIds: () =>
+    Effect.succeed({ legalEntityIds: [uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id)) }),
 };
 
 it.effect('lets a bound workload subject of a module call select only the companies it is registered for', () =>
@@ -1078,32 +1079,41 @@ it.effect('lets a bound workload subject of a module call select only the compan
   }),
 );
 
-it.effect('selects no company for an unbound workload, and only registered companies on its own request', () =>
-  Effect.gen(function* selectsNoCompanyForUnboundOrDirectWorkload() {
-    const unbound = harness({
-      kinds: kindSource('service'),
-      legalEntities: twoCompanies,
-      workloads: workloadRegistry([]),
-    });
-    expect(
-      yield* unbound.gate.selectableLegalEntities({
-        now,
-        scope: delegatedScopeOf(callerOf('commerce-customer-context'), workloadPrincipal),
-      }),
-    ).toEqual([]);
-    const direct = harness({
-      kinds: kindSource('service'),
-      legalEntities: twoCompanies,
-      workloads: workloadRegistry([storefront], workloadPrincipal, [LegalEntityIdSchema.make(uid(60))]),
-    });
-    expect(yield* direct.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([uid(60)]);
-    const unregistered = harness({
-      kinds: kindSource('service'),
-      legalEntities: twoCompanies,
-      workloads: workloadRegistry([storefront]),
-    });
-    expect(yield* unregistered.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([]);
-  }),
+it.effect(
+  'selects no company for an unbound workload, and its registered companies for a bound one on its own request',
+  () =>
+    Effect.gen(function* selectsNoCompanyForUnboundOrDirectWorkload() {
+      const unbound = harness({
+        kinds: kindSource('service'),
+        legalEntities: twoCompanies,
+        workloads: workloadRegistry([]),
+      });
+      expect(
+        yield* unbound.gate.selectableLegalEntities({
+          now,
+          scope: delegatedScopeOf(callerOf('commerce-customer-context'), workloadPrincipal),
+        }),
+      ).toEqual([]);
+      // Company authority is always a registration, never its absence (6573f5a3d7).
+      const direct = harness({
+        kinds: kindSource('service'),
+        legalEntities: twoCompanies,
+        workloads: workloadRegistry([storefront], workloadPrincipal, [
+          LegalEntityIdSchema.make(uid(60)),
+          LegalEntityIdSchema.make(uid(61)),
+        ]),
+      });
+      expect(yield* direct.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([
+        uid(60),
+        uid(61),
+      ]);
+      const directUnregistered = harness({
+        kinds: kindSource('service'),
+        legalEntities: twoCompanies,
+        workloads: workloadRegistry([storefront]),
+      });
+      expect(yield* directUnregistered.gate.selectableLegalEntities({ now, scope: directWorkloadScope })).toEqual([]);
+    }),
 );
 
 it.effect('answers UNAVAILABLE for a workload subject company selection when the registry cannot be read', () =>

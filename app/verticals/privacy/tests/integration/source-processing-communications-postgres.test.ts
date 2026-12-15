@@ -137,7 +137,7 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
         meaning: 'Explicit fictional test purpose; no production lawfulness is asserted',
       });
       const firstVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
-      const base = makeSourceProcessingFixture({
+      const ids = {
         authMethod: scope.authMethod,
         legalEntityId,
         principalId,
@@ -145,7 +145,8 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
         subjectId: yield* crypto.uuidV4(),
         tenantId,
         versionId: firstVersion.versionId,
-      });
+      };
+      const base = makeSourceProcessingFixture(ids);
       const partyId = `party-${yield* crypto.uuidV4()}`;
       const request: SourceProcessingEligibilityRequest =
         subjectKind === 'PARTY_TARGET'
@@ -223,12 +224,23 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
         },
       });
       yield* repository.assignLegalBasis(tenantId, legalEntityId, yield* crypto.uuidV4(), assignment);
-      return { ...base, context, purpose, request, source: base.request.source, version: firstVersion };
+      return { ...base, context, ids, purpose, request, source: base.request.source, version: firstVersion };
     }),
   );
 });
 
 type Ledger = Effect.Success<ReturnType<typeof seed>>;
+
+/** Keep the declared authority and its facts aligned with the use; only the real ledger should be missing it. */
+const contextFor = (
+  ledger: Ledger,
+  changes: Partial<Pick<Ledger['ids'], 'legalEntityId' | 'purposeId' | 'versionId'>>,
+) =>
+  Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+    ...makeSourceProcessingFixture({ ...ledger.ids, ...changes }).context,
+    request: ledger.request,
+    resourceRefs: ledger.context.resourceRefs,
+  });
 
 /** The public Communications-consumer check, evaluated against the real ledgers as of the fixture instant. */
 const check = (
@@ -452,15 +464,9 @@ it.live('says when the purpose is retired, absent or no longer the one of the co
       reason: 'PROCESSING_NOT_ALLOWED',
     };
     // A context for a purpose that does not exist, and for a version that is not the effective one.
-    const absentPurpose = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...ledger.context,
-      intendedScope: { ...ledger.context.intendedScope, purposeRef: '20000000-0000-4000-8000-000000000099' },
-    });
+    const absentPurpose = contextFor(ledger, { purposeId: '20000000-0000-4000-8000-000000000099' });
     expect(yield* check(scope, ledger, ledger.request, [absentPurpose])).toEqual(purposeDenied);
-    const otherVersion = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...ledger.context,
-      intendedScope: { ...ledger.context.intendedScope, purposeVersionId: '20000000-0000-4000-8000-000000000098' },
-    });
+    const otherVersion = contextFor(ledger, { versionId: '20000000-0000-4000-8000-000000000098' });
     expect(yield* check(scope, ledger, ledger.request, [otherVersion])).toEqual(purposeDenied);
     // Every other consumer receives its existing plain denial for the same state, byte for byte.
     const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
@@ -566,10 +572,7 @@ it.live('isolates one Tenant and one Legal Entity from another in the same clust
 
     // Another Legal Entity of the SAME Tenant has none of the first one's ledgers either.
     const otherLegalEntity = { ...second, legalEntityId: yield* crypto.uuidV4() };
-    const withinOtherEntity = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...secondLedger.context,
-      legalEntityId: otherLegalEntity.legalEntityId,
-    });
+    const withinOtherEntity = contextFor(secondLedger, { legalEntityId: otherLegalEntity.legalEntityId });
     // Nothing of the first Legal Entity is visible there: the check fails closed as unavailable, never as an answer.
     const otherEntityFailure = yield* Effect.flip(
       check(otherLegalEntity, secondLedger, secondLedger.request, [withinOtherEntity]),

@@ -92,6 +92,7 @@ export const acceptRetailEnrollmentEvidenceAction = defineAction(
     legalEntityScope: 'required',
     owningModuleKey: PARTY_REGISTRY_MODULE_ID,
     payloadSchema: AcceptRetailEnrollmentEvidencePayloadSchema,
+    // Customer Context attests enrolment as its Storefront workload (an enrolment `Originator`), never as a customer.
     policies: [noCommercePortalCustomerPolicy],
     resultSchema: AcceptRetailEnrollmentEvidenceResultSchema,
     schemaVersion: '1',

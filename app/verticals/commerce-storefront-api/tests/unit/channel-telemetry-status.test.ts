@@ -5,7 +5,6 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -18,6 +17,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * The request record the edge writes states the status it answered (audit T3-24): an invitation create that finds a
@@ -117,7 +117,7 @@ interface WireOptions {
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: WireOptions = {}) {
-  yield* holdTestModuleCredentials({ 'commerce-storefront-api': 'synthetic-storefront-module-credential-0123456789' });
+  yield* handOverEdgeModuleCredential;
   const logs = captureLogs();
   let delegations = 0;
   const composition = yield* makeApplicationCompositionSnapshotFixture(

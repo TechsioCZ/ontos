@@ -16,17 +16,21 @@ import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
  */
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
-  canonicalizeApplicationComposition,
   DatabaseConfigLive,
   defineDatabaseIdentityEnrollment,
   loadDatabaseConnectionPair,
   makeDatabaseIdentityEnrollmentLive,
+  OntosModuleDeploymentContractSchema,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
+import {
+  compositionFixtureContentDigest,
+  makeOwnerApplicationCompositionFixture,
+  sealApplicationCompositionFixture,
+} from '@app/core-runtime/testing/module-contract';
 import { deleteTestCoreOutbox } from '@app/core-runtime/testing/owner-evidence';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import {
@@ -41,8 +45,6 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
   Array as Arr,
   Config,
@@ -71,7 +73,9 @@ import { executePlaceStorefrontOrderWithAuthorization } from '../../src/api/plac
 import { executeRecordStockMovementWithAuthorization } from '../../src/api/record-stock-movement-action-client.ts';
 import { executeRecordsWithAuthorization } from '../../src/api/records-client.ts';
 import { PlaceStorefrontOrderPayloadSchema } from '../../shared/actions/place-storefront-order.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { merchandiseStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
+import { merchandiseManifest } from '../../vertical.manifest.ts';
 import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { bootstrapScopesOf } from '../../../../packages/core-runtime/src/access/bootstrap/persistence.ts';
 import {
@@ -111,7 +115,6 @@ const FIXTURE_LOCK = "hashtextextended('ontos.search-test-authority', 0)";
 const EFFECTIVE_FROM = '2024-01-01T00:00:00.000Z';
 
 const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
-const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
 
 /**
  * Merchandise and Tax, each at its own build marker, in one validated release. Tax is another deployment: its part of
@@ -119,20 +122,45 @@ const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
  * registration.
  */
 const compositionSnapshot = Effect.gen(function* compositionSnapshot() {
-  const merchandise = yield* makeOwnerApplicationCompositionFixture({
+  const { snapshot } = yield* makeOwnerApplicationCompositionFixture({
     appId: merchandiseMarker.appId,
     buildMarker: merchandiseMarker.buildMarker,
     ownerRegistration: merchandiseRegistration,
   });
+  // The operation-only fixture omits the staff units that product and order writes require at activation.
+  const schema = Schema.fromJsonString(OntosModuleDeploymentContractSchema);
+  const merchandise = yield* Effect.all(
+    snapshot.composition.modules.map((module) =>
+      Effect.gen(function* publishMerchandise() {
+        const contract = yield* Schema.decodeEffect(schema)(module.contractDocument);
+        const contractDocument = yield* Schema.encodeEffect(schema)({
+          ...contract,
+          manifest: {
+            ...contract.manifest,
+            publicSurface: {
+              ...contract.manifest.publicSurface,
+              resourceTypes: merchandiseManifest.publicSurface.resourceTypes,
+              staffSearch: merchandiseStaffSearchDeployment,
+            },
+          },
+        });
+        const sha256 = compositionFixtureContentDigest(contractDocument);
+        return {
+          ...module,
+          contract: { ...module.contract, sha256 },
+          contractDocument,
+          publicContract: { ...module.publicContract, sha256 },
+        };
+      }),
+    ),
+  );
   const tax = yield* publishedTaxComposition;
-  const composition = {
-    ...merchandise.snapshot.composition,
-    modules: [...merchandise.snapshot.composition.modules, ...tax.snapshot.composition.modules],
-    revision: '0'.repeat(64),
-  };
   return yield* validateActiveApplicationCompositionSnapshot({
-    ...merchandise.snapshot,
-    composition: { ...composition, revision: digest(canonicalizeApplicationComposition(composition)) },
+    ...snapshot,
+    composition: sealApplicationCompositionFixture({
+      ...snapshot.composition,
+      modules: [...merchandise, ...tax.snapshot.composition.modules],
+    }),
   });
 });
 
@@ -287,8 +315,8 @@ const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedC
   // Activation provisions the tenant's OntOS Search staff corpus, and Tax Rule Actions write their entries into it;
   // these module states are seeded directly, so the corpus is provisioned as an activation leaves it.
   yield* provisionFixtureStaffSearch({
-    adminConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).admin.connectionString),
     principalId: company.author.principalId,
+    runtimeConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).runtime.connectionString),
     snapshot,
     tenantId,
   });

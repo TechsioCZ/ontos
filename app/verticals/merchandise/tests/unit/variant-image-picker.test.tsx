@@ -6,7 +6,7 @@ import { pinTestDocument } from '@app/shared-contracts/testing/http-double';
 import { Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, expect, it } from 'effect-rstest';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { VariantDetailEditor } from '../../src/routes/[lang]/provoz/produkty/product-variant-editor.tsx';
 import { VariantsForm, variantsFields } from '../../src/routes/[lang]/provoz/produkty/product-variants-form.ts';
 import type { VariantDetailDraft } from '../../src/routes/[lang]/provoz/produkty/product-variants-form.ts';

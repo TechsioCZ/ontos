@@ -16,7 +16,6 @@ import { ProductActionInvocationIdSchema, ProductSchema } from '@app/catalog/dom
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import type { OntosModuleDeploymentContract } from '@app/core-runtime';
-import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
@@ -386,11 +385,11 @@ it.live(
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
         yield* provisionFixtureStaffSearch({
-          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-          principalId: issuerHuman.principalId,
+          principalId: systemId,
+          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
           snapshot,
           tenantId,
-        }).pipe(Effect.provide(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)));
+        });
         const spiceEnvironment = yield* Config.all({
           SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
           SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),

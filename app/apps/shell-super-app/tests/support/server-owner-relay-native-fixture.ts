@@ -45,6 +45,7 @@ import type { StartupObservation } from './native-startup-receipt.ts';
 
 const SHELL_APP_ID = 'shell-super-app';
 const CUSTOMER_CONTEXT_APP_ID = 'commerce-customer-context';
+const PARTY_APP_ID = 'party-registry';
 const MARKET_APP_ID = 'commerce-market-catalog';
 const PRICE_GROUP_APP_ID = 'price-group-catalog';
 
@@ -58,7 +59,7 @@ export class PackagedOwnerStartupError extends Schema.TaggedError<PackagedOwnerS
 const IdentitySchema = Schema.Struct({
   appId: Schema.Literals([
     SHELL_APP_ID,
-    'party-registry',
+    PARTY_APP_ID,
     'catalog',
     CUSTOMER_CONTEXT_APP_ID,
     MARKET_APP_ID,
@@ -131,7 +132,7 @@ export const packagedStartupFailureReason = (exitCode: number, diagnostics: read
 interface PackagedApplicationInput {
   readonly appId:
     | typeof SHELL_APP_ID
-    | 'party-registry'
+    | typeof PARTY_APP_ID
     | 'catalog'
     | typeof CUSTOMER_CONTEXT_APP_ID
     | typeof MARKET_APP_ID
@@ -172,8 +173,9 @@ const makePackagedEnvironment = Effect.fn('ServerOwnerRelayNative.makePackagedEn
       SPICEDB_ENDPOINT: yield* Config.String('SPICEDB_ENDPOINT'),
       SPICEDB_PRESHARED_KEY: Redacted.value(yield* Config.Redacted('SPICEDB_PRESHARED_KEY')),
     };
-    if (input.appId === 'party-registry') {
+    if (input.appId === PARTY_APP_ID) {
       Object.assign(environment, {
+        ONTOS_C14_TRACE_PROBLEMS: 'true',
         PARTY_REGISTRY_DATABASE_URL: Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')),
       });
     } else {
@@ -494,9 +496,18 @@ const launchPackagedApplication = Effect.fn('ServerOwnerRelayNative.startPackage
     startup.phase('ready_address');
     const diagnostics: Redacted.Redacted[] = [];
     const ready = yield* Deferred.make<string, PackagedOwnerStartupError>();
+    const tracePartyRefusal = (line: string) => {
+      if (input.appId !== PARTY_APP_ID) {
+        return Effect.void;
+      }
+      // Forward only the command boundary's failure class, never the child's raw diagnostics.
+      const failureTag = /["']?failureTag["']?\s*:\s*["'](?<tag>[A-Za-z]+)["']/u.exec(line)?.groups?.['tag'];
+      return failureTag === undefined ? Effect.void : Effect.logWarning('Native Party command refused', { failureTag });
+    };
     const stdout = yield* child.stdout.pipe(
       Stream.decodeText(),
       Stream.splitLines,
+      Stream.tap(tracePartyRefusal),
       Stream.runForEach((line) => {
         startup.line(line);
         const candidate = /Server is listening on (?<origin>http:\/\/[^\s]+)/u.exec(line)?.groups?.['origin'];
@@ -518,6 +529,7 @@ const launchPackagedApplication = Effect.fn('ServerOwnerRelayNative.startPackage
     const stderr = yield* child.stderr.pipe(
       Stream.decodeText(),
       Stream.splitLines,
+      Stream.tap(tracePartyRefusal),
       Stream.runForEach((line) =>
         Effect.sync(() => {
           startup.line(line);

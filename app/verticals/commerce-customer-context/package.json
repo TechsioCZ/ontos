@@ -277,6 +277,7 @@
     "@app/customer-market-retirement-contracts": "workspace:*",
     "@app/customer-payment-term-contracts": "workspace:*",
     "@app/email-delivery": "workspace:*",
+    "@app/email-dispatch": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/party-registry": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",

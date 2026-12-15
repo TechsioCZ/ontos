@@ -31,8 +31,8 @@ import {
   ManageCatalogPayloadSchema,
 } from '../../verticals/merchandise/shared/actions/apply-command.ts';
 import { MediaRequestSchema } from '../../verticals/merchandise/shared/apis/media.ts';
-import { ProductRecordSchema } from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
-import { photoLibraryAfter } from '../../verticals/merchandise/shared/domain/product-images.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { photoLibraryAfter } from '@app/merchandise-storefront-contracts/product-images';
 import { checkCopyBootstrap, copyGallery } from '../demo/seed-akros-playground.mts';
 import { bootstrapFrozenCatalog } from '../demo/akros-playground-bootstrap.mts';
 import { DemoSeedError } from '../demo/seed-client.mts';

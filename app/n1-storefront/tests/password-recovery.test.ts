@@ -5,7 +5,7 @@ import { FetchHttpClient } from "effect/http";
 import type { HttpClient } from "effect/http";
 import type { StorefrontConfiguration } from "../src/ontos/config";
 import {
-  acceptPasswordRecoveryWithConfiguration,
+  acceptPasswordRecoveryToken,
   hasPasswordRecoveryToken,
   recoveryCookieName,
   requestPasswordRecoveryWithConfiguration,
@@ -138,18 +138,11 @@ describe("native password recovery", () => {
       }
     }),
   );
-  it.effect("passes a redacted callback secret internally without exposing a redirect target", () =>
+  it.effect("keeps a well-formed mail token redacted without asking the realm", () =>
     Effect.gen(function* secretCallback() {
-      const owner = backend();
-      const result = yield* withBackend(
-        acceptPasswordRecoveryWithConfiguration(config, token, "/safe"),
-        owner,
-      );
+      const result = yield* acceptPasswordRecoveryToken(token);
       expect(Redacted.value(result)).toBe(token);
       expect(JSON.stringify(result)).not.toContain(token);
-      expect(owner.calls[0]?.headers.get("cookie")).toBeNull();
-      expect(owner.calls[0]?.headers.get("origin")).toBeNull();
-      expect(new URL(owner.calls[0]?.url ?? origin).searchParams.get("callbackURL")).toBe("/safe");
     }),
   );
   it.effect("resets once through the native owner and preserves reconciliation", () =>
@@ -277,23 +270,6 @@ describe("password recovery browser boundary", () => {
       expect(response.status).toBe(403);
       expect(owner.calls).toHaveLength(0);
       expect(response.headers.get("set-cookie")).toBeNull();
-    }),
-  );
-  it.effect("does not retain a token when native callback validation refuses its target", () =>
-    Effect.gen(function* refusedCallback() {
-      configure();
-      const owner = backend({ status: 403 });
-      const response = yield* call(
-        new Request(
-          `${origin}/commerce-customer-context-api/api/portal-auth/reset-password/${token}?callbackURL=https%3A%2F%2Fforeign.example`,
-        ),
-        owner,
-      );
-      expect(response.status).toBe(303);
-      expect(response.headers.get("location")).toBe("/cs/obnova-hesla");
-      expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-      expect(response.headers.get("set-cookie")).not.toContain(token);
-      expect(owner.calls).toHaveLength(1);
     }),
   );
   it.effect(

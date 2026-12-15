@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 
-class StorefrontConfigurationUnavailable extends Schema.TaggedError<StorefrontConfigurationUnavailable>()(
+export class StorefrontConfigurationUnavailable extends Schema.TaggedError<StorefrontConfigurationUnavailable>()(
   "StorefrontConfigurationUnavailable",
   { field: Schema.String },
 ) {}

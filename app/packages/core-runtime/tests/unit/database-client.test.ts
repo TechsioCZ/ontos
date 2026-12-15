@@ -289,6 +289,7 @@ const ownerClient = (
       ...DATABASE_POOLS.ownerRequest,
       maxConnections: settings?.maxConnections ?? DATABASE_POOLS.ownerRequest.maxConnections,
     };
+    // A pool states deadlines only when it asks for its own; the default-deadline pool is the one kept warm.
     const configuration = yield* configureDatabasePool(
       url,
       settings?.statementTimeout === undefined

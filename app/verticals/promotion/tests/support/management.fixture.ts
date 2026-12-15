@@ -39,7 +39,9 @@ const readPublishedComposition = Effect.fn('PromotionTest.publishedComposition')
   );
   const base = yield* makeApplicationCompositionSnapshotFixture([]);
   const module: ApplicationComposition['modules'][number] = {
-    allowedContributions: [],
+    allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
+      items.map(({ contributionKey }) => contributionKey),
+    ),
     backend: { baseUrl: 'https://promotion.native-tests.example/', transport: 'node-http' },
     contract: {
       sha256: digest(document),

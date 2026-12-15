@@ -146,6 +146,7 @@ const contract = (selectorBearing: boolean) => ({
             contributionKey: 'sample.records.detail',
             entrypoint: entrypoint('api', 'sample.records.detail'),
             resourceType,
+            view: { request: { unitRef: 'ref' }, title: 'title' },
           },
         ],
         search: [

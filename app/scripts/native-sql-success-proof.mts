@@ -20,6 +20,7 @@ const nativePgService = 'native-pg-root:PgClient.PgClient';
 const nativeLayerEffect = 'native-effect:Layer.effect';
 const nativeContextGet = 'native-effect:Context.get';
 const transactionIoGuardModule = 'transaction-io-guard.ts';
+const poolConfigurationModule = 'pool-configuration.ts';
 const word = /^[a-z_][a-z0-9_]*$/u;
 const unsafeAliases = new Set(['__proto__', 'prototype', 'constructor']);
 const clauseWords = new Set([
@@ -342,19 +343,18 @@ const nativeIdentity = (
  * from Core's `db/client.ts` at `<workspace root>/packages/core-runtime/src/db/`, never by name or path suffix.
  */
 const coreDatabaseClient = 'client.ts';
-const reviewedCorePoolConfigurationModule = 'pool-configuration.ts';
 const coreDatabaseExports = new Map([
-  ['configureDatabasePool', reviewedCorePoolConfigurationModule],
+  ['configureDatabasePool', poolConfigurationModule],
   ['guardPoolAcquisition', transactionIoGuardModule],
+  ['observeDatabasePool', poolConfigurationModule],
   ['openDatabaseClient', 'database-client.ts'],
-  ['observeDatabasePool', reviewedCorePoolConfigurationModule],
   ['refuseInsideDatabaseTransaction', transactionIoGuardModule],
   ['verifySessionRoleOnFirstUse', 'session-identity.ts'],
 ]);
 /**
  * Security fence: guarded Core pool. The proofs do not close the guard modules' own code (Proxy traps, session
  * state, the shared-pool registry); they trust it only as the exact reviewed source. Each digest is SHA-256 over the
- * module's source text with Git's LF line endings, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
+ * module's source text with checkout line endings normalized to LF, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
@@ -367,6 +367,7 @@ const reviewedCoreDatabaseGuardModules = new Map([
  * deadlines, sizes and the `startupParameters` sent in each connection's startup packet), so it is trusted only as
  * the exact reviewed source too. Unlike the guard modules its own code is still proved like any other Core module.
  */
+const reviewedCorePoolConfigurationModule = poolConfigurationModule;
 const reviewedCorePoolConfigurationDigest = '32609dae05e6e3ce3222c3338c69537efeebb1546140e00c8917007289cda4ba';
 const reviewedCoreDatabaseModules = new Map([
   ...reviewedCoreDatabaseGuardModules,
@@ -1117,8 +1118,8 @@ const soleConstIdentifier = (statement: Statement | undefined) =>
  * source yields cannot stand in for it).
  */
 const guardedPoolConfigKeys = new Set([
-  'acquireTimeout',
   'url',
+  'acquireTimeout',
   'connectTimeout',
   'idleTimeout',
   'maxConnections',
@@ -1245,12 +1246,13 @@ const isReactivityMake = (
   const origin = owner?.type === 'Identifier' ? bindingAt(environment, program.file, owner)?.origin : undefined;
   return origin?.source === 'effect/reactivity' && origin.imported === 'Reactivity';
 };
-/** The acquired client is read only by its native statistics sampler and the guard that returns it. */
-const readByGuardAndSampler = (
+/** The acquired client is read once in the layer body: by the guard that returns it. */
+const readOnceByGuard = (
   environment: NativeSqlProofEnvironment,
   program: NativeSqlSourceReference,
   returned: Statement | undefined,
   client: Span,
+  observation: Span,
 ): boolean => {
   const guard =
     returned?.type === 'ReturnStatement' && returned.argument !== null && returned.argument !== undefined
@@ -1264,41 +1266,60 @@ const readByGuardAndSampler = (
   let uses = 0;
   new Visitor({
     Identifier: (node) => {
-      if (node !== client && bindingAt(environment, program.file, node)?.node === client) {
+      if (node !== client && node !== observation && bindingAt(environment, program.file, node)?.node === client) {
         uses += 1;
       }
     },
   }).visit(module.program);
-  return uses === 2;
+  return uses === 1;
 };
-
-const delegatedStatementCall = (statement: Statement | undefined) => {
-  const expression = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
-  const yielded = expression?.type === 'YieldExpression' && expression.delegate ? expression.argument : undefined;
-  return yielded?.type === 'CallExpression' && !yielded.optional ? yielded : undefined;
-};
-
-/** The reviewed sampler receives only the acquired client's native statistics Effect, never its SQL executor. */
-const isCorePoolObservation = (
+/** `<client>.poolStats`, answered as the read of the acquired client. */
+const poolStatsOf = (
   environment: NativeSqlProofEnvironment,
   program: NativeSqlSourceReference,
-  statement: Statement | undefined,
+  stats: Expression,
   client: Span,
-): boolean => {
-  const call = delegatedStatementCall(statement);
-  const statistics = plainArgument(call, 0);
-  return (
-    call !== undefined &&
-    call.arguments.length === 1 &&
-    coreCallOf(environment, program, call.callee, 'observeDatabasePool', 1) !== undefined &&
-    statistics?.type === 'MemberExpression' &&
-    !statistics.computed &&
-    !statistics.optional &&
-    memberName(statistics) === 'poolStats' &&
-    statistics.object.type === 'Identifier' &&
-    bindingAt(environment, program.file, statistics.object)?.node === client
-  );
+): Span | undefined =>
+  stats.type === 'MemberExpression' &&
+  !stats.computed &&
+  stats.property.type === 'Identifier' &&
+  stats.property.name === 'poolStats' &&
+  stats.object.type === 'Identifier' &&
+  bindingAt(environment, program.file, stats.object)?.node === client
+    ? stats.object
+    : undefined;
+/**
+ * Security fence: guarded Core pool. The one other read of the acquired client the guarded layer may hold: its
+ * `poolStats`, handed to the pinned pool configuration's `observeDatabasePool(...)` and nothing else.
+ */
+const poolObservationRead = (
+  environment: NativeSqlProofEnvironment,
+  program: NativeSqlSourceReference,
+  observed: Statement | undefined,
+  client: Span,
+): Span | undefined => {
+  const expression = observed?.type === 'ExpressionStatement' ? observed.expression : undefined;
+  const call =
+    expression?.type === 'YieldExpression' && expression.delegate && expression.argument?.type === 'CallExpression'
+      ? expression.argument
+      : undefined;
+  const observes =
+    call?.arguments.length === 1 &&
+    call.callee.type === 'CallExpression' &&
+    coreCallOf(environment, program, call.callee, 'observeDatabasePool', 1) !== undefined;
+  const [stats] = observes ? call.arguments : [];
+  return stats === undefined || stats.type === 'SpreadElement'
+    ? undefined
+    : poolStatsOf(environment, program, stats, client);
 };
+/** The guarded layer's first statement: Core's refusal to open a pool inside a database transaction. */
+const isTransactionRefusal = (
+  environment: NativeSqlProofEnvironment,
+  program: NativeSqlSourceReference,
+  refusal: Statement | undefined,
+): boolean =>
+  refusal?.type === 'ExpressionStatement' &&
+  isDelegatedCoreCall(environment, program, refusal.expression, 'refuseInsideDatabaseTransaction', 2);
 /** The body of Core's guarded layer: exactly the transaction I/O guards around one pool acquisition. */
 const guardedLayerAcquisitions = (
   environment: NativeSqlProofEnvironment,
@@ -1314,16 +1335,16 @@ const guardedLayerAcquisitions = (
   const configuration = soleConstIdentifier(configured);
   const reactivity = soleConstIdentifier(reactive);
   const client = soleConstIdentifier(acquired);
+  const observation = client === undefined ? undefined : poolObservationRead(environment, program, observed, client.id);
   if (
-    refusal?.type !== 'ExpressionStatement' ||
-    !isDelegatedCoreCall(environment, program, refusal.expression, 'refuseInsideDatabaseTransaction', 2) ||
+    !isTransactionRefusal(environment, program, refusal) ||
     configuration === undefined ||
     !isDelegatedCoreCall(environment, program, configuration.init, 'configureDatabasePool', 2) ||
     reactivity === undefined ||
     !isReactivityMake(environment, program, reactivity.init) ||
     client === undefined ||
-    !isCorePoolObservation(environment, program, observed, client.id) ||
-    !readByGuardAndSampler(environment, program, returned, client.id)
+    observation === undefined ||
+    !readOnceByGuard(environment, program, returned, client.id, observation)
   ) {
     return undefined;
   }
