@@ -43,7 +43,6 @@ function derivePurpose(query: string | undefined, filters?: ListingFilters) {
     ? browsePurpose
     : emptyPurpose;
 }
-export { FullSearchIntentSchema } from '../../shared/domain/full-search-intent.ts';
 export type FullSearchIntent = typeof FullSearchIntentSchema.Type;
 export const ListingIntentSchema = Schema.Struct({
   ...StorefrontListingRequestSchema.fields,
