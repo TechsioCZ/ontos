@@ -20,10 +20,10 @@ export const GET = async (request: Request): Promise<Response> => {
       // Do not relay callbackURL or browser cookies. Verification grants no session, and the
       // fixed, same-origin landing prevents an email link from becoming an open redirect.
       const response = await portalRequest(
-        `/verify-email?${new URLSearchParams({ token })}`,
+        "verification",
         requestOrigin(request),
         null,
-        undefined,
+        { token },
         undefined,
         { signal: request.signal },
       );

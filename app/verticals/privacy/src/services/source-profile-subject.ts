@@ -1,12 +1,14 @@
 import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import type { OperationalScope } from '@app/core-runtime';
-import { requireModuleOperation } from '@app/core-runtime';
+import { OperationContextUnavailable, requireModuleOperation } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import {
   readVerifiedGatewayRecovery,
+  readVerifiedGatewayRouteScope,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
+import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { executeSourceProfileSubjectWithAuthorization } from '@app/commerce-customer-context/api/source-profile-subject/client';
 import {
   SourceProfileSubjectRequestSchema,
@@ -23,20 +25,18 @@ const ProfileTargetSchema = Schema.Struct({
 });
 export type ProfileTarget = typeof ProfileTargetSchema.Type;
 export const isProfileTarget = Schema.is(ProfileTargetSchema);
-/**
- * Commerce's proof of who owns a profile. With the person's own source record it proves that exact binding, so another
- * record of the same person on the profile changes nothing; without one it returns the profile's canonical owner binding.
- */
-export const readProfileSubject = Effect.fn('Privacy.readProfileSubject')(function* readProfileSubject(
+const ProfileRequirementSchema = Schema.Literals([
+  'privacy.core.requirement.source-processing-profile-subject',
+  'privacy.core.requirement.admit-profile-subject',
+]);
+type ProfileRequirement = typeof ProfileRequirementSchema.Type;
+
+export const profileSubjectDelegation = Effect.fn('Privacy.profileSubjectDelegation')(function* delegation(
   scope: OperationalScope,
   target: ProfileTarget,
-  requirement:
-    | 'privacy.core.requirement.source-processing-profile-subject'
-    | 'privacy.core.requirement.admit-profile-subject',
-  crypto: SecureRandom.SecureRandom['Service'],
+  requirement: ProfileRequirement,
   personRecord?: PrivacySourceRecordIdentity,
 ) {
-  yield* requireModuleOperation(requirement);
   const retail = target.kind === 'RETAIL_CUSTOMER_PROFILE';
   const profileRef = {
     kind: retail ? 'RETAIL' : 'COUNTERPARTY',
@@ -64,29 +64,65 @@ export const readProfileSubject = Effect.fn('Privacy.readProfileSubject')(functi
         },
   );
   const recovery = readVerifiedGatewayRecovery(scope);
-  const registered = {
-    _tag: 'RegisteredAssertion' as const,
-    declarationKey: 'commerce.customer-context.source-profile-subject.read',
-    expectedPrincipalId: scope.principalId,
-    operationRequirementKey: requirement,
-    scope,
-  };
-  if (recovery !== undefined) {
-    Object.assign(registered, { recoveryRequestHash: computeCanonicalValueHash(request) });
+  let subject: GatewayDelegationSubject;
+  if (readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined) {
+    subject = {
+      _tag: 'NativeRouteRead',
+      operationRequirementKey: requirement,
+      requestHash: computeCanonicalValueHash(request),
+      scope,
+    };
+  } else if (
+    scope.authMethod === 'system' ||
+    readVerifiedGatewayWorkload(scope) !== undefined ||
+    recovery !== undefined
+  ) {
+    subject = {
+      _tag: 'RegisteredAssertion',
+      declarationKey: 'commerce.customer-context.source-profile-subject.read',
+      expectedPrincipalId: scope.principalId,
+      operationRequirementKey: requirement,
+      scope,
+    };
+    if (recovery !== undefined) {
+      subject = { ...subject, recoveryRequestHash: computeCanonicalValueHash(request) };
+    }
+  } else {
+    subject = { _tag: 'Assertion', scope };
   }
+  return { request, subject };
+});
+
+/**
+ * Commerce's proof of who owns a profile. With the person's own source record it proves that exact binding, so another
+ * record of the same person on the profile changes nothing; without one it returns the profile's canonical owner binding.
+ */
+export const readProfileSubject = Effect.fn('Privacy.readProfileSubject')(function* readProfileSubject(
+  scope: OperationalScope,
+  target: ProfileTarget,
+  requirement: ProfileRequirement,
+  crypto: SecureRandom.SecureRandom['Service'],
+  personRecord?: PrivacySourceRecordIdentity,
+  revision?: string,
+) {
+  yield* requireModuleOperation(requirement);
+  const { request, subject } = yield* profileSubjectDelegation(scope, target, requirement, personRecord);
   const gateway = yield* acquireDelegatedGatewayContext(
     {
       audience: 'commerce-customer-context',
       callingAppId: 'privacy',
       legalEntityScope: 'subject',
       requestCorrelation: scope.correlationId,
-      subject:
-        scope.authMethod === 'system' || readVerifiedGatewayWorkload(scope) !== undefined || recovery !== undefined
-          ? registered
-          : { _tag: 'Assertion', scope },
+      subject,
     },
     crypto,
   );
+  if (revision !== undefined && gateway.compositionRevision !== revision) {
+    return yield* new OperationContextUnavailable({
+      code: 'operation_context_unavailable',
+      reason: 'Profile proof composition changed',
+    });
+  }
   const result = yield* executeSourceProfileSubjectWithAuthorization(
     request,
     gateway.authorization,

@@ -673,7 +673,7 @@ const gateFor = (keys: readonly string[], companies: readonly string[] = [compan
     authorityFor: () => makeAuthority(authority).port,
     check: makeCheck({ authority }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([company]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [company] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
     workloadBindings: {
       readWorkloadAuthority: () =>

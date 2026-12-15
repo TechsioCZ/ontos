@@ -2,41 +2,23 @@
   "name": "@app/email-delivery",
   "version": "0.1.0",
   "private": true,
-  "description": "Platform transactional mail port, runtime-selected Cloudflare/SMTP delivery and committed-state dispatcher.",
+  "description": "Provider-neutral transactional email delivery ports and the Resend adapter.",
   "type": "module",
   "exports": {
     "./server": "./src/server.ts",
-    "./resend": "./src/resend.ts",
-    "./smtp": "./src/smtp.ts",
-    "./transport": "./src/transport.ts",
-    "./dispatcher": "./src/dispatcher/dispatch.ts",
-    "./deliveries": "./src/dispatcher/ledger.ts",
-    "./contract": "./src/dispatcher/contract.ts",
-    "./receipt-api": "./src/receipt-api.ts",
-    "./receipt-client": "./src/receipt-client.ts"
+    "./resend": "./src/resend.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "test:integration": "rstest --project integration"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.1.4",
-    "@app/shared-contracts": "workspace:*",
-    "@effect/sql-pg": "4.1.4"
+    "effect": "4.1.4"
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@types/node": "^26.4.1",
-    "effect-rstest": "1.0.0",
-    "@cloudflare/workers-types": "5.20260923.1",
-    "@effect/platform-node": "4.1.4"
-  },
-  "imports": {
-    "#email-transport": {
-      "workerd": "./src/transport.workerd.ts",
-      "default": "./src/transport.node.ts"
-    }
+    "effect-rstest": "1.0.0"
   },
   "ultramodern": {
     "supportArtifacts": {

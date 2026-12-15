@@ -119,7 +119,10 @@ describe("finite server-only Portal diagnostics", () => {
         });
         expect(service.paths.filter((path) => path.endsWith("/enrollment/start"))).toHaveLength(1);
         expect(logs).toHaveLength(1);
-        expect(logs[0]?.annotations).toEqual({ operation: "enrollment-start", reason: code });
+        expect(logs[0]?.annotations).toEqual({
+          operation: "enrollment-start",
+          reason: code === "origin_not_trusted" ? "ORIGIN_NOT_ALLOWED" : "ACTION_PERMISSION_DENIED",
+        });
         expectPrivateLogs(logs);
       }),
     );
@@ -179,7 +182,7 @@ describe("finite server-only Portal diagnostics", () => {
       expect(logs).toHaveLength(1);
       expect(logs[0]?.annotations).toEqual({
         operation: "enrollment-resume",
-        reason: "enrollment_rejected",
+        reason: "ACTION_PERMISSION_DENIED",
       });
       expectPrivateLogs(logs);
     }),
@@ -206,7 +209,11 @@ describe("finite server-only Portal diagnostics", () => {
       });
       expect(service.paths.filter((path) => path.endsWith("/enrollment/start"))).toHaveLength(1);
       expect(logs).toHaveLength(1);
-      expect(logs[0]?.annotations).toEqual({ operation: "enrollment-start", reason: "other" });
+      // Only the edge's finite public code of the refusal is logged, never the realm's own.
+      expect(logs[0]?.annotations).toEqual({
+        operation: "enrollment-start",
+        reason: "PROFILE_ACCESS_DENIED",
+      });
       expectPrivateLogs(logs);
     }),
   );

@@ -430,7 +430,7 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
             .for('update')
             .pipe(Effect.mapError(persistenceUnavailable)),
         ),
-        (changeSource, tenantRows) => ({ changeSource, tenantRows }),
+        (source, rows) => ({ changeSource: source, tenantRows: rows }),
       ),
     );
     const [tenant] = tenantRows;

@@ -100,7 +100,7 @@ const makeFixture = (phase: 'approver' | 'requester', withPreparation = false) =
       joined: () => ({ authorityFor: () => authority }),
     };
     const ports = {
-      candidates: { listCandidateIds: () => Effect.succeed([]) },
+      candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
       check: {
         checkBulk: Effect.fn('ForwardAuthorityFixture.remote')(function* remoteCheck(
           items: Parameters<typeof check.checkBulk>[0],

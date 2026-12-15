@@ -46,12 +46,12 @@ const fixtureOwner = (prefix: string): DatabaseOwnerIdentityDescriptor => ({
 });
 
 const enrollments = [
-  { enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, name: 'application', policyCount: 61 },
-  { enrollment: defineDatabaseIdentityEnrollment([]), name: 'empty', policyCount: 20 },
+  { enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, name: 'application', policyCount: 75 },
+  { enrollment: defineDatabaseIdentityEnrollment([]), name: 'empty', policyCount: 34 },
   {
     enrollment: defineDatabaseIdentityEnrollment([fixtureOwner('stock'), fixtureOwner('orders')]),
     name: 'two unrelated owners',
-    policyCount: 102,
+    policyCount: 116,
   },
 ];
 

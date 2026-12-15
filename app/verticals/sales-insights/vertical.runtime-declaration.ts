@@ -21,7 +21,7 @@ import { updateMetricAction } from './src/actions/update-metric.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
-import { metricListRead } from './src/search/metric-list.read.ts';
+import { metricListRead } from './src/staff-search/metric-list.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommercePortalAuthAccountCreationUnavailable } from '../../api/portal-auth/provider/account-creation-unavailable.ts';
@@ -41,9 +41,6 @@ const refusalOf = <Value>(create: Effect.Effect<Value, unknown>) =>
 const NOT_ESTABLISHED = 'could not establish the previous verification message';
 const OTHER_ROUTE = 'started on another e-mail route';
 const NO_ROUTE = 'cannot send while the e-mail route is not determined';
-/** OD-4: the continuation only observes; an unverified account stays unresolved on every route. */
-const NOT_VERIFIED = 'is not verified yet';
-
 const deployment = (tenantId: string) => (declaration: Parameters<typeof makeRoutedRealm>[0]['declaration']) =>
   makeRoutedRealm({ caseName: `pin-${declaration.toLowerCase().replaceAll('_', '-')}`, declaration, tenantId });
 
@@ -137,7 +134,7 @@ describe('the enrollment continuation sends on no route, before or after a switc
 
       for (const declaration of ['DIRECT', 'ROUTE_NOT_DECLARED'] as const) {
         const switched = yield* deploy(declaration);
-        expect(yield* refusalOf(switched.continuation(operation))).toContain(NOT_VERIFIED);
+        expect(yield* switched.continuation(operation)).toEqual(Option.some({ providerSubjectId, verified: false }));
         expect(yield* switched.sent).toBe(0);
         expect(yield* switched.committedFor(providerSubjectId)).toEqual(committed);
       }
@@ -153,12 +150,14 @@ describe('the enrollment continuation sends on no route, before or after a switc
       const operation = { ownerInvocationId: enrollment.ownerInvocationId };
 
       const communications = yield* deploy('COMMUNICATIONS');
-      expect(yield* refusalOf(communications.continuation(operation))).toContain(NOT_VERIFIED);
+      expect(yield* communications.continuation(operation)).toEqual(
+        Option.some({ providerSubjectId, verified: false }),
+      );
       const untouched = yield* communications.committedFor(providerSubjectId);
       expect([untouched.issuances, untouched.requests, yield* communications.sent]).toEqual([[], [], 0]);
 
       // on its own route the continuation only observes the account: no second message (OD-4)
-      expect(yield* refusalOf(direct.continuation(operation))).toContain(NOT_VERIFIED);
+      expect(yield* direct.continuation(operation)).toEqual(Option.some({ providerSubjectId, verified: false }));
       expect(yield* direct.sent).toBe(1);
     }).pipe(Effect.scoped),
   );

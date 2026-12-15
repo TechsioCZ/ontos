@@ -20,11 +20,18 @@ import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
+import { StorefrontInquiriesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-inquiries';
+import { StorefrontMerchandiseChannelApi } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import { StorefrontOrdersChannelApi } from '@app/commerce-storefront-api-contracts/storefront-orders';
+import { StorefrontLiveChangesChannelApi } from '@app/commerce-storefront-api-contracts/storefront-live-changes';
+import { StorefrontCatalogReadsChannelApi } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
+import { PortalAccountChannelApi } from '@app/commerce-storefront-api-contracts/portal-account';
+import { PortalAccountChangesChannelApi } from '@app/commerce-storefront-api-contracts/portal-account-changes';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
-import { DemoOwnerRequestsApi } from './demo-owner-requests.ts';
+import type { GroupsOf, StorefrontGroups } from '@app/commerce-storefront-api-contracts/storefront-api';
 
 import { identity } from 'effect';
 
@@ -52,7 +59,18 @@ export const commerceStorefrontApiFoundationApi = HttpApi.make('CommerceStorefro
     }),
   ),
 );
-export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
+/**
+ * Every group the edge mounts, stated so that the declaration names each API instead of spelling out every endpoint
+ * (the inferred type exceeds what the compiler serializes). A group added below but not to the Storefront API's
+ * groups fails this annotation.
+ */
+type CommerceStorefrontApiGroups =
+  | GroupsOf<typeof commerceStorefrontApiFoundationApi>
+  | StorefrontGroups
+  | GroupsOf<typeof StorefrontDocumentationApi>;
+type CommerceStorefrontApi = HttpApi.HttpApi<'CommerceStorefrontApiApi', CommerceStorefrontApiGroups>;
+
+export const commerceStorefrontApiApi: CommerceStorefrontApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(commerceStorefrontApiFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ContextChannelApi)
@@ -76,13 +94,18 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailConsentChangeChannelApi)
   .addHttpApi(SearchChannelApi)
   .addHttpApi(MarketsChannelApi)
+  .addHttpApi(StorefrontInquiriesChannelApi)
+  .addHttpApi(StorefrontMerchandiseChannelApi)
+  .addHttpApi(StorefrontOrdersChannelApi)
+  .addHttpApi(StorefrontLiveChangesChannelApi)
+  .addHttpApi(StorefrontCatalogReadsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
+  .addHttpApi(PortalAccountChannelApi)
+  .addHttpApi(PortalAccountChangesChannelApi)
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)
-  // Demo divergence: the demo storefronts' owner relay, outside the Storefront API (`demo-owner-requests.ts`).
-  .addHttpApi(DemoOwnerRequestsApi)
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);
 

@@ -1,5 +1,4 @@
-import { Effect, Result, Schema } from "effect";
-import { CustomerOwnAddressBookSchema } from "@app/commerce-customer-context/api";
+import { Effect, Result } from "effect";
 import { expect } from "@rstest/core";
 import { it } from "effect-rstest";
 import { FetchHttpClient } from "effect/http";
@@ -9,7 +8,6 @@ import {
 } from "../src/ontos/customer-addresses-server";
 import { portalRequestContext } from "../src/ontos/portal-server";
 import type { StorefrontConfiguration } from "../src/ontos/config";
-import { CustomerProfileFailure } from "../src/ontos/customer-profile-server";
 import { TEST_ACCESS_TOKEN, ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const tenantId = "71000000-0000-4000-8000-000000000098";
@@ -52,12 +50,26 @@ const native = {
 };
 const viewer = { partyId, tenantId, viewerEmail: "owner@example.test" };
 
+/** The address book as the Storefront API answers it (`portal-account.addresses`). */
+const book = {
+  addresses: [
+    {
+      addressId: "address-a",
+      label: "Domů",
+      postalAddress,
+      purposes: ["BILLING", "DELIVERY"] as const,
+      revision: 1,
+      source: "STOREFRONT" as const,
+    },
+  ],
+  defaults: { billing: "address-a", delivery: "address-a", revision: 1 },
+};
+
 it.effect(
-  "preserves all native postal fields and defaults, without manufacturing a recipient or exposing identity references",
+  "preserves all postal fields and defaults, without manufacturing a recipient or exposing identity references",
   () =>
     Effect.gen(function* postalProjection() {
-      const decoded = yield* Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)(native);
-      const result = yield* projectCustomerAddresses(decoded, viewer);
+      const result = yield* projectCustomerAddresses(book, viewer);
       expect(result).toEqual({
         addresses: [
           {
@@ -73,116 +85,50 @@ it.effect(
         state: "ready",
         viewerEmail: viewer.viewerEmail,
       });
-      const serialized = JSON.stringify(result);
-      for (const forbidden of [
-        "profileRef",
-        "partyRef",
-        "tenantId",
-        "recipient",
-        "firstName",
-        "native-profile-not-account",
-      ]) {
-        expect(serialized).not.toContain(forbidden);
+      for (const forbidden of ["profileRef", "partyRef", "tenantId", "recipient", "firstName"]) {
+        expect(JSON.stringify(result)).not.toContain(forbidden);
       }
     }),
 );
 
 it.effect(
-  "represents Party-backed references as unresolved without fabricating a postal address",
+  "represents a Party address without postal text as unresolved, never a fabricated one",
   () =>
     Effect.gen(function* partyProjection() {
-      const decoded = yield* Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)({
-        ...native,
-        addresses: [
-          {
-            ...address,
-            origin: {
-              contactPointRef: {
-                moduleId: "party.registry",
-                resourceId: "71000000-0000-4000-8000-000000000095",
-                resourceType: "party.registry.party-contact-point",
-                tenantId,
-              },
-              kind: "PARTY_BACKED",
-              partyRef: {
-                moduleId: "party.registry",
-                resourceId: partyId,
-                resourceType: "party.registry.party",
-                tenantId,
-              },
-              sourceRevision: 1,
-            },
-          },
-        ],
-      });
-      const result = yield* projectCustomerAddresses(decoded, viewer);
+      const partyAddress = {
+        addressId: "address-a",
+        purposes: ["BILLING", "DELIVERY"] as const,
+        revision: 1,
+        source: "PARTY" as const,
+      };
+      const result = yield* projectCustomerAddresses(
+        { ...book, addresses: [partyAddress] },
+        viewer,
+      );
       expect(result).toMatchObject({
         addresses: [{ location: { state: "unresolved" } }],
         state: "ready",
       });
-      expect(JSON.stringify(result)).not.toContain("71000000-0000-4000-8000-000000000095");
-      expect(JSON.stringify(result)).not.toContain("partyRef");
-    }),
-);
-
-it.effect(
-  "keeps a withheld commerce postal field unresolved rather than inventing an available address",
-  () =>
-    Effect.gen(function* withheldPostalProjection() {
-      const decoded = yield* Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)({
-        ...native,
-        addresses: [{ ...address, origin: { kind: "COMMERCE_ONLY" } }],
-      });
-      const result = yield* projectCustomerAddresses(decoded, viewer);
-      expect(result.addresses[0]?.location).toEqual({ state: "unresolved" });
       expect(JSON.stringify(result)).not.toContain(postalAddress.addressLine1);
     }),
 );
 
-it.effect("distinguishes a real empty address book from malformed or foreign-tenant data", () =>
+it.effect("distinguishes a real empty address book from defaults naming no listed address", () =>
   Effect.gen(function* emptyAndFailure() {
-    const empty = yield* Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)({
-      addresses: [],
-      defaults: { profile, revision: 0 },
-    });
-    expect(yield* projectCustomerAddresses(empty, viewer)).toEqual({
+    expect(
+      yield* projectCustomerAddresses({ addresses: [], defaults: { revision: 0 } }, viewer),
+    ).toEqual({
       addresses: [],
       state: "ready",
       viewerEmail: viewer.viewerEmail,
     });
-    for (const invalid of [
-      {},
-      { ...native, defaults: {} },
-      {
-        ...native,
-        addresses: [
-          {
-            ...address,
-            profile: {
-              ...profile,
-              profileRef: { ...profile.profileRef, resourceId: "same-tenant-foreign-profile" },
-            },
-          },
-        ],
-      },
-      {
-        ...native,
-        defaults: {
-          ...native.defaults,
-          delivery: { ...savedAddressRef, resourceId: "foreign-address" },
-        },
-      },
-      native,
-    ]) {
-      const target = invalid === native ? { ...viewer, tenantId: partyId } : viewer;
-      const result = yield* Effect.result(
-        Schema.decodeUnknownEffect(CustomerOwnAddressBookSchema)(invalid).pipe(
-          Effect.mapError(() => new CustomerProfileFailure({ state: "unavailable" })),
-          Effect.flatMap((decoded) => projectCustomerAddresses(decoded, target)),
-        ),
-      );
-      expect(Result.isFailure(result) && result.failure.state).toBe("unavailable");
-    }
+    const result = yield* Effect.result(
+      projectCustomerAddresses(
+        { ...book, defaults: { ...book.defaults, delivery: "foreign-address" } },
+        viewer,
+      ),
+    );
+    expect(Result.isFailure(result) && result.failure.state).toBe("unavailable");
   }),
 );
 

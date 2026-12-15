@@ -418,6 +418,10 @@ it('only explicit read-admission failures, never arbitrary status/denial, author
     recoverableReadAdmission(503, { retryable: true, type: 'https://ontos.dev/problems/gateway-unavailable' }),
   ).toBe(true);
   expect(recoverableReadAdmission(503, { code: 'read_handler_unavailable' })).toBe(true);
+  // The edge's owner-outage read refusal declares a fresh read; a configuration refusal does not.
+  expect(recoverableReadAdmission(503, { code: 'PRODUCT_DATA_UNAVAILABLE' })).toBe(true);
+  expect(recoverableReadAdmission(403, { code: 'PRODUCT_DATA_UNAVAILABLE' })).toBe(false);
+  expect(recoverableReadAdmission(503, { code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' })).toBe(false);
   expect(
     recoverableReadAdmission(401, { retryable: true, type: 'https://ontos.dev/problems/gateway-unavailable' }),
   ).toBe(false);

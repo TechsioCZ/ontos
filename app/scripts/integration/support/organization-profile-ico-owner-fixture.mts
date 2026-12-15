@@ -102,8 +102,8 @@ export const makeOrganizationProfileIcoOwnerFixture = Effect.fn('OrganizationPro
     }
     // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
     yield* provisionFixtureStaffSearch({
-      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       principalId: human.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
       snapshot,
       tenantId,
     });

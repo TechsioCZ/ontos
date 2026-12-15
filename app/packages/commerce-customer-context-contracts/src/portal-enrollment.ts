@@ -21,6 +21,8 @@ export const PortalEnrollmentStartViewRequestSchema = Schema.Union([
     journey: Schema.Literal('RETAIL_SELF_ENROLLMENT'),
     /** The visitor's password: a secret from decode to the realm request, never logged. */
     password: Schema.Redacted(Schema.String),
+    /** Demo divergence: the visitor's phone, which Party's normalizer validates before any write. */
+    phone: Schema.optionalKey(Schema.String),
     sellingLegalEntityId: legalEntityId,
   }),
   Schema.Struct({

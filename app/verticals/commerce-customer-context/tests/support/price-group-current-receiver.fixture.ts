@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -883,7 +884,7 @@ const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* star
   });
   const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
   yield* Effect.logInfo('PriceGroup catalog bootstrap byte count', { byteLength: bootstrapByteLength });
-  yield* requireCondition(bootstrapByteLength <= 524_288, 'catalog-bootstrap-byte-budget');
+  yield* requireCondition(bootstrapByteLength <= 262_144, 'catalog-bootstrap-byte-budget');
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_BEGIN');
   // Process exit can prevent connection, but cannot supersede a connected peer's final reply.
   yield* Effect.raceFirst(channel.awaitPeer, exited);
@@ -1040,6 +1041,7 @@ const serveCommerce = Effect.fn('PriceGroupTemporal.serveCommerce')(function* se
   const namespace = staffAuthenticationNamespaceRegistryLayer([commerceAppId]);
   const composition = makeActiveApplicationCompositionLayer(Effect.succeed(bootstrap.composition));
   const common = Layer.mergeAll(
+    UnrecordedStaffWritersLive,
     Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     persistence,
     ContextAccessLive,

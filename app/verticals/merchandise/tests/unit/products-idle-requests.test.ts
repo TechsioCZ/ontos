@@ -22,7 +22,7 @@ import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { ProductRecord } from '../../shared/apis/records.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { useCategoryChoices, useProductPage } from '../../src/routes/[lang]/provoz/produkty/product-list-page.ts';
 import {
   categoryChoicesData,

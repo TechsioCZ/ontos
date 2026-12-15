@@ -1699,7 +1699,9 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
             applicationComposition,
             configuration.compositionRevision,
           ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause)));
-          yield* reconcileFixtureStaffSearch(admin.executor, {
+          // The reconcile installs a scope, which only the enrolled session-setting login may; admin has no scope
+          // authority.
+          yield* reconcileFixtureStaffSearch(scopedExecutor, {
             composition: catalog,
             enrollment: databaseIdentities,
             principalId: manager.principalId,

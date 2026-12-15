@@ -59,15 +59,22 @@ import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingr
 import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
 import { searchChannelIngressLive } from './ingress/search-ingress.ts';
 import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
+import { storefrontInquiriesChannelIngressLive } from './ingress/storefront-inquiries-ingress.ts';
+import { storefrontMerchandiseChannelIngressLive } from './ingress/storefront-merchandise-ingress.ts';
+import { storefrontOrdersChannelIngressLive } from './ingress/storefront-orders-ingress.ts';
+import { storefrontLiveChangesChannelIngressLive } from './ingress/storefront-live-changes-ingress.ts';
+import { storefrontCatalogReadsChannelIngressLive } from './ingress/storefront-catalog-reads-ingress.ts';
 import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
-import { demoOwnerRequestsChannelIngressLive } from './ingress/demo-owner-requests-ingress.ts';
+import { portalAccountChannelIngressLive } from './ingress/portal-account-ingress.ts';
+import { portalAccountChangesChannelIngressLive } from './ingress/portal-account-changes-ingress.ts';
+
+// </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const corePersistenceLive = CorePersistenceLive.pipe(
   Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
 );
-// </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0034).
 const operationAttributes = (operationContext: OperationContext) => {
@@ -159,11 +166,17 @@ const apiHandlersLive = Layer.mergeAll(
   retailPaymentTermPreferenceChannelIngressLive,
   searchChannelIngressLive,
   marketsChannelIngressLive,
+  storefrontInquiriesChannelIngressLive,
+  storefrontMerchandiseChannelIngressLive,
+  storefrontOrdersChannelIngressLive,
+  storefrontLiveChangesChannelIngressLive,
+  storefrontCatalogReadsChannelIngressLive,
   customerEnrollmentsChannelIngressLive,
   customerEnrollmentDetailChannelIngressLive,
+  portalAccountChannelIngressLive,
+  portalAccountChangesChannelIngressLive,
   // </generated-governed-http-handler-layers>
   // Demo divergence: the demo storefronts' owner relay.
-  demoOwnerRequestsChannelIngressLive,
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
   Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeedContext(channelOutboundTransport)))),

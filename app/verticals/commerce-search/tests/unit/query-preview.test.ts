@@ -397,6 +397,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           total: requests.length + 24,
         };
       }),
+    readFacetDictionary: () => Effect.die('Unexpected facet dictionary read'),
     retireGenerations: () => Effect.die('Unexpected retirement'),
   });
   const projection = CoreSearchProjectionStore.of({

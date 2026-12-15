@@ -6,7 +6,7 @@ import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
-import { firstOrderableQuantity } from '../../shared/domain/order-quantity.ts';
+import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import { availabilityOf, stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
 

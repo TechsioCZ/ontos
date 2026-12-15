@@ -8,8 +8,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords, storefrontAccessToken } from "@/ontos/gateway";
-import { RELAY_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
+import {
+  portalRoute,
+  storefrontAccessToken,
+  storefrontAction,
+  storefrontRead,
+} from "@/ontos/gateway";
+import { OWNER_DOUBLE_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
 
 const secret = "private-token-apiKey-body-url";
 type Entry = ReturnType<typeof Logger.formatStructured.log>;
@@ -124,24 +129,36 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
 };
 
 it.each(["read", "action", "owner-request"])(
-  "records native socket failure of a relayed %s, replays only a read once, without changing the API error",
+  "records native socket failure of a relayed %s without replay or changing the API error",
   async (kind: string) => {
-    failAt = RELAY_PATH;
+    failAt =
+      (
+        {
+          action: "/storefront/v1/orders",
+          "owner-request": "/storefront/v1/email-verifications",
+          read: "/storefront/v1/merchandise/records",
+        } as const
+      )[kind] ?? OWNER_DOUBLE_PATH;
     const dispatch = () => {
       switch (kind) {
         case "read": {
-          return readRecords("merchandise", "records", { secret }, { operation });
+          return storefrontRead("/merchandise/records", { secret }, { operation });
         }
         case "owner-request": {
-          return ownerRequest(
-            "commerce-customer-context",
-            "/api/portal-auth/verify-email",
-            { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
+          return portalRoute(
+            {
+              body: { token: "once" },
+              cookie: null,
+              idempotencyKey: "verification-once",
+              method: "POST",
+              origin: "https://akros.test",
+              path: "/email-verifications",
+            },
             { operation },
           );
         }
         default: {
-          return callAction("merchandise", "order", { secret }, secret, { operation });
+          return storefrontAction("/orders", { secret }, secret, { operation });
         }
       }
     };
@@ -154,15 +171,14 @@ it.each(["read", "action", "owner-request"])(
       name: "OntosError",
       status: 503,
     });
-    // A read is sent once more on a new connection; an Action or owner request never is.
-    expect(paths).toHaveLength(kind === "read" ? 2 : 1);
+    expect(paths).toHaveLength(1);
     expectDiagnostic("owner-request", "UND_ERR_SOCKET");
   },
 );
 
 it("records a native connection refusal, not an upstream HTTP 503", async () => {
   await network.close();
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -187,14 +203,12 @@ it.each([
       new TypeError(secret, { cause: Object.assign(new Error(secret), { code }) }),
     );
   await expect(
-    readRecords("merchandise", "records", { secret }, { operation }),
+    storefrontRead("/merchandise/records", { secret }, { operation }),
   ).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
-  // A reset connection is tried once more; every other failure is answered at once.
-  const attempts = code === "ECONNRESET" || code === "UND_ERR_SOCKET" ? 2 : 1;
-  expect(fetch).toHaveBeenCalledTimes(attempts);
+  expect(fetch).toHaveBeenCalledTimes(1);
   expectDiagnostic("owner-request", code === secret ? "unavailable" : code);
 });
 
@@ -207,7 +221,7 @@ it("does not let malformed error properties replace the original API error", asy
   const fetch = vi
     .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(error);
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -218,9 +232,9 @@ it("does not let malformed error properties replace the original API error", asy
 it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])(
   "keeps %s precedence and never replays an in-flight native fetch",
   async (kind: Parameters<Operation["abort"]>[0]) => {
-    failAt = RELAY_PATH;
+    failAt = "/storefront/v1/merchandise/records";
     hold = true;
-    const pending = readRecords("merchandise", "records", { secret }, { operation });
+    const pending = storefrontRead("/merchandise/records", { secret }, { operation });
     const abortStarted = async () => {
       await started.promise;
       operation.abort(kind);
@@ -239,7 +253,7 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
   const caller = new AbortController();
   caller.abort(new Error(secret, { cause: { code: secret } }));
   await expect(
-    readRecords("merchandise", "records", {}, { operation, signal: caller.signal }),
+    storefrontRead("/merchandise/records", {}, { operation, signal: caller.signal }),
   ).rejects.toBeInstanceOf(OperationError);
   expect(paths).toHaveLength(0);
   expect(entries).toHaveLength(0);
@@ -248,7 +262,7 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
 it("does not diagnose HTTP responses as native fetch failures", async () => {
   failAt = "never";
   responseStatus = 503;
-  await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
     code: expect.toSatisfy(Schema.is(Schema.Undefined)),
     status: 503,
   });

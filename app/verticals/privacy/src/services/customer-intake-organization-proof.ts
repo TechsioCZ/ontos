@@ -1,8 +1,18 @@
 import { ReadHandlerUnavailable, requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayRouteScope,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CustomerProfileOrganizationIcoFactsCurrentSchema } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
+import type { CustomerProfileOrganizationIcoFactsRequest } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
 import { CounterpartyPurchasingProfileRefSchema } from '@app/commerce-customer-context/resources/counterparty-purchasing-profile';
-import { OrganizationRecordFactsResponseSchema } from '@app/party-registry/apis/organization-record-facts';
+import {
+  OrganizationRecordFactsRequestSchema,
+  OrganizationRecordFactsResponseSchema,
+} from '@app/party-registry/apis/organization-record-facts';
+import type { OrganizationRecordFactsRequest } from '@app/party-registry/apis/organization-record-facts';
 import { executeOrganizationRecordFactsWithAuthorization } from '@app/party-registry/apis/organization-record-facts/client';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
@@ -22,27 +32,36 @@ const unavailable = (cause: unknown) =>
     { value: Redacted.make(cause) },
   );
 
+export const organizationProofDelegation = (
+  request: CustomerProfileOrganizationIcoFactsRequest | OrganizationRecordFactsRequest,
+  scope: OperationalScope,
+) => {
+  const profile = 'profileRef' in request;
+  return {
+    audience: profile ? 'commerce-customer-context' : 'party-registry',
+    callingAppId: 'privacy',
+    legalEntityScope: 'subject',
+    requestCorrelation: scope.correlationId,
+    subject: {
+      _tag: 'NativeRouteRead',
+      operationRequirementKey: profile
+        ? 'privacy.core.requirement.customer-intake-organization-profile'
+        : 'privacy.core.requirement.customer-intake-organization-party',
+      requestHash: computeCanonicalValueHash(request),
+      scope,
+    },
+  } as const;
+};
+
 const acquire = Effect.fn('Privacy.customerIntakeOrganizationAuthority')(function* acquire(
-  audience: 'commerce-customer-context' | 'party-registry',
+  request: CustomerProfileOrganizationIcoFactsRequest | OrganizationRecordFactsRequest,
   scope: OperationalScope,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
-  yield* requireModuleOperation(
-    audience === 'commerce-customer-context'
-      ? 'privacy.core.requirement.customer-intake-organization-profile'
-      : 'privacy.core.requirement.customer-intake-organization-party',
-  );
+  const delegation = organizationProofDelegation(request, scope);
+  yield* requireModuleOperation(delegation.subject.operationRequirementKey);
   // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
-  return yield* acquireDelegatedGatewayContext(
-    {
-      audience,
-      callingAppId: 'privacy',
-      legalEntityScope: 'subject',
-      requestCorrelation: scope.correlationId,
-      subject: { _tag: 'Assertion', scope },
-    },
-    crypto,
-  ).pipe(privacyEvidenceCall.customerIntakeOwnerContext);
+  return yield* acquireDelegatedGatewayContext(delegation, crypto).pipe(privacyEvidenceCall.customerIntakeOwnerContext);
 });
 
 const profileParty = Effect.fn('Privacy.customerIntakeOrganizationProfileParty')(function* profileParty(
@@ -56,12 +75,15 @@ const profileParty = Effect.fn('Privacy.customerIntakeOrganizationProfileParty')
     resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
     tenantId: scope.tenantId,
   });
-  const gateway = yield* acquire('commerce-customer-context', scope, crypto);
-  const result = yield* readOrganizationProfileOwnerFacts({ profileRef }, gateway, scope);
+  const request = { profileRef };
+  const gateway = yield* acquire(request, scope, crypto);
+  const result = yield* readOrganizationProfileOwnerFacts(request, gateway, scope);
   return Schema.is(CustomerProfileOrganizationIcoFactsCurrentSchema)(result) &&
     Schema.toEquivalence(CounterpartyPurchasingProfileRefSchema)(result.profileRef, profileRef) &&
     result.legalEntityRef.resourceId === scope.legalEntityId &&
     result.legalEntityRef.tenantId === scope.tenantId &&
+    result.counterpartyRef.tenantId === scope.tenantId &&
+    result.currentCustomerRoleRef.tenantId === scope.tenantId &&
     result.partyRef.tenantId === scope.tenantId
     ? Option.some(result.partyRef)
     : Option.none();
@@ -75,7 +97,17 @@ export const hasCurrentCustomerIntakeOrganizationProof = Effect.fn('Privacy.cust
     crypto: SecureRandom.SecureRandom['Service'],
   ) {
     const { source, target } = request;
-    if (source === null || target === null || scope.authMethod !== 'api_key') {
+    // The API principal owns the exact context; only the signed native receiver can continue the proof.
+    const native = readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver;
+    if (
+      source === null ||
+      target === null ||
+      request.organizationBusinessUse === undefined ||
+      scope.authMethod !== 'system' ||
+      readVerifiedGatewayActor(scope)?.appId !== 'symmy-integration' ||
+      native?.originalWorkloadKey !== 'integration.symmy-admit' ||
+      native.requestHash !== computeCanonicalValueHash(request)
+    ) {
       return false;
     }
     const party = yield* (
@@ -91,21 +123,22 @@ export const hasCurrentCustomerIntakeOrganizationProof = Effect.fn('Privacy.cust
     if (Option.isNone(party)) {
       return false;
     }
-    const gateway = yield* acquire('party-registry', scope, crypto).pipe(Effect.mapError(unavailable));
-    const result = yield* executeOrganizationRecordFactsWithAuthorization(
-      {
-        partyRef: party.value,
-        sourceRecord: {
-          recordId: source.recordId,
-          source: {
-            issuer: source.issuer,
-            namespace: source.namespace,
-            recordType: source.recordType,
-            routeRef: source.routeRef,
-          },
+    const partyRequest = yield* Schema.decodeUnknownEffect(OrganizationRecordFactsRequestSchema)({
+      partyRef: party.value,
+      sourceRecord: {
+        recordId: source.recordId,
+        source: {
+          issuer: source.issuer,
+          namespace: source.namespace,
+          recordType: source.recordType,
+          routeRef: source.routeRef,
         },
-        target: 'PARTY',
       },
+      target: 'PARTY',
+    }).pipe(Effect.mapError(unavailable));
+    const gateway = yield* acquire(partyRequest, scope, crypto).pipe(Effect.mapError(unavailable));
+    const result = yield* executeOrganizationRecordFactsWithAuthorization(
+      partyRequest,
       gateway.authorization,
       scope.correlationId,
       { baseUrl: gateway.apiBaseUrl, compositionRevision: gateway.compositionRevision },
@@ -117,7 +150,7 @@ export const hasCurrentCustomerIntakeOrganizationProof = Effect.fn('Privacy.cust
     return (
       result.outcome === 'CURRENT_ORGANIZATION' &&
       Schema.toEquivalence(PartyRefSchema)(result.partyRef, party.value) &&
-      result.sourceCitation !== null
+      result.sourceCitation?.sourceDecisionRef.tenantId === scope.tenantId
     );
   },
 );

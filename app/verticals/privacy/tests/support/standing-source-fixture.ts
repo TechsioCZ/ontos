@@ -26,6 +26,7 @@ export const makeStandingSourceFixture = (ids: {
   legalEntityId: string;
   principalId: string;
   purposeId?: string;
+  recipientRefs?: SourceProcessingScopeTemplate['recipientRefs'];
   responsibilityId?: string;
   tenantId: string;
   versionId?: string;
@@ -88,13 +89,18 @@ export const makeStandingSourceFixture = (ids: {
     processingScopeRef,
     purposeRef: purposeId,
     purposeVersionId: versionId,
-    recipientRefs: [consumerModuleId],
+    recipientRefs: ids.recipientRefs ?? [consumerModuleId],
   };
   const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
     composition: { precedence: 1, strategy: 'EXPLICIT_PRECEDENCE' },
     effectiveFrom: from,
     effectiveTo: until,
-    factPredicates: [{ dimension: 'CATEGORY', operator: 'EQUALS', values: [dataCategory] }],
+    factPredicates: [
+      { dimension: 'CATEGORY', operator: 'EQUALS', values: [dataCategory] },
+      ...(ids.recipientRefs === undefined
+        ? []
+        : [{ dimension: 'RECIPIENT', operator: 'ONE_OF', values: ids.recipientRefs }]),
+    ],
     jurisdictionProfile: { profileKey: 'internal-fixture:explicit', profileVersion: '1' },
     mandatoryDimensions: ['CATEGORY'],
     policyKey: `source:internal-test:${authorizationId}`,

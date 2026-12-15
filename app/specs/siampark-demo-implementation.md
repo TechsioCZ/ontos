@@ -124,7 +124,7 @@ Commands below were run from `app/` using the managed mise toolchain on 2026-10-
   Evidence: `/tmp/siampark-owner-unit-final44.log`.
 - `pnpm test:generation` passed 142 tests. Evidence: `/tmp/siampark-generator-tests-final.log`.
 - `pnpm test:scripts scripts/siampark/tests scripts/tests/siampark-search-fixture.test.mts
-scripts/tests/lean-core-dependencies.test.mts scripts/tests/quality-audit-model.test.mts`
+  scripts/tests/lean-core-dependencies.test.mts scripts/tests/quality-audit-model.test.mts`
   passed 69 tests before the final native-directory Knip controls; those 15 model tests and all
   four final reset-entry tests subsequently passed separately.
 - Core's focused integration file passed both tests. The final new regression timed out with
@@ -149,7 +149,7 @@ scripts/tests/lean-core-dependencies.test.mts scripts/tests/quality-audit-model.
   `/tmp/siampark-final-aui-build-agreements.log`,
   `/tmp/siampark-final-aui-module-shell-contracts.log`.
 - `pnpm --filter @app/shell-super-app exec rstest --project integration
-tests/integration/siampark-demo-http.test.ts` passed all eight tests, zero failed or skipped,
+  tests/integration/siampark-demo-http.test.ts` passed all eight tests, zero failed or skipped,
   process exit 0, in 24.36 seconds. The actual golden A101 flow includes draft editing, same-ID
   activation, signed FINAL document and a confirmed/synced 15,000 CZK invoice. Renewal preserves
   expiry count while clearing missing-renewal attention. Payment/accounting retries preserve

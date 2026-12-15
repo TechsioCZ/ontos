@@ -5,6 +5,7 @@ import { SYMMY_BULK_IMPORT_ROUTE_KEYS, SymmyRouteSettingsSchema } from '../../sh
 import type { SymmyManagedRouteKey } from '../../shared/actions/manage-symmy-routes.ts';
 import {
   symmyFamilyRefusals,
+  symmyPlannedRouteRow,
   symmyRetentionRefusals,
   symmyRouteInventoryOf,
   symmyRouteRequestRefusals,
@@ -84,6 +85,47 @@ describe('Symmy routes a tenant administrator enables', () => {
     ] as const) {
       expect(symmyFamilyRefusals(enrolled(requestOf(writer)), [enrolled(requestOf(reader))])).toEqual([]);
     }
+  });
+
+  it('identifies the ERP membership record separately from the group it selects', () => {
+    const routeKey = 'customerGroupCustomersBatch';
+    const group = requestOf('customerGroupsBatch');
+    const membership = (sourceNamespace: string) =>
+      Result.getOrThrow(
+        symmyManagedRouteRequest({
+          routeCode: 'VIP',
+          routeKey,
+          scope,
+          settings: Schema.decodeUnknownSync(SymmyRouteSettingsSchema)({
+            retentionDays: 30,
+            selector: {
+              kind: 'CUSTOMER_GROUP',
+              source: {
+                ...source,
+                entityKind: 'CUSTOMER_GROUP',
+                route: { integrationRouteId: group.configuration.sourceRouteId, tenantId: scope.tenantId },
+                sourceRecordId: 'VIP',
+              },
+              target: {
+                moduleId: 'commerce.customer-context',
+                resourceId: '33333333-3333-4333-8333-333333333333',
+                resourceType: 'commerce.customer-context.customer-group',
+                tenantId: scope.tenantId,
+              },
+            },
+            source: { ...source, sourceNamespace },
+          }),
+        }),
+      );
+    const erp = membership('erp-membership-v1:akros');
+    expect(symmyRouteRequestRefusals(erp, Option.getOrThrow(symmyRouteInventoryOf(routeKey)))).toEqual([]);
+    expect(symmyFamilyRefusals(enrolled(erp), [enrolled(group)])).toEqual([]);
+    expect(symmyPlannedRouteRow(erp).fixtureIds).toEqual(['ERP_MEMBERSHIP_V1']);
+    expect(erp.configuration.selector?.source.entityKind).toBe('CUSTOMER_GROUP');
+    expect(erp.configuration.items.map((item) => item.source.entityKind)).toEqual(['CUSTOMER_GROUP_MEMBERSHIP']);
+    const internal = membership(source.sourceNamespace);
+    expect(symmyPlannedRouteRow(internal).fixtureIds).toEqual(['INTERNAL_C14']);
+    expect(internal.configuration.items.map((item) => item.source.entityKind)).toEqual(['CUSTOMER_GROUP']);
   });
 
   it('pins a retention policy row that exactly one admission match finds, and none on a read', () => {

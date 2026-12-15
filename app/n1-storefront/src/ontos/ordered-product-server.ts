@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import type { CartScope } from "./cart-quote";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
 import type { StorefrontConfiguration } from "./config";
-import { readOwner, StorefrontReadUnavailable } from "./gateway";
+import { readStorefront, StorefrontReadUnavailable } from "./gateway";
 import { OrderedProductPresentationSchema } from "./ordered-product";
 
 /** Optional current catalog media never replaces the saved order's names, prices or quantities. */
@@ -25,10 +25,9 @@ export const readOrderedProducts = (
     for (let offset = 0; offset < productIds.length; offset += 24) {
       const chunk = productIds.slice(offset, offset + 24);
       const requestedIds = new Set<string>(chunk);
-      const body = yield* readOwner(
+      const body = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
+        "/merchandise/records",
         {
           view: {
             storefront: true,

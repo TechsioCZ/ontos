@@ -2,11 +2,8 @@ import { createHash } from 'node:crypto';
 import { Array as Arr, Order, Predicate, Result, Schema } from 'effect';
 import type { Types } from 'effect';
 import { CategoryPatchSchema, ProductPatchSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
-import {
-  CatalogCategorySchema,
-  ProductRecordSchema,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
-import { isMediaImageReference } from '../../verticals/merchandise/shared/domain/product-images.ts';
+import { CatalogCategorySchema, ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';
 import {
   isMarketingCatalogImage,
   isSourcePlaceholder,

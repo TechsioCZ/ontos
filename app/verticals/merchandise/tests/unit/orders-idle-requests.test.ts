@@ -19,7 +19,7 @@ import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import { OrderIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';

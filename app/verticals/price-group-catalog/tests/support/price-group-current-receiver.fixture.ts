@@ -8,6 +8,7 @@ import {
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
 import { priceGroupCurrentInputGuard } from './price-group-current-input.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 import { Socket } from 'effect/socket';
 import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
@@ -451,6 +452,7 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     priceGroupDefinitionReadApiLive,
     validatePriceGroupCompatibilityReadApiLive,
   ).pipe(
+    Layer.provide(UnrecordedStaffWritersLive),
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(actions))),
     Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
     Layer.provide(makeDatabaseIdentityEnrollmentLive(enrollment)),

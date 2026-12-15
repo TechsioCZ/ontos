@@ -6,11 +6,12 @@ import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../../db/database-identities.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
-import { legalEntities } from '../../db/schema.ts';
+import { accessProjectionTokens, legalEntities } from '../../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
+import { withOptional } from '../decision/optional.ts';
 import type { LegalEntityId } from '../ids.ts';
 import { LegalEntityIdSchema, TenantIdSchema } from '../ids.ts';
 
@@ -27,7 +28,17 @@ export interface AccessLegalEntityCandidates {
   readonly listCandidateIds: (
     scope: OperationalScope,
     transaction?: CoreTransaction,
-  ) => Effect.Effect<readonly LegalEntityId[], AccessDecisionUnavailable>;
+  ) => Effect.Effect<AccessLegalEntityCandidateList, AccessDecisionUnavailable>;
+}
+
+/**
+ * The tenant's companies, and the engine token of its last committed projection write read in the same snapshot:
+ * the engine decides which of them may be selected at least as fresh as that write, with no read of its own.
+ */
+export interface AccessLegalEntityCandidateList {
+  readonly legalEntityIds: readonly LegalEntityId[];
+  /** Absent before the tenant's first projection write: the engine then answers fully consistent. */
+  readonly projectionToken?: string;
 }
 
 /** The runtime binds the company list through this service tag. */
@@ -46,17 +57,32 @@ const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandid
   scope: OperationalScope,
   transaction?: CoreTransaction,
 ) {
+  const tenantId = TenantIdSchema.make(scope.tenantId);
   const read = (opened: CoreTransaction) =>
     installOperationalScope(opened, scope, database.enrollment).pipe(
       Effect.andThen(() =>
-        opened
-          .select({ legalEntityId: legalEntities.legalEntityId })
-          .from(legalEntities)
-          .where(eq(legalEntities.tenantId, TenantIdSchema.make(scope.tenantId))),
+        Effect.all(
+          [
+            opened
+              .select({ legalEntityId: legalEntities.legalEntityId })
+              .from(legalEntities)
+              .where(eq(legalEntities.tenantId, tenantId)),
+            opened
+              .select({ projectionToken: accessProjectionTokens.projectionToken })
+              .from(accessProjectionTokens)
+              .where(eq(accessProjectionTokens.tenantId, tenantId)),
+          ],
+          { concurrency: 1 },
+        ),
       ),
     );
-  const rows = yield* transaction === undefined ? database.executor.transaction(read) : read(transaction);
-  return rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId));
+  const [rows, tokens] = yield* transaction === undefined ? database.executor.transaction(read) : read(transaction);
+  const list: AccessLegalEntityCandidateList = withOptional(
+    { legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)) },
+    'projectionToken',
+    tokens[0]?.projectionToken,
+  );
+  return list;
 });
 
 export const makeDrizzleLegalEntityCandidates = (

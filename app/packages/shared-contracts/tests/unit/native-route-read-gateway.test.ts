@@ -190,18 +190,19 @@ it('binds customer export to its dedicated original workload, company and one fi
   ]) {
     expect(Schema.is(SymmyGatewayRouteScopeSchema)(invalid)).toBe(false);
   }
-  for (const [workloadKey, entrypointKey] of [
-    ['party.registry.customer-export', 'party.registry.api.customer-profile-export'],
-    ['privacy.core.source-processing-check', 'privacy.core.api.source-processing-eligibility'],
-    ['commerce.customer-context.customer-export', 'commerce.customer-context.api.customer-profile-read'],
-  ]) {
-    expect(
+  for (const [workloadKey, entrypointKey, schemaVersion] of [
+    ['party.registry.customer-export', 'party.registry.api.customer-profile-export', '1'],
+    ['privacy.core.source-processing-check', 'privacy.core.api.source-processing-eligibility', '2'],
+    ['commerce.customer-context.customer-export', 'commerce.customer-context.api.customer-profile-read', '1'],
+  ] as const) {
+    const accepts = (version: string) =>
       Schema.is(SymmyGatewayRouteScopeSchema)({
         ...scope,
         nativeReadReceiver: { ...scope.nativeReadReceiver, workloadKey },
-        operations: [{ entrypointKey, schemaVersion: '1' }],
-      }),
-    ).toBe(true);
+        operations: [{ entrypointKey, schemaVersion: version }],
+      });
+    expect(accepts(schemaVersion)).toBe(true);
+    expect(accepts(schemaVersion === '1' ? '2' : '1')).toBe(false);
   }
 });
 

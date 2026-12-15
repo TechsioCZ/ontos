@@ -27,7 +27,6 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { InstalledModuleCatalogServiceLive } from '@app/core-runtime/modules/active-application-composition';
 import {
   AccessDecisionLive,
-  AccessDecisionLogBatchLive,
   AccessDecisionLogLive,
   AccessIntentLive,
   AccessPrincipalKindSourceLive,
@@ -40,7 +39,7 @@ import {
   OperationalScopeResolverLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
 import {
@@ -65,18 +64,6 @@ import { expect, it } from 'effect-rstest';
 
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
 import { DatabasePoolRegistryLive, DatabasePools } from '../../../../packages/core-runtime/src/db/database-client.ts';
-import { AccessDecisionGate } from '../../../../packages/core-runtime/src/access/enforcement/contract.ts';
-import { buildPeopleSearchDocuments } from '../../../../packages/core-runtime/src/people/people-search-projection.ts';
-import {
-  admitPeopleSystemSearch,
-  PeopleSearchReadLive,
-} from '../../../../packages/core-runtime/src/people/system-search-provider.ts';
-import { deriveCoreSearchRepresentation } from '../../../../packages/core-runtime/src/search/evidence-codec.ts';
-import {
-  coreSearchDocumentBodyText,
-  coreSearchDocumentPayload,
-  CoreSearchProjectionStoreLive,
-} from '../../../../packages/core-runtime/src/search/persistence.ts';
 import { enginePortOf } from '../../../../packages/core-runtime/src/access/enforcement/enforcement-live.ts';
 import { ActiveApplicationCompositionSource } from '../../../../packages/core-runtime/src/modules/active-application-composition-source-service.ts';
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '../../../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
@@ -114,7 +101,6 @@ import {
   ShellInstalledModuleCatalog,
   ShellInstalledModuleCatalogLive,
 } from '../../api/modules/installed-module-catalog.ts';
-import { ShellPeopleSystemSearchLive, ShellSystemSearch } from '../../api/modules/shell-system-search.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import {
@@ -559,7 +545,7 @@ const sharedPoolDatabase = Effect.fn('test.sharedPoolDatabase')(function* shared
     yield* Layer.build(DatabasePoolRegistryLive.pipe(Layer.provide(Reactivity.layer))),
     DatabasePools,
   );
-  return yield* makeCoreDatabase({ ...runtime, maxConnections: 10 }).pipe(
+  return yield* makeCoreDatabase(runtime, { ...DATABASE_POOLS.shellRuntime, maxConnections: 10 }).pipe(
     Effect.provideService(DatabasePools, recordingPoolRegistry(registry)),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
@@ -600,7 +586,6 @@ const shellLayer = (input: {
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
         AccessDecisionLogLive,
-        AccessDecisionLogBatchLive,
         AccessPrincipalKindSourceLive,
         LegalEntityCandidatesLive,
         Layer.succeed(DecisionCheck, enginePortOf(rpc)),
@@ -638,22 +623,10 @@ const shellLayer = (input: {
           ).pipe(Layer.provideMerge(authority)),
         ),
       );
-      // The Shell's People branch of `/shell/search` (api/index.ts): the system search over the one Read runtime and
-      // the Core search index.
-      const peopleSearch = ShellPeopleSystemSearchLive.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            readRuntime,
-            PeopleSearchReadLive.pipe(Layer.provide(CoreSearchProjectionStoreLive.pipe(Layer.provide(base)))),
-          ),
-        ),
-        Layer.provide(authority),
-      );
       return Layer.mergeAll(
         readRuntime,
         actionRuntime,
         preparation,
-        peopleSearch,
         visibleEverywhere,
         ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition)),
         shared,
@@ -1354,11 +1327,21 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
       }),
     );
   }
+  // Every step's transactions and statement groups go to the log before the fences, so a moved count is traceable to
+  // the step and the statements that moved it.
+  yield* Effect.logInfo('Stage-shape steps', {
+    steps: [...queue, ...decide, ...approve].map(({ label, statementGroups, statements, transactions }) => ({
+      label,
+      statementGroups: statementGroups.map(({ count, key }) => `${count}x ${key}`),
+      statements,
+      transactions,
+    })),
+  });
   // The counts are written first, so a run that breaks a bound still leaves its numbers.
   // Count the actual role queries, not transactions: one transaction may install scope more than once.
   // After removing only those queries, every route must still meet its original cost fence.
   expect([totalOf(queue, 'transactions'), totalOf(decide, 'transactions'), totalOf(approve, 'transactions')]).toEqual([
-    38, 50, 105,
+    35, 40, 85,
   ]);
   const installed = yield* inShell(
     Effect.gen(function* admittedCatalog() {
@@ -1391,214 +1374,6 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   }
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// People search through the Shell (`/shell/search`, its People branch) for one surname, in a company of a few hundred.
-// ---------------------------------------------------------------------------------------------------------------
-
-const PEOPLE = 400;
-const SURNAME = 'Zelenka';
-const FIRST_NAMES = [
-  'Adam',
-  'Bára',
-  'Cyril',
-  'Dana',
-  'Emil',
-  'Fanda',
-  'Gita',
-  'Hana',
-  'Ivan',
-  'Jana',
-  'Karel',
-  'Lucie',
-];
-const SURNAMES = ['Novák', 'Svoboda', 'Dvořák', 'Černý', 'Procházka', 'Kučera', 'Veselý', 'Horák', 'Němec', 'Pokorný'];
-
-/** Person `index`'s name: every hundredth is a Zelenka, the rest carry surnames that never match it. */
-const personName = (index: number) =>
-  `${FIRST_NAMES[index % FIRST_NAMES.length] ?? 'Ema'} ${
-    index % 100 === 7 ? SURNAME : `${SURNAMES[index % SURNAMES.length] ?? 'Malý'} ${String(index)}`
-  }`;
-
-/**
- * `PEOPLE` active people of the company and their People index rows, written as the people projection writes them
- * (`buildPeopleSearchDocuments`, then the store's insert of each document).
- */
-const seedPeople = Effect.fn('test.seedPeople')(function* seedPeople(stageCase: StageCase) {
-  const crypto = yield* SecureRandom.SecureRandom;
-  const { admin, companyId, tenantId } = stageCase;
-  const people = yield* Effect.forEach(
-    Array.from({ length: PEOPLE }, (_, index) => index),
-    (index) =>
-      crypto.uuidV4().pipe(
-        Effect.map((principalId) => ({
-          displayName: personName(index),
-          legalEntityId: companyId,
-          principalId,
-          tenantId,
-        })),
-      ),
-    { concurrency: 1 },
-  );
-  yield* admin.unsafe(
-    `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-     select (p->>'principalId')::uuid, '${tenantId}', 'human', p->>'displayName', 'active'
-       from jsonb_array_elements($1::jsonb) p`,
-    [jsonText(people)],
-  );
-  yield* admin.unsafe(
-    `insert into core.principal_company_memberships (tenant_id, legal_entity_id, principal_id, status)
-     select '${tenantId}', '${companyId}', (p->>'principalId')::uuid, 'active' from jsonb_array_elements($1::jsonb) p`,
-    [jsonText(people)],
-  );
-  const documents = yield* buildPeopleSearchDocuments({ people, projectionVersion: '1', tenantId });
-  const rows = yield* Effect.forEach(
-    documents,
-    (document) =>
-      Effect.fromResult(coreSearchDocumentBodyText(document)).pipe(
-        Effect.map((bodyText) => ({
-          bodyText,
-          facets: coreSearchDocumentPayload(document),
-          legalEntityId: document.selectedLegalEntityId ?? null,
-          resourceId: document.ref.resourceId,
-          searchFormatVersion: deriveCoreSearchRepresentation(document).searchFormatVersion,
-          searchTextV1: deriveCoreSearchRepresentation(document).searchTextV1,
-          title: document.title,
-        })),
-      ),
-    { concurrency: 1 },
-  );
-  yield* admin.unsafe(
-    `insert into core.search_index_entries
-       (tenant_id, legal_entity_id, source_module_key, source_resource_type, source_resource_id, title, body_text,
-        search_text_v1, search_format_version, search_source_version, deleted, facets_json, projection_version)
-     select '${tenantId}', (r->>'legalEntityId')::uuid, 'core.identity', 'core.identity.person', r->>'resourceId',
-            r->>'title', r->>'bodyText', r->>'searchTextV1', (r->>'searchFormatVersion')::int, 1, false, r->'facets', 1
-       from jsonb_array_elements($1::jsonb) r`,
-    [jsonText(rows)],
-  );
-  return people.filter(({ displayName }) => displayName.endsWith(SURNAME)).map(({ principalId }) => principalId);
-});
-
-const measurePeopleSearch = Effect.fn('test.measurePeopleSearch')(function* measurePeopleSearch(stageCase: StageCase) {
-  const snapshot = yield* installedComposition;
-  const authorityCalls = yield* Ref.make<readonly AuthorityCall[]>([]);
-  yield* stageCase.admin.unsafe(
-    `insert into core.application_composition_authority (authority_key, revision, phase, valid_until, subscriptions_json)
-     values ('active', '${snapshot.composition.revision}', 'active', now() + interval '1 day', '[]'::jsonb)
-     on conflict (authority_key) do update set revision = excluded.revision, phase = 'active',
-       valid_until = excluded.valid_until`,
-  );
-  const zelenkas = yield* seedPeople(stageCase);
-  const context = yield* Layer.build(shellLayer({ authorityCalls, runtime: stageCase.runtime, snapshot }));
-  const { admin, companyId, owner, ownerBinding, tenantId } = stageCase;
-  const ownerPrincipal = yield* sessionPrincipal({
-    bindingId: ownerBinding,
-    legalEntityId: companyId,
-    principalId: owner,
-    tenantId,
-  });
-  const inShell = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provideContext(context));
-  /** The Shell's People branch for one query, as `/shell/search` runs it once its own read is admitted. */
-  const peopleBranch = (principal: typeof ownerPrincipal, correlationId: string, query: string) =>
-    Effect.gen(function* searchPeople() {
-      const scope = yield* (yield* OperationalScopeResolver).resolve({
-        correlationId,
-        legalEntityScope: 'required',
-        principal,
-      });
-      const admission = yield* admitPeopleSystemSearch(scope, yield* AccessDecisionGate);
-      return { admission, response: yield* (yield* ShellSystemSearch).search(scope, query) };
-    });
-  const measure = <A, E, R>(label: string, correlationId: string, step: Effect.Effect<A, E, R>) =>
-    measureStep({ admin, authorityCalls, correlationId, label, step: inShell(step) });
-
-  const cold = yield* measure(
-    'cold people search',
-    'people-cold',
-    peopleBranch(ownerPrincipal, 'people-cold', 'Novák'),
-  );
-  const warm = yield* measure('people search', 'people-search', peopleBranch(ownerPrincipal, 'people-search', SURNAME));
-  expect(cold.value.admission).toBe('allowed');
-  expect(warm.value.admission).toBe('allowed');
-  const found = warm.value.response.results.map(({ ref }) => ref.resourceId);
-  expect(found.toSorted()).toEqual(zelenkas.map((principalId) => `${companyId}.${principalId}`).toSorted());
-  expect(warm.value.response.results.every(({ title }) => title?.endsWith(SURNAME) === true)).toBe(true);
-  expect(warm.value.response.partial).toBe(false);
-
-  // A person of the company without the People list right finds nobody.
-  const bystander = yield* sessionPrincipal({
-    bindingId: stageCase.bystanderBinding,
-    legalEntityId: companyId,
-    principalId: stageCase.bystander,
-    tenantId,
-  });
-  const refused = yield* measure(
-    'people search without the right',
-    'people-bystander',
-    peopleBranch(bystander, 'people-bystander', SURNAME),
-  );
-  expect(refused.value.admission).toBe('denied');
-  expect(refused.value.response.results).toEqual([]);
-
-  // Many hits cost what few hits cost: no question is asked per person found.
-  const many = yield* measure(
-    'people search, 40 hits',
-    'people-many',
-    peopleBranch(ownerPrincipal, 'people-many', 'Novák'),
-  );
-  expect(many.value.response.results).toHaveLength(40);
-
-  // Typing a surname without waiting: every keystroke from the second letter is its own search, all in flight at once.
-  const burst = yield* measure(
-    'six keystrokes at once',
-    'people-burst',
-    Effect.all(
-      ['Ze', 'Zel', 'Zele', 'Zelen', 'Zelenk', SURNAME].map((query) =>
-        peopleBranch(ownerPrincipal, 'people-burst', query),
-      ),
-      { concurrency: 'unbounded' },
-    ),
-  );
-  expect(burst.value.map(({ response }) => response.results.length)).toEqual([4, 4, 4, 4, 4, 4]);
-
-  const path = yield* reportPath;
-  if (Option.isSome(path)) {
-    yield* (yield* FileSystem.FileSystem).writeFileString(
-      `${path.value}.people-search.json`,
-      yield* encodeReport({
-        steps: [cold.report, warm.report, many.report, refused.report, burst.report].map(
-          ({ fingerprints: _fingerprints, ...step }) => step,
-        ),
-      }),
-    );
-  }
-  // The counts are written first, so a run that breaks a bound still leaves its numbers. One People search for one
-  // surname: three gate decisions (the Shell's admission, the read's list right, the People list right), each with
-  // its own evidence row, two scope resolutions, the index query, the read and its evidence. Only the observed
-  // connected-role queries are excluded from the original 71 statements and 115 PostgreSQL messages.
-  expect(warm.report.pool.heldAcrossRemoteCalls).toEqual([]);
-  expect(warm.report.pool.maxConcurrent).toBe(1);
-  expect([warm.report.transactions, warm.report.spicedb.calls, warm.report.evidenceRows]).toEqual([22, 5, 3]);
-  const connectedRoleQueries = yield* assertOriginalStatementBudget('people', [warm.report], 71);
-  expect(warm.report.pool.leases).toBeLessThanOrEqual(24);
-  expect(warm.report.pool.roundTrips - connectedRoleQueries).toBeLessThanOrEqual(115);
-  // Ten times the hits, the same work: no question is asked, and no row read, per person found.
-  expect([
-    many.report.statements,
-    many.report.transactions,
-    many.report.spicedb.calls,
-    many.report.pool.leases,
-    many.report.evidenceRows,
-  ]).toEqual([
-    warm.report.statements,
-    warm.report.transactions,
-    warm.report.spicedb.calls,
-    warm.report.pool.leases,
-    warm.report.evidenceRows,
-  ]);
-  return warm.report;
-});
-
 it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
   'agent approval path in the shape of stage',
   (suite) => {
@@ -1607,14 +1382,6 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 se
       () =>
         withStageCase((stageCase) =>
           measureApprovalPath(stageCase).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-        ),
-      900_000,
-    );
-    suite.effect(
-      'measures the People branch of the Shell search for one surname in a company of a few hundred people',
-      () =>
-        withStageCase((stageCase) =>
-          measurePeopleSearch(stageCase).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
         ),
       900_000,
     );

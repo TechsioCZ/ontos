@@ -8,6 +8,7 @@ import { expect, it } from 'effect-rstest';
 import {
   delegationNamespaceRegistryEffect,
   delegationNamespaceRegistryOf,
+  privacyDispatchOriginatorNamespaces,
 } from '../../api/auth/gateway-delegation-namespaces.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -73,5 +74,38 @@ it.effect('registers the staff namespace for a mint only when its own key is a b
     expect(Option.isSome(yield* own.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
     const other = yield* delegationNamespaceRegistryOf('integration-key').pipe(Effect.provide(environment));
     expect(Option.isNone(yield* other.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
+  }),
+);
+
+it.effect('keeps Privacy originator revalidation separate from the Symmy mint audience', () =>
+  Effect.gen(function* separateAudiences() {
+    const snapshot = yield* makeCompositionSnapshot([
+      makeModuleContractFixture({ appId: 'symmy-integration', moduleId: 'integration.symmy' }),
+    ]);
+    const [symmy] = snapshot.composition.modules;
+    const mint = yield* delegationNamespaceRegistryOf('symmy-key').pipe(
+      Effect.provide(
+        Layer.merge(
+          enrolledModuleCredentials([
+            {
+              appId: 'symmy-integration',
+              providerKeyId: 'symmy-key',
+              release: {
+                buildMarker: symmy?.deployment.buildMarker ?? '',
+                compositionRevision: snapshot.composition.revision,
+              },
+            },
+          ]),
+          makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+        ),
+      ),
+    );
+    const originator = yield* privacyDispatchOriginatorNamespaces;
+    expect(Option.getOrThrow(yield* originator.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID)).allowedAudiences).toEqual([
+      'privacy',
+    ]);
+    expect(Option.getOrThrow(yield* mint.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID)).allowedAudiences).toEqual([
+      'symmy-integration',
+    ]);
   }),
 );

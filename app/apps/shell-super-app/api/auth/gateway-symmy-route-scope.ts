@@ -357,6 +357,9 @@ export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepar
     sourceRouteRevision: route.sourceRouteRevision,
     tenantId: principal.tenantId,
   };
+  if (facts.routeCode !== undefined) {
+    Object.assign(routeScopeInput, { routeCode: facts.routeCode });
+  }
   if (input.legalEntityId !== undefined) {
     Object.assign(routeScopeInput, { legalEntityId: input.legalEntityId });
   }

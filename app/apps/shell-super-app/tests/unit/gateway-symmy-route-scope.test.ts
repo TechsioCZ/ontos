@@ -65,7 +65,7 @@ import { makeStorefrontClientAdmissionDouble } from '../support/storefront-clien
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
-import { admitAssertionSubject } from '../../api/auth/gateway-assertion-evidence.ts';
+import { admitAssertionSubject, readVerifiedGatewayAssertion } from '../../api/auth/gateway-assertion-evidence.ts';
 import { GatewayDelegationVerification } from '../../api/auth/gateway-delegation-verification.ts';
 import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
 import { admitNativeRouteRead, readAdmittedNativeRouteRead } from '../../api/auth/gateway-native-route-read.ts';
@@ -240,6 +240,7 @@ const onwardRequirementTerms = (audience: string) =>
         evidence: ['privacy.core.evidence.current-organization-business-facts'],
       };
 
+const readVersion = (key: string) => (key === 'privacy.core.api.source-processing-eligibility' ? '2' : '1');
 const publicRead = (key: string, owner: string) => ({
   apiKey: `${owner}.api.source`,
   entrypoint: defineTenantModuleEntrypoint({
@@ -250,7 +251,7 @@ const publicRead = (key: string, owner: string) => ({
     role: 'api',
   }),
   operationKey: 'source.execute',
-  schemaVersion: '1',
+  schemaVersion: readVersion(key),
 });
 
 /** The Symmy workloads the native eligibility read accepts: a write admits, a business read admits or polls. */
@@ -367,6 +368,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
     | 'integration.symmy-customer-export';
   readonly receiver?: NativeTestReceiver;
   readonly replayIdempotencyDigest?: string;
+  readonly resolvedCode?: string;
   readonly responseTenant?: string;
 }) {
   const { privateKey, publicKey } = yield* Effect.promise(() =>
@@ -391,6 +393,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
     const ownerResponse = {
       ...(options.companyless === true ? companylessRoute : response),
       allowedOwnerOperations: options.allowedOwnerOperations ?? response.allowedOwnerOperations,
+      resolvedCode: options.resolvedCode,
       tenantId: options.responseTenant ?? response.tenantId,
     };
     if (options.replayIdempotencyDigest !== undefined) {
@@ -603,7 +606,7 @@ it.effect(
                   entrypointKey: intakeAction,
                   evidence: ['integration.symmy.evidence.qualified-customer-source'],
                   key: requirementKey,
-                  provider: { entrypointKey: privacyRead, moduleId: 'privacy.core', schemaVersion: '1' },
+                  provider: { entrypointKey: privacyRead, moduleId: 'privacy.core', schemaVersion: '2' },
                 },
               ],
               schemaVersion: '1',
@@ -628,7 +631,7 @@ it.effect(
                     role: 'api',
                   }),
                   operationKey: 'eligibility.execute',
-                  schemaVersion: '1',
+                  schemaVersion: '2',
                 },
               ],
             },
@@ -665,10 +668,12 @@ it.effect(
           }),
         });
         yield* Effect.gen(function* exactNativeIntake() {
+          const routeRequest =
+            routeKey === 'customerGroupCustomersBatch' ? { code: 'erp-group-42', routeKey } : { routeKey };
           const routeProof = yield* acquireSymmyRouteScopeProof({
             ...request,
             compositionRevision: snapshot.composition.revision,
-            routeRequest: { routeKey },
+            routeRequest,
           });
           const original = yield* issueSymmyRouteScopeAssertion(routeProof, {
             audience: 'symmy-integration',
@@ -692,7 +697,20 @@ it.effect(
             requestHash: 'b'.repeat(64),
             source: verifiedSource.verifiedAssertion,
           };
+          const source = readVerifiedGatewayAssertion(input.source);
+          if (source?.routeScope === undefined) {
+            throw new Error('Expected signed intake route');
+          }
+          const { routeCode, ...unselected } = source.routeScope;
+          expect(routeCode).toBe(routeRequest.code);
+          const invalidRoute = routeCode === undefined ? { ...unselected, routeCode: 'erp-group-42' } : unselected;
+          expect(
+            yield* symmyNativeRoutePolicy.admitIntake(input, source, invalidRoute).pipe(Effect.flip),
+          ).toMatchObject({
+            code: 'forbidden',
+          });
           const witness = yield* admitNativeRouteRead(input);
+          expect(current.calls.map(({ body }) => JSON.parse(body))).toEqual([routeRequest, routeRequest]);
           expect(Object.isFrozen(readAdmittedNativeRouteRead(witness)?.routeScope)).toBe(true);
           const issued = yield* issueNativeRouteReadGatewayContextAssertion(witness);
           const jwt = yield* Effect.promise(() =>
@@ -716,7 +734,7 @@ it.effect(
               requestHash: 'b'.repeat(64),
               workloadKey: 'privacy.core.source-processing-check',
             },
-            operations: [{ entrypointKey: privacyRead, schemaVersion: '1' }],
+            operations: [{ entrypointKey: privacyRead, schemaVersion: '2' }],
             routeKey,
           });
           const redeemed = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
@@ -906,6 +924,7 @@ it.effect(
             audience === 'party-registry'
               ? 'privacy.core.api.source-processing-eligibility'
               : 'integration.symmy.api.symmy-source-organization-facts';
+          const onwardVersion = readVersion(onwardRead);
           const onwardRules = [
             {
               audience: onwardAudience,
@@ -916,18 +935,19 @@ it.effect(
               entrypointKey: onwardRead,
               jobKey: 'integration.symmy.execute-symmy-job',
               legalEntityScope: 'required',
-              schemaVersion: '1',
+              schemaVersion: onwardVersion,
               sourceWorkloadKey: workloadKey,
               workloadKey: onwardWorkload,
             },
           ];
+          const targetVersion = readVersion(entrypointKey);
           const sourceRule = {
             audience,
             declarationKey: `${moduleId}.${entrypointKey.slice(moduleId.length + '.api.'.length)}.read`,
             entrypointKey,
             jobKey: 'integration.symmy.execute-symmy-job',
             legalEntityScope: audience === 'party-registry' ? origin.partyScope : 'required',
-            schemaVersion: '1',
+            schemaVersion: targetVersion,
             sourceWorkloadKey,
             workloadKey,
           };
@@ -945,7 +965,7 @@ it.effect(
                   ...onwardRequirementTerms(audience),
                   entrypointKey,
                   key: onwardRequirement,
-                  provider: { entrypointKey: onwardRead, moduleId: onwardModule, schemaVersion: '1' },
+                  provider: { entrypointKey: onwardRead, moduleId: onwardModule, schemaVersion: onwardVersion },
                 },
               ],
               schemaVersion: '1' as const,
@@ -970,7 +990,7 @@ it.effect(
                       entrypointKey: sourcePage,
                       evidence: ['commerce.customer-context.evidence.exact-source-profile-authority'],
                       key: requirementKey,
-                      provider: { entrypointKey, moduleId, schemaVersion: '1' },
+                      provider: { entrypointKey, moduleId, schemaVersion: targetVersion },
                     },
                   ],
                   schemaVersion: '1',
@@ -1105,7 +1125,7 @@ it.effect(
                   requestHash: 'b'.repeat(64),
                   workloadKey,
                 },
-                operations: [{ entrypointKey, schemaVersion: '1' }],
+                operations: [{ entrypointKey, schemaVersion: targetVersion }],
                 routeKey,
               });
               if (hasOnwardRead) {
@@ -1186,7 +1206,7 @@ it.effect(
                     requestHash: 'c'.repeat(64),
                     workloadKey: onwardWorkload,
                   },
-                  operations: [{ entrypointKey: onwardRead, schemaVersion: '1' }],
+                  operations: [{ entrypointKey: onwardRead, schemaVersion: onwardVersion }],
                 });
                 // A valid native signature never substitutes for a current installed requirement/receiver edge.
                 expect(
@@ -1661,6 +1681,21 @@ it.effect('signs only the exact enrolled company catalog import and revision ope
   }),
 );
 
+it.effect('refuses missing membership selectors and conflicting physical group codes', () =>
+  Effect.gen(function* membershipBinding() {
+    const current = yield* fixture({ resolvedCode: 'different-group' });
+    const routeKey = 'customerGroupCustomersBatch' as const;
+    for (const routeRequest of [{ routeKey }, { code: 'erp-group-42', routeKey }]) {
+      const failure = yield* acquireSymmyRouteScopeProof({ ...request, routeRequest }).pipe(
+        Effect.provide(current.layer),
+        Effect.flip,
+      );
+      expect(failure).toMatchObject({ code: 'forbidden' });
+    }
+    expect(current.calls).toHaveLength(1);
+  }),
+);
+
 it.effect('obtains route scope from the protected generated owner Read and refuses reflective or copied proofs', () =>
   Effect.gen(function* actualRouteRead() {
     const current = yield* fixture({});
@@ -2036,7 +2071,10 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
           const proof = yield* acquireSymmyRouteScopeProof({
             ...request,
             compositionRevision: input.catalog.composition.revision,
-            routeRequest: { routeKey: input.routeKey },
+            routeRequest:
+              input.routeKey === 'customerGroupCustomersBatch'
+                ? { code: 'erp-group-42', routeKey: input.routeKey }
+                : { routeKey: input.routeKey },
           });
           const target = { audience: 'commerce-customer-context', principal };
           return yield* issueSymmyRouteScopeAssertion(
@@ -2102,6 +2140,7 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
     expect(membership.payload['routeScope']).toMatchObject({
       legalEntityId,
       operations: [{ entrypointKey: profileRead, schemaVersion: '1' }],
+      routeCode: 'erp-group-42',
       routeKey: 'customerGroupCustomersBatch',
     });
     // A membership route whose callers order their own memberships enrolls no profile read and is signed none.

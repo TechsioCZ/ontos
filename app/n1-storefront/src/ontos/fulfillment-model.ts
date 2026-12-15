@@ -1,5 +1,5 @@
 import { RecordsResponseSchema } from "@app/merchandise/contracts/records";
-import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
+import { StorefrontMarketSchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Effect, Schema } from "effect";
 
 /** Reuse the public owner contract; never infer offers from the shipping enum. */
@@ -7,7 +7,7 @@ export const FulfillmentSnapshotSchema = Schema.Struct({
   checkout: RecordsResponseSchema.fields.checkout,
   market: StorefrontMarketSchema,
 });
-class FulfillmentUnavailable extends Schema.TaggedError<FulfillmentUnavailable>()(
+export class FulfillmentUnavailable extends Schema.TaggedError<FulfillmentUnavailable>()(
   "FulfillmentUnavailable",
   {},
 ) {}

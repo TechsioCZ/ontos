@@ -18,9 +18,9 @@ const probeProfileId = 'profile-one';
 /** What a resolver echoes when the permission it needs is chosen by the request itself. */
 export const probeRequestedPermission = 'retail.requested-by-input';
 
-const subjectFields = (kind: 'COUNTERPARTY' | 'RETAIL', clientStorefrontId: string) => {
+const subjectFields = (kind: 'COUNTERPARTY' | 'RETAIL', clientStorefrontId: string, tenantId: string) => {
   const counterpartyRef = { resourceId: probeCounterpartyId };
-  const profileRef = { kind, resourceId: probeProfileId };
+  const profileRef = { kind, resourceId: probeProfileId, tenantId };
   const authorizationSubject = { counterpartyRef, kind };
   const profile = { counterpartyRef, kind, profileRef, resourceId: probeProfileId };
   return {
@@ -34,6 +34,14 @@ const subjectFields = (kind: 'COUNTERPARTY' | 'RETAIL', clientStorefrontId: stri
     purchasingContext: { storefrontId: clientStorefrontId },
     requiredPermission: probeRequestedPermission,
     scope: { kind: 'storefront', storefrontKey: clientStorefrontId },
+    // The admitted portal session the portal self-service carriers name.
+    session: {
+      authBindingId: 'binding-one',
+      customerPrincipalId: 'principal-one',
+      partyId: 'party-one',
+      providerSubjectId: 'subject-one',
+      sessionRefDigest: 'session-digest-one',
+    },
     storefrontId: clientStorefrontId,
     subject: {
       authorizationSubject,
@@ -66,7 +74,7 @@ export const publishedOwnerFacts = (
   scope: OperationalScope,
   clientStorefrontId: string,
 ): ReadonlyMap<string, OwnerAccessFacts> => {
-  const input = subjectFields(kind, clientStorefrontId);
+  const input = subjectFields(kind, clientStorefrontId, scope.tenantId);
   return new Map(
     // The type-erased runtime registrations do not name their resolver, so it is read off the descriptor.
     registrations().flatMap(({ descriptor, entrypoint }) =>

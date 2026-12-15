@@ -4,8 +4,8 @@ import { Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import csResource from '../../locales/cs/merchandise.json';
 import enResource from '../../locales/en/merchandise.json';
-import { MarketIdSchema } from '../../shared/domain/market-offers.ts';
-import type { ProductMarket } from '../../shared/domain/market-offers.ts';
+import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { formatOrderTotal } from '../../src/list-format.ts';
 import { MarketsOffersForm, MarketsPanelView } from '../../src/routes/[lang]/provoz/produkty/product-markets.tsx';
 import {

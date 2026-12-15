@@ -2,7 +2,7 @@
 // The price list editor runs with its real i18n, router and merchandise Action client.
 import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
-import { MarketSettingsSchema } from '@app/merchandise/domain/market-offers';
+import { MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   browserNetwork,
   networkIdle,

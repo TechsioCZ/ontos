@@ -28,7 +28,7 @@ const roleAccountCells = [
   'work.tasks.navigation-records.read run all',
   'work.tasks.page-records.read run all',
   'work.tasks.page-work-tasks-home.read run all',
-  'work.tasks.search-tasks.read run all',
+  'work.tasks.task.read run all',
 ] as const;
 
 export const REVIEWED_ROLE_CELLS = {
@@ -433,10 +433,10 @@ export const REVIEWED_ROLE_CELLS = {
     'demo.tagging.tag.unassign run all',
     'demo.tagging.tag.update run all',
     'demo.workforce.api-records.read run all',
+    'demo.workforce.employee.read run all',
     'demo.workforce.navigation-records.read run all',
     'demo.workforce.page-records.read run all',
     'demo.workforce.page-workforce-home.read run all',
-    'demo.workforce.search-employees.read run all',
     'finance.billing.api-lease-invoices.read run all',
     'finance.billing.api-records.read run all',
     'finance.billing.document.read run all',

@@ -1,5 +1,5 @@
-import { EmailReceiptsProblemSchema, EmailReceiptsUnavailableProblemSchema } from '@app/email-delivery/receipt-api';
-import type { EmailReceiptsProblem } from '@app/email-delivery/receipt-api';
+import { EmailReceiptsProblemSchema, EmailReceiptsUnavailableProblemSchema } from '@app/email-dispatch/receipt-api';
+import type { EmailReceiptsProblem } from '@app/email-dispatch/receipt-api';
 import { Cause, Effect, Option, Schema } from 'effect';
 import { HttpServerResponse } from 'effect/http';
 

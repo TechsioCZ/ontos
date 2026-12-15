@@ -1,4 +1,4 @@
-import { MarketSettingsSchema } from '@app/merchandise/domain/market-offers';
+import { MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { StorefrontApplicationSummarySchema } from '@app/storefront-registry/api/storefront-applications';
 import { DateTime, Schema } from 'effect';
 import { afterEach, describe, expect, it, rs } from 'effect-rstest';
@@ -112,6 +112,7 @@ const storefront = (
 ) =>
   Schema.decodeUnknownSync(StorefrontApplicationSummarySchema)({
     allowedChannels: channels,
+    allowedOrigins: [],
     effectiveInterval: { effectiveFrom: '2026-01-01T00:00:00.000Z' },
     lifecycle,
     revision: 1,

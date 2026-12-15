@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
 import { searchIndexEntries, searchProjectionInvalidations } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
-import { coreSearchStructuredUnitColumns, projectionUnitOf } from '../persistence.ts';
+import { coreSearchStructuredUnitColumns, projectionUnitOf, stagedFacetUpdate } from '../persistence.ts';
 import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
 import { coreSearchGenerationDigest, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type { CoreSearchResourceRef } from '../projection.ts';
@@ -89,6 +89,7 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     // The lexicon of a structured generation is resolved once, before anything is removed.
     const write = Option.getOrUndefined(yield* persistence.structuredWriteOf(scope, binding));
     const location = persistence.projectionLocation(projection, generationKey);
+    const priorRows: (typeof searchIndexEntries.$inferSelect)[] = [];
     /** Removes the staged row of a target; true when it held a document before the patch. */
     const remove = Effect.fn('CoreSearchCatchUp.removeStagedDocument')(function* removeStagedDocument(
       ref: CoreSearchResourceRef,
@@ -97,6 +98,7 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
       if (Option.isNone(row)) {
         return false;
       }
+      priorRows.push(row.value);
       const id = row.value.searchIndexEntryId;
       if (Option.isSome(scope)) {
         yield* removeStructuredEntry(transaction, scope.value, id);
@@ -132,7 +134,11 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     if (documentCount < 0) {
       return yield* invalid('Core Search patch removes more documents than its staged manifest holds');
     }
-    const progress = { digest: coreSearchGenerationDigest(stage.digest, fingerprint), documentCount };
+    const progress = {
+      ...stagedFacetUpdate(stage, priorRows, documents),
+      digest: coreSearchGenerationDigest(stage.digest, fingerprint),
+      documentCount,
+    };
     const receipt = { changeKey, fingerprint, revision: ledger.revision.toString() };
     const received = yield* transaction
       .execute(catchUpPatchReceiptStatement(target, receipt), OBJECTS)

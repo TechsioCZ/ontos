@@ -71,6 +71,15 @@ const noReadDatabase: ActionAuthorizationPreflightDatabaseService = {
   transaction: () => Effect.die('Unexpected database access'),
 };
 
+/** Two released owner snapshots that agree: the inviter's invitation, its owner proof and current authority. */
+const inviter = { principalId: '40000000-0000-4000-8000-000000000009', tenantId };
+const stableOwnerDatabase: ActionAuthorizationPreflightDatabaseService = {
+  read: () => Effect.die('Unexpected scoped preflight read'),
+  transaction: <Value, Failure>(): Effect.Effect<Value, Failure> =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: The preflight reads only these fields of its own snapshot.
+    Effect.succeed({ invitation: { invitedBy: inviter }, owner: { decision: 'ALLOWED' }, proof: { inviter } } as Value),
+};
+
 const failedDatabase = new ActionPermissionCheckError({
   code: 'action_permission_check_failed',
   reason: 'preflight database failure',
@@ -197,18 +206,19 @@ it.effect(
   'admits a Counterparty-wide claim on any Storefront of the company and a Storefront one only on its own',
   () =>
     Effect.gen(function* storefrontRule() {
+      const currentOwner = makeInvitationClaimActionAuthorizationPreflight(stableOwnerDatabase, eligible);
       const counterpartyWide = { ...payload, scope: { kind: 'counterparty' } } as const;
       const { trustedStorefrontId: _storefront, ...enrollmentPrincipal } = principal;
       // an accepting customer, signed in through one Storefront of the inviting company
-      const onStorefront = yield* preflight.prepare({ ...input, payload: counterpartyWide });
+      const onStorefront = yield* currentOwner.prepare({ ...input, payload: counterpartyWide });
       // an enrolling recipient, who acts through no Storefront at all
-      const withoutStorefront = yield* preflight.prepare({
+      const withoutStorefront = yield* currentOwner.prepare({
         ...input,
         payload: counterpartyWide,
         principal: enrollmentPrincipal,
         scope: enrollmentPrincipal,
       });
-      const storefrontInvitationWithoutStorefront = yield* preflight.prepare({
+      const storefrontInvitationWithoutStorefront = yield* currentOwner.prepare({
         ...input,
         principal: enrollmentPrincipal,
         scope: enrollmentPrincipal,

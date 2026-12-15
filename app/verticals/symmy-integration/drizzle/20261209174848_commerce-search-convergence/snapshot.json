@@ -12,68 +12,66 @@
       "entityType": "schemas"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": false,
       "name": "gateway_assertion_redemptions",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "import_jobs",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "job_effects",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "job_notifications",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "privacy_measure_executions",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "job_retention_tombstones",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "job_routes",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "route_enrollment_records",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "sync_admission_attempts",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
       "isRlsEnabled": true,
       "name": "sync_admissions",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -82,11 +80,11 @@
       "generated": null,
       "identity": null,
       "name": "audience",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -95,11 +93,11 @@
       "generated": null,
       "identity": null,
       "name": "expires_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -108,11 +106,11 @@
       "generated": null,
       "identity": null,
       "name": "issuer",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -121,11 +119,11 @@
       "generated": null,
       "identity": null,
       "name": "jti",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -134,11 +132,11 @@
       "generated": null,
       "identity": null,
       "name": "redeemed_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -147,11 +145,11 @@
       "generated": null,
       "identity": null,
       "name": "admission_invocation_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -160,11 +158,11 @@
       "generated": null,
       "identity": null,
       "name": "admitted_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -173,11 +171,11 @@
       "generated": null,
       "identity": null,
       "name": "execution_plan",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -186,11 +184,11 @@
       "generated": null,
       "identity": null,
       "name": "fixture_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -199,11 +197,11 @@
       "generated": null,
       "identity": null,
       "name": "idempotency_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -212,11 +210,11 @@
       "generated": null,
       "identity": null,
       "name": "intent_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -225,11 +223,11 @@
       "generated": null,
       "identity": null,
       "name": "job_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -238,11 +236,11 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -251,11 +249,11 @@
       "generated": null,
       "identity": null,
       "name": "lifecycle_policy",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -264,11 +262,11 @@
       "generated": null,
       "identity": null,
       "name": "mapping_version",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -277,11 +275,11 @@
       "generated": null,
       "identity": null,
       "name": "phase",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -290,11 +288,11 @@
       "generated": null,
       "identity": null,
       "name": "principal_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -303,11 +301,11 @@
       "generated": null,
       "identity": null,
       "name": "route_code",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -316,11 +314,11 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -329,11 +327,11 @@
       "generated": null,
       "identity": null,
       "name": "route_key",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -342,11 +340,11 @@
       "generated": null,
       "identity": null,
       "name": "route_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -355,11 +353,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -368,11 +366,11 @@
       "generated": null,
       "identity": null,
       "name": "claim_token",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": true,
@@ -381,11 +379,11 @@
       "generated": null,
       "identity": null,
       "name": "effect",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -394,11 +392,11 @@
       "generated": null,
       "identity": null,
       "name": "effect_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -407,11 +405,11 @@
       "generated": null,
       "identity": null,
       "name": "effect_key",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -420,11 +418,11 @@
       "generated": null,
       "identity": null,
       "name": "item_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -433,11 +431,11 @@
       "generated": null,
       "identity": null,
       "name": "job_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": false,
@@ -446,11 +444,11 @@
       "generated": null,
       "identity": null,
       "name": "lease_until",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -459,11 +457,11 @@
       "generated": null,
       "identity": null,
       "name": "outcome",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -472,11 +470,11 @@
       "generated": null,
       "identity": null,
       "name": "owner_auth_context_ref",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -485,11 +483,11 @@
       "generated": null,
       "identity": null,
       "name": "owner_executor_principal_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -498,11 +496,11 @@
       "generated": null,
       "identity": null,
       "name": "owner_invocation_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -511,11 +509,11 @@
       "generated": null,
       "identity": null,
       "name": "owner_receipt",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -524,11 +522,11 @@
       "generated": null,
       "identity": null,
       "name": "owner_request_hash",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -537,11 +535,11 @@
       "generated": null,
       "identity": null,
       "name": "resolved_effect",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -550,11 +548,11 @@
       "generated": null,
       "identity": null,
       "name": "state",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -563,11 +561,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -576,11 +574,11 @@
       "generated": null,
       "identity": null,
       "name": "version",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -589,11 +587,11 @@
       "generated": null,
       "identity": null,
       "name": "attempt",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -602,11 +600,11 @@
       "generated": null,
       "identity": null,
       "name": "claim_token",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -615,11 +613,11 @@
       "generated": null,
       "identity": null,
       "name": "destination_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -628,11 +626,11 @@
       "generated": null,
       "identity": null,
       "name": "initial_backoff_ms",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -641,11 +639,11 @@
       "generated": null,
       "identity": null,
       "name": "job_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": false,
@@ -654,11 +652,11 @@
       "generated": null,
       "identity": null,
       "name": "lease_until",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -667,11 +665,11 @@
       "generated": null,
       "identity": null,
       "name": "max_attempts",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -680,11 +678,11 @@
       "generated": null,
       "identity": null,
       "name": "max_backoff_ms",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -693,11 +691,11 @@
       "generated": null,
       "identity": null,
       "name": "next_attempt_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -706,11 +704,11 @@
       "generated": null,
       "identity": null,
       "name": "payload_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -719,11 +717,11 @@
       "generated": null,
       "identity": null,
       "name": "policy_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -732,11 +730,11 @@
       "generated": null,
       "identity": null,
       "name": "policy_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -745,11 +743,11 @@
       "generated": null,
       "identity": null,
       "name": "recipient_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -758,11 +756,11 @@
       "generated": null,
       "identity": null,
       "name": "state",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -771,11 +769,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -784,11 +782,11 @@
       "generated": null,
       "identity": null,
       "name": "timeout_ms",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -797,11 +795,11 @@
       "generated": null,
       "identity": null,
       "name": "version",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -810,11 +808,11 @@
       "generated": null,
       "identity": null,
       "name": "action_invocation_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -823,11 +821,11 @@
       "generated": null,
       "identity": null,
       "name": "actor_principal_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -836,11 +834,11 @@
       "generated": null,
       "identity": null,
       "name": "attempt",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -849,11 +847,11 @@
       "generated": null,
       "identity": null,
       "name": "governance_legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -862,11 +860,11 @@
       "generated": null,
       "identity": null,
       "name": "handoff_fingerprint",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -875,11 +873,11 @@
       "generated": null,
       "identity": null,
       "name": "idempotency_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": true,
@@ -888,11 +886,11 @@
       "generated": null,
       "identity": null,
       "name": "outcome",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -901,11 +899,11 @@
       "generated": null,
       "identity": null,
       "name": "receipt_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -914,11 +912,11 @@
       "generated": null,
       "identity": null,
       "name": "recorded_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -927,11 +925,11 @@
       "generated": null,
       "identity": null,
       "name": "resource_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -940,11 +938,11 @@
       "generated": null,
       "identity": null,
       "name": "resource_kind",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -953,11 +951,11 @@
       "generated": null,
       "identity": null,
       "name": "retention_status",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -966,11 +964,11 @@
       "generated": null,
       "identity": null,
       "name": "target_legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -979,11 +977,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -992,11 +990,11 @@
       "generated": null,
       "identity": null,
       "name": "authority_receipt_ref",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1005,11 +1003,11 @@
       "generated": null,
       "identity": null,
       "name": "authority_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1018,11 +1016,11 @@
       "generated": null,
       "identity": null,
       "name": "job_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1031,11 +1029,11 @@
       "generated": null,
       "identity": null,
       "name": "policy_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1044,11 +1042,11 @@
       "generated": null,
       "identity": null,
       "name": "policy_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -1057,11 +1055,11 @@
       "generated": null,
       "identity": null,
       "name": "purged_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": true,
@@ -1070,11 +1068,11 @@
       "generated": null,
       "identity": null,
       "name": "retained_effect_ids",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1083,11 +1081,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "boolean",
       "typeSchema": null,
       "notNull": true,
@@ -1096,11 +1094,11 @@
       "generated": null,
       "identity": null,
       "name": "active",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1109,11 +1107,11 @@
       "generated": null,
       "identity": null,
       "name": "fixture_ids",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -1122,11 +1120,11 @@
       "generated": null,
       "identity": null,
       "name": "fixture_plan",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -1135,11 +1133,11 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -1148,11 +1146,11 @@
       "generated": null,
       "identity": null,
       "name": "lifecycle_policy",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1161,11 +1159,11 @@
       "generated": null,
       "identity": null,
       "name": "mapping_version",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1174,11 +1172,11 @@
       "generated": null,
       "identity": null,
       "name": "principal_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -1187,11 +1185,11 @@
       "generated": null,
       "identity": null,
       "name": "route_code",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1200,11 +1198,11 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1213,11 +1211,11 @@
       "generated": null,
       "identity": null,
       "name": "route_key",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1226,11 +1224,11 @@
       "generated": null,
       "identity": null,
       "name": "route_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1239,11 +1237,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1252,11 +1250,11 @@
       "generated": null,
       "identity": null,
       "name": "change",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -1265,11 +1263,11 @@
       "generated": null,
       "identity": null,
       "name": "change_token",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1278,11 +1276,11 @@
       "generated": null,
       "identity": null,
       "name": "database_session_user",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -1291,11 +1289,11 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "integer",
       "typeSchema": null,
       "notNull": false,
@@ -1304,11 +1302,11 @@
       "generated": null,
       "identity": null,
       "name": "previous_change_token",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -1317,11 +1315,11 @@
       "generated": null,
       "identity": null,
       "name": "previous_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1330,11 +1328,11 @@
       "generated": null,
       "identity": null,
       "name": "reason",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -1343,11 +1341,11 @@
       "generated": null,
       "identity": null,
       "name": "recorded_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1356,11 +1354,11 @@
       "generated": null,
       "identity": null,
       "name": "record_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1369,11 +1367,11 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1382,11 +1380,11 @@
       "generated": null,
       "identity": null,
       "name": "route_key",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1395,11 +1393,11 @@
       "generated": null,
       "identity": null,
       "name": "route_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1408,11 +1406,11 @@
       "generated": null,
       "identity": null,
       "name": "stated_operator_ref",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1421,11 +1419,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1434,11 +1432,11 @@
       "generated": null,
       "identity": null,
       "name": "admission_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1447,11 +1445,11 @@
       "generated": null,
       "identity": null,
       "name": "invocation_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1460,11 +1458,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1473,11 +1471,11 @@
       "generated": null,
       "identity": null,
       "name": "admission_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -1486,11 +1484,11 @@
       "generated": null,
       "identity": null,
       "name": "admitted_at",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": true,
@@ -1499,11 +1497,11 @@
       "generated": null,
       "identity": null,
       "name": "execution_plan",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1512,11 +1510,11 @@
       "generated": null,
       "identity": null,
       "name": "idempotency_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1525,11 +1523,11 @@
       "generated": null,
       "identity": null,
       "name": "intent_digest",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -1538,11 +1536,11 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -1551,11 +1549,11 @@
       "generated": null,
       "identity": null,
       "name": "lifecycle_policy",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1564,11 +1562,11 @@
       "generated": null,
       "identity": null,
       "name": "mapping_version",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1577,11 +1575,11 @@
       "generated": null,
       "identity": null,
       "name": "principal_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -1590,11 +1588,11 @@
       "generated": null,
       "identity": null,
       "name": "retention_receipt",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1603,11 +1601,11 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1616,11 +1614,11 @@
       "generated": null,
       "identity": null,
       "name": "route_key",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1629,11 +1627,11 @@
       "generated": null,
       "identity": null,
       "name": "route_revision",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -1642,11 +1640,11 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
-      "entityType": "columns"
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "nameExplicit": true,
       "columns": [
         {
@@ -1663,11 +1661,11 @@
       "method": "btree",
       "concurrently": false,
       "name": "symmy_gateway_assertion_redemptions_expiry_idx",
-      "entityType": "indexes"
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "nameExplicit": true,
       "columns": [
         {
@@ -1698,11 +1696,11 @@
       "method": "btree",
       "concurrently": false,
       "name": "symmy_route_enrollment_records_route_idx",
-      "entityType": "indexes"
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1717,11 +1715,11 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_import_jobs_route_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1736,11 +1734,11 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_job_effects_job_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1755,11 +1753,11 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_job_notifications_job_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1774,11 +1772,11 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_job_retention_tombstones_job_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1793,11 +1791,11 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_sync_attempt_scope_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1812,103 +1810,103 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_sync_admissions_route_fk",
-      "entityType": "fks"
+      "entityType": "fks",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "columns": [
         "tenant_id",
         "job_id"
       ],
       "nameExplicit": true,
       "name": "symmy_job_notifications_pk",
-      "entityType": "pks"
+      "entityType": "pks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "columns": [
         "tenant_id",
         "job_id"
       ],
       "nameExplicit": true,
       "name": "symmy_job_retention_tombstones_pk",
-      "entityType": "pks"
+      "entityType": "pks",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "columns": [
         "job_id"
       ],
       "nameExplicit": false,
       "name": "import_jobs_pkey",
+      "schema": "symmy_integration",
+      "table": "import_jobs",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "columns": [
         "effect_id"
       ],
       "nameExplicit": false,
       "name": "job_effects_pkey",
+      "schema": "symmy_integration",
+      "table": "job_effects",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "columns": [
         "receipt_id"
       ],
       "nameExplicit": false,
       "name": "privacy_measure_executions_pkey",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "columns": [
         "route_id"
       ],
       "nameExplicit": false,
       "name": "job_routes_pkey",
+      "schema": "symmy_integration",
+      "table": "job_routes",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "columns": [
         "record_id"
       ],
       "nameExplicit": false,
       "name": "route_enrollment_records_pkey",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "columns": [
         "invocation_id"
       ],
       "nameExplicit": false,
       "name": "sync_admission_attempts_pkey",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "columns": [
         "admission_id"
       ],
       "nameExplicit": false,
       "name": "sync_admissions_pkey",
+      "schema": "symmy_integration",
+      "table": "sync_admissions",
       "entityType": "pks"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "nameExplicit": true,
       "columns": [
         "issuer",
@@ -1917,11 +1915,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_gateway_assertion_redemptions_identity_uk",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1929,11 +1927,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_import_jobs_tenant_job_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1943,11 +1941,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_import_jobs_admission_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1955,11 +1953,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_job_effects_tenant_effect_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1969,11 +1967,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_job_effects_item_key_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1983,11 +1981,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_privacy_executions_scope_key_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -1995,11 +1993,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_job_routes_tenant_route_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -2008,11 +2006,11 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_sync_admissions_request_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "nameExplicit": true,
       "columns": [
         "tenant_id",
@@ -2020,213 +2018,214 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_sync_admissions_tenant_admission_uq",
-      "entityType": "uniques"
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "gateway_assertion_redemptions",
       "value": "\"audience\" = 'symmy-integration'",
       "name": "symmy_gateway_assertion_redemptions_audience_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "gateway_assertion_redemptions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "value": "\"idempotency_digest\" ~ '^[0-9a-f]{64}$' and \"intent_digest\" ~ '^[0-9a-f]{64}$'",
       "name": "symmy_import_jobs_digests_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "value": "char_length(\"fixture_id\") between 1 and 80",
       "name": "symmy_import_jobs_fixture_id_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "value": "\"phase\" = 'admitted'",
       "name": "symmy_import_jobs_phase_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "\"version\" >= 0",
       "name": "symmy_job_effects_version_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "\"state\" in ('planned', 'attempting', 'indeterminate', 'blocked', 'settled')",
       "name": "symmy_job_effects_state_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "\"effect\"->>'itemId' = \"item_id\"::text and \"effect\"->>'effectKey' = \"effect_key\" and \"effect\" #>> '{ref,effectId}' = \"effect_id\"::text",
       "name": "symmy_job_effects_ref_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "(\"state\" = 'attempting') = (\"claim_token\" is not null and \"lease_until\" is not null)",
       "name": "symmy_job_effects_lease_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "((\"state\" in ('settled', 'blocked')) = (\"outcome\" is not null))\n        or (\"state\" = 'indeterminate' and \"outcome\"->>'status' is not distinct from 'unavailable')",
       "name": "symmy_job_effects_outcome_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "value": "\"state\" <> 'blocked' or \"outcome\"->>'status' = 'denied'",
       "name": "symmy_job_effects_blocked_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "\"attempt\" between 0 and \"max_attempts\" and \"max_attempts\" between 1 and 20",
       "name": "symmy_job_notifications_attempt_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "\"state\" in ('pending','attempting','delivered','exhausted')",
       "name": "symmy_job_notifications_state_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "(\"state\" = 'attempting') = (\"claim_token\" is not null and \"lease_until\" is not null)",
       "name": "symmy_job_notifications_lease_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "\"version\" >= 0 and char_length(\"policy_id\") between 1 and 120 and char_length(\"policy_revision\") between 1 and 120",
       "name": "symmy_job_notifications_versions_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "\"destination_digest\" ~ '^[0-9a-f]{64}$' and \"payload_digest\" ~ '^[0-9a-f]{64}$'",
       "name": "symmy_job_notifications_digest_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "value": "\"initial_backoff_ms\" between 1 and 3600000 and \"max_backoff_ms\" between \"initial_backoff_ms\" and 86400000 and \"timeout_ms\" between 1 and 60000",
       "name": "symmy_job_notifications_retry_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "value": "\"attempt\" >= 1 and (\"outcome\"->>'attempt')::integer = \"attempt\"",
       "name": "symmy_privacy_executions_attempt_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "value": "\"handoff_fingerprint\" ~ '^[a-f0-9]{64}$' and \"idempotency_digest\" ~ '^[a-f0-9]{64}$'",
       "name": "symmy_privacy_executions_digests_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "value": "\"resource_kind\" in ('JOB','SYNC') and \"retention_status\" in ('PURGED','ALREADY_PURGED','BLOCKED')",
       "name": "symmy_privacy_executions_kind_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "value": "\"outcome\"->>'owningCapability' = 'integration.symmy' and \"outcome\"->>'status' in ('SUCCEEDED','BLOCKED')",
       "name": "symmy_privacy_executions_outcome_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "value": "jsonb_typeof(\"retained_effect_ids\") = 'array'",
       "name": "symmy_job_retention_tombstones_effects_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "value": "cardinality(\"fixture_ids\") between 1 and 32 and array_position(\"fixture_ids\", null) is null",
       "name": "symmy_job_routes_fixture_ids_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "value": "(not \"active\" or \"fixture_plan\" is null or (\n        not (\"fixture_plan\" ? 'stockScope')\n        and (\"route_key\" <> 'inventoryStockBatch' or \"fixture_plan\" ? 'inventorySource')\n        and (not (\"fixture_plan\" ? 'inventorySource') or (\n          \"route_key\" in ('productsBatch', 'inventoryStockBatch')\n          and jsonb_typeof(\"fixture_plan\" -> 'inventorySource') = 'object'\n          and \"fixture_plan\" #>> '{inventorySource,policyRef,tenantId}' = \"tenant_id\"::text\n          and \"fixture_plan\" #>> '{inventorySource,issuer,backendId}' = \"fixture_plan\" ->> 'inventoryBackendId'\n        ))\n      )) is true",
       "name": "symmy_job_routes_inventory_source_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "value": "\"fixture_plan\" is null or not (\"fixture_plan\" ? 'priceSource') or (\n        \"route_key\" in ('priceListsBatchUpsert', 'priceListPricesBatch', 'productsBatch')\n        and jsonb_typeof(\"fixture_plan\" -> 'priceSource' -> 'mapping') = 'object'\n        and jsonb_typeof(\"fixture_plan\" -> 'priceSource' -> 'sourceAuthority') = 'object'\n      )",
       "name": "symmy_job_routes_price_source_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "value": "char_length(\"route_revision\") between 1 and 80 and char_length(\"mapping_version\") between 1 and 80",
       "name": "symmy_job_routes_versions_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "value": "\"change\" in ('enroll', 'replace', 'deactivate')\n        and (\"change\" = 'enroll') = (\"previous_revision\" is null)\n        and (\"change\" = 'enroll') = (\"previous_change_token\" is null)\n        and (\"previous_change_token\" is null or \"change_token\" <> \"previous_change_token\")\n        and \"change_token\" >= 1\n        and (\"change\" <> 'deactivate' or \"previous_revision\" = \"route_revision\")",
       "name": "symmy_route_enrollment_records_change_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "route_enrollment_records",
       "value": "char_length(\"stated_operator_ref\") between 1 and 200 and char_length(\"reason\") between 1 and 500\n        and char_length(\"route_revision\") between 1 and 80\n        and (\"previous_revision\" is null or char_length(\"previous_revision\") between 1 and 80)",
       "name": "symmy_route_enrollment_records_text_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "route_enrollment_records"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "value": "\"route_key\" in ('customerGroupsBatch', 'inventoryStockBatch')",
       "name": "symmy_sync_admissions_route_key_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "value": "\"idempotency_digest\" ~ '^[0-9a-f]{64}$' and \"intent_digest\" ~ '^[0-9a-f]{64}$'",
       "name": "symmy_sync_admissions_digest_ck",
-      "entityType": "checks"
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
       "incrementBy": "1",
       "minValue": "1",
       "maxValue": "2147483647",
@@ -2234,11 +2233,10 @@
       "cacheSize": 1,
       "cycle": false,
       "name": "job_route_change_tokens",
-      "entityType": "sequences"
+      "entityType": "sequences",
+      "schema": "symmy_integration"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2247,11 +2245,11 @@
       "using": "\"symmy_integration\".\"import_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_import_jobs_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2260,11 +2258,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"import_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_import_jobs_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2273,11 +2271,11 @@
       "using": "\"symmy_integration\".\"import_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"import_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_import_jobs_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "import_jobs",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2286,11 +2284,11 @@
       "using": "\"symmy_integration\".\"import_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_import_jobs_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2299,11 +2297,11 @@
       "using": "\"symmy_integration\".\"job_effects\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_effects_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2312,11 +2310,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"job_effects\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_effects_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2325,11 +2323,11 @@
       "using": "\"symmy_integration\".\"job_effects\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"job_effects\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_effects_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_effects",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2338,11 +2336,11 @@
       "using": "\"symmy_integration\".\"job_effects\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_effects_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2351,11 +2349,11 @@
       "using": "\"symmy_integration\".\"job_notifications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_notifications_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2364,11 +2362,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"job_notifications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_notifications_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2377,11 +2375,11 @@
       "using": "\"symmy_integration\".\"job_notifications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"job_notifications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_notifications_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_notifications",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2390,11 +2388,11 @@
       "using": "\"symmy_integration\".\"job_notifications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_notifications_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_notifications"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2403,11 +2401,11 @@
       "using": "\"symmy_integration\".\"privacy_measure_executions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"symmy_integration\".\"privacy_measure_executions\".\"governance_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_privacy_executions_scope_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2416,11 +2414,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"privacy_measure_executions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"symmy_integration\".\"privacy_measure_executions\".\"governance_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
       "name": "symmy_privacy_executions_scope_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2429,11 +2427,11 @@
       "using": "\"symmy_integration\".\"privacy_measure_executions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"symmy_integration\".\"privacy_measure_executions\".\"governance_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"privacy_measure_executions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"symmy_integration\".\"privacy_measure_executions\".\"governance_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
       "name": "symmy_privacy_executions_scope_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "privacy_measure_executions",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2442,11 +2440,11 @@
       "using": "\"symmy_integration\".\"privacy_measure_executions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"symmy_integration\".\"privacy_measure_executions\".\"governance_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_privacy_executions_scope_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "privacy_measure_executions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2455,11 +2453,11 @@
       "using": "\"symmy_integration\".\"job_retention_tombstones\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_retention_tombstones_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2468,11 +2466,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"job_retention_tombstones\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_retention_tombstones_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2481,11 +2479,11 @@
       "using": "\"symmy_integration\".\"job_retention_tombstones\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"job_retention_tombstones\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_retention_tombstones_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_retention_tombstones",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2494,11 +2492,11 @@
       "using": "\"symmy_integration\".\"job_retention_tombstones\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_retention_tombstones_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_retention_tombstones"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2507,11 +2505,11 @@
       "using": "\"symmy_integration\".\"job_routes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_routes_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2520,11 +2518,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"job_routes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_routes_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2533,11 +2531,11 @@
       "using": "\"symmy_integration\".\"job_routes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"job_routes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_job_routes_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "job_routes",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2546,11 +2544,11 @@
       "using": "\"symmy_integration\".\"job_routes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_job_routes_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "job_routes"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2559,11 +2557,11 @@
       "using": "\"symmy_integration\".\"sync_admission_attempts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_sync_admission_attempts_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2572,11 +2570,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"sync_admission_attempts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_sync_admission_attempts_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2585,11 +2583,11 @@
       "using": "\"symmy_integration\".\"sync_admission_attempts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"sync_admission_attempts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_sync_admission_attempts_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admission_attempts",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2598,11 +2596,11 @@
       "using": "\"symmy_integration\".\"sync_admission_attempts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_sync_admission_attempts_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admission_attempts"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "as": "PERMISSIVE",
       "for": "SELECT",
       "roles": [
@@ -2611,11 +2609,11 @@
       "using": "\"symmy_integration\".\"sync_admissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_sync_admissions_tenant_select",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "as": "PERMISSIVE",
       "for": "INSERT",
       "roles": [
@@ -2624,11 +2622,11 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"sync_admissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_sync_admissions_tenant_insert",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "as": "PERMISSIVE",
       "for": "UPDATE",
       "roles": [
@@ -2637,11 +2635,11 @@
       "using": "\"symmy_integration\".\"sync_admissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"sync_admissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_sync_admissions_tenant_update",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
-      "schema": "symmy_integration",
-      "table": "sync_admissions",
       "as": "PERMISSIVE",
       "for": "DELETE",
       "roles": [
@@ -2650,7 +2648,9 @@
       "using": "\"symmy_integration\".\"sync_admissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_sync_admissions_tenant_delete",
-      "entityType": "policies"
+      "entityType": "policies",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
       "isRlsEnabled": true,
@@ -2900,8 +2900,8 @@
     {
       "isRlsEnabled": true,
       "name": "executor_workload_grants",
-      "schema": "symmy_integration",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
       "type": "uuid",
@@ -2912,9 +2912,9 @@
       "generated": null,
       "identity": null,
       "name": "executor_principal_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "timestamp with time zone",
@@ -2925,9 +2925,9 @@
       "generated": null,
       "identity": null,
       "name": "granted_at",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "text",
@@ -2938,9 +2938,9 @@
       "generated": null,
       "identity": null,
       "name": "granted_by_ref",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "text",
@@ -2951,9 +2951,9 @@
       "generated": null,
       "identity": null,
       "name": "granted_reason",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "uuid",
@@ -2964,9 +2964,9 @@
       "generated": null,
       "identity": null,
       "name": "granted_row_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "text",
@@ -2977,9 +2977,9 @@
       "generated": null,
       "identity": null,
       "name": "kind",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "uuid",
@@ -2990,9 +2990,9 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "uuid",
@@ -3003,9 +3003,9 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "timestamp with time zone",
@@ -3016,9 +3016,9 @@
       "generated": null,
       "identity": null,
       "name": "withdrawn_at",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "text",
@@ -3029,9 +3029,9 @@
       "generated": null,
       "identity": null,
       "name": "withdrawn_by_ref",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "uuid",
@@ -3042,9 +3042,9 @@
       "generated": null,
       "identity": null,
       "name": "workload_binding_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "type": "text",
@@ -3055,9 +3055,9 @@
       "generated": null,
       "identity": null,
       "name": "workload_key",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "columns"
+      "table": "executor_workload_grants"
     },
     {
       "columns": [
@@ -3066,16 +3066,16 @@
       ],
       "nameExplicit": true,
       "name": "symmy_executor_workload_grants_pk",
+      "entityType": "pks",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "pks"
+      "table": "executor_workload_grants"
     },
     {
       "value": "char_length(\"workload_key\") between 1 and 200 and char_length(\"granted_by_ref\") between 1 and 200\n        and char_length(\"granted_reason\") between 1 and 500\n        and \"kind\" in ('binding', 'company_registration')\n        and (\"kind\" = 'company_registration') = (\"legal_entity_id\" is not null)\n        and (\"kind\" = 'binding') = (\"granted_row_id\" = \"workload_binding_id\")\n        and (\"withdrawn_at\" is null) = (\"withdrawn_by_ref\" is null)",
       "name": "symmy_executor_workload_grants_values_ck",
+      "entityType": "checks",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "checks"
+      "table": "executor_workload_grants"
     },
     {
       "as": "PERMISSIVE",
@@ -3086,9 +3086,9 @@
       "using": "\"symmy_integration\".\"executor_workload_grants\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_executor_workload_grants_tenant_select",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "policies"
+      "table": "executor_workload_grants"
     },
     {
       "as": "PERMISSIVE",
@@ -3099,9 +3099,9 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"executor_workload_grants\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_executor_workload_grants_tenant_insert",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "policies"
+      "table": "executor_workload_grants"
     },
     {
       "as": "PERMISSIVE",
@@ -3112,9 +3112,9 @@
       "using": "\"symmy_integration\".\"executor_workload_grants\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"executor_workload_grants\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_executor_workload_grants_tenant_update",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "policies"
+      "table": "executor_workload_grants"
     },
     {
       "as": "PERMISSIVE",
@@ -3125,15 +3125,15 @@
       "using": "\"symmy_integration\".\"executor_workload_grants\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_executor_workload_grants_tenant_delete",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "executor_workload_grants",
-      "entityType": "policies"
+      "table": "executor_workload_grants"
     },
     {
       "isRlsEnabled": true,
       "name": "route_price_read_sources",
-      "schema": "symmy_integration",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
       "type": "text",
@@ -3144,9 +3144,9 @@
       "generated": null,
       "identity": null,
       "name": "owner_module_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "columns"
+      "table": "route_price_read_sources"
     },
     {
       "type": "uuid",
@@ -3157,9 +3157,9 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "columns"
+      "table": "route_price_read_sources"
     },
     {
       "type": "text",
@@ -3170,9 +3170,9 @@
       "generated": null,
       "identity": null,
       "name": "source_system_ref",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "columns"
+      "table": "route_price_read_sources"
     },
     {
       "type": "uuid",
@@ -3183,9 +3183,9 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "columns"
+      "table": "route_price_read_sources"
     },
     {
       "type": "timestamp with time zone",
@@ -3196,9 +3196,9 @@
       "generated": null,
       "identity": null,
       "name": "updated_at",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "columns"
+      "table": "route_price_read_sources"
     },
     {
       "nameExplicit": true,
@@ -3215,9 +3215,9 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_route_price_read_sources_route_fk",
+      "entityType": "fks",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "fks"
+      "table": "route_price_read_sources"
     },
     {
       "nameExplicit": true,
@@ -3227,16 +3227,16 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_route_price_read_sources_route_uq",
+      "entityType": "uniques",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "uniques"
+      "table": "route_price_read_sources"
     },
     {
       "value": "char_length(\"owner_module_id\") between 1 and 120 and char_length(\"source_system_ref\") between 1 and 200",
       "name": "symmy_route_price_read_sources_values_ck",
+      "entityType": "checks",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "checks"
+      "table": "route_price_read_sources"
     },
     {
       "as": "PERMISSIVE",
@@ -3247,9 +3247,9 @@
       "using": "\"symmy_integration\".\"route_price_read_sources\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_route_price_read_sources_tenant_select",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "policies"
+      "table": "route_price_read_sources"
     },
     {
       "as": "PERMISSIVE",
@@ -3260,9 +3260,9 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"route_price_read_sources\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_route_price_read_sources_tenant_insert",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "policies"
+      "table": "route_price_read_sources"
     },
     {
       "as": "PERMISSIVE",
@@ -3273,9 +3273,9 @@
       "using": "\"symmy_integration\".\"route_price_read_sources\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"route_price_read_sources\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_route_price_read_sources_tenant_update",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "policies"
+      "table": "route_price_read_sources"
     },
     {
       "as": "PERMISSIVE",
@@ -3286,15 +3286,15 @@
       "using": "\"symmy_integration\".\"route_price_read_sources\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_route_price_read_sources_tenant_delete",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_price_read_sources",
-      "entityType": "policies"
+      "table": "route_price_read_sources"
     },
     {
       "isRlsEnabled": true,
       "name": "route_retention_policies",
-      "schema": "symmy_integration",
-      "entityType": "tables"
+      "entityType": "tables",
+      "schema": "symmy_integration"
     },
     {
       "type": "timestamp with time zone",
@@ -3305,9 +3305,9 @@
       "generated": null,
       "identity": null,
       "name": "created_at",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "uuid",
@@ -3318,9 +3318,9 @@
       "generated": null,
       "identity": null,
       "name": "governance_legal_entity_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "text",
@@ -3331,9 +3331,9 @@
       "generated": null,
       "identity": null,
       "name": "policy_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "bigint",
@@ -3344,9 +3344,9 @@
       "generated": null,
       "identity": null,
       "name": "retention_ms",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "text",
@@ -3357,9 +3357,9 @@
       "generated": null,
       "identity": null,
       "name": "revision",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "text",
@@ -3370,9 +3370,9 @@
       "generated": null,
       "identity": null,
       "name": "route_family",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "uuid",
@@ -3383,9 +3383,9 @@
       "generated": null,
       "identity": null,
       "name": "route_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "uuid",
@@ -3396,9 +3396,9 @@
       "generated": null,
       "identity": null,
       "name": "target_legal_entity_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "type": "uuid",
@@ -3409,9 +3409,9 @@
       "generated": null,
       "identity": null,
       "name": "tenant_id",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "columns"
+      "table": "route_retention_policies"
     },
     {
       "nameExplicit": true,
@@ -3428,9 +3428,9 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "symmy_route_retention_policies_route_fk",
+      "entityType": "fks",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "fks"
+      "table": "route_retention_policies"
     },
     {
       "nameExplicit": true,
@@ -3442,16 +3442,16 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_route_retention_policies_uq",
+      "entityType": "uniques",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "uniques"
+      "table": "route_retention_policies"
     },
     {
       "value": "\"retention_ms\" between 1 and 315576000000\n        and char_length(\"policy_id\") between 1 and 120 and char_length(\"revision\") between 1 and 120\n        and (\"route_family\" is null or \"route_family\" = 'DEMO_GROUP_MEMBERSHIP')\n        and (\"target_legal_entity_id\" is null or \"target_legal_entity_id\" = \"governance_legal_entity_id\")",
       "name": "symmy_route_retention_policies_values_ck",
+      "entityType": "checks",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "checks"
+      "table": "route_retention_policies"
     },
     {
       "as": "PERMISSIVE",
@@ -3462,9 +3462,9 @@
       "using": "\"symmy_integration\".\"route_retention_policies\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_route_retention_policies_tenant_select",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "policies"
+      "table": "route_retention_policies"
     },
     {
       "as": "PERMISSIVE",
@@ -3475,9 +3475,9 @@
       "using": null,
       "withCheck": "\"symmy_integration\".\"route_retention_policies\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_route_retention_policies_tenant_insert",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "policies"
+      "table": "route_retention_policies"
     },
     {
       "as": "PERMISSIVE",
@@ -3488,9 +3488,9 @@
       "using": "\"symmy_integration\".\"route_retention_policies\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": "\"symmy_integration\".\"route_retention_policies\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "name": "symmy_route_retention_policies_tenant_update",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "policies"
+      "table": "route_retention_policies"
     },
     {
       "as": "PERMISSIVE",
@@ -3501,9 +3501,9 @@
       "using": "\"symmy_integration\".\"route_retention_policies\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "symmy_route_retention_policies_tenant_delete",
+      "entityType": "policies",
       "schema": "symmy_integration",
-      "table": "route_retention_policies",
-      "entityType": "policies"
+      "table": "route_retention_policies"
     },
     {
       "type": "integer",
@@ -3514,9 +3514,9 @@
       "generated": null,
       "identity": null,
       "name": "change_token",
+      "entityType": "columns",
       "schema": "symmy_integration",
-      "table": "job_routes",
-      "entityType": "columns"
+      "table": "job_routes"
     },
     {
       "nameExplicit": true,
@@ -3689,9 +3689,9 @@
     {
       "value": "(\n        \"route_key\" = 'customerGroupCustomersBatch'\n        and \"route_code\" is not null and char_length(\"route_code\") between 1 and 300\n      ) or (\n        \"route_key\" in ('customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'adminCustomers', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and \"route_code\" is null\n      ) or (\n        \"route_key\" = 'adminCustomerExport'\n        and \"route_code\" is null and \"legal_entity_id\" is not null\n      ) or (\n        \"route_key\" = 'priceListPricesBatch'\n        and (\"route_code\" is null or (not \"active\" and char_length(\"route_code\") between 1 and 300))\n      )",
       "name": "symmy_job_routes_selector_ck",
+      "entityType": "checks",
       "schema": "symmy_integration",
-      "table": "job_routes",
-      "entityType": "checks"
+      "table": "job_routes"
     },
     {
       "as": "PERMISSIVE",
@@ -3744,21 +3744,6 @@
       "entityType": "policies",
       "schema": "symmy_integration",
       "table": "route_enrollment_records"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "tenant_id",
-        "principal_id",
-        "legal_entity_id",
-        "route_key",
-        "route_code"
-      ],
-      "nullsNotDistinct": true,
-      "name": "symmy_job_routes_scope_selector_uq",
-      "entityType": "uniques",
-      "schema": "symmy_integration",
-      "table": "job_routes"
     }
   ],
   "renames": []

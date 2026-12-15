@@ -96,6 +96,7 @@ import {
 } from '../../src/database/schema.ts';
 import {
   CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceCategoryAuthorityMigrationSql,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceSharedKeyMigrationSql,
@@ -107,6 +108,7 @@ const DISCOVERY_AUTHORITY_MIGRATION = new URL(
 );
 const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
 const SHARED_KEY_MIGRATION = '20261211092339_search-impact-shared-keys';
+const CATEGORY_AUTHORITY_MIGRATION = '20261215033909_search-impact-category-authority';
 const discoveryChangeFenceFolders = () =>
   readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
 const EPOCH_CHECK_REPLACEMENT =
@@ -1241,7 +1243,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
   }
 });
 
-it('installs the ledger epoch index and exactly the rendered discovery fence in one forward migration', () => {
+it('installs the ledger epoch index and exactly the rendered discovery fence across forward migrations', () => {
   const fences = discoveryChangeFenceFolders();
   expect(fences).toHaveLength(1);
   const [fence] = fences;
@@ -1249,12 +1251,20 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
   const rendered = catalogDiscoveryFenceMigrationSql();
   const statements = rendered.split('\n--> statement-breakpoint\n');
-  // The keyed trigger functions were replaced in place by a later forward migration (exactly as rendered now);
+  // The keyed trigger functions were replaced in place by later forward migrations (exactly as rendered now);
   // every other rendered statement is the one the fence migration installed.
   const sharedKeys = readFileSync(new URL(`${SHARED_KEY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
   expect(sharedKeys.endsWith(`\n--> statement-breakpoint\n${catalogDiscoveryFenceSharedKeyMigrationSql()}\n`)).toBe(
     true,
   );
+  const authority = readFileSync(new URL(`${CATEGORY_AUTHORITY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  expect(authority).toBe(`${catalogDiscoveryFenceCategoryAuthorityMigrationSql()}\n`);
+  expect(authority.split('\n--> statement-breakpoint\n').map((sql) => sql.split('\n')[0])).toEqual([
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grant_revisions"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grants"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_localized_labels"()',
+  ]);
+  expect(authority).not.toMatch(/\b(?:GRANT|REVOKE|ALTER|DROP)\b/u);
   const installedStatements = installed.split('\n--> statement-breakpoint\n');
   expect(installedStatements.slice(0, 2)).toEqual([
     `CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n${
@@ -1274,7 +1284,7 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   for (const [index, statement] of statements.entries()) {
     const original = (installedStatements[index + 1] ?? '').replace(/\n$/u, '');
     if (isReplaced(statement)) {
-      expect(sharedKeys).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+      expect(sharedKeys + authority).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
     } else {
       expect(original).toBe(statement);
     }

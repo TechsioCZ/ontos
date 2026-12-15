@@ -34,6 +34,17 @@ const delegationExpiresAt = 4_102_444_800;
 
 const storefrontEdgeApp = 'commerce-storefront-api';
 
+/**
+ * The host hands the edge its own module credential once per process, as the Zerops host does before the edge serves;
+ * the edge never reads a module key from its environment. A later harness in the same process finds the slot filled.
+ */
+export const handOverEdgeModuleCredential = claimHostedModuleCredentials([storefrontEdgeApp]).pipe(
+  Effect.flatMap((receiver) =>
+    receiver.accept({ credentials: { [storefrontEdgeApp]: Redacted.make('module-key') }, schemaVersion: 1 }),
+  ),
+  Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
+);
+
 export const client = {
   principalId: '40000000-0000-4000-8000-000000000001',
   sellingLegalEntityId: '70000000-0000-4000-8000-000000000001',
@@ -109,12 +120,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   owners: Owners,
   options: WireOptions = {},
 ) {
-  yield* claimHostedModuleCredentials([storefrontEdgeApp]).pipe(
-    Effect.flatMap((receiver) =>
-      receiver.accept({ credentials: { [storefrontEdgeApp]: Redacted.make('module-key') }, schemaVersion: 1 }),
-    ),
-    Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
-  );
+  yield* handOverEdgeModuleCredential;
   const composition = yield* makeApplicationCompositionSnapshotFixture(
     [storefrontEdgeApp],
     ultramodernApiMarker.buildMarker,

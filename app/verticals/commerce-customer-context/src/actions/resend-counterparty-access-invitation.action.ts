@@ -5,36 +5,28 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { reconcileAccessPortalAfterAttempt } from '@app/core-runtime/access/portal';
 import { Effect, Option } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import {
   ResendCounterpartyAccessInvitationPayloadSchema,
   ResendCounterpartyAccessInvitationResultSchema,
 } from '../../shared/actions/resend-counterparty-access-invitation.ts';
 import type { ResendCounterpartyAccessInvitationPayload } from '../../shared/actions/resend-counterparty-access-invitation.ts';
 import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../../shared/domain/access-contract.ts';
-import {
-  CounterpartyAccessContractViolation,
-  CounterpartyAccessDomainErrorSchema,
-} from '../../shared/domain/access-port.ts';
-import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
-import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
+import { CounterpartyAccessDomainErrorSchema } from '../../shared/domain/access-port.ts';
 import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
-import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
-import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
-import { RESEND_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
+  missingInvitationPreparation,
+  prepareResendInvitationServices,
+  validateInvitationOperation,
+} from './invitation-contact-preflight.ts';
+import type { ResendInvitationServices as Services } from './invitation-contact-preflight.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
   deniedAccessAuditEvidence,
   principalRefFromContext,
   recordAccessRead,
-  requireAccessLegalEntity,
 } from './access-action-support.ts';
-import {
-  invitationDeliveryRequestedPayload,
-  invitationMessageContactOf,
-  recordInvitationMessageNotDeliverable,
-} from './invitation-action-support.ts';
+import { invitationDeliveryRequestedPayload, invitationMessageContactOf } from './invitation-action-support.ts';
 import {
   ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxPayloadSchema as AccessInvitationResentEventSchema,
   createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxMessage as createInvitationResentOutboxMessage,
@@ -46,32 +38,12 @@ const domainEvents = {
   'commerce.customer-context.counterparty-access-invitation-resent.v1': AccessInvitationResentEventSchema,
 } as const;
 
-interface Services {
-  readonly recordMessageNotDeliverable: (input: {
-    readonly invitationId: string;
-    readonly proofReference: string;
-  }) => ReturnType<typeof recordInvitationMessageNotDeliverable>;
-  readonly requireReadableContact: RequireReadableInvitationContact;
-  readonly resend: CounterpartyAccessPortService['resendInvitation'];
-}
-
 const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* handleResend(
   payload: ResendCounterpartyAccessInvitationPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
-  const actor = principalRefFromContext(context.scope);
-  const legalEntityId = yield* requireAccessLegalEntity(context.scope);
-  if (
-    payload.invitationRef.tenantId !== context.scope.tenantId ||
-    payload.counterpartyRef.tenantId !== context.scope.tenantId
-  ) {
-    return yield* new CounterpartyAccessContractViolation({
-      code: 'counterparty_scope_mismatch',
-      reason: 'The invitation must belong to the trusted Tenant',
-    });
-  }
-  // the rule is the resending inviter's own kind; the contact it admits is asked once the stored binding is known, and an
-  // inviter of no known kind is refused there. Without a message contact nothing is asked and the strictest is recorded.
+  const { actor, legalEntityId } = yield* validateInvitationOperation({ kind: 'RESEND', payload }, context.scope);
+  // The resending inviter's namespace determines the rule, never the invitation's original author.
   const contactRule = Option.getOrElse(invitationContactRuleOf(context.scope), () => 'COMPANY_TIE' as const);
   const result = yield* context.services.resend({
     actionInvocationId: context.actionInvocationId,
@@ -85,8 +57,7 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
     scope: payload.scope,
   });
   const { invitation } = result;
-  // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else. A
-  // binding no message can be sent to is resent as before D22 and only its message stops (AD-2).
+  // Check the returned binding against the local evidence before publishing anything. No Party I/O under SQL.
   const contactPoint = invitationMessageContactOf(invitation);
   if (result.outcome === 'RESENT' && Option.isSome(contactPoint)) {
     yield* context.services.requireReadableContact({
@@ -199,19 +170,8 @@ export const resendCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  Effect.fn('ResendCounterpartyAccessInvitationAction.resendCounterpartyAccessInvitationAction')(
-    function* resendInvitationServices(transaction, scope) {
-      const crypto = yield* SecureRandom.SecureRandom;
-      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
-      return {
-        recordMessageNotDeliverable: (input: { readonly invitationId: string; readonly proofReference: string }) =>
-          recordInvitationMessageNotDeliverable(transaction, input),
-        requireReadableContact: invitationContactAccessForScope(scope, crypto, RESEND_INVITATION_CONTACT_REQUIREMENTS),
-        resend: port.resendInvitation,
-      };
-    },
-  ),
-  undefined,
+  missingInvitationPreparation,
+  { prepareServices: prepareResendInvitationServices },
   // The resend ended the invitee access its earlier proof admitted; the engine follows once it committed.
   reconcileAccessPortalAfterAttempt(),
 );

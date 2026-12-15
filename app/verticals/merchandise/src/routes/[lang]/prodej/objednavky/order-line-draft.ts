@@ -1,5 +1,5 @@
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { VariantId, VariantRecord } from '../../../../../shared/domain/merchandise-model.ts';
+import type { VariantId, VariantRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecordState } from '../../provoz/produkty/product-reads.ts';
 import { classificationChoice } from '../../provoz/produkty/product-tax-classification.ts';
 import type { ClassificationChoice, CompanyVat } from '../../provoz/produkty/product-tax-classification.ts';

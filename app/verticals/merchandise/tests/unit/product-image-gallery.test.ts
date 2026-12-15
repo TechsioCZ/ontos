@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 import { Effect, Option, Schema } from 'effect';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { afterEach, expect, it } from 'effect-rstest';
 import { settle, unmountAll } from '@app/admin-ui/testing/module-ui';
 import {
@@ -23,7 +23,7 @@ import {
   reorderGallery,
   restoreImage,
   setGallery,
-} from '../../shared/domain/product-images.ts';
+} from '@app/merchandise-storefront-contracts/product-images';
 import { ProductImageGalleryView } from '../../src/routes/[lang]/provoz/produkty/product-image-gallery.tsx';
 import type { ProductImageGalleryViewProps } from '../../src/routes/[lang]/provoz/produkty/product-image-gallery.tsx';
 import {

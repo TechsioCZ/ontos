@@ -13,6 +13,7 @@ import { Option, Schema } from 'effect';
 import type { Result } from 'effect';
 
 import type { SymmyManagedRouteKey, SymmyRouteSettings } from '../../shared/actions/manage-symmy-routes.ts';
+import { isSymmyErpMembershipNamespace } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
 import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
 import { priceOperation } from '../persistence/symmy-price-list-plan.ts';
@@ -126,12 +127,15 @@ export const symmyManagedRouteConfiguration = (
   routeKey: SymmyManagedRouteKey,
   settings: SymmyRouteSettings,
 ): SymmyRouteConfigurationDraft => {
+  // Privacy binds each ERP membership to its customer. Only the selector names the group itself.
+  const recordKind =
+    routeKey === 'customerGroupCustomersBatch' && isSymmyErpMembershipNamespace(settings.source.sourceNamespace)
+      ? 'CUSTOMER_GROUP_MEMBERSHIP'
+      : defaultEntityKind[routeKey];
   const byKind = new Map<string, SymmyOwnerOperation[]>();
   for (const operation of servedOperations(routeKey, settings)) {
     const kind =
-      operation.caller === 'executor' && operation.entityKind !== undefined
-        ? operation.entityKind
-        : defaultEntityKind[routeKey];
+      operation.caller === 'executor' && operation.entityKind !== undefined ? operation.entityKind : recordKind;
     byKind.set(kind, [...(byKind.get(kind) ?? []), operation]);
   }
   const itemOf = ([entityKind, operations]: readonly [string, readonly SymmyOwnerOperation[]]) => ({
@@ -143,7 +147,7 @@ export const symmyManagedRouteConfiguration = (
     source: { entityKind, ...settings.source, sourceRecordId: 'ENROLLMENT_TEMPLATE' },
   });
   // Every family serves at least one operation; an item stating no work is refused when the request is decoded.
-  const [first = [defaultEntityKind[routeKey], []], ...rest] = byKind.entries();
+  const [first = [recordKind, []], ...rest] = byKind.entries();
   const sourceRouteId = symmyManagedSourceRouteId(scope, routeKey);
   const configuration: SymmyRouteConfigurationDraft = {
     items: [itemOf(first), ...rest.map(itemOf)],

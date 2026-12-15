@@ -13,7 +13,7 @@ import {
   REQUEST_LIMIT,
   OWNER_WORK_LIMIT,
 } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
+import { portalRoute, storefrontAction, storefrontRead } from "@/ontos/gateway";
 import { stubStorefrontClient, TOKEN_PATH } from "../support/owner-relay";
 
 let network: Awaited<ReturnType<typeof serveGateway>>;
@@ -26,8 +26,10 @@ const json = (response: ServerResponse, status: number, body: string) => {
   response.end(body);
 };
 /** The head of a relayed owner answer: the edge states the owner's status before the body. */
+/** Answers of governed routes (`/storefront/v1/...`), whose status is the answer's own; the relay answers 200. */
+const governedResponses = new WeakSet<ServerResponse>();
 const relayHead = (response: ServerResponse, ownerStatus = 200) => {
-  response.writeHead(200, {
+  response.writeHead(governedResponses.has(response) ? ownerStatus : 200, {
     "content-type": "application/json",
     "ontos-owner-set-cookies": "[]",
     "ontos-owner-status": String(ownerStatus),
@@ -48,11 +50,17 @@ const serveGateway = async () => {
       throw new Error("Gateway fixture requires the loopback HTTP/1 transport");
     }
     sockets.add(NodeHttpServerRequest.toIncomingMessage(request).socket);
+    if (request.url.includes("/storefront/v1/")) {
+      governedResponses.add(response);
+    }
     const closed = once(response, "close");
     if (request.url.endsWith(TOKEN_PATH)) {
       json(response, 200, JSON.stringify({ access_token: "bounds-token", expires_in: 3600 }));
     } else {
-      respond(text.includes('"path":"/reads/'), response);
+      respond(
+        text.includes('"path":"/reads/') || request.url.endsWith("/merchandise/records"),
+        response,
+      );
     }
     yield* Effect.promise(() => closed);
     return HttpServerResponse.empty();
@@ -117,12 +125,12 @@ it("saturation admits no extra owner work, then recovers permits after body abor
   const controllers = Array.from({ length: REQUEST_LIMIT }, () => new AbortController());
   const pending = controllers.map(async (caller) => {
     await expect(
-      readRecords("merchandise", "records", {}, { signal: caller.signal }),
+      storefrontRead("/merchandise/records", {}, { signal: caller.signal }),
     ).rejects.toMatchObject({ kind: "cancelled" });
   });
   await started.promise;
   const before = credentials;
-  await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({
     kind: "overloaded",
   });
   expect(credentials - before).toBe(0);
@@ -133,7 +141,7 @@ it("saturation admits no extra owner work, then recovers permits after body abor
   respond = (_, response) => {
     relayed(response, 200, JSON.stringify({ recovered: true }));
   };
-  await expect(readRecords("merchandise", "records", {})).resolves.toEqual({ recovered: true });
+  await expect(storefrontRead("/merchandise/records", {})).resolves.toEqual({ recovered: true });
 });
 
 it("keeps the total deadline after headers and counts streamed error bodies", async () => {
@@ -143,7 +151,7 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
   };
   const operation = await network.runtime.runPromise(createOperation({ timeoutMs: 150 }));
   try {
-    await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+    await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
       kind: "deadline",
     });
   } finally {
@@ -154,34 +162,44 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
     response.write("x".repeat(ERROR_BYTES));
     response.end("ž");
   };
-  await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({
+  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({
     kind: "body_oversize",
   });
 });
 
 it("never replays a mutation or one-time verification GET", async () => {
-  await expect(
-    callAction("merchandise", "place-storefront-order", {}, "stable-key"),
-  ).rejects.toMatchObject({ status: 503 });
+  await expect(storefrontAction("/orders", {}, "stable-key")).rejects.toMatchObject({
+    status: 503,
+  });
   expect(credentials).toBe(1);
   expect(writes).toBe(1);
-  const response = await ownerRequest(
-    "commerce-customer-context",
-    "/api/portal-auth/verify-email?token=once",
-    { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
-  );
+  // The edge answers a Storefront API route itself: an unavailable realm is its own retryable 503.
+  respond = (_, response) => {
+    credentials += 1;
+    writes += 1;
+    json(response, 503, JSON.stringify({ code: "ACTION_SERVICE_UNAVAILABLE", retryable: true }));
+  };
+  const response = await portalRoute({
+    body: { token: "once" },
+    cookie: null,
+    idempotencyKey: "verification-once",
+    method: "POST",
+    origin: "https://akros.test",
+    path: "/email-verifications",
+  });
   expect(response.status).toBe(503);
   expect(credentials).toBe(2);
   expect(writes).toBe(2);
 });
 
-it.each([400, 401])("does not replay arbitrary %s responses", async (status: number) => {
+// A 401 on a governed route is the edge refusing the access token, which is taken afresh once.
+it.each([400, 403])("does not replay arbitrary %s responses", async (status: number) => {
   let attempts = 0;
   respond = (_, response) => {
     attempts += 1;
     relayed(response, status, JSON.stringify({ code: "terminal" }));
   };
-  await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({ status });
+  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({ status });
   expect(attempts).toBe(1);
 });
 
@@ -242,9 +260,8 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
     });
   };
   const reads = Array.from({ length: REQUEST_LIMIT + 1 }, () =>
-    readRecords(
-      "merchandise",
-      "records",
+    storefrontRead(
+      "/merchandise/records",
       {},
       { operation: request, signal: new AbortController().signal },
     ),

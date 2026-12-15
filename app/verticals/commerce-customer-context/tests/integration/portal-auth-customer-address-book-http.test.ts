@@ -161,6 +161,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
   Effect.gen(function* addressBookTransportFixture() {
     // The real provider stays entirely in memory and never has an e-mail dispatcher.
     const realm = betterAuth({
+      advanced: { cookiePrefix: COMMERCE_PORTAL_AUTH_POLICY.cookie.namePrefix },
       baseURL: origin,
       database: memoryAdapter({ account: [], session: [], user: [], verification: [] }),
       emailAndPassword: { enabled: true },

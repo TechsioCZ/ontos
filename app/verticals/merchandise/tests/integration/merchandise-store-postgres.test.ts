@@ -13,14 +13,15 @@ import {
   MerchandiseNotFound,
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { RecordsViewSchema, StorefrontCatalogQuerySchema } from '../../shared/apis/records.ts';
+import { RecordsViewSchema } from '../../shared/apis/records.ts';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import {
   CatalogChangeSchema,
   OrderSchema,
   ProductIdSchema,
   ProductSchema,
   ProductVariantSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,

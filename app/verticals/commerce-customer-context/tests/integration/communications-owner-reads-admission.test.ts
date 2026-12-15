@@ -16,6 +16,7 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
@@ -70,6 +71,7 @@ import {
 } from '../support/communications-owner-read-caller.spec.ts';
 import type { OwnerReadName, ReaderPrincipal } from '../support/communications-owner-read-caller.spec.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { invitationReaderDecisions, registerInvitationReader } from '../support/invitation-reader-access.ts';
 
 /**
  * #1632, #1633, #1663: WHO can read Auth's two owner answers about an issuance and the invitation owner's two answers. A Shell-only test would not prove this: a principal
@@ -141,7 +143,7 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   const tenantId = randomUUID();
   /** S_C: the system principal enrolled for the Communications handoff job. */
   const handoffSystem = readerPrincipal([ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
-  /** I_C: the integration principal whose Action started the delivery; it must hold the receiver keys. */
+  /** I_C: also give the originating relay the receiver keys so its own API key tests the handler's barrier. */
   const handoffRelay = readerPrincipal(
     [ORIGIN_KEY, ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY],
     randomUUID(),
@@ -149,6 +151,7 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   );
   const legalEntityId = randomUUID();
   const otherLegalEntityId = randomUUID();
+  const otherCompanySystem = readerPrincipal([INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
   /** I_P: the Portal Auth relay integration principal, which holds the assessment key for the intake chain. */
   const sourceRelay = readerPrincipal([ASSESS_KEY], randomUUID(), randomUUID());
   const person = readerPrincipal([], personId(), randomUUID());
@@ -156,6 +159,7 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   const unbound = readerPrincipal([]);
   const principals = [
     { ...handoffSystem, kind: 'system', subjectType: '' },
+    { ...otherCompanySystem, kind: 'system', subjectType: '' },
     { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     { ...sourceRelay, kind: 'integration', subjectType: 'api_key' },
     { ...person, kind: 'human', subjectType: 'user' },
@@ -172,10 +176,14 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
     values (${legalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL admission company', 'CZ', ${legalEntityId}, 'active'),
       (${otherLegalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL other company', 'CZ', ${otherLegalEntityId}, 'active')`;
   yield* seedReaderPrincipals(tenantId, principals);
+  yield* registerInvitationReader(tenantId, legalEntityId, handoffSystem);
+  yield* registerInvitationReader(tenantId, legalEntityId, handoffRelay);
+  yield* registerInvitationReader(tenantId, otherLegalEntityId, otherCompanySystem);
   return {
     handoffRelay,
     handoffSystem,
     legalEntityId,
+    otherCompanySystem,
     otherLegalEntityId,
     person,
     personWithKey,
@@ -366,7 +374,16 @@ const world = Effect.gen(function* admissionWorld() {
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
-        { decisions: everyPersonGranted },
+        {
+          decisions: everyPersonGranted.pipe(
+            Layer.provide(
+              invitationReaderDecisions({
+                enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+                executor: runtimeExecutor,
+              }),
+            ),
+          ),
+        },
       ),
       CommerceAuthenticationNamespaceRegistryLive,
       NodeCrypto.layer,
@@ -374,6 +391,14 @@ const world = Effect.gen(function* admissionWorld() {
   );
   const tenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
   const otherTenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
+  for (const seeded of [tenant, otherTenant]) {
+    yield* writeTestTenantScopes(runtimeExecutor, {
+      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      legalEntityIds: [seeded.legalEntityId, seeded.otherLegalEntityId],
+      principalId: seeded.person.principalId,
+      tenantId: seeded.tenantId,
+    });
+  }
   const handoff = yield* owner;
   const capture = makeCapturingCounterpartyInvitationProofSealer();
   // committed once, by the first case that asks the invitation Reads: the Portal Auth cases need none
@@ -469,8 +494,11 @@ const expectRefused = (
   outcome: { readonly answer: Option.Option<unknown>; readonly refused: Option.Option<string> },
   why: string,
 ) => {
-  expect([why, Option.isNone(outcome.answer)]).toEqual([why, true]);
-  expect([why, REFUSAL.test(Option.getOrElse(outcome.refused, () => 'ANSWERED'))]).toEqual([why, true]);
+  expect(Option.isNone(outcome.answer), why).toBe(true);
+  expect(
+    Option.getOrElse(outcome.refused, () => 'ANSWERED'),
+    why,
+  ).toMatch(REFUSAL);
 };
 
 describe("Who can read Portal Auth's owner answers (#1632, #1633)", () => {
@@ -547,6 +575,7 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
         const { committedInvitation, coreRows, read, tenant } = yield* world;
         const invitation = yield* committedInvitation;
         const assessed = yield* read('invitationAssessment', asWorkload(tenant, { read: 'invitationAssessment' }));
+        expect(assessed.refused).toEqual(Option.none());
         expect(Option.getOrThrow(assessed.answer)).toMatchObject({
           endpointMask: 'i***@example.test',
           invitingCompanyName: { kind: 'APPROVED', name: INVITING_COMPANY },
@@ -560,9 +589,11 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
           'invitationAssessment',
           asWorkload(tenant, { mode: 'admission', read: 'invitationAssessment' }),
         );
+        expect(intake.refused).toEqual(Option.none());
         expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'CURRENT' });
 
         const released = yield* read('invitationRelease', asWorkload(tenant, { read: 'invitationRelease' }));
+        expect(released.refused).toEqual(Option.none());
         expect(Option.getOrThrow(released.answer)).toMatchObject({
           binding: invitation.release.binding,
           invitationId: invitation.release.invitationId,
@@ -595,6 +626,15 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
             ],
             ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
             ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
+            ['a stale delivery claim', asWorkload(tenant, { overrides: { claimId: randomUUID() }, read: name })],
+            [
+              'a stale original admission',
+              asWorkload(tenant, { overrides: { originalWorkloadBindingIncarnation: randomUUID() }, read: name }),
+            ],
+            [
+              'another receiver incarnation',
+              asWorkload(tenant, { overrides: { originalOwnerBindingIncarnation: randomUUID() }, read: name }),
+            ],
             ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
             ['a call made on behalf of a person', asActFor(tenant, tenant.person, company)],
             [
@@ -612,10 +652,13 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
         for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
           const foreign = yield* read(name, asWorkload(otherTenant, { read: name }));
           expect(Option.getOrThrow(foreign.answer)).toEqual({ kind: 'UNCONFIRMED' });
-          // the same holds for a call in another company of the same Tenant
+          // Changing the company on the original binding must fail at the gate. Only a reader registered
+          // in the other company reaches the owner and learns nothing about this company's invitation.
+          const overrides = { legalEntityId: tenant.otherLegalEntityId };
+          expectRefused(yield* read(name, asWorkload(tenant, { overrides, read: name })), 'unregistered company');
           const otherCompany = yield* read(
             name,
-            asWorkload(tenant, { overrides: { legalEntityId: tenant.otherLegalEntityId }, read: name }),
+            asWorkload(tenant, { overrides, read: name, subject: tenant.otherCompanySystem }),
           );
           expect(Option.getOrThrow(otherCompany.answer)).toEqual({ kind: 'UNCONFIRMED' });
         }

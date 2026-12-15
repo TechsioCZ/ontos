@@ -1,6 +1,6 @@
 import "../support/browser";
 import "next/dist/client/app-bootstrap";
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter, flightResponse } from "../support/router";
@@ -54,7 +54,7 @@ const replies = () => {
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let shipping: ReturnType<typeof replies>;
-const navigated = flightResponse("Navigated");
+const navigated = await flightResponse("Navigated");
 
 beforeEach(async () => {
   shipping = replies();
@@ -114,8 +114,7 @@ beforeEach(async () => {
         totalVatMinor: 21,
       });
     }
-    const navigationResponse = await navigated;
-    return navigationResponse.clone();
+    return navigated.clone();
   });
 });
 
@@ -218,6 +217,7 @@ describe("checkout shipping-method expiry", () => {
       }
       expect(JSON.parse(await order.text()).draft.deliveryId).toBe("PPL");
     });
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
   });
 
   it("sends the customer back to delivery when a successful refresh no longer offers the chosen method", async () => {
@@ -227,9 +227,9 @@ describe("checkout shipping-method expiry", () => {
     expect(navigations()).toEqual([]);
     shipping.call(1).reply.resolve(Response.json({ shippingMethods: [dpd] }));
     await refocus();
+    await waitFor(() => expect(route()).toBe("/cs/kosik/doprava-platba"));
     await network.idle();
     expect(navigations()).toEqual(["/cs/kosik/doprava-platba"]);
-    expect(route()).toBe("/cs/kosik/doprava-platba");
     expect(savedDraft()).toMatchObject({ billing });
   });
 

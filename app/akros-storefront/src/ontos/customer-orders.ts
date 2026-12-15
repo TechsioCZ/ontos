@@ -1,8 +1,8 @@
-import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import "server-only";
-import { readRecords } from "./gateway";
+import { storefrontRead } from "./gateway";
 import { portalCookie, requestPortal } from "./account";
 import type { CustomerAccount } from "./account";
 import { orderStatuses } from "./order-model";
@@ -80,15 +80,9 @@ const isCustomerOrders = Schema.is(
     totalOrders: Schema.Int,
   }),
 );
-interface CustomerOrderLookup {
-  customerAccountId: CustomerAccount["id"];
-  offset: number;
-  orderId?: string;
-}
-
 /**
- * Identity is obtained from the admitted portal session by the caller, never request search/body; the session travels
- * along, so the edge admits exactly that customer.
+ * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
+ * reads only its orders (`GET /storefront/v1/merchandise/customer-orders`); the storefront never names the customer.
  */
 export const readCustomerOrders = async (
   account: CustomerAccount,
@@ -96,25 +90,15 @@ export const readCustomerOrders = async (
   offset = 0,
   options: OperationOptions = {},
 ): Promise<{ orders: CustomerOrder[]; total: number }> => {
-  const lookup: CustomerOrderLookup = {
-    customerAccountId: account.id,
-    offset,
-  };
+  const query = new URLSearchParams({ offset: String(offset) });
   if (orderId !== undefined && orderId.length > 0) {
-    lookup.orderId = orderId;
+    query.set("orderId", orderId);
   }
   const { cookie, origin } = await requestPortal();
-  const body = await readRecords(
-    "merchandise",
-    "records",
-    {
-      view: {
-        storefront: true,
-        storefrontCustomerOrders: lookup,
-      },
-    },
-    { ...options, shopper: { cookie: portalCookie(cookie), origin } },
-  );
+  const body = await storefrontRead(`/merchandise/customer-orders?${query.toString()}`, undefined, {
+    ...options,
+    shopper: { cookie: portalCookie(cookie), origin },
+  });
   if (!isCustomerOrders(body)) {
     throw new Error("OntOS customer order response is malformed");
   }

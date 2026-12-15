@@ -1,4 +1,4 @@
-import type { ProductUnit } from '../../../../../shared/domain/merchandise-model.ts';
+import type { ProductUnit } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductLabel } from './product-form-labels.ts';
 
 export const UNITS: readonly ProductUnit[] = ['ks', 'bal', 'hod', 'lic'];

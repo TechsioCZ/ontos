@@ -44,6 +44,7 @@ it.effect('issues a delegated Customer Context connection acting for the verifie
     expect(requests).toStrictEqual([
       {
         audience: 'commerce-customer-context',
+        callingAppId: 'payment-term-catalog',
         legalEntityScope: 'subject',
         requestCorrelation: 'request-correlation',
         subject: { _tag: 'Assertion', scope },

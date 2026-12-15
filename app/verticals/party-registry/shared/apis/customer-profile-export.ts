@@ -5,10 +5,16 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { exactCustomerProfileFields } from '@app/commerce-customer-context/domain/customer-profile-read-request';
+import { CustomerProfileIcoRequestSchema } from '@app/commerce-customer-context/api/customer-profile-ico';
 import { PartyRefSchema } from '../resources/party.ts';
 
 /** Private Commerce-to-Party proof request. No claimed Party, recipient, consent or source identity is accepted. */
+// The exact profile subject and reference every Customer Context profile read names, from its published contract.
+const exactCustomerProfileFields = {
+  authorizationSubject: CustomerProfileIcoRequestSchema.fields.authorizationSubject,
+  profileRef: CustomerProfileIcoRequestSchema.fields.profileRef,
+};
+
 export const CustomerProfileExportRowRequestSchema = Schema.Struct(exactCustomerProfileFields).check(
   Schema.makeFilter(({ authorizationSubject, profileRef }) =>
     authorizationSubject.kind === profileRef.kind &&

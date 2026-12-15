@@ -466,7 +466,7 @@ const prepareProposal = Effect.fn('AiApprovals.prepareProposal')(function* prepa
       Effect.suspend(() => adapter.run(state, entry.operation, subInvocation(context, `c${index}`))).pipe(
         Effect.result,
       ),
-      (described, dryRun) => ({ described, dryRun }),
+      (description, result) => ({ described: description, dryRun: result }),
     ),
   );
   if (Result.isFailure(dryRun)) {

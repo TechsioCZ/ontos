@@ -17,6 +17,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * The request record the edge writes states the status it answered (audit T3-24): an invitation create that finds a
@@ -116,6 +117,7 @@ interface WireOptions {
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: WireOptions = {}) {
+  yield* handOverEdgeModuleCredential;
   const logs = captureLogs();
   let delegations = 0;
   const composition = yield* makeApplicationCompositionSnapshotFixture(
@@ -226,7 +228,6 @@ const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: W
   const runtime = makeCommerceStorefrontApiApiRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
-    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(options.deadlineMillis ?? defaultDeadlineMillis),
   });

@@ -28,6 +28,8 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'invitation-acceptance': () => import('./api/ingress/invitation-acceptance-ingress.ts'),
       markets: () => import('./api/ingress/markets-ingress.ts'),
       me: () => import('./api/ingress/me-ingress.ts'),
+      'portal-account': () => import('./api/ingress/portal-account-ingress.ts'),
+      'portal-account-changes': () => import('./api/ingress/portal-account-changes-ingress.ts'),
       products: () => import('./api/ingress/products-ingress.ts'),
       'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),
       'retail-consent-change': () => import('./api/ingress/retail-consent-change-ingress.ts'),
@@ -37,6 +39,11 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'retail-product-price': () => import('./api/ingress/retail-product-price-ingress.ts'),
       'retail-profile': () => import('./api/ingress/retail-profile-ingress.ts'),
       search: () => import('./api/ingress/search-ingress.ts'),
+      'storefront-catalog-reads': () => import('./api/ingress/storefront-catalog-reads-ingress.ts'),
+      'storefront-inquiries': () => import('./api/ingress/storefront-inquiries-ingress.ts'),
+      'storefront-live-changes': () => import('./api/ingress/storefront-live-changes-ingress.ts'),
+      'storefront-merchandise': () => import('./api/ingress/storefront-merchandise-ingress.ts'),
+      'storefront-orders': () => import('./api/ingress/storefront-orders-ingress.ts'),
       // </generated-module-registration-apis>
     },
     components: {

@@ -48,6 +48,7 @@ export class PrivacySubjectPartyOwner extends Context.Service<
       admittedRecord: Omit<PrivacySourcePersonReference, 'occurrenceId'>,
       scope: OperationalScope,
       operationRequirementKey: PrivacyPartyOwnerRequirement,
+      compositionRevision?: string,
     ) => Effect.Effect<Option.Option<PartyRef>, PrivacyOperationPersistenceError>;
     readonly resolve: (
       partyRef: PartyRef,
@@ -88,6 +89,12 @@ const partyOwnerDeclaration = (sourceReference: PersonReference | undefined) =>
   sourceReference === undefined
     ? ('party.registry.party.read' as const)
     : ('party.registry.source-person-admission.read' as const);
+
+const sourcePersonRequestHash = (scope: OperationalScope, request: typeof SourcePersonAdmissionRequestSchema.Type) =>
+  readVerifiedGatewayRecovery(scope) !== undefined ||
+  readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined
+    ? computeCanonicalValueHash(request)
+    : undefined;
 
 interface PartyOwnerTransport {
   readonly authorization: Redacted.Redacted;
@@ -205,16 +212,11 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
       const sourceRequest = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema, {
         onExcessProperty: 'error',
       })(personRequest(partyRef, sourceReference, contactPointId)).pipe(Effect.mapError(unavailable));
-      const requestHash =
-        readVerifiedGatewayRecovery(scope) === undefined &&
-        readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver === undefined
-          ? undefined
-          : computeCanonicalValueHash(sourceRequest);
       const transport = yield* credentials.acquire(
         scope,
         partyOwnerDeclaration(sourceReference),
         operationRequirementKey,
-        requestHash,
+        sourcePersonRequestHash(scope, sourceRequest),
       );
       if (compositionRevision !== undefined && transport.compositionRevision !== compositionRevision) {
         return yield* unavailable();
@@ -223,7 +225,13 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
     });
     return PrivacySubjectPartyOwner.of({
       contactPointParty: Effect.fn('PrivacySubjectPartyOwner.contactPointParty')(
-        function* contactPointParty(contactPointId, admittedRecord, scope, operationRequirementKey) {
+        function* contactPointParty(
+          contactPointId,
+          admittedRecord,
+          scope,
+          operationRequirementKey,
+          compositionRevision,
+        ) {
           const request = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema, {
             onExcessProperty: 'error',
           })({ admittedRecord, contactPointId }).pipe(Effect.mapError(unavailable));
@@ -231,8 +239,11 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
             scope,
             'party.registry.source-person-admission.read',
             operationRequirementKey,
-            readVerifiedGatewayRecovery(scope) === undefined ? undefined : computeCanonicalValueHash(request),
+            sourcePersonRequestHash(scope, request),
           );
+          if (compositionRevision !== undefined && transport.compositionRevision !== compositionRevision) {
+            return yield* unavailable();
+          }
           const result = yield* executeSourcePersonAdmissionWithAuthorization(
             request,
             Redacted.value(transport.authorization),

@@ -8,13 +8,13 @@ import {
   CatalogParameterSchema,
   EntityIdSchema,
   PriceTierSchema,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   CatalogCategory,
   CatalogCategoryId,
   CatalogChange,
   Product,
-} from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { MerchandiseChange, MerchandiseCommandError, MerchandiseCommandInput } from './persistence.service.ts';
 
 type UpdateCategoryCommand = Extract<MerchandiseCommand, { readonly _tag: 'UpdateCategory' }>;

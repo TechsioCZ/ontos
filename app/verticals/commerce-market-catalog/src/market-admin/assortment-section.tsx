@@ -11,7 +11,7 @@ import {
 } from '@app/admin-ui';
 import type { DraftSaveResult, SaveOutcome } from '@app/admin-ui';
 import { FormReact, FormRoot, useAtomSet, useAtomSubscribe, useAtomValue } from '@app/core-runtime/ui/form';
-import type { MarketSettings } from '@app/merchandise/domain/market-offers';
+import type { MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 import type { executeRecords } from '@app/merchandise/apis/records/client';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';

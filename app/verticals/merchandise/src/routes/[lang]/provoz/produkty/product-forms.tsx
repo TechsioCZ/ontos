@@ -1,4 +1,8 @@
-import { isStockQuantity, MAX_QUANTITY, MIN_STOCK_QUANTITY } from '../../../../../shared/domain/order-quantity.ts';
+import {
+  isStockQuantity,
+  MAX_QUANTITY,
+  MIN_STOCK_QUANTITY,
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -36,8 +40,8 @@ import {
   ProductUnitSchema,
   VariantIdSchema,
   sameSku,
-} from '../../../../../shared/domain/merchandise-model.ts';
-import type { ProductUnit } from '../../../../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductUnit } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 import { MONEY_FORMAT, QUANTITY_FORMAT, WHOLE_NUMBER_FORMAT } from '../../../../form-number.ts';

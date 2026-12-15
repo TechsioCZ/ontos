@@ -32,5 +32,4 @@ export const inventorySourceConflictResourceDescriptor = {
   key: 'commerce.inventory.inventory-source-conflict',
   label: 'Inventory Source Conflict',
   owningModuleId: 'commerce.inventory',
-  recordPage: { none: 'Inventory has no Shell page for a source conflict yet.' },
 } as const satisfies OntosResourceType;

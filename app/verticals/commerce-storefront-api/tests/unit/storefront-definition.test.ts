@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import {
   renderStorefrontRouteTables,
   storefrontRouteTablesEnd,
@@ -24,6 +25,9 @@ const declarationOf = (operationId: string) => {
   return channelRoutes[declaredKey ?? 'context.read'];
 };
 
+/** Demo divergence: the demo storefronts' Commerce Portal realm routes (`portal-realm.ts` of the contracts). */
+const isPortalRoute = (operationId: string) => operationId.startsWith('portal-account');
+
 describe('Commerce Storefront API definition', () => {
   it('mounts every Storefront API endpoint fully stated and declared by the edge, once each', () => {
     expect(gaps).toStrictEqual([]);
@@ -36,12 +40,14 @@ describe('Commerce Storefront API definition', () => {
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
     expect(annotations.audience.actors).toStrictEqual(
       route.form === 'publicRead' || route.form === 'publicAction'
-        ? ['guest']
+        ? [isPortalRoute(operationId) ? 'portal' : 'guest']
         : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
     );
   });
 
-  it.each(endpoints)(
+  // Demo divergence: the demo groups' Merchandise routes prove a named customer at the portal realm themselves
+  // (`storefront-shopper.ts`); main's refusal-by-form rules describe main's routes.
+  it.each(endpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId)))(
     'lists only the refusals a $operationId of its form can answer',
     ({ annotations, operationId }) => {
       const { form } = declarationOf(operationId);
@@ -52,8 +58,9 @@ describe('Commerce Storefront API definition', () => {
         'OWNER_SERVICE_TIMEOUT',
         'CUSTOMER_DATA_UNAVAILABLE',
       ]);
-      // A public read ignores any customer session it is sent, so it never answers one.
-      if (form === 'publicRead') {
+      // A public read ignores any customer session it is sent, so it never answers one; a demo portal read hands it to
+      // the Commerce Portal realm, which answers for it.
+      if (form === 'publicRead' && !isPortalRoute(operationId)) {
         expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
       }
       if (form === 'customerAction' || form === 'publicAction') {

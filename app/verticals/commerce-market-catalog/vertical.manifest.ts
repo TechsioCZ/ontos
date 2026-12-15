@@ -16,7 +16,6 @@ import { storefrontAssociationResourceDescriptor } from './shared/resources/stor
 import { commerceMarketCatalogMcpContribution } from './shared/mcp/contribution.ts';
 import { commerceMarketCatalogRuntimeManifest } from './vertical.runtime-declaration.ts';
 
-const moduleKey = commerceMarketCatalogRuntimeManifest.module.id;
 /**
  * A resource type with no records of its own to search: the staff corpus holds no entry of it. Every
  * Market Catalog staff read runs in one company (`legalEntityScope: 'required'`).
@@ -69,12 +68,6 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'commerce.market-catalog.markets',
-        owningModuleId: moduleKey,
-        resourceType: 'commerce.market-catalog.market',
-      },
       // </generated-module-manifest-search>
     ],
     staffSearch: [

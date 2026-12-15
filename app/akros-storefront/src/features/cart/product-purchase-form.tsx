@@ -35,7 +35,10 @@ import {
 } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 
-import { AKROS_CUT_PILOT, MAX_CUT_PIECES } from "@app/merchandise/domain/merchandise-model";
+import {
+  AKROS_CUT_PILOT,
+  MAX_CUT_PIECES,
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { ProductCutting } from "./product-cutting";
 
 export interface CuttingSettings {

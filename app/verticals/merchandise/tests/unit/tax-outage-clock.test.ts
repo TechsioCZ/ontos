@@ -1,5 +1,5 @@
 // A 25-hour Tax outage on the test clock, through the same steps a staff read and a write take: what this process
-// knows from Tax (`prepareStaffTaxRates`, `prepareCommandTax`), the decision against the company's stored rates
+// knows from Tax (`prepareReadTaxRates`, `prepareCommandTax`), the decision against the company's stored rates
 // (`decideTaxRates`), the staff response's VAT fields (`staffTaxFields`) as the screens read them, and the notice they
 // show. The confirmation time stays at Tax's last real answer however often the company is read and across a restart of
 // the process, the notice says so, a new price is refused once that answer is older than 24 hours, and all of it ends
@@ -16,7 +16,7 @@ import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-comm
 import { companyVatOf, taxLabelsOf } from '../../src/routes/[lang]/provoz/produkty/product-tax-classification.ts';
 import {
   prepareCommandTax,
-  prepareStaffTaxRates,
+  prepareReadTaxRates,
   priceRefusalOf,
   staffTaxFields,
 } from '../../src/services/persistence.service.ts';
@@ -78,7 +78,7 @@ it.effect('a 25-hour outage, a restart and the recovery, as staff see them and a
     const staffRead = Effect.gen(function* staffRead() {
       const now = yield* DateTime.now;
       const before = (yield* Ref.get(stored)).state;
-      const decision = decideTaxRates(before, answerOf(yield* prepareStaffTaxRates(yield* Ref.get(process))), now);
+      const decision = decideTaxRates(before, answerOf(yield* prepareReadTaxRates(yield* Ref.get(process))), now);
       if (decision.materialise !== undefined) {
         yield* Ref.set(stored, { state: decision.materialise });
       }

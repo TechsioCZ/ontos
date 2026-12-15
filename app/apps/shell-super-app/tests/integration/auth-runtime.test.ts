@@ -43,7 +43,11 @@ import {
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeGatewayScopeGrantRegistrar, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import {
+  makeGatewayScopeGrantRegistrar,
+  makeLiveOperationFixture,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -3158,6 +3162,7 @@ const tenantPartyPublicGateway = Effect.fn('TenantPartyGatewayTest.publicGateway
       crypto,
       fixture,
       fixtureEmail,
+      isolated,
       issuer,
       pair,
       quotaOnly,
@@ -3231,6 +3236,13 @@ const tenantPartyPublicGateway = Effect.fn('TenantPartyGatewayTest.publicGateway
     if (Option.isNone(receivers)) {
       return yield* new TenantPartyGatewayTestError({ reason: 'The default Party receivers were not prepared' });
     }
+    // This fixture activates Party directly. Its create transaction also writes the tenant's staff index.
+    yield* provisionFixtureStaffSearch({
+      principalId: resolved.principal.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot,
+      tenantId: fixture.tenantId,
+    });
     const { ready, shellReady } = receivers.value;
     const issue = (legalEntityId?: string) =>
       Effect.tryPromise(() =>

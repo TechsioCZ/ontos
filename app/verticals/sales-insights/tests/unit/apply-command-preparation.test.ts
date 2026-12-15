@@ -1,5 +1,6 @@
 import { ActionPermissionCheckError, ActionPermissionDenied } from '@app/core-runtime';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
@@ -47,7 +48,7 @@ for (const access of ['denied', 'unavailable'] as const) {
         expect(harness.snapshot().transactionCount).toBe(0);
         expect(harness.snapshot().committed).toEqual([]);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 }
 it.effect('remote reference failure stops the admitted Action before SQL', () =>
@@ -82,7 +83,7 @@ it.effect('remote reference failure stops the admitted Action before SQL', () =>
       expect(checked).toBe(true);
       expect(harness.snapshot().transactionCount).toBe(0);
     }),
-  ),
+  ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );
 it.effect('owner preparation does not re-decide run after an approval', () =>
   prepareSalesInsightsCommand(

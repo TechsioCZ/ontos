@@ -4,7 +4,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { installOperationalScope, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import {
@@ -187,6 +187,12 @@ it.live(
             writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId: issuer.principalId, tenantId }),
           ),
         );
+        yield* provisionFixtureStaffSearch({
+          principalId: issuer.principalId,
+          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+          snapshot,
+          tenantId,
+        });
         const integration = yield* seedPrincipal(admin, tenantId, 'integration');
         const integrationWorkloads = [
           'integration.symmy-admit',

@@ -4,8 +4,8 @@ import {
   OrderContactSchema,
   OrderStatusSchema,
   ShippingMethodSchema,
-} from "@app/merchandise/domain/merchandise-model";
-import { StorefrontOrderLineResultSchema } from "@app/merchandise/contracts/apply-command";
+} from "@app/merchandise-storefront-contracts/merchandise-model";
+import { StorefrontOrderLineResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Schema, Struct } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
 import { CartQuoteRequestSchema, CartQuoteSchema, CartScopeSchema } from "./cart-quote";

@@ -1,4 +1,4 @@
-import { StorefrontOrderLineResultSchema } from "@app/merchandise/contracts/apply-command";
+import { StorefrontOrderLineResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Schema } from "effect";
 
 export const OrderedProductPresentationSchema = Schema.Array(

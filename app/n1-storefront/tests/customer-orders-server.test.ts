@@ -199,17 +199,20 @@ describe("fresh authenticated own-order read", () => {
             variantName: null,
           },
         ]);
-        expect(new URL(owner.calls[1]?.url ?? "https://unexpected.example").pathname).toBe(
+        // N1 admits the shopper, the edge proves the account again, then reads only its orders.
+        expect(owner.calls.slice(0, 3).map(({ url }) => new URL(url).pathname)).toEqual([
+          "/commerce-customer-context/api/portal-auth/customer-account",
+          "/commerce-customer-context/api/portal-auth/customer-account",
           "/merchandise/reads/records",
-        );
-        const query = yield* Effect.promise(async () => await owner.calls[1]?.json());
+        ]);
+        const query = yield* Effect.promise(async () => await owner.calls[2]?.json());
         expect(query).toEqual({
           view: {
             storefront: true,
             storefrontCustomerOrders: { customerAccountId: account.id, offset: 0 },
           },
         });
-        // The admission read and the customer's own orders read both carry only the portal session.
+        // The admission reads carry only the portal session.
         for (const call of owner.calls.slice(0, 2)) {
           expect(call.headers.get("cookie")).toContain("commerce-portal.session");
           expect(call.headers.get("cookie")).not.toContain("staff.session");

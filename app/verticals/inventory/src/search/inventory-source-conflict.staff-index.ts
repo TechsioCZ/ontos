@@ -217,7 +217,11 @@ export const upsertInventorySourceConflictStaffIndexEntry = Effect.fn('Inventory
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneInventorySourceConflictStaffIndexEntry = Effect.fn('InventorySourceConflictStaffIndex.tombstone')(
   function* tombstoneInventorySourceConflictStaffIndexEntry(
     resourceId: string,
@@ -232,7 +236,11 @@ export const tombstoneInventorySourceConflictStaffIndexEntry = Effect.fn('Invent
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginInventorySourceConflictStaffIndexRebuild = Effect.fn(
   'InventorySourceConflictStaffIndex.beginRebuild',
 )(function* beginInventorySourceConflictStaffIndexRebuild(scope: OperationalScope) {
@@ -253,7 +261,11 @@ export const backfillInventorySourceConflictStaffIndexEntry = Effect.fn('Invento
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipInventorySourceConflictStaffIndexRebuild = Effect.fn('InventorySourceConflictStaffIndex.flipRebuild')(
   function* flipInventorySourceConflictStaffIndexRebuild(
     expectedEpoch: string,

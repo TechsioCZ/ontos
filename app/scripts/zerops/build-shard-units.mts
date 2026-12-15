@@ -33,13 +33,20 @@ export const BUILD_LANES = 2;
  * stage runs that rebuilt every unit (43715845040, 43764570181, 43797839971, 43803674984, 43810710505), each run
  * normalised by its own mean module and then averaged, scaled back to the five-run mean of 80.6 s. Normalising first
  * is what makes the five runs comparable: workforce measured 56 s in one and 97 s in another because runner speed and
- * the lane-mate it shares a core with differ per run, while its share of the run is stable.
+ * the lane-mate it shares a core with differ per run, while its share of the run is stable. Commerce Cart, Commerce
+ * Order, Commerce Search, the Commerce Storefront API and Promotion were released after those runs; they are measured
+ * the same way from the DEV deploys that rebuilt every unit (49039033679, 49060937523, 49075886648; Promotion from the
+ * latter two, which served it).
  */
 export const MODULE_BUILD_SECONDS = new Map([
   ['assortment', 77],
   ['catalog', 112],
+  ['commerce-cart', 54],
   ['commerce-customer-context', 130],
   ['commerce-market-catalog', 83],
+  ['commerce-order', 64],
+  ['commerce-search', 62],
+  ['commerce-storefront-api', 53],
   ['crm', 90],
   ['crm-activities', 75],
   ['facility-operations', 79],
@@ -53,6 +60,7 @@ export const MODULE_BUILD_SECONDS = new Map([
   ['pricing', 73],
   ['privacy', 94],
   ['projects', 75],
+  ['promotion', 63],
   ['property-leasing', 95],
   ['property-portfolio', 70],
   ['sales-insights', 76],
@@ -78,7 +86,7 @@ export const moduleSeconds = (module: string): number => MODULE_BUILD_SECONDS.ge
  * build of a shard also comes first in its list and build-app.sh's `xargs -P 2` starts the shard with the long ones.
  * Deterministic: ties go to the module named first and the lowest lane, so the same release intent always deals the
  * same shards and their cache entries keep hitting. Lanes fill in index order, so every dealt shard holds units while
- * the intent has two modules per dealt shard (27 over seven dealt shards today); a shard left without a unit list
+ * the intent has two modules per dealt shard (32 over eight dealt shards today); a shard left without a unit list
  * fails its build job rather than deploying a partial app.
  */
 export const buildShardUnits = (modules: readonly string[], shards: number): readonly (readonly string[])[] => {

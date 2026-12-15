@@ -1,6 +1,6 @@
 "use client";
 
-import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 
 import { Result, Schema } from "effect";
 

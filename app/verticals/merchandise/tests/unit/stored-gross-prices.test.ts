@@ -13,7 +13,7 @@ import { expect, it } from 'effect-rstest';
 
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { OrderSchema, ProductSchema } from '../../shared/domain/merchandise-model.ts';
+import { OrderSchema, ProductSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { sellableRatesAt } from '../../src/services/tax-rates.ts';

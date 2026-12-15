@@ -25,7 +25,7 @@ import type {
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Array as Arr, Effect, Predicate, Schema } from 'effect';
 
-import { mapAuthorizedFacetValues } from '../../facets/evidence.ts';
+import { facetMappingBinding, mapAuthorizedFacetValues } from '../../facets/evidence.ts';
 import type { FacetMappingOptionsSchema } from '../../facets/evidence.ts';
 import { discoveryProductFields } from './fields.ts';
 import { discoveryMemberCodes, discoveryMemberFields, discoveryMemberPlace } from './members.ts';
@@ -242,6 +242,14 @@ export const buildDiscoveryDocument = Effect.fn('CommerceSearch.buildDiscoveryDo
       sourceRevision: candidate.docDigest,
       structured: {
         codes: candidate.variants.flatMap(discoveryMemberCodes),
+        facetDictionary: {
+          binding: facetMappingBinding(facetOptions),
+          entries: mapped.values.map(({ facet, term, value }) => ({
+            facet,
+            payload: coreSearchStableJson(value),
+            term,
+          })),
+        },
         facets: mapped.facets,
         fields: productFields,
         members,

@@ -3,10 +3,15 @@ import type {
   OutboxWorkerLegalEntityScope,
   OutboxWorkerLegalEntityScopeFanoutService,
 } from '@app/core-runtime';
-import { OutboxWorkerLegalEntityScopeError, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime';
+import {
+  OutboxWorkerLegalEntityScopeError,
+  OutboxWorkerLegalEntityScopeFanout,
+  scopedRoutineInvokerFromTransaction,
+} from '@app/core-runtime';
 import type { OutboxPayload } from '@app/party-registry/outbox/party-registry-party-merged-v1';
 import { expect, it } from 'effect-rstest';
 import { Effect, Predicate, Schema } from 'effect';
+import { reconcilePartyMergePersistenceForTransaction } from '../../src/persistence/profile-persistence.ts';
 import { RECONCILIATION_REQUIRED_OWNERS } from '../../shared/domain/profile-contracts.ts';
 import { ProfileReconciliationCaseRefSchema } from '../../shared/resources/profile-reconciliation-case.ts';
 import {
@@ -43,8 +48,9 @@ const payload: OutboxPayload = {
   tenantId,
 };
 
+const actorPrincipalId = '40000000-0000-4000-8000-000000000004';
 const context: OutboxWorkerHandlerContext = {
-  actorPrincipalId: '40000000-0000-4000-8000-000000000004',
+  actorPrincipalId,
   attemptNumber: 1,
   claimId: 'claim-1',
   compositionRevision: 'a'.repeat(64),
@@ -118,6 +124,34 @@ const reconciliationCaseRef = Schema.decodeUnknownSync(ProfileReconciliationCase
 
 const pendingOwnerOutcomes = () =>
   RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'PENDING' as const }));
+
+it.effect('preserves PostgreSQL int8 versions when the owner observes a duplicate Party merge', () =>
+  Effect.gen(function* observeDuplicate() {
+    const eventVersion = 9_007_199_254_740_993n;
+    const routineInvoker = scopedRoutineInvokerFromTransaction(
+      () => Effect.succeed([{ current_event_version: eventVersion, outcome: 'DUPLICATE', payload: null }]),
+      { legalEntityId, tenantId },
+    );
+    const observed = yield* reconcilePartyMergePersistenceForTransaction().observe(
+      {
+        completionPublisher: { publish: () => Effect.die('Duplicates publish no completion') },
+        legalEntityId,
+        routineInvoker,
+        tenantId,
+      },
+      {
+        ...payload,
+        actorPrincipalId,
+        domainEventId: context.domainEventId,
+        eventVersion,
+        initialOwnerOutcomes: pendingOwnerOutcomes(),
+        legalEntityId,
+        messageId: context.messageId,
+      },
+    );
+    expect(observed).toEqual({ currentEventVersion: eventVersion, outcome: 'DUPLICATE' });
+  }),
+);
 
 it.effect('acknowledges a durable duplicate without opening another reconciliation case', () => {
   let observation: ReconcilePartyMergeObservation | undefined;

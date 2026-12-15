@@ -4,6 +4,8 @@ import { SecureRandom } from 'effect/crypto';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
+import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
@@ -71,18 +73,20 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
   id: `slot-${index}`,
 });
 interface FixtureConstructors {
+  readonly facetDictionaryBinding?: string | undefined;
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
-  ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase>;
+  ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext>;
   readonly makeCoreSearchStructuredStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
-  ) => Layer.Layer<CoreSearchStructuredStore, never, CoreDatabase>;
+  ) => Layer.Layer<CoreSearchStructuredStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext>;
   readonly makeInMemoryCoreSearchProjectionStore: typeof makeInMemoryCoreSearchProjectionStore;
   readonly makeInMemoryCoreSearchStructuredSearch: typeof makeInMemoryCoreSearchStructuredSearch;
   readonly makeTestDatabaseFromClient: typeof makeTestDatabaseFromClient;
 }
 
 export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(function* makeStructuredFixture({
+  facetDictionaryBinding,
   makeCoreSearchProjectionStoreLive,
   makeCoreSearchStructuredStoreLive,
   makeInMemoryCoreSearchProjectionStore,
@@ -148,17 +152,22 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     const storefrontId = switched ? 'store-two' : lexicalScopeInput.storefrontId;
     lexicalScope = Schema.decodeSync(LexicalScopeSchema)({ ...lexicalScopeInput, storefrontId });
   };
+  const slice = { lexicalScope: () => lexicalScope, profile: () => profile };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
-    structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+    structured: facetDictionaryBinding === undefined ? slice : { ...slice, facetDictionaryBinding },
     validateCoverage: () => Effect.void,
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey: projection.writerModuleKey,
   };
   const registrations = [registration];
   const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
-  const database = Layer.succeed(CoreDatabase, { executor });
+  // The stores grant and check through the enrolled database identities, as each runtime host provides them.
+  const database = Layer.merge(
+    Layer.succeed(CoreDatabase, { executor }),
+    Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+  );
   const stores = Layer.merge(
     makeCoreSearchProjectionStoreLive(registrations),
     makeCoreSearchStructuredStoreLive(registrations),

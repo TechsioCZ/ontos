@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { ActionRuntime, ContextAccessLive, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { ResolveExternalSubjectResultSchema } from '@app/core-runtime/auth/external-identity-contracts';
@@ -113,7 +111,7 @@ const issuedFixtureExpiry = Effect.fn('EnrollmentAccountFixture.issuedExpiry')(f
 
 const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
-/** All DDL and fixture data are rolled back, including when an assertion fails. */
+/** All fixture data are rolled back, including when an assertion fails. */
 it.live('persists immutable credential-free registration and admits only exact live scoped account bindings', () =>
   Effect.scoped(
     Effect.gen(function* registrationAccountAcceptance() {
@@ -123,7 +121,7 @@ it.live('persists immutable credential-free registration and admits only exact l
       const admin = yield* makeTestDatabaseFromClient(client, commerceCustomerContextRelations);
       const tenantId = yield* randomId;
       const legalEntityId = yield* randomId;
-      const attemptId = yield* randomId;
+      const originatorId = yield* randomId;
       const partyId = yield* randomId;
       const bindingId = yield* randomId;
       const authBindingId = yield* randomId;
@@ -141,37 +139,66 @@ it.live('persists immutable credential-free registration and admits only exact l
           const execute = (statement: Parameters<typeof transaction.execute>[0]) =>
             transaction.execute(statement, 'objects');
           return Effect.gen(function* registrationTransaction() {
-            const existing = yield* execute(
-              sql`select exists(select 1 from information_schema.columns where table_schema = 'commerce_customer_context' and table_name = 'portal_enrollment_attempts' and column_name = 'retail_registration') as installed`,
-            );
-            if (
-              Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ installed: Schema.Boolean })))(existing)[0]
-                ?.installed !== true
-            ) {
-              const migration = readFileSync(
-                new URL('../../drizzle/20261023123000_retail-enrollment-registration/migration.sql', import.meta.url),
-                'utf-8',
-              );
-              for (const statement of migration.split('--> statement-breakpoint')) {
-                yield* execute(sql.raw(statement));
-              }
-            }
-            const authorityMigration = readFileSync(
-              new URL(
-                '../../drizzle/20261023233000_retail-enrollment-binding-authority/migration.sql',
-                import.meta.url,
-              ),
-              'utf-8',
-            );
-            for (const statement of authorityMigration.split('--> statement-breakpoint')) {
-              yield* execute(sql.raw(statement));
-            }
+            // Exercise the installed routines and grants, without replacing them with older migration bodies.
+            yield* execute(sql`set local role ontos_runtime`);
             yield* execute(
-              sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+              sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
             );
-            yield* execute(sql`insert into commerce_customer_context.portal_enrollment_attempts
-        (portal_enrollment_attempt_id, tenant_id, target_legal_entity_id, journey, intent_key, intent_digest, composition_revision, created_by_principal_id, state, authentication_namespace_id, subject_type, provider_subject_id)
-        values (${attemptId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL_SELF_ENROLLMENT', ${attemptId}, ${'a'.repeat(64)}, ${ENROLLMENT_TEST_COMPOSITION_REVISION}, ${principalId}::uuid, 'COMPLETE', 'ontos.commerce.portal.better-auth.v1', 'user', ${subject})`);
+            const created = yield* execute(sql`
+              select portal_enrollment_attempt_id from commerce_customer_context.create_portal_enrollment_attempt(
+                ${tenantId}::uuid, ${originatorId}::uuid, ${principalId}::uuid, 'RETAIL_SELF_ENROLLMENT'::text,
+                ${originatorId}::text, ${'a'.repeat(64)}::text, null::uuid, ${legalEntityId}::uuid, null::text,
+                ${ENROLLMENT_TEST_COMPOSITION_REVISION}::text)`);
+            const [{ portal_enrollment_attempt_id: attemptId }] = Schema.decodeUnknownSync(
+              Schema.NonEmptyArray(
+                Schema.Struct({ portal_enrollment_attempt_id: Schema.String.check(Schema.isUUID()) }),
+              ),
+            )(created);
+            const write = (
+              body: string,
+              seller = legalEntityId,
+              actor = principalId,
+              originator = originatorId,
+              tenant = tenantId,
+            ) =>
+              execute(
+                sql`select * from commerce_customer_context.write_retail_enrollment_registration(
+                  ${tenant}::uuid, ${attemptId}::uuid, ${seller}::uuid, ${actor}::uuid, ${originator}::uuid, ${body}::text)`,
+              );
+            const refused = Effect.fnUntraced(function* refused(operation: ReturnType<typeof write>) {
+              yield* execute(sql`savepoint registration_identity`);
+              const result = yield* operation.pipe(Effect.result);
+              yield* execute(sql`rollback to savepoint registration_identity`);
+              yield* execute(sql`release savepoint registration_identity`);
+              expect(Result.isFailure(result)).toBe(true);
+            });
+            yield* refused(write(registration, yield* randomId));
+            yield* refused(write(registration, legalEntityId, yield* randomId));
+            yield* refused(write(registration, legalEntityId, principalId, yield* randomId));
+            yield* refused(write(registration, legalEntityId, principalId, originatorId, yield* randomId));
+            yield* refused(
+              write(
+                JSON.stringify({ displayName: 'Real Customer', email: 'real@example.test', password: yield* randomId }),
+              ),
+            );
+            yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
+            yield* refused(write(registration));
+            yield* execute(sql`select set_config('ontos.legal_entity_id', '', true)`);
+            expect(yield* write(registration)).toEqual([{ written: true }]);
+            yield* write(registration);
+            yield* refused(write(JSON.stringify({ displayName: 'Changed Customer', email: 'real@example.test' })));
+            const read = () =>
+              execute(
+                sql`select * from commerce_customer_context.read_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid)`,
+              );
+            expect(yield* read()).toEqual([]);
+            yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
+            expect(yield* read()).toEqual([{ registration: JSON.parse(registration) }]);
+            yield* execute(sql`reset role`);
+            yield* execute(sql`update commerce_customer_context.portal_enrollment_attempts
+              set state = 'COMPLETE', authentication_namespace_id = 'ontos.commerce.portal.better-auth.v1',
+                  subject_type = 'user', provider_subject_id = ${subject}::text
+              where tenant_id = ${tenantId}::uuid and portal_enrollment_attempt_id = ${attemptId}::uuid`);
             yield* execute(
               sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
             );
@@ -195,28 +222,8 @@ it.live('persists immutable credential-free registration and admits only exact l
         values (${tenantId}::uuid, ${attemptId}::uuid, ${operation.owner}, ${operation.transition}, ${yield* randomId}::uuid, ${'b'.repeat(64)}, ${principalId}::uuid, 'SUCCEEDED', now(), ${operation.result})`);
             }
             yield* execute(sql`set local role ontos_runtime`);
-            const write = (body: string) =>
-              execute(
-                sql`select * from commerce_customer_context.write_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid, ${body})`,
-              );
-            yield* write(registration);
-            yield* write(registration);
-            const stored = yield* execute(
-              sql`select * from commerce_customer_context.read_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid)`,
-            );
-            expect(stored).toEqual([{ registration: JSON.parse(registration) }]);
-            yield* execute(sql`savepoint changed_registration`);
-            const changedRegistration = yield* write(
-              JSON.stringify({ displayName: 'Changed Customer', email: 'real@example.test' }),
-            ).pipe(Effect.result);
-            yield* execute(sql`rollback to savepoint changed_registration`);
-            expect(Result.isFailure(changedRegistration)).toBe(true);
-            yield* execute(sql`savepoint credential_registration`);
-            const credentialRegistration = yield* write(
-              JSON.stringify({ displayName: 'Real Customer', email: 'real@example.test', password: yield* randomId }),
-            ).pipe(Effect.result);
-            yield* execute(sql`rollback to savepoint credential_registration`);
-            expect(Result.isFailure(credentialRegistration)).toBe(true);
+            // A selected seller does not let the runtime reopen a completed registration.
+            yield* refused(write(registration));
             const account = (
               lookupTenant = tenantId,
               lookupLegalEntity = legalEntityId,
@@ -241,15 +248,7 @@ it.live('persists immutable credential-free registration and admits only exact l
               expect(Result.isFailure(result)).toBe(true);
             }
             yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
-            expect(
-              yield* execute(
-                sql`select * from commerce_customer_context.read_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid)`,
-              ),
-            ).toEqual([]);
-            yield* execute(sql`savepoint foreign_registration`);
-            const foreignRegistration = yield* write(registration).pipe(Effect.result);
-            yield* execute(sql`rollback to savepoint foreign_registration`);
-            expect(Result.isFailure(foreignRegistration)).toBe(true);
+            expect(yield* read()).toEqual([]);
             yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
             yield* execute(sql`reset role`);
             // Bindings now persist only final owner access states; intermediate states must not fit the table.
@@ -366,6 +365,13 @@ it.live('admits the new provider account immediately after verification and one 
         fixture.admin
           .transaction((transaction) =>
             Effect.gen(function* removeProfileFixture() {
+              // Enrollment grants the portal permissions, whose append-only transitions reference the binding with
+              // ON DELETE RESTRICT; they drop first, outside their append-only trigger.
+              yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
+              yield* transaction.execute(
+                sql`delete from commerce_customer_context.retail_portal_permission_grant_transitions where tenant_id = ${tenantId}::uuid`,
+                'objects',
+              );
               yield* transaction.execute(
                 sql`delete from commerce_customer_context.retail_portal_profile_bindings where tenant_id = ${tenantId}::uuid`,
                 'objects',

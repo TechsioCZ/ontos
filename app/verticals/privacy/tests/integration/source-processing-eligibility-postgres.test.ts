@@ -1,7 +1,13 @@
-import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
-import { privacyRegistration } from '../../vertical.registration.ts';
-import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Option, Schema } from 'effect';
+import {
+  ActiveApplicationCompositionService,
+  OwnerAuthorizationOverlay,
+  failClosedOwnerAuthorizationOverlay,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -24,17 +30,37 @@ import {
 import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
+import { privacySubjectsPartyProviderComposition } from '../support/party-provider-composition.fixture.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
 
 it.live('checks exact current source processing through governed Read and native Privacy ledgers', () =>
   Effect.gen(function* nativeSourceProcessing() {
-    yield* TestClock.setTime(new Date('2026-11-07T12:00:00.000Z').getTime());
-    const native = yield* makeNativeReadTestContext({
-      access: 'allowed',
-      contextPermissions: ['privacy.core.source-processing-eligibility.read'],
-      moduleId: 'privacy.core',
-      ownerFixtureRetention: 'retain-complete-context',
-    }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
+    // PostgreSQL checks the delegated Read's composition expiry against its own clock.
+    yield* TestClock.setTime(yield* Clock.Clock.defaultValue().currentTimeMillis);
+    const { applicationComposition, expectedDeployment, ownerRegistration, snapshot } =
+      yield* privacySubjectsPartyProviderComposition;
+    const { connections } = yield* makeIsolatedNativeDatabaseFixture({
+      compositionSnapshot: snapshot,
+      mode: 'schema-only',
+      purpose: 'implementation-1752-privacy-admission',
+    });
+    const native = yield* makeNativeReadTestContext(
+      {
+        access: 'allowed',
+        connections: {
+          admin: { connectionString: Redacted.make(connections.admin.connectionString) },
+          runtime: { connectionString: Redacted.make(connections.runtime.connectionString) },
+        },
+        contextPermissions: ['privacy.core.source-processing-eligibility.read'],
+        expectedDeployment,
+        moduleId: 'privacy.core',
+        ownerFixtureRetention: 'retain-complete-context',
+      },
+      ownerRegistration,
+    ).pipe(
+      Effect.provideService(ActiveApplicationCompositionService, applicationComposition),
+      Effect.provideService(OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay),
+    );
     const crypto = yield* SecureRandom.SecureRandom;
     const nextId = () => crypto.uuidV4();
     const { tenantId } = native.principal;
@@ -146,11 +172,23 @@ it.live('checks exact current source processing through governed Read and native
         }),
       )
       .pipe(Effect.provide(native.layer));
-    const read = (contexts = [fixture.context], input: SourceProcessingEligibilityRequest = fixture.request) =>
+    const party = Option.getOrThrow(
+      Option.fromUndefinedOr(snapshot.composition.modules.find((module) => module.moduleId === 'party.registry')),
+    );
+    const delegated = trustVerifiedGatewayPrincipalContext(native.principal, snapshot.composition.revision, undefined, {
+      ...party.deployment,
+      principalId,
+    });
+    const read = (
+      contexts = [fixture.context],
+      input: SourceProcessingEligibilityRequest = fixture.request,
+      principal = delegated,
+    ) =>
       native.runtime
         .runRead({
+          audience: expectedDeployment.appId,
           input,
-          principal: native.principal,
+          principal,
           registration: sourceProcessingEligibilityRead,
           transport: { correlationId: `source-processing:${input.source?.occurrenceId ?? 'native-owner'}` },
         })
@@ -161,6 +199,10 @@ it.live('checks exact current source processing through governed Read and native
             ConfigProvider.fromUnknown({ ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: JSON.stringify(contexts) }),
           ),
         );
+    expect(yield* read([fixture.context], fixture.request, native.principal)).toMatchObject({
+      outcome: 'DENIED',
+      reason: 'AUTHORITY_NOT_CURRENT',
+    });
     expect((yield* read()).outcome).toBe('ALLOWED');
     const foreignRequest = { ...fixture.request, source: { ...fixture.request.source, issuer: 'foreign:issuer' } };
     expect((yield* read([{ ...fixture.context, request: foreignRequest }], foreignRequest)).outcome).toBe('DENIED');
@@ -470,5 +512,10 @@ it.live('checks exact current source processing through governed Read and native
     expect(sourceBridge.preTarget.items.map((item) => item.protectionId)).toContain(
       sourceBridge.admittedProtection.protectionId,
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer), Effect.provide(TestClock.layer())),
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.provide(NodeCrypto.layer),
+    Effect.provide(TestClock.layer()),
+  ),
 );

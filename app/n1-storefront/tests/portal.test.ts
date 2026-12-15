@@ -88,7 +88,6 @@ describe("email verification and enrollment continuation", () => {
       { state: "unconfirmed" },
       { state: "anonymous" },
       { email: "a@example.com", name: "A", state: "admitted" },
-      { methods: [], state: "mfa" },
     ];
     for (const value of terminal) {
       expect(canResumePortalEnrollment(value)).toBe(false);
@@ -171,18 +170,20 @@ describe("N1 portal channel", () => {
       }),
     ).toBe(false);
   });
-  it.effect("keeps passwords out of idempotency and adds only server-owned seller identity", () =>
-    Effect.gen(function* enrollmentEnvelope() {
-      const input = yield* Schema.decodeUnknownEffect(PortalRegistrationSchema)(registration);
-      const key = portalEnrollmentIdempotencyKey(input.requestId);
-      expect(key).not.toContain(input.password);
-      expect(key).toBe(`n1-enrollment:${registration.requestId}`);
-      const body = enrollmentBody(input, "n1-seller");
-      expect(body.sellingLegalEntityId).toBe("n1-seller");
-      expect(body.journey).toBe("RETAIL_SELF_ENROLLMENT");
-      expect(body).not.toHaveProperty("passwordConfirmation");
-      expect(body).not.toHaveProperty("requestId");
-    }),
+  it.effect(
+    "keeps passwords out of idempotency and states no seller: the access token names it",
+    () =>
+      Effect.gen(function* enrollmentEnvelope() {
+        const input = yield* Schema.decodeUnknownEffect(PortalRegistrationSchema)(registration);
+        const key = portalEnrollmentIdempotencyKey(input.requestId);
+        expect(key).not.toContain(input.password);
+        expect(key).toBe(`n1-enrollment:${registration.requestId}`);
+        const body = enrollmentBody(input);
+        expect(body).not.toHaveProperty("sellingLegalEntityId");
+        expect(body.journey).toBe("RETAIL_SELF_ENROLLMENT");
+        expect(body).not.toHaveProperty("passwordConfirmation");
+        expect(body).not.toHaveProperty("requestId");
+      }),
   );
   it.effect("rejects a provider-only session as malformed customer admission", () =>
     Effect.gen(function* providerIsNotCustomer() {

@@ -20,12 +20,6 @@ import {
 } from '../../vertical.runtime-declaration.ts';
 import { EshopsPage } from '../../src/routes/[lang]/prodej/eshopy/page.tsx';
 import { MarketDetailPage } from '../../src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx';
-import { assortmentFixtureMarketAssociationRead } from '../../src/api/assortment-fixture-market-association.read.ts';
-import { currentMarketCatalogRead } from '../../src/api/current-market-catalog.read.ts';
-import { eligibleMarketTuplesRead } from '../../src/api/eligible-market-tuples.read.ts';
-import { resolveCommerceMarketRead } from '../../src/api/resolve-commerce-market.read.ts';
-import { verifyMarketEligibilityV1Read } from '../../src/api/verify-market-eligibility-v1.read.ts';
-import { pricingCurrentMarketEvidenceRead } from '../../src/api/pricing-current-market-evidence.read.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -44,22 +38,18 @@ describe('Market backend declaration and full publication', () => {
     }
     const backendWorkers = getVerticalRuntimeOutboxWorkers(backendRegistration);
     const fullWorkers = getVerticalRuntimeOutboxWorkers(registration);
-    expect(backendWorkers).toHaveLength(6);
+    expect(backendWorkers).toHaveLength(0);
     expect(fullWorkers).toHaveLength(backendWorkers.length);
     for (const [index, worker] of backendWorkers.entries()) {
       expect(worker).toBe(fullWorkers[index]);
     }
-    const reads = [
-      assortmentFixtureMarketAssociationRead,
-      currentMarketCatalogRead,
-      eligibleMarketTuplesRead,
-      resolveCommerceMarketRead,
-      verifyMarketEligibilityV1Read,
-      pricingCurrentMarketEvidenceRead,
-    ];
-    expect(declaration.reads).toHaveLength(reads.length);
-    for (const [index, read] of reads.entries()) {
-      expect(declaration.reads?.[index]).toBe(read);
+    // The backend declaration states every private Read the full registration runs, each one required.
+    const reads = declaration.reads ?? [];
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(() =>
+        defineVerticalRuntimeRegistration({ ...declaration, reads: reads.filter((entry) => entry !== read) }),
+      ).toThrow();
     }
     for (const binding of runtimeManifest.publicSurface.operationContracts ?? []) {
       expect([...declaration.actions, ...(declaration.reads ?? [])]).toContain(binding.registration);
@@ -90,6 +80,7 @@ describe('Market backend declaration and full publication', () => {
         'resourceTypes',
         'search',
         'shellContributions',
+        'staffSearch',
       ]),
     );
     expect(manifest.publicSurface.api).toEqual(runtimeManifest.publicSurface.api);

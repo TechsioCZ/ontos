@@ -14,7 +14,7 @@ import {
   PARTY_CONTACT_VALUE_READ,
   deployedInvitationOwner,
 } from '../../verticals/commerce-customer-context/tests/support/invitation-owner-deployment.ts';
-import partyRegistryApi from '../../verticals/party-registry/api/index.ts';
+import { invitationPartyRegistry } from './support/invitation-party-registry.mts';
 import { ultramodernApiMarker as partyRegistryMarker } from '../../verticals/party-registry/shared/ultramodern-build.ts';
 
 /**
@@ -54,10 +54,7 @@ it.live(
             realm: yield* makeCounterpartyInvitationRealm(seeded, counterpartyId),
             snapshot,
           },
-          Effect.acquireRelease(
-            Effect.sync(() => partyRegistryApi.createHandler()),
-            (api) => Effect.promise(async () => await api.dispose()),
-          ).pipe(Effect.map((api) => (request: Request) => Effect.promise(async () => await api.handler(request)))),
+          invitationPartyRegistry,
         );
         const { fixture, realm, runAction } = deployment;
         const { tenantId } = realm;

@@ -94,7 +94,7 @@ const valueTenant = (value: DiscoveryFacetValue): string | undefined => {
   }
   return value.kind === 'brand' ? value.brandRef.tenantId : undefined;
 };
-const valuesFitKey = (key: DiscoveryFacetKey, values: readonly DiscoveryFacetValue[]): boolean =>
+export const valuesFitKey = (key: DiscoveryFacetKey, values: readonly DiscoveryFacetValue[]): boolean =>
   values.every((value) =>
     isAttributeKey(key) ? value.kind !== 'category' && value.kind !== 'brand' : value.kind === key.kind,
   );

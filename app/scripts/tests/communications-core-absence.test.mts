@@ -24,6 +24,8 @@ const COMMUNICATIONS_CONTRACTS_PACKAGE = '@app/communications-contracts';
 const COMMUNICATIONS_APP_ID = 'communications';
 const SHELL_APP_ID = 'shell-super-app';
 const EMAIL_DELIVERY_PACKAGE = '@app/email-delivery';
+/** The demo's committed-state mail dispatcher, its transports and receipts, built on the transport above. */
+const EMAIL_DISPATCH_PACKAGE = '@app/email-dispatch';
 const MESSAGING_ADAPTER_PACKAGE = '@app/messaging-adapter';
 const COMMUNICATIONS_DIRECTORY = 'verticals/communications';
 
@@ -93,8 +95,9 @@ it('keeps Core and Shell free of Communications and retains only the demo staff 
     const dependencies = declaredDependencies(directory);
     expect([directory, dependencies.has(COMMUNICATIONS_PACKAGE)]).toEqual([directory, false]);
     expect([directory, dependencies.has(COMMUNICATIONS_CONTRACTS_PACKAGE)]).toEqual([directory, false]);
-    // Demo's staff e-mail API predates Communications and remains Shell-owned.
-    expect([directory, dependencies.has(EMAIL_DELIVERY_PACKAGE)]).toEqual([directory, directory === SHELL_DIRECTORY]);
+    // Demo's staff e-mail API predates Communications and remains Shell-owned, over the demo dispatch package.
+    expect([directory, dependencies.has(EMAIL_DELIVERY_PACKAGE)]).toEqual([directory, false]);
+    expect([directory, dependencies.has(EMAIL_DISPATCH_PACKAGE)]).toEqual([directory, directory === SHELL_DIRECTORY]);
     expect([directory, dependencies.has(MESSAGING_ADAPTER_PACKAGE)]).toEqual([directory, false]);
   }
 });
@@ -103,7 +106,8 @@ it('never imports Communications source from Core or Shell and pins demo staff m
   for (const directory of leanCoreAndStaffDirectories) {
     expect(importsOf(directory, COMMUNICATIONS_PACKAGE)).toEqual([]);
     expect(importsOf(directory, COMMUNICATIONS_CONTRACTS_PACKAGE)).toEqual([]);
-    expect(importsOf(directory, EMAIL_DELIVERY_PACKAGE).toSorted()).toEqual(
+    expect(importsOf(directory, EMAIL_DELIVERY_PACKAGE)).toEqual([]);
+    expect(importsOf(directory, EMAIL_DISPATCH_PACKAGE).toSorted()).toEqual(
       directory === SHELL_DIRECTORY
         ? [
             'apps/shell-super-app/api/email/http-error-seam.ts',
@@ -306,27 +310,26 @@ it('keeps the Communications contracts schema-only and independent of the deploy
  */
 const EMAIL_TRANSPORT_DIRECTORY = 'packages/email-delivery';
 const MESSAGING_ADAPTER_DIRECTORY = 'packages/messaging-adapter';
+/** The demo's mail dispatch package, the one demo-only dependent of the transport. */
+const EMAIL_DISPATCH_DIRECTORY = 'packages/email-dispatch';
 /**
- * Demo-only dependents of the email transport, all older than Communications: the workspace root runs the demo email
- * dispatcher, the Shell owns the demo staff e-mail API, and three demo modules read their own delivery receipts.
+ * Demo-only dependents of the dispatch package, all older than Communications: the workspace root runs the demo email
+ * dispatcher, the Shell owns the demo staff e-mail API, Commerce Portal Auth sends through its platform transport, and
+ * three demo modules read their own delivery receipts.
  */
 const DEMO_EMAIL_DEPENDENTS = [
   '.',
   SHELL_DIRECTORY,
+  REVIEWED_SOURCE_WORKER_DEPENDENT,
   'verticals/facility-operations',
   'verticals/finance-billing',
   'verticals/merchandise',
 ] as const;
-/** The demo email dispatcher the workspace root runs: the only scripts that reach the transport. */
-const DEMO_EMAIL_DISPATCHER_SOURCES = [
-  'scripts/demo/email-dispatcher/main.mts',
-  'scripts/demo/email-dispatcher/runtime.test.mts',
-  'scripts/demo/email-dispatcher/tidy-inbox.mts',
-];
 const REVIEWED_EMAIL_DEPENDENTS = EffectArray.sort(
-  [MESSAGING_ADAPTER_DIRECTORY, REVIEWED_SOURCE_WORKER_DEPENDENT, COMMUNICATIONS_DIRECTORY, ...DEMO_EMAIL_DEPENDENTS],
+  [MESSAGING_ADAPTER_DIRECTORY, REVIEWED_SOURCE_WORKER_DEPENDENT, COMMUNICATIONS_DIRECTORY, EMAIL_DISPATCH_DIRECTORY],
   Order.String,
 );
+const REVIEWED_DISPATCH_DEPENDENTS = EffectArray.sort([...DEMO_EMAIL_DEPENDENTS], Order.String);
 /** Only the Communications deployment composes the Messaging Adapter; it is infrastructure of that one owner. */
 const REVIEWED_ADAPTER_DEPENDENTS = [COMMUNICATIONS_DIRECTORY] as const;
 const dependentsOf = (packageName: string, declared: readonly (readonly [string, ReadonlySet<string>])[]) =>
@@ -408,9 +411,10 @@ const reachingOutside = (guarded: Guarded, allowed: readonly string[]) => {
     .filter((file) => reaches(guarded, file, readFileSync(path.join(appRoot, file), 'utf-8')));
 };
 
-it('lets only Commerce Portal Auth, Communications, the Messaging Adapter and the demo mail owners depend on the email transport', () => {
+it('lets only Commerce Portal Auth, Communications, the Messaging Adapter and the demo dispatch package depend on the email transport', () => {
   const declared = declaredByPackage();
   expect(dependentsOf(EMAIL_DELIVERY_PACKAGE, declared)).toEqual(REVIEWED_EMAIL_DEPENDENTS);
+  expect(dependentsOf(EMAIL_DISPATCH_PACKAGE, declared)).toEqual(REVIEWED_DISPATCH_DEPENDENTS);
   // the negative case: a module that starts to depend on the transport is reported
   const added = ['verticals/fictional-sender', new Set([EMAIL_DELIVERY_PACKAGE])] as const;
   expect(dependentsOf(EMAIL_DELIVERY_PACKAGE, [...declared, added])).toEqual(
@@ -418,10 +422,10 @@ it('lets only Commerce Portal Auth, Communications, the Messaging Adapter and th
   );
 });
 
-it('lets no other workspace package or script than the demo email dispatcher reach the email transport', () => {
+it('lets no other workspace package or script reach the email transport', () => {
   expect(
     reachingOutside(EMAIL_TRANSPORT, [...REVIEWED_EMAIL_DEPENDENTS, EMAIL_TRANSPORT_DIRECTORY]).toSorted(),
-  ).toEqual(DEMO_EMAIL_DISPATCHER_SOURCES);
+  ).toEqual([]);
 });
 
 /**

@@ -1,0 +1,118 @@
+import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import type { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+import { Effect, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import type { HttpServerRequest } from 'effect/http';
+
+import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import {
+  forwardCustomerChange,
+  markIdempotentReplay,
+  publicAction,
+  storefrontChannelBoundaryLive,
+} from './channel-gateway.ts';
+import { ownerChangeCause, ownerJson } from './owner-json.ts';
+import { shopperAccount } from './storefront-shopper.ts';
+
+/*
+ * Demo divergence (demo/sales-crm only), see the contract `storefront-orders.ts`: the edge places the order once with
+ * Merchandise's storefront order Action, as itself relaying the Storefront client. An order naming a customer is placed
+ * only for the account the presented portal session proves.
+ */
+
+export const storefrontOrdersChannelEntrypoint = defineTenantModuleEntrypoint({
+  access: 'write',
+  authorization: { kind: 'authenticated_principal' },
+  entrypointKey: 'commerce.storefront-api.api.storefront-orders',
+  moduleKey: 'commerce.storefront-api',
+  role: 'api',
+});
+
+type PlaceStorefrontOrderPayload = typeof PlaceStorefrontOrderPayloadSchema.Type;
+
+/** Merchandise's Action answer: the records it wrote and the storefront order result, which alone is answered. */
+const PlacedOrderAnswerSchema = Schema.Struct({
+  entityIds: Schema.Array(Schema.String.pipe(Schema.brand('MerchandiseEntityId'))),
+  storefrontOrder: StorefrontOrderResultSchema,
+});
+
+/** Merchandise parked the order for approval: nothing is placed until someone approves it. */
+const ProposalAnswerSchema = Schema.TaggedStruct('ActionProposalAccepted', {});
+
+/** A placed order is one of the records the Action wrote; any other outcome wrote none. */
+const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerSchema.Type) => {
+  const written: readonly string[] = entityIds;
+  return storefrontOrder.outcome === 'PLACED' || storefrontOrder.outcome === 'REPLAYED'
+    ? storefrontOrder.orderId !== undefined && written.includes(storefrontOrder.orderId)
+    : written.length === 0 && storefrontOrder.orderId === undefined;
+};
+
+/** A guest order names no customer; one that does names exactly the proven account and, if any, its Party. */
+const admitCustomer = (
+  { command }: PlaceStorefrontOrderPayload,
+  request: HttpServerRequest.HttpServerRequest,
+  channel: StorefrontPublicChangeChannelContext,
+) => {
+  const namedAccount: string | undefined = command.customerAccountId;
+  const namedParty: string | undefined = command.partyId;
+  if (namedAccount === undefined && namedParty === undefined) {
+    return Effect.void;
+  }
+  return shopperAccount(channel, request).pipe(
+    Effect.flatMap((account) => {
+      const provenAccount: string = account.id;
+      const provenParty: string = account.partyId;
+      return namedAccount === provenAccount && (namedParty === undefined || namedParty === provenParty)
+        ? Effect.void
+        : channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
+    }),
+  );
+};
+
+const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrder(
+  {
+    payload,
+    request,
+  }: { readonly payload: PlaceStorefrontOrderPayload; readonly request: HttpServerRequest.HttpServerRequest },
+  channel: StorefrontPublicChangeChannelContext,
+) {
+  yield* admitCustomer(payload, request, channel);
+  const answer = yield* forwardCustomerChange(
+    channel,
+    ownerJson(channel, {
+      answer: Schema.Union([PlacedOrderAnswerSchema, ProposalAnswerSchema]),
+      body: payload,
+      idempotencyKey: channel.change.idempotencyKey,
+      method: 'POST',
+      owner: 'merchandise',
+      path: '/merchandise/actions/place-storefront-order',
+    }),
+    ownerChangeCause,
+  );
+  if (Schema.is(ProposalAnswerSchema)(answer)) {
+    return yield* channel.refuse({ code: 'ACTION_APPROVAL_REQUIRED' });
+  }
+  if (!provesOutcome(answer)) {
+    return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  }
+  if (answer.storefrontOrder.outcome === 'REPLAYED') {
+    yield* markIdempotentReplay;
+  }
+  return answer.storefrontOrder;
+});
+
+export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
+  commerceStorefrontApiApi,
+  'storefront-orders',
+  (handlers) =>
+    handlers.handle(
+      'place',
+      publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place' }, placeOrder),
+    ),
+).pipe(
+  Layer.provide(storefrontChannelBoundaryLive(storefrontOrdersChannelEntrypoint)),
+  Layer.provide(FetchHttpClient.layer),
+);

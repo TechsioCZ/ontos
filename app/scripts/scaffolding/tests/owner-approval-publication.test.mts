@@ -12,7 +12,7 @@ import {
   hasOwnerActionApprovalPublication,
   inspectOwnerActionApprovalMount,
   inspectOwnerApprovalApiType,
-} from '../../generated-governed-http-boundary.mts';
+} from '../../owner-action-approval-boundary.mts';
 import {
   OWNER_APPROVAL_AUTHENTICATION_SUPPORT_IMPORT,
   acceptOwnedRedemptionReexport,
@@ -186,12 +186,7 @@ it('refuses duplicate, substituted and developer-authored authentication import 
   }
 });
 
-const inspect = (owner: string, root: string, inputs: ReadonlyMap<string, string> = sources) =>
-  inspectOwnerActionApprovalMount(sourceOf(owner, sharedFile), root, owner, {
-    ownerPath: path.dirname(ownerFile(owner, 'vertical.manifest.ts')),
-    rootFile: ownerFile(owner, rootFile),
-    sources: inputs,
-  });
+const inspect = (owner: string, root: string) => inspectOwnerActionApprovalMount(sourceOf(owner, sharedFile), root);
 
 it('publishes the original platform API in both the native value and explicit owner group union', () => {
   for (const owner of ['catalog', 'inventory']) {
@@ -306,88 +301,6 @@ it('preserves original owner technical redemption reexports without accepting al
   }
 });
 
-it('follows an owner database reexport only to its original immutable native Layer and service', () => {
-  for (const [owner, relative] of [
-    [partyOwner, 'src/db/client.ts'],
-    [priceGroupOwner, 'src/database/client.ts'],
-  ] as const) {
-    const adapterFile = ownerFile(owner, redemptionFile);
-    const adapter = sources.get(adapterFile) ?? '';
-    const exported = parseOwnedRedemptionReexport(adapter);
-    expect(exported).toBeDefined();
-    if (exported === undefined) {
-      return;
-    }
-    const targetFile = path.resolve(path.dirname(adapterFile), exported.file);
-    const target = sources.get(targetFile) ?? '';
-    const databaseFile = ownerFile(owner, relative);
-    const database = sources.get(databaseFile) ?? '';
-    for (const changed of [
-      database.replace('Layer.effect(', 'foreign.effect('),
-      database.replace('extends Context.Service<', 'extends Foreign.Service<'),
-      `${database}\nfunction shadow(Layer) {}\n`,
-      database.replace(`@app/${owner}/`, '@app/foreign/'),
-    ]) {
-      expect(changed).not.toBe(database);
-      const context = {
-        ...redemptionContext(owner, targetFile),
-        sources: new Map([...sources, [databaseFile, changed]]),
-      };
-      expect(hasOwnedRedemptionReexportTarget(adapter, target, owner, exported.names, context)).toBe(false);
-    }
-  }
-});
-
-it('requires original native database pool and scoped redemption service constructors', () => {
-  for (const [owner, changes] of [
-    [
-      'crm',
-      [
-        (source: string) => source.replace("from '@effect/sql-pg'", "from './foreign-client.ts'"),
-        (source: string) => source.replace('PgClient.layerFrom(', 'foreignLayerFrom('),
-        (source: string) => `${source}\nfunction shadow(PgClient) {}\n`,
-      ],
-    ],
-    [
-      cartOwner,
-      [
-        (source: string) => source.replace('Effect.map(({ executor })', 'foreign.map(({ executor })'),
-        (source: string) => source.replace('extends Context.Service<', 'extends Foreign.Service<'),
-        (source: string) =>
-          source.replace('@app/commerce-cart/auth/gateway-assertion-redemption-runtime/', '@app/foreign/auth/'),
-        (source: string) =>
-          source.replace(
-            'export const gatewayAssertionRedemptionPgClient = Effect.gen(',
-            'export const gatewayAssertionRedemptionPgClient = foreign.gen(',
-          ),
-      ],
-    ],
-  ] as const) {
-    const file = ownerFile(owner, redemptionFile);
-    const source = sources.get(file) ?? '';
-    const reexported = parseOwnedRedemptionReexport(source);
-    expect(reexported).toBeDefined();
-    if (reexported === undefined) {
-      return;
-    }
-    const targetFile = path.resolve(path.dirname(file), reexported.file);
-    const target = sources.get(targetFile) ?? '';
-    for (const change of changes) {
-      const changed = change(target);
-      expect(changed).not.toBe(target);
-      expect(
-        hasOwnedRedemptionReexportTarget(
-          source,
-          changed,
-          owner,
-          reexported.names,
-          redemptionContext(owner, targetFile),
-        ),
-      ).toBe(false);
-    }
-  }
-});
-
 it.effect('rejects a physical redemption target outside the original owner even with copied native provenance', () =>
   withCreatedFixture(Effect.promise(async () => await mkdtemp(path.join(tmpdir(), 'owner-redemption-'))))((root) =>
     Effect.gen(function* escapedOwnerRedemptionFixture() {
@@ -403,25 +316,6 @@ it.effect('rejects a physical redemption target outside the original owner even 
   ),
 );
 
-it("binds main's typed Party runtime factory declaration to its executed rest tuple before publication", () => {
-  const owner = 'party-registry';
-  const root = consolidateOwnerApprovalAuthenticationImport(sourceOf(owner, rootFile));
-  const declaration =
-    'export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArguments) => PartyRegistryApiRuntime = (\n  ...args\n) => {';
-  expect(root).toContain(declaration);
-  expect(inspect(owner, root)).toEqual({ kind: 'mounted' });
-  for (const forged of [
-    declaration.replace('(...args: PartyRegistryApiRuntimeArguments)', '(...args: UnrelatedArguments)'),
-    declaration.replace('=> PartyRegistryApiRuntime =', '=> PartyRegistryApiRuntime | undefined ='),
-    declaration.replace('(\n  ...args\n) => {', '(\n  ...foreignArgs\n) => {'),
-    declaration.replace('(\n  ...args\n) => {', '(\n  ...args: UnrelatedArguments\n) => {'),
-    declaration.replace('export const makePartyRegistryApiRuntime:', 'const makePartyRegistryApiRuntime:'),
-  ]) {
-    expect(forged).not.toBe(declaration);
-    expect(inspect(owner, root.replace(declaration, forged)), forged).toMatchObject({ kind: 'invalid' });
-  }
-});
-
 for (const owner of owners) {
   it(`proves the actual executed ${owner} approval handler and original owner provider before publication`, () => {
     const original = sourceOf(owner, rootFile);
@@ -435,13 +329,7 @@ it('does not publish an absent readonly handler or an unused platform factory', 
   expect(
     inspect('crm', sourceOf('crm', rootFile).replaceAll('makeOwnerActionApproveHandler', 'unusedPlatformFactory')).kind,
   ).toBe('invalid');
-  expect(
-    inspectOwnerActionApprovalMount('', '', 'availability', {
-      ownerPath: '/workspace/availability',
-      rootFile: '/workspace/availability/api/index.ts',
-      sources: new Map(),
-    }),
-  ).toEqual({ kind: 'absent' });
+  expect(inspectOwnerActionApprovalMount('', '')).toEqual({ kind: 'absent' });
 });
 
 it('rejects foreign, shadowed, replaced and duplicate approval authority in the actual ordinary root', () => {
@@ -466,17 +354,9 @@ it('rejects foreign, shadowed, replaced and duplicate approval authority in the 
       `HttpApiBuilder.group(crmApi, \`ownerActionApprovals\`, (handlers) => handlers),\n    ${boundOwnerApprovalGroup}`,
     ),
     `${root}\nconst second = HttpApiBuilder.group(crmApi, \`ownerActionApprovals\`, (handlers) => handlers);\n`,
-    root.replace('access/approvals/owner-runtime', 'access/approvals/foreign-runtime'),
     root.replace(
       'authenticateOperationPrincipal as authenticateOwnerApprovalPrincipal',
       'foreignAuthentication as authenticateOwnerApprovalPrincipal',
-    ),
-    root.replace('../vertical.runtime-declaration.ts', '../foreign.runtime-declaration.ts'),
-    root.replace('../shared/ultramodern-build.ts', '../shared/foreign-build.ts'),
-    root.replace('GovernedReadLayer.provideMerge(ownerActionApprovalsLive),', ''),
-    root.replace(
-      'GovernedReadLayer.provideMerge(ownerActionApprovalsLive),',
-      'GovernedReadLayer.provideMerge(ownerActionApprovalsLive), GovernedReadLayer.provideMerge(ownerActionApprovalsLive),',
     ),
     root.replace('GovernedReadLayer.provide(governedActionRuntimeLive),', 'GovernedReadLayer.provide(unboundRuntime),'),
     root.replace(
@@ -484,109 +364,12 @@ it('rejects foreign, shadowed, replaced and duplicate approval authority in the 
       'GovernedReadLayer.provide(ForeignSchemaErrorLive),',
     ),
     root.replace('GovernedReadLayer.provide(OwnerActionApprovalSchemaErrorLive),', ''),
-    `${root}\nownerActionApprovalsLive = foreignProvider;\n`,
     `${root}\nfunction shadow(authenticateOwnerApprovalPrincipal) {}\n`,
-    `${root}\n({ ownerActionApprovalsLive } = foreignProvider);\n`,
     `${root}\nfunction shadow(GovernedReadLayer) {}\n`,
   ]) {
     expect(invalid).not.toBe(root);
     expect(inspect(owner, invalid).kind).toBe('invalid');
   }
-});
-
-it('retains the exact tuple position, original caller provider and disjoint merge in custom roots', () => {
-  const owner = 'commerce-market-catalog';
-  const root = consolidateOwnerApprovalAuthenticationImport(sourceOf(owner, rootFile));
-  for (const invalid of [
-    root.replace('ActionRuntime | OwnerActionApprovals', 'ActionRuntime | ForeignApprovals'),
-    root.replace(
-      'actionRuntime: Layer.Layer',
-      'extraActionRuntime: Layer.Layer<ActionRuntime | OwnerActionApprovals>, actionRuntime: Layer.Layer',
-    ),
-    root.replace('productionActionRuntimeLive,\n', 'unboundActionRuntimeLive,\n'),
-    root.replaceAll('Layer.provideMerge(ownerActionApprovalsLive),', 'Layer.provideMerge(foreignApprovalsLive),'),
-    root.replace(
-      '  const actionPrincipalVerifierLive =',
-      '  function shadow(governedActionRuntimeLive) {}\n  const actionPrincipalVerifierLive =',
-    ),
-    `${root}\nproductionActionRuntimeLive = foreignProvider;\n`,
-  ]) {
-    expect(invalid).not.toBe(root);
-    expect(inspect(owner, invalid).kind).toBe('invalid');
-  }
-  const party = partyOwner;
-  const providerFile = ownerFile(party, 'api/party-registry-production-layers.ts');
-  const original = sources.get(providerFile) ?? '';
-  const changed = original.replace('makeOwnerActionApprovalsLive(', 'foreignOwnerApprovals(');
-  expect(changed).not.toBe(original);
-  const modified = new Map([...sources, [providerFile, changed]]);
-  expect(inspect(party, consolidateOwnerApprovalAuthenticationImport(sourceOf(party, rootFile)), modified).kind).toBe(
-    'invalid',
-  );
-});
-
-it('distinguishes the actual native Service type annotation from a runtime write or a counterfeit tag', () => {
-  const owner = customerContextOwner;
-  const file = ownerFile(owner, 'src/enrollment/orchestration/prepared-owner-authority.ts');
-  const original = sources.get(file) ?? '';
-  const typeAnnotation = "const service: CommerceEnrollmentPreparedOwnerCapability['Service'] =";
-  expect(original).toContain(typeAnnotation);
-  const root = sourceOf(owner, rootFile);
-  for (const changed of [
-    original.replace(typeAnnotation, "const service = CommerceEnrollmentPreparedOwnerCapability['Service'] ="),
-    `${original}\nCommerceEnrollmentPreparedOwnerCapability['Service'] = foreign;\n`,
-    `${original}\nconst unrelated = { value: CommerceEnrollmentPreparedOwnerCapability['Service'] = foreign };\n`,
-    original.replace(
-      '@app/commerce-customer-context/enrollment/orchestration/prepared-owner-authority/CommerceEnrollmentPreparedOwnerCapability',
-      '@app/core-runtime/access/approvals/owner-runtime/OwnerActionApprovals',
-    ),
-    original.replace("from 'effect'", "from './foreign-effect.ts'"),
-  ]) {
-    expect(changed).not.toBe(original);
-    expect(inspect(owner, root, new Map([...sources, [file, changed]])).kind).toBe('invalid');
-  }
-});
-
-it('rejects mutable native service keys and unproved or cyclic layer factories', () => {
-  const owner = customerContextOwner;
-  const file = ownerFile(owner, 'src/services/pricing-purchase-context-owner-authority.ts');
-  const original = sources.get(file) ?? '';
-  const keyDeclaration = 'const pricingPurchaseContextVerificationServiceKey =';
-  expect(original).toContain(keyDeclaration);
-  for (const changed of [
-    original.replace(keyDeclaration, 'let pricingPurchaseContextVerificationServiceKey ='),
-    `${original}\npricingPurchaseContextVerificationServiceKey = foreign;\n`,
-    `${original}\nfunction shadow(Context) {}\n`,
-  ]) {
-    expect(changed).not.toBe(original);
-    expect(inspect(owner, sourceOf(owner, rootFile), new Map([...sources, [file, changed]])).kind).toBe('invalid');
-  }
-  const pricing = 'pricing';
-  const factoryFile = ownerFile(pricing, 'src/integrations/current-pricing-decision-owner-final-fence.ts');
-  const factory = sources.get(factoryFile) ?? '';
-  const call = 'makePricingCurrentDecisionOwnerFinalFenceGatewaysLive()';
-  expect(factory).toContain(call);
-  for (const changed of [
-    factory.replace(call, 'makePricingCurrentDecisionOwnerFinalFenceGatewaysLive({})'),
-    `${factory}\nmakePricingCurrentDecisionOwnerFinalFenceGatewaysLive = foreign;\n`,
-    `${factory}\nfunction shadow(Layer) {}\n`,
-  ]) {
-    expect(changed).not.toBe(factory);
-    expect(inspect(pricing, sourceOf(pricing, rootFile), new Map([...sources, [factoryFile, changed]])).kind).toBe(
-      'invalid',
-    );
-  }
-  const crm = 'crm';
-  const root = sourceOf(crm, rootFile);
-  const cyclic = `${root.replace(
-    'GovernedReadLayer.provide(governedActionRuntimeLive),',
-    'GovernedReadLayer.provide(cycleA),',
-  )}
-const cycleA = cycleB.pipe(GovernedReadLayer.provide(ownerActionApprovalsLive));
-const cycleB = cycleA.pipe(GovernedReadLayer.provide(ownerActionApprovalsLive));
-`;
-  expect(cyclic).not.toBe(root);
-  expect(inspect(crm, cyclic).kind).toBe('invalid');
 });
 
 for (const owner of owners) {

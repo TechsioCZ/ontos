@@ -311,6 +311,7 @@ const testPermittedSource = (app: SourceApp, workload: string) =>
       expect(requirement).toBeDefined();
       expect(request).toEqual({
         audience: request.audience,
+        callingAppId: 'commerce-customer-context',
         legalEntityScope: 'subject',
         requestCorrelation: scope.correlationId,
         subject: {

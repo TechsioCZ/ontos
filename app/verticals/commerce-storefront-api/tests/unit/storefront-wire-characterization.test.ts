@@ -17,6 +17,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * THESE TESTS PIN FROZEN BEHAVIOUR (srar lane 01, audit T3-27). The Storefront REST interface cannot change, so each
@@ -121,6 +122,7 @@ interface WireOptions {
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: WireOptions = {}) {
+  yield* handOverEdgeModuleCredential;
   let delegations = 0;
   const composition = yield* makeApplicationCompositionSnapshotFixture(
     ['commerce-storefront-api'],
@@ -228,7 +230,6 @@ const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: W
   const runtime = makeCommerceStorefrontApiApiRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
-    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(options.deadlineMillis ?? defaultDeadlineMillis),
   });
@@ -449,6 +450,8 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
           }
         }
       }).pipe(Effect.scoped),
+    // Nine complete edge runtimes, each over its own signing Shell, outlast the default budget of one wire.
+    { timeout: 15_000 },
   );
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>

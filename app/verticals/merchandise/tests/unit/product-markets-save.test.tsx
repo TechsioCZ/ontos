@@ -22,9 +22,9 @@ import {
   ManageMarketsActionConflictProblemSchema,
 } from '../../shared/apis/manage-markets-action.ts';
 import type { ManageMarketsPayloadSchema } from '../../shared/apis/manage-markets-action.ts';
-import { MarketIdSchema } from '../../shared/domain/market-offers.ts';
-import type { ProductMarket } from '../../shared/domain/market-offers.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MarketsPanel } from '../../src/routes/[lang]/provoz/produkty/product-markets.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 

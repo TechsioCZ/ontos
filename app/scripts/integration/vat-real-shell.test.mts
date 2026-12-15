@@ -90,7 +90,7 @@ import { taxModuleKey } from '../demo/stage-tenant-modules.mts';
 import { encodeModuleCredentialHandover } from '../zerops/module-credentials.mts';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { lineVatOf } from '../../verticals/finance-billing/shared/domain/line-vat.ts';
-import { PlaceStorefrontOrderPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
+import { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { ApplyCommandPayloadSchema } from '../../verticals/finance-billing/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization } from '../../verticals/finance-billing/src/api/apply-command-action-client.ts';
 import { executeVatChoicesWithAuthorization } from '../../verticals/finance-billing/src/api/vat-choices-client.ts';

@@ -5,8 +5,9 @@ import { Schema } from 'effect';
 import { searchProjectionInvalidations, searchProjectionRebuilds } from '../../db/schema.ts';
 import { CoreSearchChangeKeySchema } from '../projection.ts';
 import type { CoreSearchProjectionUnit, CoreSearchGenerationProgressSchema } from '../projection.ts';
-import { CoreSearchDigestSchema, CoreSearchRevisionSchema } from '../structured/contracts.ts';
+import { CoreSearchDigestSchema, CoreSearchRevisionSchema, coreSearchStableJson } from '../structured/contracts.ts';
 import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './contracts.ts';
+import type { FacetManifest } from '../structured/facet-manifest.ts';
 import type { CoreSearchCoveredActivation, CoreSearchStagingPatch } from './contracts.ts';
 
 type StagingTarget = Pick<CoreSearchStagingPatch, 'generationKey'> & CoreSearchProjectionUnit;
@@ -24,7 +25,9 @@ export const CatchUpStoredPatchReceiptSchema = Schema.Struct({
 });
 export type CatchUpStoredPatchReceipt = typeof CatchUpStoredPatchReceiptSchema.Type;
 
-type StagingProgress = Pick<typeof CoreSearchGenerationProgressSchema.Type, 'digest' | 'documentCount'>;
+type StagingProgress = Pick<typeof CoreSearchGenerationProgressSchema.Type, 'digest' | 'documentCount'> & {
+  readonly facetManifest?: FacetManifest;
+};
 
 const unitPredicate = (
   table: typeof searchProjectionInvalidations | typeof searchProjectionRebuilds,
@@ -68,12 +71,12 @@ export const catchUpPatchReceiptStatement = (target: StagingTarget, receipt: Cat
         )
       returning ${staging}`;
 
-/** Update only count and digest, preserving receipts, page progress, and the begin fences. */
+/** Update count, digest and staged live terms together, preserving receipts, page progress and the begin fences. */
 export const catchUpStagingProgressStatement = (target: StagingTarget, progress: StagingProgress): SQL =>
   sql`update ${searchProjectionRebuilds}
       set staging_json = ${staging} || jsonb_build_object(
         'digest', ${progress.digest}::text, 'documentCount', ${progress.documentCount}::bigint
-      )
+      )${progress.facetManifest === undefined ? sql`` : sql` || ${coreSearchStableJson({ facetManifest: progress.facetManifest })}::jsonb`}
       where ${stagingPredicate(target)}
       returning ${staging}`;
 

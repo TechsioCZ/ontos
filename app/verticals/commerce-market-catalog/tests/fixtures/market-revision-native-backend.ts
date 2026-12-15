@@ -30,6 +30,7 @@ import {
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
@@ -101,6 +102,7 @@ import {
 } from '../../api/index.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionLive,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
@@ -670,6 +672,8 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
     const redemptionContext = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration)),
       ),
     );
@@ -740,6 +744,8 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       Effect.provideService(AccessDecisionGate, Context.get(accessEnforcementContext, AccessDecisionGate)),
       Effect.provideService(CoreSearchQueryRuntime, Context.get(searchContext, CoreSearchQueryRuntime)),
       Effect.provideContext(redemptionContext),
+      // The Market Actions' staff entries are recorded nowhere here: the native revision proves other facts.
+      withUnrecordedStaffWrites,
     );
     const configured = defineEffectBff({
       api: runtime.api,

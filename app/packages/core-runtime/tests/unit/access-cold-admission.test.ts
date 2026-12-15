@@ -1,10 +1,8 @@
-import { Effect, Option, Ref, Result } from 'effect';
+import { Effect, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import type { DecisionAuthorityPort } from '../../src/access/decision/authority.ts';
-import { checkAsOfProjection } from '../../src/access/decision/engine.ts';
+import { checkAsOf } from '../../src/access/decision/engine.ts';
 import type { AccessCheckItem, DecisionCheckPort } from '../../src/access/decision/engine.ts';
-import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { toCheckBulkRequest } from '../../src/access/decision/spicedb-check-port.ts';
 import { atLeastAsFreshAs } from '../../src/permissions/client.ts';
 import { openSharedCheckSnapshot } from '../../src/access/enforcement/shared-check-snapshot.ts';
@@ -30,20 +28,6 @@ const recordingCheck = Effect.gen(function* recordingCheckEffect() {
   return { asked, check };
 });
 
-const unused = () => Effect.die('the token test reads no intent');
-
-const authorityWith = (token: DecisionAuthorityPort['readProjectionToken']): DecisionAuthorityPort => {
-  const base: DecisionAuthorityPort = {
-    readCells: unused,
-    readCellsMany: unused,
-    readCompanyOwnership: unused,
-    readConnection: unused,
-    readScope: unused,
-    readTeamIds: unused,
-  };
-  return token === undefined ? base : { ...base, readProjectionToken: token };
-};
-
 it('asks the engine at least as fresh as the projection token, and fully consistent without one', () => {
   const fresh = toCheckBulkRequest([ITEM], atLeastAsFreshAs('GhUKEzE3MzM5'));
   expect(fresh.consistency?.requirement).toEqual({
@@ -56,25 +40,12 @@ it('asks the engine at least as fresh as the projection token, and fully consist
   });
 });
 
-it.effect('reads the tenant token when the engine is asked and passes it on', () =>
+it.effect("passes the token the decision's own read saw to every engine call, and none without one", () =>
   Effect.gen(function* tokenFlows() {
     const { asked, check } = yield* recordingCheck;
-    yield* checkAsOfProjection(authorityWith(Effect.succeed(Option.some('token-after-revocation'))), check).checkBulk([
-      ITEM,
-    ]);
-    yield* checkAsOfProjection(authorityWith(Effect.succeed(Option.none())), check).checkBulk([ITEM]);
+    yield* checkAsOf(check, 'token-after-revocation').checkBulk([ITEM]);
+    yield* checkAsOf(check).checkBulk([ITEM]);
     expect(yield* Ref.get(asked)).toEqual(['token-after-revocation', undefined]);
-  }),
-);
-
-it.effect('answers unavailable when the token cannot be read, never a staler snapshot', () =>
-  Effect.gen(function* unreadableToken() {
-    const { asked, check } = yield* recordingCheck;
-    const answer = yield* Effect.result(
-      checkAsOfProjection(authorityWith(Effect.fail(accessDecisionUnavailable('down'))), check).checkBulk([ITEM]),
-    );
-    expect(Result.isFailure(answer)).toBe(true);
-    expect(yield* Ref.get(asked)).toEqual([]);
   }),
 );
 

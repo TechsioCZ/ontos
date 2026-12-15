@@ -29,7 +29,7 @@ import type {
 } from '../../verticals/commerce-market-catalog/shared/market-contracts.ts';
 import { ManageMarketsPayloadSchema } from '../../verticals/merchandise/shared/actions/manage-markets.ts';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../verticals/merchandise/shared/apis/records.ts';
-import type { MarketCurrency, MarketOfferMode } from '../../verticals/merchandise/shared/domain/market-offers.ts';
+import type { MarketCurrency, MarketOfferMode } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,

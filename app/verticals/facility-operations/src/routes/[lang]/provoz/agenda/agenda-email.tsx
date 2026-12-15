@@ -1,6 +1,6 @@
 // S13 e-mail notifications: provider state and delivery receipts from the Shell-owned public client.
-import { getEmailProvider, listEmailDeliveries } from '@app/email-delivery/receipt-client';
-import type { EmailDeliveryReceiptSchema, EmailProviderViewSchema } from '@app/email-delivery/receipt-api';
+import { getEmailProvider, listEmailDeliveries } from '@app/email-dispatch/receipt-client';
+import type { EmailDeliveryReceiptSchema, EmailProviderViewSchema } from '@app/email-dispatch/receipt-api';
 import { DateTime, Effect, Option, Schedule } from 'effect';
 import { useEffect, useState } from 'react';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';

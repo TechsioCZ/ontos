@@ -12,19 +12,22 @@ import { GET as verifyEmail } from "@/app/commerce-customer-context-api/api/port
 import { portalCookie, registrationInput } from "@/ontos/account";
 import { nextRequest } from "../support/next-request";
 import {
-  RELAY_PATH,
   TEST_ACCESS_TOKEN,
   TOKEN_PATH,
-  relayedAnswer,
-  relayedRequest,
   stubStorefrontClient,
   tokenAnswer,
 } from "../support/owner-relay";
+import {
+  STOREFRONT_API_PREFIX,
+  edgeAnswer,
+  isRouteRequest,
+  routeCallOf,
+} from "../support/storefront-api";
 
 const origin = "http://localhost:3070";
 const sellingLegalEntityId = "71000000-0000-4000-8000-000000000024";
-/** Where the owner requests below are shown: the realm's own paths, under a stand-in base. */
-const ownerBase = "/commerce-customer-context";
+/** Where the route requests below are shown: the Storefront API's own paths, under a stand-in host. */
+const ownerBase = "/storefront/v1";
 const disconnect = Symbol("disconnect after receiving credentials");
 let ownerAnswer: (
   request: Request,
@@ -44,27 +47,25 @@ const requestAt = (requests: readonly Request[], index = 0) => {
   return request;
 };
 
-/** The request the portal realm receives for one relayed owner request, as the edge sends it. */
+/** One Storefront API route request as the test reads it: the shopper's portal cookies as `cookie`. */
 const ownerRequestOf = async (request: Request) => {
-  const relayed = await relayedRequest(request.clone());
+  const call = await routeCallOf(request);
   const headers = new Headers({ "content-type": "application/json" });
-  if (relayed.cookie !== null) {
-    headers.set("cookie", relayed.cookie);
+  if (call.cookie !== null) {
+    headers.set("cookie", call.cookie);
   }
-  if (relayed.origin !== null) {
-    headers.set("origin", relayed.origin);
+  if (call.origin !== null) {
+    headers.set("origin", call.origin);
   }
-  if (relayed.idempotencyKey !== undefined) {
-    headers.set("idempotency-key", relayed.idempotencyKey);
+  if (call.idempotencyKey !== null) {
+    headers.set("idempotency-key", call.idempotencyKey);
   }
-  const init: RequestInit = { headers, method: relayed.method };
-  if (relayed.body !== undefined) {
-    init.body = JSON.stringify(relayed.body);
+  const init: RequestInit = { headers, method: call.method };
+  if (call.body !== undefined) {
+    init.body = JSON.stringify(call.body);
   }
-  return {
-    owner: relayed,
-    request: new Request(`http://owner.test${ownerBase}${relayed.path}`, init),
-  };
+  const path = new URL(request.url).pathname.slice(STOREFRONT_API_PREFIX.length);
+  return { request: new Request(`http://owner.test${ownerBase}${path}`, init) };
 };
 
 const answerRequest = async (request: Request) => {
@@ -72,14 +73,10 @@ const answerRequest = async (request: Request) => {
   if (path === TOKEN_PATH) {
     return tokenAnswer();
   }
-  if (path === RELAY_PATH) {
+  if (isRouteRequest(request)) {
     issuerRequests.push(request.clone());
-    const { owner, request: sent } = await ownerRequestOf(request);
-    if (
-      request.headers.get("authorization") !== `Bearer ${TEST_ACCESS_TOKEN}` ||
-      owner.owner !== "commerce-customer-context" ||
-      !owner.path.startsWith("/api/")
-    ) {
+    const { request: sent } = await ownerRequestOf(request);
+    if (request.headers.get("authorization") !== `Bearer ${TEST_ACCESS_TOKEN}`) {
       return Response.json({ code: "STOREFRONT_AUTHENTICATION_FAILED" }, { status: 403 });
     }
     ownerRequests.push(sent.clone());
@@ -87,7 +84,7 @@ const answerRequest = async (request: Request) => {
       return streamedRelay();
     }
     const answer = await ownerAnswer(sent);
-    return answer === disconnect ? disconnect : await relayedAnswer(answer);
+    return answer === disconnect ? disconnect : await edgeAnswer(answer);
   }
   return Response.json({ code: "unexpected_path" }, { status: 404 });
 };
@@ -307,18 +304,14 @@ describe("owner-backed customer account transport", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ outcome: "ENROLLMENT_STARTED" });
     const sent = requestAt(ownerRequests, 0);
-    const issuedBody = Result.getOrThrow(
-      decodeJsonObject(await requestAt(issuerRequests, 0).json()),
-    );
-    expect(issuedBody.owner).toBe("commerce-customer-context");
-    expect(new URL(sent.url).pathname).toBe(`${ownerBase}/api/portal-auth/enrollment/start`);
+    expect(new URL(sent.url).pathname).toBe(`${ownerBase}/customer-enrollments`);
+    // The seller is the one the storefront's access token names; the edge states it to the realm.
     expect(await sent.json()).toEqual({
       displayName: "Real Customer",
       email: "real@example.test",
       journey: "RETAIL_SELF_ENROLLMENT",
       password: registration.password,
       phone: registration.phone,
-      sellingLegalEntityId,
     });
     const { headers } = sent;
     expect(headers.get("cookie")).toBe("commerce-portal.session_token=customer");
@@ -379,7 +372,7 @@ describe("owner-backed customer account transport", () => {
   it("exposes only the typed verification-required code for a rejected login", async () => {
     ownerAnswer = () =>
       Response.json(
-        { code: "verification_required", providerSubjectId: "private", token: "private" },
+        { code: "PORTAL_EMAIL_UNVERIFIED", providerSubjectId: "private", token: "private" },
         { status: 403 },
       );
     const response = await submit({
@@ -395,8 +388,8 @@ describe("owner-backed customer account transport", () => {
     expect(response.headers.getSetCookie()).toEqual([]);
   });
   it.each([
-    [403, "enrollment_rejected"],
-    [404, "attempt_not_found"],
+    [403, "ACTION_PERMISSION_DENIED"],
+    [404, "CUSTOMER_ENROLLMENT_NOT_FOUND"],
   ])("offers account recovery after a registration refusal (%s, %s)", async (status, code) => {
     ownerAnswer = () => Response.json({ code, detail: "private provider detail" }, { status });
     const response = await submit(registration);
@@ -411,7 +404,7 @@ describe("owner-backed customer account transport", () => {
     try {
       ownerAnswer = () =>
         Response.json(
-          { code: "enrollment_unavailable", detail: "private provider detail" },
+          { code: "ACTION_SERVICE_UNAVAILABLE", detail: "private provider detail" },
           { status: 503 },
         );
       const response = await submit(registration);
@@ -420,7 +413,7 @@ describe("owner-backed customer account transport", () => {
         message: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",
       });
       expect(warning).toHaveBeenCalledWith("[ontos] registration failed at Commerce", {
-        code: "enrollment_unavailable",
+        code: "ACTION_SERVICE_UNAVAILABLE",
         status: 503,
       });
     } finally {
@@ -441,7 +434,7 @@ describe("owner-backed customer account transport", () => {
     upstream.append("set-cookie", "commerce-portal.session_token=real; HttpOnly; SameSite=Lax");
     upstream.append("set-cookie", "staff.session=not-the-customer-realm; HttpOnly");
     ownerAnswer = (request) =>
-      new URL(request.url).pathname.endsWith("/enrollment/current")
+      new URL(request.url).pathname.endsWith("/portal-account/enrollment")
         ? Response.json({ code: "enrollment_not_found" }, { status: 404 })
         : Response.json(
             {
@@ -495,18 +488,17 @@ describe("owner-backed customer account transport", () => {
       }),
     );
     expect(await response.json()).toEqual({ account, state: "authenticated" });
-    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(
-      `${ownerBase}/api/portal-auth/customer-account`,
-    );
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(`${ownerBase}/portal-account`);
   });
   it("returns anonymous for a revoked session and never invents a customer", async () => {
-    ownerAnswer = () => Response.json({ code: "authentication_failed" }, { status: 401 });
+    // The edge answers a session the realm does not prove as an anonymous shopper.
+    ownerAnswer = () => Response.json({ state: "anonymous" });
     const response = await callRoute(GET, new Request(`${origin}/api/ontos/account`));
     expect(await response.json()).toEqual({ account: null, state: "anonymous" });
   });
   it("answers a signed-in person whose registration is unfinished with its real state, never 5xx", async () => {
     ownerAnswer = (request) =>
-      new URL(request.url).pathname.endsWith("/customer-account")
+      new URL(request.url).pathname.endsWith("/portal-account")
         ? Response.json({ code: "account_disabled" }, { status: 403 })
         : Response.json({ attemptId: "private", revision: 3, state: "VERIFICATION_REQUIRED" });
     const response = await callRoute(
@@ -526,14 +518,14 @@ describe("owner-backed customer account transport", () => {
     const paths: string[] = [];
     ownerAnswer = (request) => {
       const path = new URL(request.url).pathname;
-      paths.push(`${request.method} ${path.slice(path.indexOf("/api/portal-auth"))}`);
-      if (path.endsWith("/sign-in/email")) {
+      paths.push(`${request.method} ${path.slice(ownerBase.length)}`);
+      if (path.endsWith("/portal-sessions")) {
         return Response.json(
           { outcome: "SESSION_CREATED" },
           { headers: { "set-cookie": "commerce-portal.session_token=fresh; HttpOnly" } },
         );
       }
-      if (path.endsWith("/enrollment/current")) {
+      if (path.endsWith("/portal-account/enrollment")) {
         return Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" });
       }
       return Response.json({ revision: 4, state: "IN_PROGRESS" });
@@ -546,9 +538,9 @@ describe("owner-backed customer account transport", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ outcome: "SESSION_CREATED" });
     expect(paths).toEqual([
-      "POST /api/portal-auth/sign-in/email",
-      "GET /api/portal-auth/enrollment/current",
-      "POST /api/portal-auth/enrollment/current/resume",
+      "POST /portal-sessions",
+      "GET /portal-account/enrollment",
+      "POST /portal-account/enrollment/resumptions",
     ]);
     expect(requestAt(ownerRequests, 2).headers.get("cookie")).toBe(
       "commerce-portal.session_token=fresh",
@@ -565,7 +557,7 @@ describe("owner-backed customer account transport", () => {
     "omits malformed enrollment progress without exposing owner metadata (%j)",
     async (progress) => {
       ownerAnswer = (request) =>
-        new URL(request.url).pathname.endsWith("/customer-account")
+        new URL(request.url).pathname.endsWith("/portal-account")
           ? Response.json({ code: "account_disabled" }, { status: 403 })
           : Response.json(progress);
       const response = await callRoute(
@@ -750,7 +742,9 @@ describe("owner-backed customer account transport", () => {
     const events = channel("undici:request:headers");
     const logoutHeaders = Schema.is(
       Schema.Struct({
-        request: Schema.Struct({ path: Schema.Literal(RELAY_PATH) }),
+        request: Schema.Struct({
+          path: Schema.Literal(`${STOREFRONT_API_PREFIX}/portal-sessions/current`),
+        }),
       }),
     );
     const observe = (
@@ -772,10 +766,9 @@ describe("owner-backed customer account transport", () => {
         {
           headers: {
             "content-type": "application/json",
-            "ontos-owner-set-cookies": JSON.stringify([
+            "ontos-portal-set-cookies": JSON.stringify([
               "commerce-portal.session_token=; Max-Age=0; HttpOnly",
             ]),
-            "ontos-owner-status": "200",
           },
         },
       );
@@ -818,7 +811,7 @@ describe("owner-backed customer account transport", () => {
     const response = await submit({ operation: "logout", partyId: "ignored" });
     expect(response.status).toBe(200);
     expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(
-      `${ownerBase}/api/portal-auth/sign-out`,
+      `${ownerBase}/portal-sessions/current`,
     );
     expect(response.headers.getSetCookie()).toEqual([
       "commerce-portal.session_token=; Max-Age=0; HttpOnly",
@@ -844,13 +837,7 @@ describe("verification resend transport", () => {
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get("cache-control")).toBe("no-store");
       const sent = requestAt(ownerRequests, 0);
-      const issuedBody = Result.getOrThrow(
-        decodeJsonObject(await requestAt(issuerRequests, 0).json()),
-      );
-      expect(issuedBody.owner).toBe("commerce-customer-context");
-      expect(new URL(sent.url).pathname).toBe(
-        `${ownerBase}/api/portal-auth/send-verification-email`,
-      );
+      expect(new URL(sent.url).pathname).toBe(`${ownerBase}/email-verification-requests`);
       expect(await sent.json()).toEqual({ email });
       expect(sent.headers.get("cookie")).toBeNull();
     },

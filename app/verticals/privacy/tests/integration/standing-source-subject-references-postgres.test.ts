@@ -1,11 +1,21 @@
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import {
+  DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
+  GATEWAY_ASSERTION_TTL_SECONDS,
+  SupportedGatewayContextClaimsSchema,
+  originalAdmissionCustodyFromClaims,
+} from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import {
+  SourceProcessingEligibilityRequestSchema,
+  sourceProcessingEligibilityOperation,
+} from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
 import {
@@ -36,6 +46,8 @@ import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts
  * here an owner proof always holds, so every denial below is Privacy's own decision.
  */
 const layer = Layer.mergeAll(NodeCrypto.layer, privacyLedgerDatabaseLive);
+const customerRoute = { recordType: 'CUSTOMER', routeRef: '10000000-0000-4000-8000-000000000006' };
+const receiver = { authMethod: 'system', principalId: '10000000-0000-4000-8000-000000000005' } as const;
 
 /** The route also carries the Party target of an export and the personal Symmy intake. */
 const withRouteGrants = (authorization: ReturnType<typeof makeStandingSourceFixture>['authorization']) =>
@@ -50,7 +62,69 @@ const withRouteGrants = (authorization: ReturnType<typeof makeStandingSourceFixt
         targetKinds: [],
       },
     ],
+    principals: [...authorization.principals, receiver],
+    source: { ...authorization.source, recordTypes: [customerRoute.recordType], routeRef: customerRoute.routeRef },
   });
+
+/** The original API principal, Symmy actor and Privacy receiver are distinct on a native route Read. */
+const nativeIntakeCaller = (
+  scope: OperationalScope,
+  request: SourceProcessingEligibilityRequest,
+  evaluatedAt: string,
+  jti: string,
+) => {
+  const { principalId, tenantId } = scope;
+  const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
+  const iat = Date.parse(evaluatedAt) / 1000;
+  const { entrypointKey, schemaVersion } = sourceProcessingEligibilityOperation.provider;
+  const claims = Schema.decodeUnknownSync(SupportedGatewayContextClaimsSchema)({
+    act: { appId: 'symmy-integration', buildMarker: 'fixture', principalId: '10000000-0000-4000-8000-000000000010' },
+    aud: 'privacy',
+    compositionRevision: 'e'.repeat(64),
+    exp: iat + GATEWAY_ASSERTION_TTL_SECONDS,
+    iat,
+    iss: 'fixture',
+    jti,
+    principal: { ...receiver, authContextRef: `job:integration.symmy.route-read:run:${jti}`, tenantId },
+    routeScope: {
+      legalEntityId,
+      nativeReadReceiver: {
+        bindingIncarnation: '10000000-0000-4000-8000-000000000007',
+        enrollmentLegalEntityId: legalEntityId,
+        originalPrincipalId: principalId,
+        originalWorkloadBindingIncarnation: '10000000-0000-4000-8000-000000000008',
+        originalWorkloadKey: 'integration.symmy-admit',
+        requestHash: computeCanonicalValueHash(request),
+        workloadKey: 'privacy.core.source-processing-check',
+      },
+      operations: [{ entrypointKey, schemaVersion }],
+      principalId: receiver.principalId,
+      routeId: '10000000-0000-4000-8000-000000000009',
+      routeKey: 'customersBatch',
+      routeRevision: '1',
+      sourceRouteId: customerRoute.routeRef,
+      sourceRouteRevision: '1',
+      tenantId,
+    },
+    sub: receiver.principalId,
+    targetBuildMarker: 'fixture',
+    ver: DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
+  });
+  if (claims.ver !== DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION) {
+    throw new Error('Expected delegated native route claims');
+  }
+  return trustVerifiedGatewayPrincipalContext(
+    { ...claims.principal, correlationId: scope.correlationId, legalEntityId },
+    claims.compositionRevision,
+    { assertion: Redacted.make('fixture'), audience: claims.aud },
+    claims.act,
+    undefined,
+    claims.routeScope,
+    undefined,
+    undefined,
+    originalAdmissionCustodyFromClaims(claims),
+  );
+};
 
 it.live(
   'keeps a restriction across both subject references and a renewal, and commits no binding by evaluating a use',
@@ -61,12 +135,11 @@ it.live(
       const scope = yield* freshPrivacyLedgerScope('api_key');
       const { principalId, tenantId } = scope;
       const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
-      const caller = (appId: string) =>
-        trustVerifiedGatewayPrincipalContext(scope, 'e'.repeat(64), undefined, {
-          appId,
-          buildMarker: 'fixture',
-          principalId,
-        });
+      const partyCaller = trustVerifiedGatewayPrincipalContext(scope, 'e'.repeat(64), undefined, {
+        appId: 'party-registry',
+        buildMarker: 'fixture',
+        principalId,
+      });
       const subjectRef = (resourceId: string) => ({
         moduleId: 'privacy.core' as const,
         resourceId,
@@ -107,6 +180,7 @@ it.live(
               legalEntityId,
               principalId,
               purposeId: purpose.purposeRef.resourceId,
+              recipientRefs: ['integration.symmy', 'party.registry'],
               responsibilityId: yield* nextId(),
               tenantId,
               versionId,
@@ -154,7 +228,8 @@ it.live(
             return { ...facts, authorization };
           });
           const first = yield* grantRoute();
-          const customer = (recordId: string) => ({ ...first.route, recordId });
+          const customer = (recordId: string) => ({ ...first.route, ...customerRoute, recordId });
+          const occurrence = (recordId: string) => ({ ...customer(recordId), occurrenceId: `occurrence:${recordId}` });
 
           // First contact: each customer is admitted as its own asserted source subject. Nothing else is bound.
           for (const [recordId, subjectId] of [
@@ -182,18 +257,22 @@ it.live(
             });
           }
 
-          const real = yield* sourceProcessingEligibilityServices(transaction, scope);
-          const services: SourceProcessingEligibilityServices = {
-            ...real,
-            // Only targeted external Party proof is replaced here. Targetless processing must still load the real
-            // Privacy subject and validate the admitted role: a CHILD source is not the parent's own source record.
-            subjectExists: (subjectId, request, targetAdmission, admittedAs) =>
-              request.target === null
-                ? real.subjectExists(subjectId, request, targetAdmission, admittedAs)
-                : Effect.succeed(true),
-          };
-          const evaluate = (request: SourceProcessingEligibilityRequest, appId: string) =>
-            evaluateSourceProcessingEligibility(request, caller(appId), services, first.evaluatedAt);
+          const evaluate = Effect.fn('PrivacyTests.evaluateStandingUse')(function* evaluate(
+            request: SourceProcessingEligibilityRequest,
+            caller: OperationalScope,
+          ) {
+            const real = yield* sourceProcessingEligibilityServices(transaction, caller);
+            const services: SourceProcessingEligibilityServices = {
+              ...real,
+              // Only targeted external Party proof is replaced here. Targetless processing must still load the real
+              // Privacy subject and validate the admitted role: a CHILD source is not the parent's own source record.
+              subjectExists: (subjectId, use, targetAdmission, admittedAs) =>
+                use.target?.kind === 'PARTY'
+                  ? Effect.succeed(true)
+                  : real.subjectExists(subjectId, use, targetAdmission, admittedAs),
+            };
+            return yield* evaluateSourceProcessingEligibility(request, caller, services, first.evaluatedAt);
+          });
           const subjectOf = (result: Effect.Success<ReturnType<typeof evaluate>>) => {
             if (result.outcome === 'DENIED') {
               return result.reason;
@@ -203,15 +282,27 @@ it.live(
               ? result.evidence.evaluatedScope.subjectRef.resourceId
               : result.evidence._tag;
           };
-          const intake = (recordId: string, describes: string) =>
-            Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+          const intake = Effect.fn('PrivacyTests.evaluateNativeIntake')(function* intake(
+            recordId: string,
+            describes: string,
+          ) {
+            const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
               consumerModuleId: 'integration.symmy',
               describedSubjectSource: customer(describes),
               operation: 'CUSTOMER_SOURCE_INTAKE',
-              source: { ...customer(recordId), occurrenceId: `occurrence:${recordId}` },
+              source: occurrence(recordId),
               target: null,
             });
-          const processing = (recordId: string) => first.requestFor(recordId, `occurrence:${recordId}`);
+            const caller = nativeIntakeCaller(scope, request, first.evaluatedAt, yield* nextId());
+            return yield* evaluate(request, caller);
+          });
+          const processing = (recordId: string) =>
+            Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+              consumerModuleId: 'party.registry',
+              operation: 'CREATE',
+              source: occurrence(recordId),
+              target: null,
+            });
           const exportOf = (recordId: string, partyId: string) =>
             Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
               ...processing(recordId),
@@ -221,13 +312,12 @@ it.live(
             authorizations.admission(customer(recordId)).pipe(Effect.map(Option.isSome));
 
           // A use of a contact is evaluated for the customer it describes, and evaluating it commits nothing.
-          expect(subjectOf(yield* evaluate(intake('contact:two', 'client:two'), 'symmy-integration'))).toBe(
-            assertedTwo,
-          );
+          expect(subjectOf(yield* intake('contact:two', 'client:two'))).toBe(assertedTwo);
           expect(yield* bound('contact:two')).toBe(false);
-          expect((yield* evaluate(intake('contact:two', 'client:unadmitted'), 'symmy-integration')).outcome).toBe(
-            'DENIED',
-          );
+          expect(yield* intake('contact:two', 'client:unadmitted')).toMatchObject({
+            outcome: 'DENIED',
+            reason: 'AUTHORITY_NOT_CURRENT',
+          });
           expect(yield* bound('contact:two')).toBe(false);
 
           // The restriction is recorded for the asserted source, before the Party owner reconciles the person.
@@ -255,7 +345,7 @@ it.live(
             tenantId,
           });
           // A refused plan leaves no binding behind: the contact of the restricted customer stays unbound.
-          expect(yield* evaluate(intake('contact:one', 'client:one'), 'symmy-integration')).toMatchObject({
+          expect(yield* intake('contact:one', 'client:one')).toMatchObject({
             outcome: 'DENIED',
             reason: 'PROCESSING_NOT_ALLOWED',
           });
@@ -292,17 +382,17 @@ it.live(
           }
           const restrictedEverywhere = Effect.fn('PrivacyTests.restrictedEverywhere')(function* restrictedEverywhere() {
             // The targetless use resolves the asserted source; the export resolves the reconciled Data Subject.
-            expect(yield* evaluate(processing('client:one'), 'party-registry')).toMatchObject({
+            expect(yield* evaluate(processing('client:one'), partyCaller)).toMatchObject({
               outcome: 'DENIED',
               reason: 'PROCESSING_NOT_ALLOWED',
             });
-            expect(yield* evaluate(exportOf('client:one', partyOne), 'party-registry')).toMatchObject({
+            expect(yield* evaluate(exportOf('client:one', partyOne), partyCaller)).toMatchObject({
               outcome: 'DENIED',
               reason: 'PROCESSING_NOT_ALLOWED',
             });
             // The other customer is untouched, through either of its references.
-            expect(subjectOf(yield* evaluate(processing('client:two'), 'party-registry'))).toBe(assertedTwo);
-            expect(subjectOf(yield* evaluate(exportOf('client:two', partyTwo), 'party-registry'))).toBe(reconciledTwo);
+            expect(subjectOf(yield* evaluate(processing('client:two'), partyCaller))).toBe(assertedTwo);
+            expect(subjectOf(yield* evaluate(exportOf('client:two', partyTwo), partyCaller))).toBe(reconciledTwo);
           });
           yield* restrictedEverywhere();
 
@@ -319,7 +409,7 @@ it.live(
             1,
             yield* nextId(),
           );
-          expect(yield* evaluate(processing('client:two'), 'party-registry')).toMatchObject({
+          expect(yield* evaluate(processing('client:two'), partyCaller)).toMatchObject({
             outcome: 'DENIED',
             reason: 'AUTHORITY_NOT_CURRENT',
           });

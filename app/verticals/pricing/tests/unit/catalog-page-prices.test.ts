@@ -979,7 +979,7 @@ const gateFor = (options: {
     authorityFor: () => makeAuthority(authority).port,
     check: makeCheck({ authority }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([gateCompany]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [gateCompany] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(options.kind)) },
     workloadBindings: {
       readWorkloadAuthority: () =>

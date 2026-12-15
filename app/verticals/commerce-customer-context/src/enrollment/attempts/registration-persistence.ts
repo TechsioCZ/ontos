@@ -10,10 +10,10 @@ import {
 import type {
   CommercePortalAccountSubject,
   EnrollmentAttemptId,
-  RetailEnrollmentRegistration,
+  StartEnrollmentAttemptInput,
 } from '../../../shared/enrollment-contracts.ts';
 import type { EnrollmentAttemptScopedRoutineInvoker } from './attempt-persistence.ts';
-import { attemptUnavailable } from './errors.ts';
+import { attemptRejected, attemptUnavailable } from './errors.ts';
 
 const ownerModuleKey = 'commerce.customer-context';
 const writeRegistrationRoutine = defineScopedRoutine({
@@ -21,6 +21,9 @@ const writeRegistrationRoutine = defineScopedRoutine({
   ownerModuleKey,
   parameters: [
     { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'text' },
   ],
@@ -83,10 +86,25 @@ const readAccountPartyRoutine = defineScopedRoutine({
 export const writeRetailEnrollmentRegistration = (
   transaction: EnrollmentAttemptScopedRoutineInvoker,
   attemptId: EnrollmentAttemptId,
-  registration: RetailEnrollmentRegistration,
-) =>
-  Schema.encodeEffect(Schema.fromJsonString(RetailEnrollmentRegistrationSchema))(registration).pipe(
-    Effect.flatMap((encoded) => transaction.invoke(writeRegistrationRoutine, [attemptId, encoded])),
+  start: StartEnrollmentAttemptInput,
+) => {
+  const { retailRegistration: registration, targetLegalEntityId: seller } = start;
+  if (registration === undefined) {
+    return Effect.void;
+  }
+  if (seller === undefined) {
+    return Effect.fail(attemptRejected('The retail registration has no selling entity', attemptId));
+  }
+  return Schema.encodeEffect(Schema.fromJsonString(RetailEnrollmentRegistrationSchema))(registration).pipe(
+    Effect.flatMap((encoded) =>
+      transaction.invoke(writeRegistrationRoutine, [
+        attemptId,
+        seller,
+        start.actorPrincipalId,
+        start.actionInvocationId,
+        encoded,
+      ]),
+    ),
     Effect.mapError((cause) =>
       attemptUnavailable('The retail registration could not be durably recorded', attemptId, cause),
     ),
@@ -96,6 +114,7 @@ export const writeRetailEnrollmentRegistration = (
         : Effect.fail(attemptUnavailable('The retail registration was not recorded', attemptId)),
     ),
   );
+};
 
 export const readRetailEnrollmentRegistration = (
   transaction: EnrollmentAttemptScopedRoutineInvoker,

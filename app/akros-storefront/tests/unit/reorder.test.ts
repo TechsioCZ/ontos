@@ -14,6 +14,7 @@ import { resolveReorder } from "@/ontos/reorder";
 
 import { serveHttp } from "../support/http";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import { nextRequest } from "../support/next-request";
 
 const baseVariantRecord = (id: string) => ({
@@ -229,32 +230,35 @@ describe("POST /api/ontos/account/reorder", () => {
     updatedAt: "2026-11-19T10:00:00.000Z",
   };
   /** The customer's portal realm and merchandise, as the edge relays them. */
-  const owners = ownerDouble((owner) => {
-    if (owner.path === "/api/portal-auth/customer-account") {
-      return owner.cookie === "commerce-portal.session=admitted"
-        ? Response.json({ account, state: "authenticated" })
-        : Response.json({ state: "anonymous" }, { status: 401 });
-    }
-    if (owner.readName !== undefined) {
-      const payload = decodeGatewayRead({ audience: owner.owner, query: owner.query });
-      if (payload.audience === "commerce-market-catalog") {
-        return Response.json({ associations: [], markets: [] });
-      }
-      if (payload.audience === "merchandise") {
-        const view = payload.query?.view;
-        const selection = view?.storefrontCustomerOrders;
-        if (selection !== undefined) {
-          const found =
-            selection.customerAccountId === account.id && selection.orderId === order.id;
-          return Response.json({ orders: found ? [order] : [], totalOrders: found ? 1 : 0 });
+  const owners = storefrontApiDouble(
+    (call) =>
+      Response.json(
+        call.cookie === "commerce-portal.session=admitted"
+          ? { account, state: "authenticated" }
+          : { state: "anonymous" },
+      ),
+    ownerDouble((owner) => {
+      if (owner.readName !== undefined) {
+        const payload = decodeGatewayRead({ audience: owner.owner, query: owner.query });
+        if (payload.audience === "commerce-market-catalog") {
+          return Response.json({ associations: [], markets: [] });
         }
-        if (view?.storefrontCatalog !== undefined) {
-          return Response.json(catalogRecords(variantRecord("a")));
+        if (payload.audience === "merchandise") {
+          const view = payload.query?.view;
+          const selection = view?.storefrontCustomerOrders;
+          if (selection !== undefined) {
+            const found =
+              selection.customerAccountId === account.id && selection.orderId === order.id;
+            return Response.json({ orders: found ? [order] : [], totalOrders: found ? 1 : 0 });
+          }
+          if (view?.storefrontCatalog !== undefined) {
+            return Response.json(catalogRecords(variantRecord("a")));
+          }
         }
       }
-    }
-    return Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 });
-  });
+      return Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 });
+    }),
+  );
   let network: Awaited<ReturnType<typeof serveHttp>>;
   const request = (
     body: { customerAccountId?: string; orderId?: string },
@@ -307,11 +311,14 @@ describe("POST /api/ontos/account/reorder", () => {
     const body = parseReorderResolution(await response.json());
     await network.idle();
     const calls = await relayedCalls(network.requests);
-    const accountRequests = calls.filter(
-      (owner) => owner.path === "/api/portal-auth/customer-account",
+    const accountRequests = await routeCalls(
+      network.requests,
+      (call) => call.route === "GET /portal-account",
     );
-    expect(accountRequests).toHaveLength(1);
-    expect(accountRequests[0]?.cookie).toBe("commerce-portal.session=admitted");
+    // The storefront reads the account it resolves the order for (the edge proves it again behind the orders route).
+    expect(accountRequests.map(({ cookie }) => cookie)).toStrictEqual([
+      "commerce-portal.session=admitted",
+    ]);
     const reads = calls
       .filter((owner) => owner.readName !== undefined)
       .map((owner) => {

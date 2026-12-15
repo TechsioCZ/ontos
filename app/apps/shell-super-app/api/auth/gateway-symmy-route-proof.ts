@@ -1,4 +1,5 @@
 import { GatewayNativeEvidence } from './gateway-native-evidence.ts';
+import { decodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import { LegalEntityContext } from '@app/core-runtime';
 
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -19,6 +20,7 @@ import { gatewayIssuerRefusalReason, issueSymmyGatewayContextAssertion } from '.
 export interface RouteScopeFacts {
   readonly compositionRevision: string;
   readonly principal: TrustedPrincipalContext;
+  readonly routeCode?: string;
   readonly routeJson: string;
   readonly routeKey: RouteRequest['routeKey'];
   readonly sourcePurpose: SourcePurpose;
@@ -105,6 +107,16 @@ export const acquireSymmyRouteScopeProof = Effect.fn('SymmyRouteScope.acquire')(
   readonly routeRequest: RouteRequest;
 }) {
   const { routeRequest, sourcePurpose } = yield* validateSymmyRouteRequest(input);
+  const membership = routeRequest.routeKey === 'customerGroupCustomersBatch';
+  if (membership && routeRequest.code === undefined) {
+    return yield* delegationForbidden('symmy_route_not_admitted')();
+  }
+  const selector =
+    membership && routeRequest.code !== undefined
+      ? yield* decodeSymmySourceSelector(routeRequest.code).pipe(
+          Effect.mapError(delegationForbidden('symmy_route_not_admitted')),
+        )
+      : undefined;
   const principal = yield* validateRoutePrincipal(input.principal, sourcePurpose, routeRequest.routeKey);
   const assertion = yield* issueSymmyGatewayContextAssertion({
     compositionRevision: input.compositionRevision,
@@ -119,17 +131,26 @@ export const acquireSymmyRouteScopeProof = Effect.fn('SymmyRouteScope.acquire')(
     requestCorrelation: input.requestCorrelation,
     routeRequest,
   });
+  // Qualified selectors identify a source; the owner resolves them to a different physical code.
+  if (
+    Predicate.isTagged(selector, 'Legacy') &&
+    route.resolvedCode !== undefined &&
+    route.resolvedCode !== selector.code
+  ) {
+    return yield* delegationForbidden('symmy_route_not_admitted')();
+  }
   yield* validateCompany(route, principal.tenantId);
   const routeJson = yield* encodeSymmyOwnerRoute(route);
+  const facts = {
+    compositionRevision: assertion.compositionRevision,
+    principal: Object.freeze({ ...principal }),
+    routeJson,
+    routeKey: routeRequest.routeKey,
+    sourcePurpose,
+  };
   return new SymmyRouteScopeProofValue(
     routeScopeMintKey,
-    Object.freeze({
-      compositionRevision: assertion.compositionRevision,
-      principal: Object.freeze({ ...principal }),
-      routeJson,
-      routeKey: routeRequest.routeKey,
-      sourcePurpose,
-    }),
+    Object.freeze(selector === undefined ? facts : { ...facts, routeCode: selector.code }),
   );
 });
 

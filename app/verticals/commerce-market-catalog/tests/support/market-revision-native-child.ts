@@ -1,3 +1,6 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { marketStaffIndexUnit } from '../../src/search/market.staff-index.ts';
+import { commerceMarketCatalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { NodeRuntime, NodeSocket, NodeServices } from '@effect/platform-node';
 import { Cause, Config, Effect, FileSystem, Layer, Path, Stream, Schema } from 'effect';
 import { Socket } from 'effect/socket';
@@ -234,7 +237,16 @@ NodeRuntime.runMain(
         return yield* describe;
       }
       const services = yield* Layer.build(marketRevisionNativeServices).pipe(observeStartupFailure('services'));
-      return yield* serve.pipe(Effect.provideContext(services));
+      return yield* serve.pipe(
+        // Market Actions write their staff search entries in their own transactions, as the Market host binds them.
+        Effect.provide(
+          CoreSearchStaffWritersLive({
+            registrations: commerceMarketCatalogStaffSearchDeployment,
+            writerModuleKey: marketStaffIndexUnit.writerModuleKey,
+          }),
+        ),
+        Effect.provideContext(services),
+      );
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
   { disableErrorReporting: true },

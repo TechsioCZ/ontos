@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Match, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
@@ -44,10 +48,25 @@ import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/poli
 import { assortmentDecisionEvidenceRepositoryForScope } from '../../src/services/decision-evidence.repository.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { assortmentRelations } from '../../src/database/schema.ts';
-import { grantRuntimeOwnerTableAccess } from '../support/runtime-owner-access.ts';
+import { assortmentRequestTransactions, identityConnectionString } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases } from '../support/guest-visibility-fixture.ts';
 
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
+/** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
+const requestLogin = Effect.gen(function* requestLogin() {
+  const connections = yield* loadDatabaseIdentityConnections({
+    enrollment: defineDatabaseIdentityEnrollment([]),
+    envPath: '/dev/null',
+  });
+  const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+  const issuer = yield* makeTestPgClient(yield* identityConnectionString(connections, SHELL_GATEWAY_ISSUER_IDENTITY));
+  const request = yield* makeTestPgClient(yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY));
+  const [admin, runtime] = yield* Effect.all(
+    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
+    { concurrency: 1 },
+  );
+  const databases: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return databases;
+});
 
 const historicalEvidenceUnavailable = () =>
   new AssortmentPolicyPersistenceUnavailable({
@@ -60,8 +79,9 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const operationTime = '2030-02-01T00:00:00.000Z';
 const scope = {
-  authContextRef: `job:assortment-decision-set:${randomUUID()}`,
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
@@ -114,19 +134,11 @@ const query = Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)
 it.live('invalidates empty Assortment Candidate and Boundary sets when matching facts are added', () =>
   Effect.scoped(
     Effect.gen(function* decisionSetCurrentnessPostgres() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-      // Owner operations run as the enrolled runtime role, under its row-level security.
-      const ownerDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-      yield* grantRuntimeOwnerTableAccess(yield* makeTestDatabaseFromClient(adminClient, assortmentRelations));
-      const runScoped = <Value, Failure>(
-        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-      ) =>
-        ownerDatabase.transaction((transaction) =>
-          Effect.gen(function* scopedAssortmentOperation() {
-            const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-            return yield* operation(scoped);
-          }),
-        );
+      // Owner operations run as the Assortment request login under a gateway scope grant, as its Actions do.
+      const databases = yield* requestLogin;
+      const runScoped = assortmentRequestTransactions(databases, scope);
+      const { legalEntityId: _seller, ...ruleScope } = scope;
+      const runRule = assortmentRequestTransactions(databases, ruleScope);
 
       const foreignTenantId = randomUUID();
       const foreignQuery = Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
@@ -186,8 +198,8 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
         selector: { kind: 'ALL' },
         stableCode: `decision-set.${tenantId}`,
       });
-      const created = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const created = yield* runRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...createRuleInput,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,
@@ -329,20 +341,21 @@ const audienceKinds = ['SHARED', 'COMMERCE_CUSTOMER_GROUP', 'SUBJECT'] as const;
 /**
  * One audience's retirement scenario. It lives at module scope so its own transaction and read
  * helpers nest from here instead of from inside the `Effect.forEach` body, and it takes the shared
- * Drizzle handle because one client pair serves all three audiences.
+ * request login because one client set serves all three audiences.
  */
 const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSetCurrentness.retirementAudience')(
   function* retirementPreservesAudienceApplicability(
     audienceKind: (typeof audienceKinds)[number],
     audienceIndex: number,
-    database: Effect.Success<ReturnType<typeof makeTestDatabaseFromClient>>,
+    databases: GuestVisibilityDatabases,
   ) {
     const scenarioTenantId = randomUUID();
     const scenarioLegalEntityId = randomUUID();
     const scenarioPrincipalId = randomUUID();
     const scenarioScope = {
-      authContextRef: `job:retirement:${randomUUID()}`,
-      authMethod: 'system',
+      authBindingId: randomUUID(),
+      authContextRef: `better-auth-api-key:${randomUUID()}`,
+      authMethod: 'api_key',
       correlationId: randomUUID(),
       legalEntityId: scenarioLegalEntityId,
       principalId: scenarioPrincipalId,
@@ -378,19 +391,9 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     const afterRetirementAt = '2030-03-01T00:00:01.000Z';
     const beforeEndAt = '2030-03-31T23:59:59.999Z';
     const endedAt = '2030-04-01T00:00:00.000Z';
-    const runScoped = <Value, Failure>(
-      operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-    ) =>
-      database.transaction((transaction) =>
-        Effect.gen(function* retirementScopedOperation() {
-          const scoped = yield* installOperationalScope(
-            transaction,
-            scenarioScope,
-            FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          );
-          return yield* operation(scoped);
-        }),
-      );
+    const runScoped = assortmentRequestTransactions(databases, scenarioScope);
+    const { legalEntityId: _seller, ...ruleScope } = scenarioScope;
+    const runRule = assortmentRequestTransactions(databases, ruleScope);
     const queryAt = (instant: string) =>
       Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
@@ -429,8 +432,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       selector: { kind: 'PRODUCT', productRef: scenarioProduct },
       stableCode: specificCode,
     });
-    const broad = yield* runScoped((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRule({
+    const broad = yield* runRule((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...broadInput,
         actionInvocationId: randomUUID(),
         actorPrincipalId: scenarioPrincipalId,
@@ -444,8 +447,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         return created;
       }),
     );
-    const specific = yield* runScoped((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRule({
+    const specific = yield* runRule((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...specificInput,
         actionInvocationId: randomUUID(),
         actorPrincipalId: scenarioPrincipalId,
@@ -639,8 +642,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       tenantId: scenarioTenantId,
     };
     expect(
-      yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule(retirement),
+      yield* runRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule(retirement),
       ),
     ).toEqual({ retired: true });
     expect(yield* verify(fixedBeforeRetirementProof)).toEqual({ state: 'STALE', version: 1 });
@@ -656,8 +659,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     // the Binding audience, so they are asserted once rather than once per audience.
     if (audienceIndex === 0) {
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule(retirement),
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule(retirement),
         ),
       ).toEqual({ retired: false });
       expect(yield* verify(afterRetirement)).toEqual({ state: 'CURRENT', version: 1 });
@@ -665,8 +668,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         afterRetirement.completeness.evidence.proof,
       );
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).retireRule({
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
             ...retirement,
             reason: 'Changed intent under the same invocation',
           }),
@@ -682,8 +685,8 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         stableRuleRef: retirement.stableRuleRef,
       });
       expect(
-        yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scenarioScope).createRuleRevision({
+        yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: scenarioPrincipalId,
@@ -750,16 +753,13 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
 it.live('preserves Product DENY for every Binding audience after Rule retirement until explicit Binding End', () =>
   Effect.scoped(
     Effect.gen(function* retirementPreservesApplicability() {
-      // One client pair and one Drizzle handle serve every audience; each audience still owns its own
+      // One request login serves every audience; each audience still owns its own
       // tenant, so the three scenarios stay isolated while paying the connection setup once.
-      const { admin, runtime } = yield* testDatabaseClients;
-      // Owner operations run as the enrolled runtime role, under its row-level security.
-      const database = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-      yield* grantRuntimeOwnerTableAccess(yield* makeTestDatabaseFromClient(admin, assortmentRelations));
+      const databases = yield* requestLogin;
       yield* Effect.forEach(
         audienceKinds,
         (audienceKind, audienceIndex) =>
-          retirementPreservesAudienceApplicability(audienceKind, audienceIndex, database),
+          retirementPreservesAudienceApplicability(audienceKind, audienceIndex, databases),
         { concurrency: 1, discard: true },
       );
     }),

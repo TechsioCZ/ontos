@@ -1,8 +1,7 @@
 import { withOwnerOperation } from "./owner-operation";
 import "server-only";
 import { OrderSchema } from "@app/merchandise/contracts/records";
-import type { RecordsViewSchema } from "@app/merchandise/contracts/records";
-import { orderCurrency } from "@app/merchandise/domain/merchandise-model";
+import { orderCurrency } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Effect, Schema } from "effect";
 import type { StorefrontConfiguration } from "./config";
 import { readConfiguration } from "./config";
@@ -13,7 +12,7 @@ import type {
   CustomerOrdersResult,
   CustomerOrdersView,
 } from "./customer-orders";
-import { readOwner } from "./gateway";
+import { readStorefront } from "./gateway";
 import { readOrderedProducts } from "./ordered-product-server";
 import { portalFailureOutcome, readPortalIdentityWithConfiguration } from "./portal-server";
 import type { PortalRequestContext } from "./portal-server";
@@ -25,15 +24,10 @@ export class CustomerOrdersFailure extends Schema.TaggedError<CustomerOrdersFail
 ) {}
 
 const snapshotSchema = Schema.Struct({
-  movements: Schema.Array(Schema.Never),
   orders: Schema.Array(OrderSchema).check(Schema.isMaxLength(50)),
   products: Schema.Array(Schema.Never),
   totalOrders: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
 });
-
-type CustomerOrdersFilter = NonNullable<
-  (typeof RecordsViewSchema.Encoded)["storefrontCustomerOrders"]
->;
 
 /** Project already-owned native data without carrying account, Party or invocation identifiers. */
 const projectCustomerOrder = (order: typeof OrderSchema.Type, includeDetail: boolean) =>
@@ -148,19 +142,15 @@ const readCustomerOrdersSnapshot = (
         return yield* new CustomerOrdersFailure({ state: "unavailable" });
       }
       const pageOffset = selection.offset ?? 0;
-      const baseFilter = {
-        customerAccountId: identity.account.id,
-        offset: pageOffset,
-      } satisfies CustomerOrdersFilter;
-      const filter =
-        requestedOrderId === undefined
-          ? baseFilter
-          : ({ ...baseFilter, orderId: requestedOrderId } satisfies CustomerOrdersFilter);
-      const snapshot = yield* readOwner(
+      const selectors = new URLSearchParams({ offset: String(pageOffset) });
+      if (requestedOrderId !== undefined) {
+        selectors.set("orderId", requestedOrderId);
+      }
+      // The edge proves the account itself, from the portal session, and reads only its orders.
+      const snapshot = yield* readStorefront(
         config,
-        "merchandise",
-        "records",
-        { view: { storefront: true, storefrontCustomerOrders: filter } },
+        `/merchandise/customer-orders?${selectors.toString()}`,
+        undefined,
         snapshotSchema,
         // The edge reads this customer's orders only for the portal session that admits them.
         { shopper: { cookie: request.cookie, origin: request.origin } },

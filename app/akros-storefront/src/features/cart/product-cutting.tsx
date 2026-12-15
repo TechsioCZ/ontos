@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { AKROS_CUT_PILOT } from "@app/merchandise/domain/merchandise-model";
+import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { formatVariantLabel } from "@/lib/product-variant-table";

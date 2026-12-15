@@ -156,15 +156,16 @@ it.effect(
       // Every owner a customer plan reaches registers each call its requirements name, live and on recovery.
       const person = requiredOnlyPlan('customersBatch', contracts, true, enrolling(...personPlan));
       expect(person.refusals).toEqual([]);
-      for (const identity of ['integration', 'executor']) {
-        expect(
-          person.bindings.some(
-            (binding) =>
-              binding.identity === identity &&
-              binding.workloads.includes('commerce.customer-context.source-profile-proof'),
-          ),
-        ).toBe(true);
-      }
+      // Privacy delegates profile proof to the company-scoped SYSTEM receiver, never the API key holder.
+      expect(
+        person.bindings.filter(({ workloads }) => workloads.includes('commerce.customer-context.source-profile-proof')),
+      ).toEqual([expect.objectContaining({ companyScoped: true, identity: 'executor' })]);
+      expect(person.bindings).toContainEqual({
+        companyScoped: true,
+        identity: 'integration',
+        purpose: 'job admission',
+        workloads: ['integration.symmy-admit'],
+      });
       expect(requiredOnly('customersBatch', contracts, enrolling(...personPlan, contact, address))).toEqual([]);
       expect(requiredOnly('customersBatch', contracts, enrolling(...organizationPlan))).toEqual([]);
       expect(
@@ -253,7 +254,9 @@ const statedReads = (): readonly StatedRead[] =>
       ...operations.flatMap((operation) =>
         operation.caller === 'integration' ? [{ kind: 'shell' as const, read: operation, routeKey }] : [],
       ),
-      ...admissionOperations.map((read) => ({ kind: 'admission' as const, read, routeKey })),
+      ...admissionOperations
+        .filter(({ access }) => access === 'read')
+        .map((read) => ({ kind: 'admission' as const, read, routeKey })),
       ...operations.flatMap((operation) =>
         operation.caller === 'executor'
           ? (operation.integrationReads ?? []).map((read) => ({ kind: 'executor' as const, read, routeKey }))

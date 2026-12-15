@@ -29,7 +29,7 @@ import {
 } from '../../shared/apis/change-product-images-action.ts';
 import type { ChangeProductImagesActionProblem } from '../../shared/apis/change-product-images-action.ts';
 import { ManageCatalogActionApi, ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { EshopPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop-panel.tsx';
 import type { StageImage } from '../../src/routes/[lang]/provoz/produkty/product-image-gallery.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';

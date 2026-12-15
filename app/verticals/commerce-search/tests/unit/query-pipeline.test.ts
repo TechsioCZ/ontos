@@ -22,6 +22,7 @@ import { RetrievalRequestSchema } from '@app/core-runtime/search/retrieval/contr
 import {
   CoreSearchStructuredStore,
   coreSearchStableDigest,
+  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
@@ -42,10 +43,12 @@ import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { DiscoveryFacetValueSchema, facetKeyOf, facetTermOf, facetUnitOf } from '../../src/facets/model.ts';
+import { facetOptionsOf } from '../../src/projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import type { DiscoveryContext } from '../../src/query/context.ts';
 import { buildCoreQuery } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
@@ -61,6 +64,8 @@ import {
   withBoundOptionalGroupRelease,
 } from '../../src/query/discovery-pipeline.ts';
 import type { DiscoveryQueryInput } from '../../src/query/discovery-pipeline.ts';
+import { resolveLaneListing } from '../../src/query/listing-facets.ts';
+import type { ReadLaneFacets } from '../../src/query/listing-facets.ts';
 import { DiscoveryResponseSchema, QueryUnavailable, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import { QueryInvalid, decodeFullSearch, decodeListing, decodeSuggestions } from '../../src/query/request.ts';
 import type { DiscoveryIntent } from '../../src/query/request.ts';
@@ -165,6 +170,7 @@ interface Settings {
   readonly attributeBindingsMismatch?: boolean;
   readonly axis?: 'descriptive' | 'foreign' | 'missing' | 'valid';
   readonly catalogStale?: boolean;
+  readonly categoryDictionary?: 'available' | 'outage' | 'withdrawn';
   readonly changedDeadline?: number | null;
   readonly completePlan?: 'matches' | 'different' | 'substituted';
   readonly coverageStatus?: typeof stale | 'UNVERIFIABLE';
@@ -336,6 +342,16 @@ const compileFixtureComplete = Effect.fnUntraced(function* compileFixtureComplet
   return { group: completeGroup, ownerSort: { kind: 'none' }, request: retrieval } as const;
 });
 
+const fixtureDictionary = Effect.fnUntraced(function* fixtureDictionary(
+  settings: Settings,
+  options: Parameters<typeof facetOptionsOf>[0],
+) {
+  if (settings.categoryDictionary === undefined) {
+    return {};
+  }
+  return { facetDictionaryBinding: facetMappingBinding(yield* facetOptionsOf(options)) };
+});
+
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
@@ -396,10 +412,16 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     resourceType,
   } = unit;
   const { topic, workerKey } = discoveryProjectionWorker;
+  const dictionaryOptions = yield* fixtureDictionary(settings, options);
+  const { facetDictionaryBinding: dictionaryBinding } = dictionaryOptions;
   const registration: CoreSearchProjectionRegistration = {
     projectionKey,
     sources: [{ moduleId, resourceType }],
-    structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+    structured: {
+      ...dictionaryOptions,
+      lexicalScope: () => lexicalScope,
+      profile: () => profile,
+    },
     validateCoverage: () => Effect.void,
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey,
@@ -505,6 +527,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.axis === undefined
       ? ([{ key: { kind: categoryKind }, value: category }] as const)
       : [{ key: settings.axis === 'descriptive' ? rangeKey : axisKey, value: axisValue }];
+  const categoryDictionary = (withdrawn: boolean) =>
+    dictionaryBinding === undefined
+      ? {}
+      : {
+          facetDictionary: {
+            binding: dictionaryBinding,
+            entries: withdrawn
+              ? []
+              : [{ facet: encodeFacet, payload: coreSearchStableJson(category), term: categoryValue }],
+          },
+        };
   const documents = documentIds.map((digit) => {
     const title = settings.longTitle === true ? `${'é'.repeat(275)} table ${digit}` : `Table ${digit}`;
     return {
@@ -517,6 +550,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       sourceRevision: '1',
       structured: {
         codes: [],
+        ...categoryDictionary(false),
         facets: documentFacets(digit),
         fields: [{ role: 't', text: title }],
         members: [],
@@ -555,7 +589,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     const nextStage = yield* memory.projectionStore.rebuildGeneration(
       {
         ...next,
-        documents: documents.map((document) => ({ ...document, projectionVersion: '2' })),
+        documents: documents.map((document) => ({
+          ...document,
+          projectionVersion: '2',
+          structured:
+            settings.categoryDictionary === 'withdrawn'
+              ? { ...document.structured, ...categoryDictionary(true), facets: [] }
+              : document.structured,
+        })),
         kind: 'stage',
         page: 0,
       },
@@ -638,6 +679,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               ),
             }
           : page;
+      }),
+    readFacetDictionary: (request, requestScope) =>
+      Effect.gen(function* observeDictionary() {
+        steps.push('dictionary');
+        if (settings.categoryDictionary === 'outage') {
+          return yield* new CoreSearchProjectionUnavailable({
+            code: 'core_search_projection_unavailable',
+            reason: 'dictionary unavailable',
+          });
+        }
+        return yield* memory.structuredStore.readFacetDictionary(request, requestScope);
       }),
   });
   let catalogAnswered = false;
@@ -877,7 +929,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       include: { matchedMembers: 0, total },
       intent,
       pageSize: intent.kind === 'suggestions' ? 1 : 24,
-      resolveTerms: ({ lane: serving }: DiscoveryContext) => {
+      resolveTerms: ({ lane: serving }: DiscoveryContext, configuration: EffectiveSearchConfiguration) => {
         if (settings.publication === 'wide') {
           expect(serving.coreActiveRevision).toBe('9007199254740993');
         }
@@ -893,6 +945,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           metrics: {},
           protectedIdentityTerms: [],
         } as const;
+        if (intent.kind === 'listing' && intent.filters !== undefined) {
+          return record('plan', {
+            ...terms,
+            resolveListing: (read: ReadLaneFacets) => resolveLaneListing(intent, configuration, read),
+          });
+        }
         const facet = settings.axis === undefined ? encodeFacet : facetKeyOf(axisKey);
         const count =
           settings.range === undefined
@@ -1279,10 +1337,10 @@ describe('shared discovery pipeline', () => {
       expect(steps).toEqual([
         ...prefix.slice(0, 3),
         initialGenerationStep,
-        'groups',
         coverageStep,
         catalogStep,
         ...recheck,
+        'groups',
       ]);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
@@ -1461,6 +1519,47 @@ describe('shared discovery pipeline', () => {
       const rejected = yield* Effect.flip(run(changed));
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
+    }),
+  );
+
+  it.effect('restarts a withdrawn category continuation before lookup but preserves dictionary outages', () =>
+    Effect.gen(function* withdrawnCategory() {
+      const filters = {
+        categories: [
+          {
+            moduleId: 'commerce.catalog',
+            resourceId: id('2'),
+            resourceType: 'commerce.catalog.product-category',
+            tenantId,
+          },
+        ],
+      };
+      const intent = yield* decodeListing({ ...requestInput, filters });
+      const original = yield* fixture({ categoryDictionary: 'available', ownerDelay: 0 });
+      const first = yield* original.run(intent);
+      if (!('next' in first)) {
+        yield* Effect.die('Expected a filtered continuation');
+        return;
+      }
+      const continued = yield* decodeListing({ ...requestInput, cursor: first.next, filters });
+      expect(yield* original.run(continued)).toMatchObject({ hits: [expect.anything()], total: 2 });
+      // Same public intent but a different compiled request (total omitted) cannot reuse the keyset.
+      expect(yield* Effect.flip(original.run(continued, false))).toBeInstanceOf(RestartRequired);
+      expect(original.requests).toHaveLength(2);
+
+      const outage = yield* fixture({ categoryDictionary: 'outage', restart: true });
+      expectUnavailable(yield* Effect.flip(outage.run(continued)));
+      expect(outage.steps).toContain('dictionary');
+      expect(outage.requests).toHaveLength(0);
+
+      const replacement = yield* fixture({ categoryDictionary: 'withdrawn', publication: 'window', restart: true });
+      yield* replacement.publish;
+      const failure = yield* Effect.flip(replacement.run(continued));
+      expect(yield* mapDiscoveryOutcome(continued, failure)).toEqual({ state: 'restart_required' });
+      expect(replacement.steps).not.toContain('dictionary');
+      expectUnavailable(yield* Effect.flip(replacement.run(intent)));
+      expect(replacement.steps).toContain('dictionary');
+      expect(replacement.requests).toHaveLength(0);
     }),
   );
 

@@ -119,8 +119,8 @@ const compareTriggers = (actual: readonly string[]): boolean =>
     JSON.parse(executeDeclarations(`sameStrings(${JSON.stringify(actual)}, EXPECTED_TRIGGER_NAMES)`)),
   );
 
-it('requires the exact 47 native Commerce triggers in both installation inventories', () => {
-  expect(expectedTriggers).toHaveLength(47);
+it('requires the exact 49 native Commerce triggers in both installation inventories', () => {
+  expect(expectedTriggers).toHaveLength(49);
   expect(new Set(expectedTriggers).size).toBe(expectedTriggers.length);
   expect(expectedTriggers).toEqual(EffectArray.sort(expectedTriggers, Order.String));
   expect(expectedTriggers).not.toContain('symmy_demo_group_membership_route');
@@ -185,7 +185,7 @@ it('recognizes only the exact safe foreign hook in Commerce and requires it in S
   }
   expect(symmySource).toContain("namespace.nspname = 'commerce_customer_context'");
   expect(symmySource).toContain('yield* verifyDemoMembershipTrigger(client)');
-  expect(symmySource).toContain('!hook?.demo_membership_trigger_safe');
+  expect(symmySource).toContain('hook?.demo_membership_trigger_safe !== true');
 });
 
 it('accepts the installed safe hook and rejects missing, misbound or disabled hook catalog results', () => {

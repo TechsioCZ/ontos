@@ -3,6 +3,7 @@ import type {
   ApplicationCompositionModule,
   InstalledModuleCatalog,
   OperationalScope,
+  ShellRecordView,
   TenantModuleState,
   TenantModuleStateRecord,
   TenantModuleStateServiceContract,
@@ -34,6 +35,10 @@ import type { InstalledModuleCatalogUnavailableError, ShellInstalledCatalog } fr
 import { SHELL_SEARCH_PROVIDER_DEADLINE_MILLIS, withShellSearchRequestBudget } from './shell-governed-search.ts';
 import { observeShellSearchProvider } from './shell-search-diagnostics.ts';
 import { compileShellSearchPresentation } from './shell-search-presentation.ts';
+import { recordViewDetail } from './record-view.ts';
+import type { ShellRecordRefusedError } from './shell-record-refused.ts';
+
+export { ShellRecordRefusedError } from './shell-record-refused.ts';
 
 const stableKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const PartyRoleSchema = Schema.Literals(['CUSTOMER', 'SUPPLIER']);
@@ -179,7 +184,7 @@ export interface ShellSearchProviderHandler {
   ) => Effect.Effect<readonly unknown[], ShellProviderUnavailableError | ReadPermissionDenied>;
 }
 
-interface ShellResourceProviderRequest<ApiKey extends string = string, Authorization extends string = string> {
+export interface ShellResourceProviderRequest<ApiKey extends string = string, Authorization extends string = string> {
   readonly apiKey: ApiKey;
   readonly appId: string;
   readonly authorization: Authorization;
@@ -187,8 +192,20 @@ interface ShellResourceProviderRequest<ApiKey extends string = string, Authoriza
   readonly ref: ResourceRef;
 }
 
+/** The detail request of a record view: the record in the trusted tenant of the request, asked as its view declares. */
+export interface ShellResourceDetailRequest extends ShellResourceProviderRequest {
+  /** The approved release of the record's owner under the captured composition revision. */
+  readonly module: ApplicationCompositionModule;
+  /** The trusted tenant of the request, never the ref's own claim. */
+  readonly tenantId: string;
+  readonly view: ShellRecordView;
+}
+
 export interface ShellResourceProviderHandler {
-  readonly detail: (input: ShellResourceProviderRequest) => Effect.Effect<unknown, ShellProviderUnavailableError>;
+  /** The owner's detail answer for the record, as the caller may read it. */
+  readonly detail: (
+    input: ShellResourceDetailRequest,
+  ) => Effect.Effect<Schema.Json, ShellProviderUnavailableError | ShellRecordRefusedError>;
   readonly timeline: (input: ShellResourceProviderRequest) => Effect.Effect<
     {
       readonly entries: readonly unknown[];
@@ -1004,14 +1021,23 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
     if (timelineOutcome === 'unavailable') {
       return { outcome: 'unavailable' } as const;
     }
+    const module = catalogResult.value.composition.modules.find(
+      ({ deployment }) => deployment.appId === contract.deployment.appId,
+    );
+    if (module === undefined) {
+      return { outcome: 'unavailable' } as const;
+    }
     return {
       appId: contract.deployment.appId,
       compositionRevision: catalogResult.value.composition.revision,
       detailApiKey: detailBinding.apiKey,
+      label: resourceType.label,
       media,
+      module,
       outcome: 'allowed',
       timelineApiKey: timelineOutcome === 'allowed' ? timelineBinding?.apiKey : undefined,
       timelineVisible: resourceType.capabilities.timelineVisible,
+      view: detailBinding.view,
     } as const;
   });
 
@@ -1030,7 +1056,7 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
       if (gate.outcome === 'unavailable') {
         return { outcome: 'unavailable' } as const;
       }
-      const decodedDetail = yield* capture(
+      const answer = yield* capture(
         dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
           Effect.flatMap((authorization) =>
             gateway.detail({
@@ -1038,15 +1064,30 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
               appId: gate.appId,
               authorization,
               correlationId: context.correlationId,
+              module: gate.module,
               ref,
+              tenantId: context.tenantId,
+              view: gate.view,
             }),
           ),
-          Effect.flatMap((detail) =>
-            Schema.decodeUnknownEffect(ShellResourceDetailSchema, {
-              onExcessProperty: 'error',
-            })(detail).pipe(Effect.mapError(unavailable)),
+          Effect.map((value) => ({ refused: false, value }) as const),
+          Effect.catchTag('ShellRecordRefusedError', ({ outcome }) =>
+            Effect.succeed({ outcome, refused: true } as const),
           ),
         ),
+      );
+      if (!answer.ok) {
+        return { outcome: 'unavailable' } as const;
+      }
+      if (answer.value.refused) {
+        return { outcome: answer.value.outcome } as const;
+      }
+      const record = recordViewDetail(answer.value.value, gate.view, gate.label);
+      if (Option.isNone(record)) {
+        return { outcome: 'not_found' } as const;
+      }
+      const decodedDetail = yield* capture(
+        Schema.decodeUnknownEffect(ShellResourceDetailSchema, { onExcessProperty: 'error' })(record.value),
       );
       if (!decodedDetail.ok) {
         return { outcome: 'unavailable' } as const;

@@ -6,6 +6,7 @@ import type { MorphologyIdentity } from '../lexical/contracts.ts';
 import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
 import type { StructuredCodePrefixRange } from './code-prefix.ts';
 import type {
+  CoreSearchStructuredDocument,
   CoreSearchStructuredCodeCompatibility,
   CoreSearchStructuredCodeState,
   CoreSearchStructuredMetricMembers,
@@ -270,6 +271,7 @@ export interface StructuredIndexCode {
 }
 export interface StructuredIndexDocument {
   readonly codes: readonly StructuredIndexCode[];
+  readonly facetDictionary?: CoreSearchStructuredDocument['facetDictionary'];
   /** Digest of the structured content; detects a reused version with different content. */
   readonly fingerprint: string;
   /** Unprefixed: all document lexemes positional, member lexemes and facet markers positionless. */

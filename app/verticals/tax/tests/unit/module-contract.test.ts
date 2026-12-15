@@ -103,7 +103,7 @@ describe('Tax module contract', () => {
         reason: expect.any(String),
         subject: 'identity',
         subjectWorkloadCallers: ['merchandise'],
-        subjectWorkloads: ['demo.storefront-client'],
+        subjectWorkloads: ['commerce.storefront-client', 'demo.storefront-client'],
       });
       expect(descriptor.legalEntityScope).toBe('required');
     }
@@ -121,8 +121,8 @@ describe('Tax module contract', () => {
       'applicable-tax-rule-set',
       'final-order-tax',
       'import-seller-vat-regime-declarations-action',
-      'owner-action-approvals',
       'list-tax-rules',
+      'owner-action-approvals',
       'seller-vat-regime-at-instant',
       'seller-vat-regime-history',
       'tax-correction-preview',

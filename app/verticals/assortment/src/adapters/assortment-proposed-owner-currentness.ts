@@ -8,6 +8,11 @@ import {
   currentMarketCatalogOperation,
 } from '@app/commerce-market-catalog/api/current-market-catalog';
 import type { OperationalScope } from '@app/core-runtime';
+import {
+  CounterpartyCurrentApi,
+  CounterpartyCurrentRequestSchema,
+  counterpartyCurrentOperation,
+} from '@app/party-registry-currentness-contracts/counterparty-current';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
@@ -21,21 +26,24 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
 import { assortmentEvidenceCall } from '../declared-evidence-calls.ts';
-import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import type { ProposedCounterpartyCurrentness } from '../services/assortment-proposed-owner-currentness.ts';
 
 const ruleAction = 'commerce.assortment.create-rule';
 const bindingAction = 'commerce.assortment.create-applicability-binding';
+const boundaryAction = 'commerce.assortment.create-closed-assortment-boundary';
+const productCurrentCapability = 'commerce.catalog.assortment-product-current.read';
 const ownerRequirements = [
   {
     action: ruleAction,
-    capability: 'commerce.catalog.assortment-product-current.read',
+    capability: productCurrentCapability,
     name: 'rule-product',
     provider: assortmentProductCurrentOperation.provider,
     scope: 'tenant',
   },
   {
     action: bindingAction,
-    capability: 'commerce.catalog.assortment-product-current.read',
+    capability: productCurrentCapability,
     name: 'binding-product',
     provider: assortmentProductCurrentOperation.provider,
     scope: 'tenant',
@@ -53,6 +61,20 @@ const ownerRequirements = [
     name: 'binding-storefront',
     provider: currentStorefrontApplicationOperation.provider,
     scope: 'subject',
+  },
+  {
+    action: boundaryAction,
+    capability: 'party.registry.counterparty-current.read',
+    name: 'boundary-counterparty',
+    provider: counterpartyCurrentOperation.provider,
+    scope: 'subject',
+  },
+  {
+    action: boundaryAction,
+    capability: productCurrentCapability,
+    name: 'boundary-product',
+    provider: assortmentProductCurrentOperation.provider,
+    scope: 'tenant',
   },
 ] as const;
 export const assortmentProposedOwnerRequirements = ownerRequirements.map(
@@ -150,6 +172,40 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
   },
   assortmentEvidenceCall.proposedProductCurrentness,
   Effect.orElseSucceed(() => 'unavailable' as const),
+);
+
+type CounterpartyRef = Extract<AssortmentPurchasingSubject, { readonly kind: 'COUNTERPARTY' }>['counterpartyRef'];
+const counterpartyUnavailable: ProposedCounterpartyCurrentness = { status: 'unavailable' };
+
+/** Party Registry's answer whether a proposed Counterparty is a Current Counterparty of the selected company. */
+export const proveProposedCounterpartyCurrent = Effect.fn('Assortment.proveProposedCounterpartyCurrent')(
+  function* proveCounterparty(input: {
+    readonly counterpartyRef: CounterpartyRef;
+    readonly crypto: SecureRandom.SecureRandom['Service'];
+    readonly scope: OperationalScope;
+  }) {
+    const { counterpartyRef, crypto, scope } = input;
+    if (counterpartyRef.tenantId !== scope.tenantId || scope.legalEntityId === undefined) {
+      return counterpartyUnavailable;
+    }
+    const payload = yield* Schema.decodeUnknownEffect(CounterpartyCurrentRequestSchema)({ counterpartyRef });
+    const client = yield* ownerClient(
+      CounterpartyCurrentApi,
+      { appId: 'party-registry', legalEntityScope: 'subject', scope },
+      crypto,
+    );
+    const answer = yield* client.counterpartyCurrent.execute({ payload });
+    if (answer.status === 'NOT_CURRENT') {
+      return { reason: answer.reason, status: 'not_current' } satisfies ProposedCounterpartyCurrentness;
+    }
+    return sameRef(answer.counterpartyRef, counterpartyRef) &&
+      answer.legalEntityRef.resourceId === scope.legalEntityId &&
+      answer.legalEntityRef.tenantId === scope.tenantId
+      ? ({ status: 'current' } satisfies ProposedCounterpartyCurrentness)
+      : counterpartyUnavailable;
+  },
+  assortmentEvidenceCall.proposedCounterpartyCurrentness,
+  Effect.orElseSucceed(() => counterpartyUnavailable),
 );
 
 interface Period {

@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 import { saveLabelsFor } from '@app/admin-ui';
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
-import { EmailReceiptsApi } from '@app/email-delivery/receipt-api';
+import { EmailReceiptsApi } from '@app/email-dispatch/receipt-api';
 import {
   browserNetwork,
   networkIdle,

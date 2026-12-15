@@ -1941,15 +1941,15 @@
     {
       "type": "uuid",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
       "identity": null,
       "name": "approver_assignment_incarnation_id",
-      "entityType": "columns",
       "schema": "core",
-      "table": "access_mandates"
+      "table": "access_mandates",
+      "entityType": "columns"
     },
     {
       "type": "uuid",
@@ -1993,15 +1993,15 @@
     {
       "type": "uuid",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
       "identity": null,
       "name": "execution_assignment_incarnation_id",
-      "entityType": "columns",
       "schema": "core",
-      "table": "access_mandates"
+      "table": "access_mandates",
+      "entityType": "columns"
     },
     {
       "type": "uuid",
@@ -17816,11 +17816,11 @@
       "table": "access_proposals"
     },
     {
-      "value": "jsonb_typeof(\"requester_json\") = 'object' and \"requester_json\"->>'principalId' is not distinct from \"requester_principal_id\"::text and jsonb_typeof(\"requester_authority_json\") = 'array' and jsonb_array_length(\"requester_authority_json\") > 0",
+      "value": "jsonb_typeof(\"requester_json\") = 'object' and \"requester_json\"->>'principalId' is not distinct from \"requester_principal_id\"::text and jsonb_typeof(\"requester_authority_json\") = 'array' and (\n          (\"requester_action_authority_json\" is null and jsonb_array_length(\"requester_authority_json\") > 0)\n          or (\"requester_action_authority_json\" is not null and jsonb_array_length(\"requester_authority_json\") = 0 and \"target\" is null\n            and \"requester_action_authority_json\"->>'format' is not distinct from 'core.action-authority/2'\n            and \"requester_action_authority_json\"->>'phase' is not distinct from 'requester'\n            and \"requester_action_authority_json\"->>'principalId' is not distinct from \"requester_principal_id\"::text\n            and \"requester_action_authority_json\"->>'scopeId' is not distinct from \"scope_id\"::text\n            and \"requester_action_authority_json\"->>'commandDigest' is not distinct from \"command_digest\"))",
       "name": "access_proposals_requester_ck",
-      "entityType": "checks",
       "schema": "core",
-      "table": "access_proposals"
+      "table": "access_proposals",
+      "entityType": "checks"
     },
     {
       "value": "\"revision\" > 0",
@@ -17928,11 +17928,11 @@
       "table": "access_workload_bindings"
     },
     {
-      "value": "\"auth_method\" is null or \"auth_method\" in ('session', 'api_key', 'system', 'support_impersonation')",
+      "value": "\"auth_method\" is null or \"auth_method\" in ('session', 'api_key', 'system', 'support_impersonation', 'oauth_connection')",
       "name": "core_action_invocations_auth_method_ck",
-      "entityType": "checks",
       "schema": "core",
-      "table": "action_invocations"
+      "table": "action_invocations",
+      "entityType": "checks"
     },
     {
       "value": "\"status\" in ('received', 'proposed', 'rejected', 'running', 'succeeded', 'failed', 'indeterminate', 'replayed')",
@@ -18180,11 +18180,11 @@
       "table": "principal_auth_bindings"
     },
     {
-      "value": "\"subject_type\" in ('user', 'api_key')",
+      "value": "\"subject_type\" in ('user', 'api_key', 'oauth_grant')",
       "name": "core_auth_bindings_subject_type_ck",
-      "entityType": "checks",
       "schema": "core",
-      "table": "principal_auth_bindings"
+      "table": "principal_auth_bindings",
+      "entityType": "checks"
     },
     {
       "value": "length(\"provider_subject_id\") between 1 and 500",
@@ -21916,6 +21916,4081 @@
       "entityType": "indexes",
       "schema": "core",
       "table": "search_structured_codes"
+    },
+    {
+      "value": "(\"action_authority_json\" is null and \"approver_assignment_incarnation_id\" is not null and \"execution_assignment_incarnation_id\" is not null)\n          or (\"action_authority_json\" is not null and \"approver_assignment_incarnation_id\" is null and \"execution_assignment_incarnation_id\" is null\n            and \"action_authority_json\"->>'format' is not distinct from 'core.action-authority/2'\n            and \"action_authority_json\"->>'phase' is not distinct from 'approver'\n            and \"action_authority_json\"->>'principalId' is not distinct from \"approver_id\"::text\n            and \"action_authority_json\"->>'scopeId' is not distinct from \"scope_id\"::text\n            and \"action_authority_json\"->>'commandDigest' is not distinct from \"command_digest\")",
+      "name": "access_mandates_authority_format_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "access_mandates"
+    },
+    {
+      "value": "(\"ended_by\" is null and \"ended_at\" is null and \"ended_reason\" is null) or (\"status\" = 'revoked' and \"ended_by\" is not null and \"ended_at\" is not null)",
+      "name": "access_memberships_end_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "value": "\"ended_reason\" is null or length(\"ended_reason\") between 1 and 500",
+      "name": "access_memberships_end_reason_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "value": "\"state\" <> 'Ready' or \"lease_expires_at\" is null",
+      "name": "access_scope_fences_lease_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "access_scope_fences"
+    },
+    {
+      "value": "(\"status\" = 'revoked') = (\"revoked_at\" is not null)",
+      "name": "access_workload_company_bindings_revoked_ck",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"status\" in ('active', 'revoked')",
+      "name": "access_workload_company_bindings_status_ck",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"risk\" in ('low', 'medium', 'high')",
+      "name": "core_agent_proposals_risk_ck",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"status\" in ('pending', 'applied', 'rejected', 'failed', 'reverted', 'revert_failed')",
+      "name": "core_agent_proposals_status_ck",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"initiated_by\" in ('publisher', 'operator')",
+      "name": "core_application_composition_drain_abandonments_initiator_ck",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "checks"
+    },
+    {
+      "value": "length(btrim(\"operator_name\")) between 1 and 200",
+      "name": "core_application_composition_drain_abandonments_operator_ck",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "checks"
+    },
+    {
+      "value": "length(btrim(\"reason\")) between 1 and 2000",
+      "name": "core_application_composition_drain_abandonments_reason_ck",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"revision\" ~ '^[a-f0-9]{64}$'",
+      "name": "core_application_composition_drain_abandonments_revision_ck",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "checks"
+    },
+    {
+      "value": "length(\"welcome\") between 1 and 400",
+      "name": "core_legal_entities_welcome_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "legal_entities"
+    },
+    {
+      "value": "\"entrypoint_key\" ~ '^[a-z][a-z0-9]*([.-][a-z0-9]+)*$' and length(\"entrypoint_key\") <= 200",
+      "name": "core_legal_entity_navigation_exclusions_entrypoint_ck",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"rendition\" in ('full', 'thumbnail')",
+      "name": "core_media_asset_renditions_rendition_ck",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"byte_size\" > 0",
+      "name": "core_media_asset_renditions_size_ck",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"acting_kind\" in ('human', 'agent')",
+      "name": "core_oauth_grants_acting_kind_ck",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"client_kind\" in ('cimd', 'loopback')",
+      "name": "core_oauth_grants_client_kind_ck",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"revoke_reason\" is null or \"revoke_reason\" in ('user', 'admin', 'superseded', 'operator_removed', 'agent_disabled', 'user_disabled', 'password_changed')",
+      "name": "core_oauth_grants_revoke_reason_ck",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"status\" in ('draft', 'active', 'denied', 'revoked', 'superseded')",
+      "name": "core_oauth_grants_status_ck",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"write_policy\" in ('read_only', 'approval', 'direct')",
+      "name": "core_oauth_grants_write_policy_ck",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"expires_at\" > \"created_at\"",
+      "name": "core_person_invitations_expiry_ck",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "checks"
+    },
+    {
+      "value": "length(\"provider_subject_id\") between 1 and 500",
+      "name": "core_person_invitations_provider_subject_ck",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "checks"
+    },
+    {
+      "value": "length(\"verification_id\") between 1 and 500",
+      "name": "core_person_invitations_verification_ck",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"affiliation\" in ('employee', 'external')",
+      "name": "core_company_memberships_affiliation_ck",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"revision\" >= 1",
+      "name": "core_company_memberships_revision_ck",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"status\" in ('invited', 'active', 'disabled', 'departed')",
+      "name": "core_company_memberships_status_ck",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"integration_kind\" is null or (\"kind\" = 'integration' and \"integration_kind\" ~ '^[a-z][a-z0-9-]{0,39}$')",
+      "name": "core_principals_integration_kind_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "value": "\"platform_role\" is null or (\"platform_role\" = 'access_release_actor' and \"kind\" = 'system') or (\"platform_role\" = 'internal_workload' and \"kind\" = 'service')",
+      "name": "core_principals_platform_role_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "value": "\"cas_version\" > 0",
+      "name": "core_search_derived_repair_jobs_cas_ck",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"epoch\" > 0",
+      "name": "core_search_derived_repair_jobs_epoch_ck",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"state\" in ('sweeping', 'resweep', 'complete')",
+      "name": "core_search_derived_repair_jobs_state_ck",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"cas_version\" > 0",
+      "name": "core_search_label_refresh_jobs_cas_ck",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"epoch\" > 0",
+      "name": "core_search_label_refresh_jobs_epoch_ck",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"source_revision\" >= 0",
+      "name": "core_search_label_refresh_jobs_revision_ck",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"state\" in ('sweeping', 'resweep', 'complete')",
+      "name": "core_search_label_refresh_jobs_state_ck",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"source_revision\" >= 0",
+      "name": "core_search_label_source_revisions_revision_ck",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"source\" in ('akros-order', 'facility-agenda', 'rent-reminder', 'storefront-inquiry', 'person-invitation')",
+      "name": "deliveries_source_check",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "checks"
+    },
+    {
+      "value": "\"status\" in ('SENDING', 'SENT', 'RETRY', 'FAILED', 'UNKNOWN', 'SKIPPED')",
+      "name": "deliveries_status_check",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "checks"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_authority_json",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_mandates"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "ended_at",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "ended_by",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "ended_reason",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "requester_action_authority_json",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_proposals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_expires_at",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_scope_fences"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "company_binding_id",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "incarnation",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoked_at",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "workload_binding_id",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'apply-command'",
+      "generated": null,
+      "identity": null,
+      "name": "action_slug",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "agent_label",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "agent_principal_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "applied_at",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "apply_result_json",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_instruction",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_revert_note",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_reverted_at",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_reverted_by_principal_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "command_json",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "decided_at",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "decided_by_principal_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "decision_note",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "diff_json",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failure",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "module_key",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "proposal_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "reference_audiences_json",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revert_json",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reverted_at",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reverted_by_principal_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "risk",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "run_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'pending'",
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "summary",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_label",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "revision_activated_at",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "application_composition_authority"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "drain_abandonment_id",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "initiated_by",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_valid_until",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "operator_name",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "session_user",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_by",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "(pg_current_xact_id())",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_transaction_id",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "welcome",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "legal_entities"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "entrypoint_key",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "byte_size",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "bytes",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_sha256",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "height",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "media_asset_id",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "mime_type",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "rendition",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "width",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_kind",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "auth_binding_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_host",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_kind",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_logo_uri",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_name",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "consent_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "consented_at",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "grant_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_used_at",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "modules_json",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "profile_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoke_reason",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoked_at",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoked_by_principal_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "session_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'draft'",
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_principal_id",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "write_policy",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invitation_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provider_subject_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "verification_id",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "affiliation",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "integration_kind",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "platform_role",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cas_version",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cursor",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "epoch",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_module_key",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_resource_type",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sweep_cursor",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "search_format_version",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_index_entries"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "search_source_version",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_index_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "search_text_v1",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_index_entries"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cas_version",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cursor",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "epoch",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_module_key",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_resource_id",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_resource_type",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_module_key",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_revision",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sweep_cursor",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_module_key",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_resource_id",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "label_source_resource_type",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_module_key",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_revision",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "columns"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "attempts",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "dedupe_key",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "email_subject",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "error_tag",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "event",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "event_at",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "event_label",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "message_id",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recipient",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sent_at",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_id",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "''",
+      "generated": null,
+      "identity": null,
+      "name": "subject_number",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "key",
+      "schema": "demo_email",
+      "table": "settings",
+      "entityType": "columns"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "value",
+      "schema": "demo_email",
+      "table": "settings",
+      "entityType": "columns"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "ended_by"
+      ],
+      "schemaTo": "core",
+      "tableTo": "principals",
+      "columnsTo": [
+        "tenant_id",
+        "principal_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "access_memberships_ender_fk",
+      "entityType": "fks",
+      "schema": "core",
+      "table": "access_memberships"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "workload_binding_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "access_workload_bindings",
+      "columnsTo": [
+        "tenant_id",
+        "binding_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "access_workload_company_bindings_binding_fk",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "legal_entities",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "access_workload_company_bindings_company_fk",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "access_workload_company_bindings_m1IOgxFNT4zx_fkey",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "legal_entities",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "core_legal_entity_navigation_exclusions_legal_entity_fk",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "media_asset_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "media_assets",
+      "columnsTo": [
+        "tenant_id",
+        "media_asset_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_media_asset_renditions_tenant_asset_fk",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "media_asset_renditions_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "principal_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "principal_company_memberships",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "principal_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_person_invitations_membership_fk",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "person_invitations_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "legal_entities",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_company_memberships_legal_entity_fk",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "principal_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "principals",
+      "columnsTo": [
+        "tenant_id",
+        "principal_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_company_memberships_principal_fk",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "principal_company_memberships_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "search_derived_repair_jobs_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "legal_entities",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_search_label_refresh_jobs_tenant_legal_entity_fk",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "search_label_refresh_jobs_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "legal_entities",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "core_search_label_source_revisions_tenant_legal_entity_fk",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "search_label_source_revisions_tenant_id_tenants_tenant_id_fkey",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "fks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "lease_expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"state\" = 'Changing'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "access_scope_fences_held_ix",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "access_scope_fences"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "workload_binding_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"status\" = 'active'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "access_workload_company_bindings_active_uk",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "incarnation",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "access_workload_company_bindings_incarnation_uk",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "company_binding_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "access_workload_company_bindings_tenant_id_uk",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "batch_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_agent_proposals_batch_idx",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_agent_proposals_company_created_idx",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "agent_principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "run_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "position",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"run_id\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_agent_proposals_run_uk",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "revision",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "recorded_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_application_composition_drain_abandonments_revision_idx",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "acting_principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "status",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_oauth_grants_acting_status_idx",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "client_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_oauth_grants_client_idx",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "status",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_oauth_grants_company_status_idx",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_oauth_grants_session_idx",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "status",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_oauth_grants_user_status_idx",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "domain_event_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_outbox_messages_tenant_domain_event_idx",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "outbox_messages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_person_invitations_principal_uk",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "verification_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_person_invitations_verification_uk",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_company_memberships_principal_idx",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"platform_role\" = 'access_release_actor'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_principals_release_actor_uk",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "search_text_v1",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": {
+            "name": "gin_trgm_ops",
+            "default": false
+          }
+        }
+      ],
+      "isUnique": false,
+      "where": "\"deleted\" = false and \"search_format_version\" = 1",
+      "with": "",
+      "method": "gin",
+      "concurrently": false,
+      "name": "core_search_index_entries_text_v1_idx",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "search_index_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "source_module_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_search_label_source_revisions_lookup_idx",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "source",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "subject_number",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "deliveries_number_idx",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "indexes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "source",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "subject_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "deliveries_subject_idx",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "indexes"
+    },
+    {
+      "columns": [
+        "company_binding_id"
+      ],
+      "nameExplicit": false,
+      "name": "access_workload_company_bindings_pkey",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "proposal_id"
+      ],
+      "nameExplicit": false,
+      "name": "agent_proposals_pkey",
+      "schema": "core",
+      "table": "agent_proposals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "drain_abandonment_id"
+      ],
+      "nameExplicit": false,
+      "name": "application_composition_drain_abandonments_pkey",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "entrypoint_key"
+      ],
+      "nameExplicit": true,
+      "name": "core_legal_entity_navigation_exclusions_pk",
+      "schema": "core",
+      "table": "legal_entity_navigation_exclusions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "media_asset_id",
+        "rendition"
+      ],
+      "nameExplicit": true,
+      "name": "core_media_asset_renditions_pk",
+      "schema": "core",
+      "table": "media_asset_renditions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "grant_id"
+      ],
+      "nameExplicit": false,
+      "name": "oauth_connection_grants_pkey",
+      "schema": "core",
+      "table": "oauth_connection_grants",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "invitation_id"
+      ],
+      "nameExplicit": false,
+      "name": "person_invitations_pkey",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "principal_id"
+      ],
+      "nameExplicit": true,
+      "name": "core_principal_company_memberships_pk",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "source_module_key",
+        "source_resource_type"
+      ],
+      "nameExplicit": true,
+      "name": "core_search_derived_repair_jobs_pk",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "source_module_key",
+        "label_source_module_key",
+        "label_source_resource_type",
+        "label_source_resource_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": true,
+      "name": "core_search_label_refresh_jobs_pk",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "source_module_key",
+        "label_source_module_key",
+        "label_source_resource_type",
+        "label_source_resource_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": true,
+      "name": "core_search_label_source_revisions_pk",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "dedupe_key"
+      ],
+      "nameExplicit": true,
+      "name": "deliveries_pkey",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "key"
+      ],
+      "nameExplicit": false,
+      "name": "settings_pkey",
+      "schema": "demo_email",
+      "table": "settings",
+      "entityType": "pks"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime",
+        "party_registry_runtime"
+      ],
+      "using": "\"core\".\"access_scope_fences\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "access_scope_fences_gateway_request_select",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_scope_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "access_workload_company_bindings_delete",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime",
+        "party_registry_runtime"
+      ],
+      "using": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "access_workload_company_bindings_gateway_request_select",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "access_workload_company_bindings_insert",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "access_workload_company_bindings_select",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"core\".\"access_workload_company_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "access_workload_company_bindings_update",
+      "schema": "core",
+      "table": "access_workload_company_bindings",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "true",
+      "withCheck": null,
+      "name": "core_application_composition_drain_abandonments_select",
+      "schema": "core",
+      "table": "application_composition_drain_abandonments",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"person_invitations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"person_invitations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "core_person_invitations_insert",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"person_invitations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"person_invitations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "core_person_invitations_select",
+      "schema": "core",
+      "table": "person_invitations",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"principal_company_memberships\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"principal_company_memberships\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "core_company_memberships_insert",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"principal_company_memberships\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"principal_company_memberships\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "core_company_memberships_select",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"principal_company_memberships\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"principal_company_memberships\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"core\".\"principal_company_memberships\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"principal_company_memberships\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "core_company_memberships_update",
+      "schema": "core",
+      "table": "principal_company_memberships",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_derived_repair_jobs_party_registry_worker_insert",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" = 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_derived_repair_jobs_party_registry_worker_select",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" = 'party.registry'",
+      "withCheck": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_derived_repair_jobs_party_registry_worker_update",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_derived_repair_jobs_tenant_insert",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_derived_repair_jobs_tenant_select",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": "\"core\".\"search_derived_repair_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_derived_repair_jobs\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_derived_repair_jobs_tenant_update",
+      "schema": "core",
+      "table": "search_derived_repair_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_label_refresh_jobs_party_registry_worker_insert",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" = 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_label_refresh_jobs_party_registry_worker_select",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" = 'party.registry'",
+      "withCheck": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_label_refresh_jobs_party_registry_worker_update",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_label_refresh_jobs_tenant_insert",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_label_refresh_jobs_tenant_select",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": "\"core\".\"search_label_refresh_jobs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_refresh_jobs\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_label_refresh_jobs_tenant_update",
+      "schema": "core",
+      "table": "search_label_refresh_jobs",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_label_source_revisions_party_registry_worker_insert",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" = 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_label_source_revisions_party_registry_worker_select",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "party_registry_worker"
+      ],
+      "using": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" = 'party.registry'",
+      "withCheck": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" = 'party.registry'",
+      "name": "core_search_label_source_revisions_party_registry_worker_update",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_label_source_revisions_tenant_insert",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": null,
+      "name": "core_search_label_source_revisions_tenant_select",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" <> 'party.registry'",
+      "withCheck": "\"core\".\"search_label_source_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"core\".\"search_label_source_revisions\".\"source_module_key\" <> 'party.registry'",
+      "name": "core_search_label_source_revisions_tenant_update",
+      "schema": "core",
+      "table": "search_label_source_revisions",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "demo_email_deliveries_scope_insert",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "demo_email_deliveries_scope_select",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "policies"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "demo_email_deliveries_scope_update",
+      "schema": "demo_email",
+      "table": "deliveries",
+      "entityType": "policies"
+    },
+    {
+      "name": "demo_email",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "access_workload_company_bindings",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "agent_proposals",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "application_composition_drain_abandonments",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "legal_entity_navigation_exclusions",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "media_asset_renditions",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "oauth_connection_grants",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "person_invitations",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "principal_company_memberships",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "search_derived_repair_jobs",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "search_label_refresh_jobs",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "search_label_source_revisions",
+      "schema": "core",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "deliveries",
+      "schema": "demo_email",
+      "entityType": "tables"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "settings",
+      "schema": "demo_email",
+      "entityType": "tables"
     }
   ],
   "renames": []

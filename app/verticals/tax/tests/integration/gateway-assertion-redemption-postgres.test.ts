@@ -153,7 +153,7 @@ it.layer(services, { excludeTestServices: true })('Tax durable gateway redemptio
     ),
   );
 
-  suite.effect('tax atomically rejects concurrent and cross-instance replay while separating audience identities', () =>
+  suite.effect('tax atomically rejects concurrent and cross-instance replay and refuses another audience', () =>
     fixture().pipe(
       Effect.flatMap((test) =>
         Effect.gen(function* concurrentDurableReplay() {
@@ -177,11 +177,12 @@ it.layer(services, { excludeTestServices: true })('Tax durable gateway redemptio
           if (Result.isFailure(replay)) {
             expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
           }
-          yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+          const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+          expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
           const rows = yield* test.runtime.unsafe(
-            'select audience from tax.gateway_assertion_redemptions order by audience',
+            'select issuer, audience, jti from tax.gateway_assertion_redemptions',
           );
-          expect(rows).toHaveLength(2);
+          expect(rows).toEqual([{ audience: input.audience, issuer: input.issuer, jti: input.jti }]);
         }),
       ),
       Effect.scoped,

@@ -21,7 +21,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,

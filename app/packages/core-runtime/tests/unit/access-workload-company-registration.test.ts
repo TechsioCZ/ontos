@@ -136,7 +136,7 @@ const harness = (options: RunOptions = {}) => {
     }),
     check,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed(candidates) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: candidates }) },
     principalKinds: kindSource(options.kind ?? 'service'),
     workloadBindings,
   });

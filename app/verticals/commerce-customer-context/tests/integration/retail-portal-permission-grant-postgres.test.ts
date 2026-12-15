@@ -633,6 +633,7 @@ it.live(
             sourceModuleId: 'commerce.customer-context',
             status: 'CURRENT',
           },
+          partyRef: fourth.partyRef,
           principalRef: {
             moduleId: 'core.identity',
             resourceId: customer.principalId,

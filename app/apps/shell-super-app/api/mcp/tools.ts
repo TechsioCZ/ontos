@@ -880,7 +880,7 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
     ontos_search: instrument(
       'ontos_search',
       'Hledat záznamy',
-      'Hledá skutečné záznamy přes governed Shell search, ne popisy nástrojů. Používá aktuálně ověřenou identitu, firmu a oprávnění tohoto připojení. Bez resourceTypes hledá všechny povolené typy; prázdný výběr nehledá nic. Vrací úplné autorizované výsledky v pořadí Shellu, včetně dodané relevance. / Search actual authorized records, not capability descriptions.',
+      'Hledá skutečné záznamy stejným hledáním jako lidé v aplikaci (ne popisy nástrojů), s ověřenou identitou, firmou a oprávněními tohoto připojení. Vrací stránku výsledků, celkový počet (total) a pokračování (next → cursor). / Search actual records with the same staff search people use, under the verified identity, company and permissions of this connection; page with next → cursor.',
       toolInputSchema(RecordSearchInput),
       { openWorldHint: false, readOnlyHint: true },
       (args) =>
@@ -895,7 +895,6 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
           Effect.flatMap(okResult),
         ),
       undefined,
-      // Normalize with the existing Shell decoder before JSON-Schema checks; e.g. padded query200 stays query200.
       (args) => decodeToolInput(RecordSearchInput, args),
     ),
     ontos_whoami: instrument(

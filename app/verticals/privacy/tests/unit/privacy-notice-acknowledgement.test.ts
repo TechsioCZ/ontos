@@ -754,7 +754,8 @@ it.effect(
         );
       expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
       expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit)).toEqual(
-        Array.from({ length: 10 }, () => 'provision-evidence-first'),
+        // The Consent binding and the Subject's Party, each observed before and after the retained Subject.
+        Array.from({ length: 4 }, () => 'provision-evidence-first'),
       );
       expect(harness.snapshot().preparationQueries).toHaveLength(2);
       expect(harness.snapshot().committed[0]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
@@ -775,8 +776,8 @@ it.effect(
           Effect.provide(lifecycle.ownerTransport),
         );
       expect(repeatedResult).toEqual(retained);
-      expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit + 10)).toEqual(
-        Array.from({ length: 10 }, () => 'provision-evidence-retained'),
+      expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit + 4)).toEqual(
+        Array.from({ length: 4 }, () => 'provision-evidence-retained'),
       );
       expect(retained.recordedAt).toBe(now);
       expect(harness.snapshot().committed[1]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
@@ -957,8 +958,8 @@ it.effect('the real acknowledgement Action commits the actual read metadata with
     expect(second).toEqual(first);
     expect(second.acknowledgedAt).toBe(now);
     expect(lifecycle.remote.correlations.slice(callsBeforeActions)).toEqual([
-      ...Array.from({ length: 10 }, () => 'notice-evidence-first'),
-      ...Array.from({ length: 10 }, () => 'notice-evidence-retained'),
+      ...Array.from({ length: 4 }, () => 'notice-evidence-first'),
+      ...Array.from({ length: 4 }, () => 'notice-evidence-retained'),
     ]);
     expect(harness.snapshot().preparationQueries).toHaveLength(2);
     expect(first).not.toHaveProperty('readEvidence');
@@ -990,7 +991,7 @@ it.effect('the real acknowledgement Action commits the actual read metadata with
     expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
     expect(harness.snapshot().committed).toHaveLength(2);
     expect(harness.snapshot().preparationQueries).toHaveLength(2);
-    expect(lifecycle.remote.calls).toHaveLength(callsBeforeActions + 20);
+    expect(lifecycle.remote.calls).toHaveLength(callsBeforeActions + 8);
     expect([...unit.records.values()]).toEqual(originalAcknowledgement);
     for (const commit of commits) {
       expect(commit.evidence.auditEvidence).toEqual(

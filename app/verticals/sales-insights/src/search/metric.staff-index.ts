@@ -143,7 +143,11 @@ export const upsertMetricStaffIndexEntry = Effect.fn('MetricStaffIndex.upsert')(
   return yield* writer.write(upsert, scope);
 });
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneMetricStaffIndexEntry = Effect.fn('MetricStaffIndex.tombstone')(
   function* tombstoneMetricStaffIndexEntry(
     resourceId: string,
@@ -159,7 +163,11 @@ export const tombstoneMetricStaffIndexEntry = Effect.fn('MetricStaffIndex.tombst
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginMetricStaffIndexRebuild = Effect.fn('MetricStaffIndex.beginRebuild')(
   function* beginMetricStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -176,7 +184,11 @@ export const backfillMetricStaffIndexEntry = Effect.fn('MetricStaffIndex.backfil
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipMetricStaffIndexRebuild = Effect.fn('MetricStaffIndex.flipRebuild')(
   function* flipMetricStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;

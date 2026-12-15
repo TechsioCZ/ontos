@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { Dictionary } from "@/i18n";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { testMarket } from "../support/market-fixture";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { storefrontApiDouble } from "../support/storefront-api";
 
 const eur: MoneyFormat = { currency: "EUR", locale: "en-GB" };
 const czechOnly = /[ěřůĚŘŮ]/u;
@@ -214,80 +215,80 @@ describe("cart quote and order speak the market language for owner rejections", 
 
   beforeAll(async () => {
     network = await serveHttp(
-      ownerDouble(async (owner) => {
-        const { path } = owner;
-        if (path === "/api/portal-auth/customer-account") {
-          return Response.json({ state: "anonymous" });
-        }
-        if (path === "/merchandise/actions/place-storefront-order") {
-          return Response.json(orderVerdict);
-        }
-        if (owner.readName === undefined) {
-          throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
-        }
+      storefrontApiDouble(
+        () => Response.json({ state: "anonymous" }),
+        ownerDouble(async (owner) => {
+          const { path } = owner;
+          if (path === "/merchandise/actions/place-storefront-order") {
+            return Response.json(orderVerdict);
+          }
+          if (owner.readName === undefined) {
+            throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
+          }
 
-        const body = parseRead({
-          audience: owner.owner,
-          query: owner.query,
-          readName: owner.readName,
-        });
-        const headers = {};
-        if (body.readName === "current-market-catalog") {
-          const { appId, legalEntityId } = getConfig();
-          const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
-          return Response.json(
-            {
-              associations: markets.map((market) => ({
-                channel: "B2C",
-                effectivePeriod,
-                marketRef: { resourceId: market.marketId },
-                sellingLegalEntityRef: { resourceId: legalEntityId },
-                storefrontRef: { appId },
-              })),
-              markets: markets.map((market) => ({
-                effectivePeriod,
-                lifecycle: "ACTIVE",
-                marketCode: market.marketCode,
-                marketRef: { resourceId: market.marketId },
-                sellingLegalEntityRef: { resourceId: legalEntityId },
-                supportedLocales: [market.formatLocale],
-              })),
-            },
-            { headers },
-          );
-        }
-        if (body.readName !== "records") {
-          throw new Error("Unexpected catalog read");
-        }
-        const { view } = parseCatalogQuery(body.query);
-        const { storefrontCatalog: catalog } = view;
-        const market = markets.find((entry) => entry.marketId === catalog.marketId);
-        if (!market) {
-          throw new Error("Unknown owner market");
-        }
-        if (view.storefrontCheckout === true) {
-          return Response.json(
-            {
-              checkout: {
-                carrierTrackingAvailable: false,
-                paymentAvailable: false,
-                shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+          const body = parseRead({
+            audience: owner.owner,
+            query: owner.query,
+            readName: owner.readName,
+          });
+          const headers = {};
+          if (body.readName === "current-market-catalog") {
+            const { appId, legalEntityId } = getConfig();
+            const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
+            return Response.json(
+              {
+                associations: markets.map((market) => ({
+                  channel: "B2C",
+                  effectivePeriod,
+                  marketRef: { resourceId: market.marketId },
+                  sellingLegalEntityRef: { resourceId: legalEntityId },
+                  storefrontRef: { appId },
+                })),
+                markets: markets.map((market) => ({
+                  effectivePeriod,
+                  lifecycle: "ACTIVE",
+                  marketCode: market.marketCode,
+                  marketRef: { resourceId: market.marketId },
+                  sellingLegalEntityRef: { resourceId: legalEntityId },
+                  supportedLocales: [market.formatLocale],
+                })),
               },
+              { headers },
+            );
+          }
+          if (body.readName !== "records") {
+            throw new Error("Unexpected catalog read");
+          }
+          const { view } = parseCatalogQuery(body.query);
+          const { storefrontCatalog: catalog } = view;
+          const market = markets.find((entry) => entry.marketId === catalog.marketId);
+          if (!market) {
+            throw new Error("Unknown owner market");
+          }
+          if (view.storefrontCheckout === true) {
+            return Response.json(
+              {
+                checkout: {
+                  carrierTrackingAvailable: false,
+                  paymentAvailable: false,
+                  shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+                },
+                market,
+              },
+              { headers },
+            );
+          }
+          const full = catalog.fields === "full";
+          return Response.json(
+            {
               market,
+              products: full ? catalogProducts : [],
+              revision: full ? 3 : 7,
             },
             { headers },
           );
-        }
-        const full = catalog.fields === "full";
-        return Response.json(
-          {
-            market,
-            products: full ? catalogProducts : [],
-            revision: full ? 3 : 7,
-          },
-          { headers },
-        );
-      }),
+        }),
+      ),
     );
     browserAt(network.origin);
     vi.stubEnv("ONTOS_SHELL_URL", network.origin);

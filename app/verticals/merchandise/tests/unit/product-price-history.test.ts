@@ -3,7 +3,7 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { priceHistoryRows } from '../../src/routes/[lang]/provoz/produkty/product-price-history.ts';
 
 const product = Schema.decodeSync(ProductRecordSchema)({

@@ -17,7 +17,7 @@ import {
 import { Effect, Option, Schema } from 'effect';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
-import { FacetMappingOptionsSchema } from '../../facets/evidence.ts';
+import { FacetMappingOptionsSchema, facetMappingBinding } from '../../facets/evidence.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../../configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
@@ -120,7 +120,7 @@ const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')(functi
 const isBuiltInFacetEnabled = (options: SearchOptions, kind: 'BRAND' | 'CATEGORY' | 'VARIANT_AXES') =>
   options.facetSelections.some((selection) => selection.enabled && selection.key.kind === kind);
 
-const facetOptionsOf = (options: SearchOptions) =>
+export const facetOptionsOf = (options: SearchOptions) =>
   Schema.decodeUnknownEffect(
     FacetMappingOptionsSchema,
     strict,
@@ -137,6 +137,13 @@ const facetOptionsOf = (options: SearchOptions) =>
     categories: isBuiltInFacetEnabled(options, 'CATEGORY'),
     variantAxes: isBuiltInFacetEnabled(options, 'VARIANT_AXES'),
   }).pipe(Effect.mapError((cause) => unavailable('The facet options cannot map discovery documents', cause)));
+
+/** The document layout is independent of the lexical profile; upgrading it must not block ordinary reads. */
+export const laneFacetBinding = (work: LaneWork, slice: LaneWorkSlice, tenantId: string) =>
+  effectiveOptions(work, { languageTag: slice.languageTag, storefrontAppId: slice.storefrontAppId, tenantId }).pipe(
+    Effect.flatMap(facetOptionsOf),
+    Effect.map(facetMappingBinding),
+  );
 
 const enabledAttributeFields = (options: SearchOptions) =>
   options.fields.flatMap(({ enabled, key }) => (enabled && key.kind === 'ATTRIBUTE' ? [key] : []));
@@ -233,15 +240,20 @@ export const resolveLaneDescriptor = Effect.fn('CommerceSearch.resolveLaneDescri
     marketId: slice.marketId,
     storefrontAppId: slice.storefrontAppId,
   }).pipe(Effect.mapError((cause) => unavailable('The stored slice is not a guest coverage slice', cause)));
+  const facetOptions = yield* facetOptionsOf(options);
+  const facetDictionaryBinding = facetMappingBinding(facetOptions);
   return {
     analyzerIdentity: analyzer.kind === 'morphology' ? coreSearchStableDigest(analyzer.identity) : analyzer.kind,
     attributeRoleBindings: Object.fromEntries(
       attributes.map((key) => [discoveryFieldRole(key), key.definitionRef.resourceId]),
     ),
     configurationGeneration: work.activeGeneration,
-    document: { facetOptions: yield* facetOptionsOf(options), lexicalAttributeRefs },
+    document: { facetOptions, lexicalAttributeRefs },
     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
     slice: guestSlice,
-    structuredFor: (laneId) => laneStructured({ laneId, tenantId }, profile, lexicalScope),
+    structuredFor: (laneId) => ({
+      ...laneStructured({ laneId, tenantId }, profile, lexicalScope),
+      facetDictionaryBinding,
+    }),
   } satisfies LaneDescriptor;
 });

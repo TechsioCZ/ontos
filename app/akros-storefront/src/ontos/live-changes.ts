@@ -7,12 +7,12 @@ import { shellFetch } from "./shell-fetch";
 
 // The Shell pushes one invalidation for every owner Action that commits for this storefront's company: the app ids of
 // the owners it changed, never data (apps/shell-super-app/api/live-changes). The Storefront API edge admits the stream
-// like every owner request (access token, Channel, current application) and relays it. A shared owner answer (fresh-read.ts) stays
+// as the governed `GET /storefront/v1/live-changes` (access token, Channel, current application) and relays it. A shared owner answer (fresh-read.ts) stays
 // current until the Shell names one of its owners, so an admin save is read again within a second of its commit and a
 // visit between saves reads no owner at all. One stream per process, opened with the first shared read: a (re)connect
 // counts as a change of every owner, since nothing tells what changed while there was no stream, and while there is none
 // a shared answer is trusted only for its time bound.
-const LIVE_CHANGES_PATH = "/commerce-storefront-api-api/storefront-demo/v1/live-changes";
+const LIVE_CHANGES_PATH = "/commerce-storefront-api-api/storefront/v1/live-changes";
 /** The hub pings every 25 s: a stream silent for longer is gone. */
 const SILENCE_MS = 60_000;
 const RETRY_MIN_MS = 1000;

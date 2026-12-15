@@ -21,7 +21,7 @@ import type { ActorContextInput, DecisionAuthorityPort } from '../decision/autho
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
-  checkAsOfProjection,
+  checkAsOf,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -510,12 +510,14 @@ const prepareDelegatedEntry = (params: {
   readonly group: DelegatedGroup;
   readonly index: number;
   readonly preambles: ReadonlyMap<string, GatePreamble>;
+  /** Whether a delegated refusal is evidenced in the subject's tenant (`decideMany`); the `listMany` seam leaves none. */
+  readonly refusalEvidence: boolean;
   readonly scope: OperationalScope;
 }): GatePrepared => {
   const { refusalScopeId } = params.group;
   /** A refusal evidenced in the subject's tenant scope, exactly as `delegatedPreambleOf` records it. */
   const refusedInTenant = (decision: AccessDecision, subject: EvidenceSubject | undefined): GatePrepared =>
-    subject === undefined || refusalScopeId === undefined
+    !params.refusalEvidence || subject === undefined || refusalScopeId === undefined
       ? { decision }
       : {
           decision,
@@ -1582,7 +1584,9 @@ export const makeAccessDecisionService = (
       if (Option.isNone(companies)) {
         return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
       }
-      return companies.value.filter((legalEntityId) => authority.value.activeCompanyIds.has(legalEntityId));
+      return companies.value.legalEntityIds.filter((legalEntityId) =>
+        authority.value.activeCompanyIds.has(legalEntityId),
+      );
     },
   );
 
@@ -1665,15 +1669,16 @@ export const makeAccessDecisionService = (
       if (Option.isNone(candidates)) {
         return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
       }
-      if (candidates.value.length === 0) {
-        return candidates.value;
+      const { legalEntityIds, projectionToken } = candidates.value;
+      if (legalEntityIds.length === 0) {
+        return legalEntityIds;
       }
       // An agent whose connection ended, lapsed or was consented again selects nothing on it, and one that still
       // holds answers only for the company its consent names.
       const asked =
         actor.agentConnection === undefined
-          ? candidates.value
-          : yield* agentConnectionCompanies(input, actor, actor.agentConnection, candidates.value);
+          ? legalEntityIds
+          : yield* agentConnectionCompanies(input, actor, actor.agentConnection, legalEntityIds);
       if (asked.length === 0) {
         return [];
       }
@@ -1681,7 +1686,7 @@ export const makeAccessDecisionService = (
       // its connection names may act: the engine decides an agent on both sides, so neither stands in for the other.
       const subjects = memberHoldersOf(actor).map(holderSubjectOf);
       const answers = yield* Effect.option(
-        checkAsOfProjection(ports.authorityFor(input.scope), ports.check).checkBulk(
+        checkAsOf(ports.check, projectionToken).checkBulk(
           asked.flatMap((legalEntityId) =>
             subjects.map((subject) => ({
               permission: SELECT_PERMISSION,
@@ -1873,6 +1878,7 @@ export const makeAccessDecisionService = (
   const prepareGroup = Effect.fn('AccessDecisionGate.prepareGroup')(function* prepareGroupEffect(params: {
     readonly group: GateGroup;
     readonly input: readonly GateInput[];
+    readonly refusalEvidence: boolean;
   }) {
     const { group, input } = params;
     const { scope } = group;
@@ -1912,6 +1918,7 @@ export const makeAccessDecisionService = (
           },
           index,
           preambles,
+          refusalEvidence: params.refusalEvidence,
           scope,
         });
       }
@@ -1991,7 +1998,9 @@ export const makeAccessDecisionService = (
   ) {
     const groups = gateGroupsOf(input);
     // Each group reads identity and scope through the pool: two at a time, never more of a small shared pool.
-    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 2 });
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input, refusalEvidence: true }), {
+      concurrency: 2,
+    });
     const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
     const decided = yield* decideAccessMany(
       ports.check,
@@ -2185,7 +2194,10 @@ export const makeAccessDecisionService = (
    */
   const listManyBatch = Effect.fn('AccessDecisionGate.listMany')(function* listManyGate(input: readonly GateInput[]) {
     const groups = gateGroupsOf(input);
-    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 4 });
+    // The batch seam's two delegated refusals leave no row here (see above), unlike `decideMany`'s.
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input, refusalEvidence: false }), {
+      concurrency: 4,
+    });
     const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
     // The shared snapshot is taken once every scope has asked or finished, so all scopes run at once on purpose:
     // a bound below the scope count would hold the snapshot forever.

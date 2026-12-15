@@ -13,9 +13,10 @@ import {
   makeShellSearch,
   ResourceRefSchema,
   ShellProviderUnavailableError,
+  ShellRecordRefusedError,
   ShellTimelineEntrySchema,
 } from '../../api/modules/shell-resources.ts';
-import type { ShellProviderAssertionIssuer } from '../../api/modules/shell-resources.ts';
+import type { ShellProviderAssertionIssuer, ShellResourceDetailRequest } from '../../api/modules/shell-resources.ts';
 import type { ShellAccessGate } from '../../api/modules/shell-access-decisions.ts';
 import { makeModuleSearchProviderGateway } from '../../api/modules/shell-search-provider-gateway.ts';
 import {
@@ -165,6 +166,7 @@ const propertyContract = {
             contributionKey: 'property.registry.resource.unit',
             entrypoint: entrypoint('api'),
             resourceType,
+            view: { request: { unitRef: 'ref' }, title: 'title' },
           },
         ],
         search: [
@@ -444,7 +446,7 @@ const realAccess = (held: boolean): ShellAccessGate => {
     authorityFor: () => makeAuthority(authority).port,
     check: makeCheck({ authority }).port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   });
 };
@@ -1419,5 +1421,97 @@ it.effect('an owner that fails once and answers on the retry still counts', () =
       results: [{ ...resourceHit, kind: 'resource' }],
     });
     expect(calls).toBe(2);
+  }),
+);
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The record view: the owner's detail read, asked as its view declares, rendered as it answered    */
+/* ------------------------------------------------------------------------------------------------ */
+
+/** The record view of the unit as an owner whose read answers `{ unit: { ... } }` declares it. */
+const recordViewContract = {
+  ...propertyContract,
+  manifest: {
+    ...propertyContract.manifest,
+    publicSurface: {
+      ...propertyContract.manifest.publicSurface,
+      shellContributions: {
+        ...propertyContract.manifest.publicSurface.shellContributions,
+        resourceDetails: propertyContract.manifest.publicSurface.shellContributions.resourceDetails.map((detail) => ({
+          ...detail,
+          view: { record: 'unit', request: { unitRef: 'ref', withHistory: { value: false } }, title: 'name' },
+        })),
+      },
+    },
+  },
+};
+
+const recordViewDependencies = () => ({
+  ...dependencies({ access: 'allowed' }),
+  catalog: makeInstalledModuleCatalogLoader(makeCompositionSnapshot([recordViewContract])),
+});
+
+/** The record view of the unit opened against an owner read that answers `answer`. */
+const answering = (answer: Effect.Effect<Schema.Json, ShellRecordRefusedError>) =>
+  makeShellResourceDetail(recordViewDependencies(), {
+    detail: () => answer,
+    timeline: () => Effect.succeed({ entries: [], projectionLagging: false }),
+  }).resolve(context, ref);
+
+it.effect('opens the record its owner read returned to the caller, asked in the trusted tenant', () =>
+  Effect.gen(function* recordViewOpens() {
+    const asked: ShellResourceDetailRequest[] = [];
+    const result = yield* makeShellResourceDetail(recordViewDependencies(), {
+      detail: (input) =>
+        Effect.sync(() => {
+          asked.push(input);
+          // The read withheld the owner's e-mail from this caller: it is absent, so the view cannot show it.
+          return {
+            unit: {
+              area: 52,
+              name: 'Byt 2+kk',
+              owner: { displayName: 'Jana Nováková' },
+              tags: ['sklep', 'balkon'],
+              tenantId,
+            },
+          };
+        }),
+      timeline: () => Effect.succeed({ entries: [], projectionLagging: false }),
+    }).resolve(context, ref);
+    expect(result).toMatchObject({
+      detail: {
+        fields: [
+          { label: 'Area', value: '52' },
+          { label: 'Owner › Display name', value: 'Jana Nováková' },
+          { label: 'Tags', value: 'sklep, balkon' },
+        ],
+        title: 'Byt 2+kk',
+      },
+      outcome: 'resolved',
+    });
+    expect(asked.map(({ tenantId: askedTenant, view }) => ({ askedTenant, view }))).toEqual([
+      {
+        askedTenant: context.tenantId,
+        view: { record: 'unit', request: { unitRef: 'ref', withHistory: { value: false } }, title: 'name' },
+      },
+    ]);
+  }),
+);
+
+it.effect('the owner read refusing or not finding the record is the answer, never an outage or a leak', () =>
+  Effect.gen(function* ownerRefusal() {
+    expect(yield* answering(Effect.fail(new ShellRecordRefusedError({ outcome: 'forbidden' })))).toEqual({
+      outcome: 'forbidden',
+    });
+    expect(yield* answering(Effect.fail(new ShellRecordRefusedError({ outcome: 'not_found' })))).toEqual({
+      outcome: 'not_found',
+    });
+    // An answer without the record (an empty list, another shape) is a record the caller cannot see.
+    expect(yield* answering(Effect.succeed({ items: [] }))).toEqual({ outcome: 'not_found' });
+    // A record whose title the read withheld is titled by its resource type.
+    expect(yield* answering(Effect.succeed({ unit: { area: 52 } }))).toMatchObject({
+      detail: { fields: [{ label: 'Area', value: '52' }], title: 'Unit' },
+      outcome: 'resolved',
+    });
   }),
 );

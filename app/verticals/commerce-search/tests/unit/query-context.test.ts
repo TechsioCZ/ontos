@@ -444,6 +444,8 @@ describe('guest discovery context', () => {
       yield* fence.generations();
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('commerce_search');
+      expect(yield* fence.catalogStamp()).toEqual(Option.none());
+      expect(statements[2]?.sql).toContain('"catalog"."guest_search_fence"(null::bigint, null::uuid[])');
     }),
   );
 
@@ -882,7 +884,11 @@ describe('guest configuration preview admission', () => {
           DiscoveryReadStores.of({
             forLane: () =>
               Effect.succeed(
-                CoreSearchStructuredStore.of({ queryPage: unexpectedCore, retireGenerations: unexpectedCore }),
+                CoreSearchStructuredStore.of({
+                  queryPage: unexpectedCore,
+                  readFacetDictionary: unexpectedCore,
+                  retireGenerations: unexpectedCore,
+                }),
               ),
           }),
         ),

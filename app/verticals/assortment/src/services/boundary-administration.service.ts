@@ -2,13 +2,7 @@ import { defineScopedRoutine, findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { and, eq } from 'drizzle-orm';
-import {
-  admissionSetEntries,
-  admissionSets,
-  closedBoundaries,
-  closedBoundaryEndFacts,
-  collectionRevisions,
-} from '../database/schema.ts';
+import { admissionSets, closedBoundaries, closedBoundaryEndFacts, collectionRevisions } from '../database/schema.ts';
 import type {
   CreateClosedAssortmentBoundaryPayload,
   EndClosedAssortmentBoundaryPayload,
@@ -66,9 +60,10 @@ const unavailable = () =>
     reason: 'Assortment boundary persistence is unavailable',
   });
 const notFound = () => ({ kind: 'not_found' as const });
+const MODULE_KEY = 'commerce.assortment' as const;
 const lockClosedBoundaryScope = defineScopedRoutine({
   name: 'lock_closed_assortment_boundary_scope',
-  ownerModuleKey: 'commerce.assortment',
+  ownerModuleKey: MODULE_KEY,
   parameters: [
     { source: 'tenantId', type: 'uuid' },
     { source: 'legalEntityId', type: 'uuid' },
@@ -94,7 +89,7 @@ const subjectKey = (input: CreateClosedAssortmentBoundaryPayload) =>
     ? { id: input.subject.counterpartyRef.resourceId, kind: input.subject.kind }
     : { id: input.subject.profileRef.resourceId, kind: input.subject.kind };
 export const boundaryRef = (tenantId: string, resourceId: string) => ({
-  moduleId: 'commerce.assortment' as const,
+  moduleId: MODULE_KEY,
   resourceId,
   resourceType: 'commerce.assortment.closed-assortment-boundary' as const,
   tenantId,
@@ -468,25 +463,47 @@ const loadEndReplay = (tx: ScopedTransaction, input: Common) =>
       )
       .limit(1),
   );
+const endBoundaryRoutine = defineScopedRoutine({
+  name: 'end_boundary',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ accepted: Schema.Boolean }),
+  routineKey: 'policy.end_boundary',
+  schema: 'assortment',
+});
+const createBoundaryRoutine = defineScopedRoutine({
+  name: 'create_boundary',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ boundary_id: Schema.String, revision_id: Schema.String }),
+  routineKey: 'policy.create_boundary',
+  schema: 'assortment',
+});
 const persistBoundaryEnd = (tx: ScopedTransaction, input: EndClosedAssortmentBoundaryPayload & Common) =>
   db(
-    tx
-      .insert(closedBoundaryEndFacts)
-      .values({
-        actionInvocationId: input.actionInvocationId,
-        actorPrincipalId: input.actorPrincipalId,
-        basisFingerprint: input.expectedBasisFingerprint,
-        closedBoundaryId: input.boundaryRef.resourceId,
-        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
-        idempotencyKey: input.actionInvocationId,
-        legalEntityId: input.legalEntityId,
-        provenanceRef: input.provenanceRef,
+    tx.invoke(endBoundaryRoutine, [
+      {
+        action: input.actionInvocationId,
+        actor: input.actorPrincipalId,
+        basis: input.expectedBasisFingerprint,
+        effectiveAt: DateTime.formatIso(input.effectiveAt),
+        provenance: input.provenanceRef,
         reason: input.reason,
-        tenantId: input.tenantId,
-      })
-      .returning({ id: closedBoundaryEndFacts.closedBoundaryEndFactId }),
+        target: input.boundaryRef.resourceId,
+      },
+    ]),
   ).pipe(
-    Effect.flatMap((rows) => (rows[0] === undefined ? Effect.fail(unavailable()) : Effect.succeed({ ended: true }))),
+    Effect.flatMap((rows) =>
+      rows[0]?.accepted === true ? Effect.succeed({ ended: true }) : Effect.fail(unavailable()),
+    ),
   );
 
 const persistCreatedBoundary = Effect.fn('BoundaryAdministrationService.persistCreatedBoundary')(
@@ -496,103 +513,31 @@ const persistCreatedBoundary = Effect.fn('BoundaryAdministrationService.persistC
     evidence: BoundaryAdmissionEvidence,
   ) {
     const subject = subjectKey(input);
-    const rows = yield* db(
-      tx
-        .insert(closedBoundaries)
-        .values({
-          actionInvocationId: input.actionInvocationId,
-          actorPrincipalId: input.actorPrincipalId,
-          channelResourceId: input.commercialScope.channelRef.resourceId,
-          effectiveFrom: DateTime.toDateUtc(input.effectiveFrom),
-          idempotencyKey: input.actionInvocationId,
-          legalEntityId: input.legalEntityId,
-          marketResourceId: input.commercialScope.commerceMarketRef?.resourceId ?? null,
-          provenanceRef: input.provenanceRef,
-          purpose: input.decisionPurpose,
-          reason: input.reason,
-          semanticFingerprint: boundaryMeaningFingerprint(input),
-          storefrontResourceId: input.commercialScope.storefrontRef?.resourceId ?? null,
-          subjectKind: subject.kind,
-          subjectResourceId: subject.id,
-          tenantId: input.tenantId,
-        })
-        .returning({ id: closedBoundaries.closedBoundaryId }),
-    );
-    const boundaryId = rows[0]?.id;
-    if (boundaryId === undefined) {
-      return yield* unavailable();
-    }
-    const revisionRows = yield* db(
-      tx
-        .insert(collectionRevisions)
-        .values({
-          actionInvocationId: input.actionInvocationId,
-          actorPrincipalId: input.actorPrincipalId,
-          aggregateId: boundaryId,
-          collectionKind: 'CLOSED_BOUNDARY_ADMISSION_SET',
-          completeness: 'COMPLETE',
+    const [row] = yield* db(
+      tx.invoke(createBoundaryRoutine, [
+        {
+          action: input.actionInvocationId,
+          actor: input.actorPrincipalId,
+          channel: input.commercialScope.channelRef.resourceId,
           contentHash: evidence.contentHash,
-          idempotencyKey: input.actionInvocationId,
-          legalEntityId: input.legalEntityId,
-          memberCount: evidence.memberCount,
-          provenanceRef: input.provenanceRef,
-          purpose: input.decisionPurpose,
-          reason: input.reason,
-          revision: 1,
-          tenantId: input.tenantId,
-        })
-        .returning({ id: collectionRevisions.collectionRevisionId }),
-    );
-    const collectionRevisionId = revisionRows[0]?.id;
-    if (collectionRevisionId === undefined) {
-      return yield* unavailable();
-    }
-    const setRows = yield* db(
-      tx
-        .insert(admissionSets)
-        .values({
-          actionInvocationId: input.actionInvocationId,
-          actorPrincipalId: input.actorPrincipalId,
-          closedBoundaryId: boundaryId,
-          collectionRevisionId,
-          idempotencyKey: input.actionInvocationId,
-          legalEntityId: input.legalEntityId,
-          provenanceRef: input.provenanceRef,
+          effectiveFrom: DateTime.formatIso(input.effectiveFrom),
+          entries: input.admissionSet.entries.map((entry) => ({ kind: entry.kind, ...entryTarget(entry) })),
+          fingerprint: boundaryMeaningFingerprint(input),
+          market: input.commercialScope.commerceMarketRef?.resourceId ?? null,
+          provenance: input.provenanceRef,
           purpose: input.decisionPurpose,
           reason: input.reason,
           setKind: evidence.setKind,
-          tenantId: input.tenantId,
-        })
-        .returning({ id: admissionSets.admissionSetId }),
+          storefront: input.commercialScope.storefrontRef?.resourceId ?? null,
+          subjectId: subject.id,
+          subjectKind: subject.kind,
+        },
+      ]),
     );
-    const setId = setRows[0]?.id;
-    if (setId === undefined) {
+    if (row === undefined) {
       return yield* unavailable();
     }
-    if (input.admissionSet.entries.length > 0) {
-      yield* db(
-        tx.insert(admissionSetEntries).values(
-          input.admissionSet.entries.map((entry, ordinal) => {
-            const target = entryTarget(entry);
-            return {
-              actionInvocationId: input.actionInvocationId,
-              actorPrincipalId: input.actorPrincipalId,
-              admissionSetId: setId,
-              coverageKind: entry.kind,
-              idempotencyKey: input.actionInvocationId,
-              legalEntityId: input.legalEntityId,
-              ordinal,
-              provenanceRef: input.provenanceRef,
-              reason: input.reason,
-              targetOwnerModuleId: target.moduleId,
-              targetResourceId: target.id,
-              targetResourceType: target.type,
-              tenantId: input.tenantId,
-            };
-          }),
-        ),
-      );
-    }
+    const { boundary_id: boundaryId, revision_id: collectionRevisionId } = row;
     return {
       admissionSet: { ...evidence, collectionRevisionRef: collectionRevisionRef(input.tenantId, collectionRevisionId) },
       boundaryId,
@@ -663,10 +608,17 @@ const stateIsVerifiable = (rows: readonly BoundaryStateRow[]): boolean =>
 
 export const boundaryAdministrationPersistenceForScope = (
   tx: ScopedTransaction,
-  _scope: OperationalScope,
+  scope: OperationalScope,
 ): BoundaryAdministrationService => {
+  const owns = (input: Common) =>
+    scope.tenantId === input.tenantId &&
+    scope.legalEntityId === input.legalEntityId &&
+    scope.principalId === input.actorPrincipalId;
   const create: BoundaryAdministrationService['create'] = Effect.fn('boundaryAdministration.create')(
     function* create(input) {
+      if (!owns(input)) {
+        return yield* unavailable();
+      }
       const group = groupForCreate(input);
       yield* lock(tx, group);
       const replay = yield* resolveCreateReplay(tx, input);
@@ -685,6 +637,9 @@ export const boundaryAdministrationPersistenceForScope = (
     },
   );
   const end: BoundaryAdministrationService['end'] = Effect.fn('boundaryAdministration.end')(function* end(input) {
+    if (!owns(input)) {
+      return yield* unavailable();
+    }
     const [replay] = yield* loadEndReplay(tx, input);
     if (replay !== undefined) {
       return matchesBoundaryEndReplay(replay, input)
@@ -725,6 +680,9 @@ export const boundaryAdministrationPersistenceForScope = (
   });
   const replace: BoundaryAdministrationService['replace'] = Effect.fn('boundaryAdministration.replace')(
     function* replace(input) {
+      if (!owns(input)) {
+        return yield* unavailable();
+      }
       const proposed = {
         ...input,
         admissionSet: input.proposedAdmissionSet,

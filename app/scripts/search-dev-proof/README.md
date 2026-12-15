@@ -35,7 +35,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    other tenant) sign in through the Shell (`/auth/sign-in`, `/auth/session`, `/shell/composition`) and must be
    `authenticated` in their tenant (`access_blocked` for demo-norole).
 2. **Seed** (`seed.mts`), as demo-owner through the owners' governed Actions with run-stable idempotency keys (the local
-   harness's `governedAction`): a Party, a Category, a Product (with `cs-CZ` facts) and a Project, each titled with the
+   harness's `governedAction`): a Party, a Category, a Product (with `cs` facts) and a Project, each titled with the
    run's own word (`alfa<token><n>`).
 3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
    holds each owner's LIST capability. Visibility is never assumed from role names, except for Parties: a Party belongs
@@ -52,9 +52,12 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
-   it. Before that, Catalog gives the run Variant a SKU `SKU-00<n>` and a GTIN, both guest lookup keys: while
+   it. Exact SKU and GTIN searches must rank the Product first and identify the correct Variant.
+   Before that, Catalog gives the run Variant a SKU `SKU-00<n>` and a GTIN, both guest lookup keys: while
    the Product is unpublished no search by their start names it; once it is served, the SKU's start in lower case and past
-   its dash, and the GTIN's leading digits, find it in the listing and the suggestions. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
+   its dash, and the GTIN's leading digits, find it in the listing and the suggestions. A Catalog rename of its `cs` name must reach the serving lane (new word finds it, old word no longer does).
+   Before and after the rename, the guest Product detail must return the current Czech name, the same Variant and
+   its Catalog piece unit. A search hit alone does not count as a successful open.
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner

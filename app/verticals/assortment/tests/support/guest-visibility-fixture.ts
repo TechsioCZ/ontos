@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto';
 
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import type {
+  DatabaseIdentity,
+  DatabaseIdentityConnections,
+  OperationalScope,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { registerTestGatewayScopeGrant } from '@app/core-runtime/testing/gateway-scope-grant';
+import { NodeCrypto } from '@effect/platform-node';
+import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Ref, Schema } from 'effect';
 
+import type { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import type { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -25,9 +35,6 @@ import {
   bindingRef,
   ruleRevisionRef,
 } from '../../src/services/policy-administration.service.ts';
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
 const bindingStartedAt = '2020-01-01T00:00:00.000Z';
 const catalogModule = 'commerce.catalog';
@@ -35,11 +42,39 @@ const productType = 'commerce.catalog.product';
 const fixtureReason = 'Guest visibility fixture';
 
 export interface GuestVisibilityDatabases {
-  /** The administrative login, which writes policy as the owner's own persistence does. */
+  /** The administrative login, for rows no owner operation writes and for reading what one stored. */
   readonly admin: TestDatabaseFromClient<typeof coreRelations>;
-  /** The shared runtime role, which holds no Assortment table privilege. */
+  /**
+   * What the request login needs besides itself: the administrative client seeds the Core identity a gateway scope
+   * grant names, and the Shell issuer login registers that grant.
+   */
+  readonly gateway: {
+    readonly admin: PgClient.PgClient;
+    readonly issuer: PgClient.PgClient;
+  };
+  /** The Assortment request login, as the Assortment BFF connects: its scope comes only from a redeemed grant. */
   readonly runtime: TestDatabaseFromClient<typeof coreRelations>;
 }
+
+const gatewayAudience = 'assortment';
+
+/** Demo enrolls no owner identity beyond the platform's own, which include Shell's issuer and Assortment's logins. */
+const enrollment = defineDatabaseIdentityEnrollment([]);
+
+/** The connection string of one platform identity's own login, from connections loaded for every platform identity. */
+export const identityConnectionString = (connections: DatabaseIdentityConnections, identity: DatabaseIdentity) =>
+  Effect.fromOption(Option.fromUndefinedOr(connections.runtime[identity.id])).pipe(
+    Effect.orDie,
+    Effect.map((configuration) => configuration.connectionString),
+  );
+
+/** A registered gateway scope grant and the trusted scope that redeems it. */
+interface SealedGrant {
+  readonly expiresAtMillis: number;
+  readonly scope: OperationalScope;
+}
+/** Re-register a grant this long before it expires, so no read under test outlives its scope. */
+const grantRenewalMillis = 60_000;
 
 type ScopedOperation<Value, Failure, Requirements> = (
   transaction: ScopedTransactionExecutor,
@@ -49,7 +84,7 @@ const installed = <Value, Failure, Requirements>(
   scope: OperationalScope,
   transaction: Parameters<typeof installOperationalScope>[0],
   operation: ScopedOperation<Value, Failure, Requirements>,
-) => installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(operation));
+) => installOperationalScope(transaction, scope, enrollment).pipe(Effect.flatMap(operation));
 
 const transactionsOf =
   (database: GuestVisibilityDatabases['admin'], scope: OperationalScope) =>
@@ -60,6 +95,59 @@ const transactionsOf =
         .execute(sql`set local lock_timeout = '10s'`)
         .pipe(Effect.orDie, Effect.andThen(installed(scope, transaction, operation))),
     );
+
+/**
+ * Runs owner operations as the Assortment request login, as its BFF does: an API key caller whose gateway scope grant
+ * for the Tenant (and Seller, when given) is registered on first use and renewed before it expires. Only an enrolled
+ * login installs a scope on demo, and only this one holds Assortment's grants. Rules, revisions and retirements are
+ * Tenant-wide, so their writes run for a caller without a Seller.
+ */
+export const assortmentRequestTransactions = (databases: GuestVisibilityDatabases, scope: OperationalScope) => {
+  const { legalEntityId, principalId, tenantId } = scope;
+  const { admin } = databases.gateway;
+  /** The Core identity a gateway scope grant names: an active Tenant, principal and, for a Seller caller, Seller. */
+  const seedCoreIdentity = Effect.all(
+    [
+      admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+        values (${tenantId}::uuid, ${`guest-visibility-${tenantId}`}, 'Guest visibility fixture', 'active', 'cs')
+        on conflict do nothing`,
+      admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+        values (${principalId}::uuid, ${tenantId}::uuid, 'human', 'Guest visibility fixture', 'active')
+        on conflict do nothing`,
+      ...(legalEntityId === undefined
+        ? []
+        : [
+            admin`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+              values (${legalEntityId}::uuid, ${tenantId}::uuid, 'Guest visibility seller', 'CZ', ${legalEntityId}, 'active')
+              on conflict do nothing`,
+          ]),
+    ],
+    { concurrency: 1, discard: true },
+  );
+  const grant = Ref.makeUnsafe(Option.none<SealedGrant>());
+  const sealedScope = Effect.gen(function* sealedScope() {
+    const now = yield* Clock.currentTimeMillis;
+    const current = yield* Ref.get(grant);
+    if (Option.isSome(current) && current.value.expiresAtMillis - grantRenewalMillis > now) {
+      return current.value.scope;
+    }
+    yield* seedCoreIdentity;
+    const tenantGrant = { audience: gatewayAudience, principalId, tenantId };
+    const registered = yield* registerTestGatewayScopeGrant(
+      databases.gateway.issuer,
+      legalEntityId === undefined ? tenantGrant : { ...tenantGrant, legalEntityId },
+      enrollment,
+    ).pipe(Effect.provide(NodeCrypto.layer));
+    const trusted = trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64), {
+      assertion: registered.assertion,
+      audience: gatewayAudience,
+    });
+    yield* Ref.set(grant, Option.some({ expiresAtMillis: registered.expiresAtEpochSeconds * 1000, scope: trusted }));
+    return trusted;
+  }).pipe(Effect.orDie);
+  return <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
+    sealedScope.pipe(Effect.flatMap((trusted) => transactionsOf(databases.runtime, trusted)(operation)));
+};
 
 interface GuestRuleBinding {
   /** Stored Channel id; the canonical spelling is `B2C`. */
@@ -83,7 +171,10 @@ export interface GuestVisibilityIdentities {
   readonly tenantId?: string;
 }
 
-/** One isolated Tenant and Seller. Every read under test runs through `asRuntime`. */
+/**
+ * One isolated Tenant and Seller. Every read under test runs through `asRuntime`: as the Assortment request login, under
+ * the scope a gateway scope grant for this Tenant, Seller and principal establishes in the database.
+ */
 export const guestVisibilityFixture = (
   databases: GuestVisibilityDatabases,
   identities: GuestVisibilityIdentities = {},
@@ -104,8 +195,11 @@ export const guestVisibilityFixture = (
   const marketId = identities.marketId ?? randomUUID();
   const storefrontApplicationId = identities.storefrontApplicationId ?? randomUUID();
 
-  const asOwnerWriter = transactionsOf(databases.admin, scope);
-  const asRuntime = transactionsOf(databases.runtime, scope);
+  // Policy is written as Assortment's own Actions write it: the request login under the grant's scope.
+  const asRuntime = assortmentRequestTransactions(databases, scope);
+  // Rules are Tenant-wide: the Tenant's caller writes them, the Seller's caller binds them.
+  const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
+  const asRuleWriter = assortmentRequestTransactions(databases, ruleScope);
 
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
@@ -159,8 +253,8 @@ export const guestVisibilityFixture = (
       stableCode: `guest.${randomUUID()}`,
     });
     const rule = binding.legacy === true ? { ...decodedRule, selector } : decodedRule;
-    const created = yield* asOwnerWriter((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+    const created = yield* asRuleWriter((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...rule,
         actionInvocationId: randomUUID(),
         actorPrincipalId: principalId,
@@ -193,7 +287,7 @@ export const guestVisibilityFixture = (
             commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)(commercialScope),
           }
         : decodedInput;
-    const bound = yield* asOwnerWriter((transaction) =>
+    const bound = yield* asRuntime((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
         ...input,
         actionInvocationId: randomUUID(),
@@ -227,7 +321,7 @@ export const guestVisibilityFixture = (
           provenanceRef: 'guest-visibility:end',
           reason: fixtureReason,
         });
-        return asOwnerWriter((transaction) =>
+        return asRuntime((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
             ...end,
             actionInvocationId: randomUUID(),

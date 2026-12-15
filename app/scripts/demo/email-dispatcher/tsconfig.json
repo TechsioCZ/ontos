@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "*.mts", "../../../packages/email-delivery/src/smtp.ts"]
+  "include": ["*.ts", "*.mts", "../../../packages/email-dispatch/src/smtp.ts"]
 }

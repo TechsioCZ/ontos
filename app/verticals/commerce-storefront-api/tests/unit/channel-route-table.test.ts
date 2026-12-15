@@ -1,4 +1,5 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
 import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -20,7 +21,10 @@ import {
  * nothing, and what the handlers may be made for.
  */
 
-const { endpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+const { endpoints: definedEndpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
+// Demo divergence: the demo groups are held by their own tests.
+const endpoints = definedEndpoints.filter(({ operationId }) => !isDemoStorefrontRoute(operationId));
+const routeKeys = channelRouteKeys.filter((routeKey) => !isDemoStorefrontRoute(routeKey));
 
 const load = () => Effect.void;
 
@@ -31,14 +35,13 @@ const routeOf = (operationId: string) => {
   return channelRoutes[routeKey ?? 'context.read'];
 };
 
-const keysOfForm = (form: string) =>
-  channelRouteKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
+const keysOfForm = (form: string) => routeKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
 
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(54);
-    expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
+    expect(endpoints).toHaveLength(72);
+    expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
   it.each(endpoints)('takes the Channels and owner operations of $operationId from its annotations', (endpoint) => {
@@ -60,6 +63,12 @@ describe('the route table the edge reads from the definition', () => {
       'context.read',
       'customer-enrollment-detail.read',
       'markets.list',
+      'portal-account.addresses',
+      'portal-account.consent',
+      'portal-account.enrollment',
+      'portal-account.prices',
+      'portal-account.profile',
+      'portal-account.session',
       'products.availability',
       'products.detail',
       'products.list',
@@ -75,7 +84,21 @@ describe('the route table the edge reads from the definition', () => {
       );
       expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
-    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
+    expect(keysOfForm('publicAction')).toStrictEqual([
+      'customer-enrollments.start',
+      'portal-account-changes.address-book',
+      'portal-account-changes.consent',
+      'portal-account-changes.email-verification',
+      'portal-account-changes.email-verification-request',
+      'portal-account-changes.enrollment-restart',
+      'portal-account-changes.enrollment-resumption',
+      'portal-account-changes.password',
+      'portal-account-changes.password-reset',
+      'portal-account-changes.password-reset-request',
+      'portal-account-changes.profile',
+      'portal-account-changes.sign-in',
+      'portal-account-changes.sign-out',
+    ]);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);
   });

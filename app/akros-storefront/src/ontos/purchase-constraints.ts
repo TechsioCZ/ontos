@@ -1,5 +1,8 @@
-import { firstOrderableQuantity, orderQuantityStep } from "@app/merchandise/domain/order-quantity";
-import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
+import {
+  firstOrderableQuantity,
+  orderQuantityStep,
+} from "@app/merchandise-storefront-contracts/order-quantity";
+import type { OrderQuantityMode } from "@app/merchandise-storefront-contracts/merchandise-model";
 
 /** Preserve the owner's legacy rule unless the unit explicitly uses minimum multiples. */
 export const purchaseConstraints = (

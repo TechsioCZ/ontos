@@ -166,7 +166,8 @@ const shellDefinitions = (onLoad: () => void) => {
         policies: [],
         readKey: key,
         resultSchema: Schema.String,
-        schemaVersion: '1',
+        // OntOS Search is the version-2 system read; the other Shell reads are version 1.
+        schemaVersion: role === 'search' ? '2' : '1',
       },
       () =>
         Effect.sync(() => {

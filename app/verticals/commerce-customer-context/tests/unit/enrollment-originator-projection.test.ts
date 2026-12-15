@@ -1,3 +1,5 @@
+import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -45,20 +47,41 @@ const record = Schema.decodeUnknownSync(RecordEnrollmentOutcomeInputSchema)({
 const fixture = (originator: string | null, operationIds?: readonly string[]) => {
   let revision = 1;
   const originatorReads: (readonly unknown[])[] = [];
-  const invoke: EnrollmentAttemptScopedRoutineInvoker['invoke'] = (routine, values) =>
-    Effect.sync(() => {
+  const registrationWrites: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
+  const registration = scopedRoutineInvokerFromTransaction(
+    (statement) =>
+      Effect.sync(() => {
+        registrationWrites.push(new PgDialect().sqlToQuery(statement));
+        return [{ written: true }];
+      }),
+    { tenantId },
+  );
+  let created = false;
+  let seller: string | null = null;
+  const invoke: EnrollmentAttemptScopedRoutineInvoker['invoke'] = (routine, values) => {
+    if (routine.name === 'write_retail_enrollment_registration') {
+      return registration.invoke(routine, values);
+    }
+    return Effect.sync(() => {
       if (routine.name === 'read_portal_enrollment_originator') {
         originatorReads.push(values);
         return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([
           { originator_action_invocation_id: originator },
         ]);
       }
+      const existing = created && routine.name === 'create_portal_enrollment_attempt';
+      if (!created && routine.name === 'create_portal_enrollment_attempt') {
+        const selected = values.at(6);
+        seller = selected === undefined || selected === null ? null : Schema.decodeUnknownSync(Schema.String)(selected);
+        created = true;
+      }
       const recorded = routine.name === 'record_portal_enrollment_outcome';
       if (recorded) {
         revision += 1;
       }
+      const createdOutcome = existing ? 'EXISTING' : 'CREATED';
       const row = {
-        attempt_outcome: recorded ? 'RECORDED' : 'CREATED',
+        attempt_outcome: recorded ? 'RECORDED' : createdOutcome,
         authentication_namespace_id: null,
         completed_at: null,
         composition_revision: compositionRevision,
@@ -96,7 +119,7 @@ const fixture = (originator: string | null, operationIds?: readonly string[]) =>
         revision,
         state: 'IN_PROGRESS',
         subject_type: null,
-        target_legal_entity_id: null,
+        target_legal_entity_id: seller,
         target_resource_id: null,
         tenant_id: tenantId,
         terminated_at: null,
@@ -116,11 +139,59 @@ const fixture = (originator: string | null, operationIds?: readonly string[]) =>
             }));
       return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
     });
+  };
   return {
     originatorReads,
     persistence: commerceEnrollmentAttemptPersistenceForTransaction({ invoke }, { tenantId }),
+    registrationWrites,
   };
 };
+
+it.effect('binds registration to the creating seller, actor and invocation, never a converging caller', () =>
+  Effect.gen(function* registrationOriginator() {
+    const { persistence, registrationWrites } = fixture(originatorId);
+    const input = Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+      ...start,
+      retailRegistration: { displayName: 'Retail Customer', email: 'retail@example.test' },
+      targetLegalEntityId: '70000000-0000-4000-8000-000000000001',
+    });
+    expect((yield* persistence.create(input)).outcome).toBe('CREATED');
+    const converged = yield* persistence.create(
+      Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+        ...input,
+        actionInvocationId: ownerInvocationId,
+        actorPrincipalId: '40000000-0000-4000-8000-000000000002',
+      }),
+    );
+    expect(converged.outcome).toBe('EXISTING');
+    expect(converged.attempt.createdByPrincipalId).toBe(principalId);
+    expect(registrationWrites).toMatchObject([
+      {
+        params: [
+          tenantId,
+          attemptId,
+          input.targetLegalEntityId,
+          principalId,
+          originatorId,
+          JSON.stringify(input.retailRegistration),
+        ],
+        sql: 'select * from "commerce_customer_context"."write_retail_enrollment_registration"($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::text)',
+      },
+    ]);
+  }),
+);
+
+it.effect('refuses a registration without a seller before calling its writer', () =>
+  Effect.gen(function* missingSeller() {
+    const { persistence, registrationWrites } = fixture(originatorId);
+    const input = Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+      ...start,
+      retailRegistration: { displayName: 'Retail Customer', email: 'retail@example.test' },
+    });
+    expect((yield* Effect.flip(persistence.create(input))).code).toBe('attempt_invalid');
+    expect(registrationWrites).toEqual([]);
+  }),
+);
 
 it.effect('returns the persisted originator on creation and outcome recording exactly as a reread does', () =>
   Effect.gen(function* immutableOriginatorProjection() {

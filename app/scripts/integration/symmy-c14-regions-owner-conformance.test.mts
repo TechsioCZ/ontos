@@ -1,6 +1,7 @@
 import { executeCreateMarketWithAuthorization } from '@app/commerce-market-catalog/api/client';
 import { MarketRefSchema } from '@app/commerce-market-catalog/resources/market';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { SymmySourceRecordKeySchema } from '@app/shared-contracts/symmy';
@@ -126,6 +127,12 @@ it.live(
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
+        yield* provisionFixtureStaffSearch({
+          principalId: integration.principalId,
+          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+          snapshot,
+          tenantId,
+        });
         yield* Effect.logInfo(fixtureStageMessage, {
           stage: 'native tenant and provider principals enrolled',
         });

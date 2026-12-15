@@ -124,11 +124,7 @@ export const leaseOccupant = definePageData({
   retainStale: false,
   runtime: browserRuntime,
 });
-const occupantInputs = (
-  input: LeaseInput,
-  rows: readonly Occupancy[],
-  revision: number,
-): readonly LeaseDetailInput[] =>
+const occupantInputs = (input: LeaseInput, rows: readonly Occupancy[], revision: number): readonly LeaseDetailInput[] =>
   input.reusable
     ? rows
         .slice(0, 200)

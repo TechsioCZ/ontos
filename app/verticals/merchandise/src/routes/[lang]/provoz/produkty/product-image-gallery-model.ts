@@ -2,7 +2,7 @@
 // can still be undone. The gallery itself (order, main picture, which pictures) is the draft of the "E-shop a
 // obrázky" tab and is saved with that tab's Uložit. Pure, so every state is testable.
 import { Match, Option, Schema } from 'effect';
-import { PRODUCT_GALLERY_LIMIT, moveImage, restoreImage } from '../../../../../shared/domain/product-images.ts';
+import { PRODUCT_GALLERY_LIMIT, moveImage, restoreImage } from '@app/merchandise-storefront-contracts/product-images';
 
 export const UploadPhaseSchema = Schema.Literals(['failed', 'preparing', 'uploading', 'waiting']);
 export type UploadPhase = typeof UploadPhaseSchema.Type;

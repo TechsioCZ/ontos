@@ -18,8 +18,6 @@ it.effect('keeps client configuration failures in the typed channel', () =>
       ),
     );
     expect(Predicate.isTagged(error, 'PriceGroupCatalogDatabaseConnectionError')).toBe(true);
-    expect(error.reason).toBe(
-      'Database URL deadline parameters and startup options are unsupported; use poolDeadlines',
-    );
+    expect(error.reason).toBe('Database URL deadline parameters and startup options are unsupported; use deadlines');
   }),
 );

@@ -4,6 +4,7 @@ import {
   PricingQuotationValidityUnverifiableSchema,
 } from '@app/pricing-contracts/domain/quotation';
 import type {
+  PricingQuotationAuthenticityVerificationEvidence,
   PricingQuotationBindingRevalidationAssessment,
   PricingQuotationRevalidationOutcome,
   PricingQuotationRevalidationRequest,
@@ -13,7 +14,7 @@ import { Context, Layer, Effect, Schema } from 'effect';
 
 import type { PricingQuotationAuthenticityService } from './quotation-authenticity.service.ts';
 import type { PricingQuotationBindingRevalidationService } from './quotation-binding-revalidation.service.ts';
-import type { PricingQuotationValidityService } from './quotation-validity.service.ts';
+import type { PricingQuotationValidityRequest, PricingQuotationValidityOutcome } from './quotation-validity.service.ts';
 
 export interface PricingQuotationRevalidationService {
   readonly revalidate: (
@@ -24,7 +25,12 @@ export interface PricingQuotationRevalidationService {
 interface PricingQuotationRevalidationDependencies {
   readonly authenticity: PricingQuotationAuthenticityService;
   readonly binding: PricingQuotationBindingRevalidationService;
-  readonly validity: PricingQuotationValidityService;
+  readonly validity: {
+    readonly verify: (
+      request: PricingQuotationValidityRequest,
+      evidence: PricingQuotationAuthenticityVerificationEvidence,
+    ) => Effect.Effect<PricingQuotationValidityOutcome>;
+  };
 }
 
 const bindingUnverifiable = (
@@ -81,10 +87,10 @@ export const makePricingQuotationRevalidationService = (
     // #784 also performs scope verification. Passing the immutable issued binding deliberately
     // limits this call to trusted time/validity; the requested binding is independently assessed
     // below and can proceed only through exact equality or owner-confirmed non-material evidence.
-    const validity = yield* dependencies.validity.verify({
-      quotation: request.quotation,
-      requestedBinding: request.quotation.binding,
-    });
+    const validity = yield* dependencies.validity.verify(
+      { quotation: request.quotation, requestedBinding: request.quotation.binding },
+      authenticity.evidence,
+    );
     if ('kind' in validity) {
       return bindingUnverifiable(request.quotation.quotationRef);
     }

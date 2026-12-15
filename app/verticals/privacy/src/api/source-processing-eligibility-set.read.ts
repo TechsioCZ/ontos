@@ -69,7 +69,19 @@ export const sourceProcessingEligibilitySetRead = defineRead(
     }
     const decisions = yield* Effect.forEach(
       input.requests,
-      (request) => runSourceProcessingEligibility(request, context).pipe(Effect.map(({ result }) => result)),
+      (request) =>
+        runSourceProcessingEligibility(request, context).pipe(
+          // Only the single Read declares the standing subject owner operations.
+          Effect.catchTag('StandingProofRequired', () =>
+            Effect.fail(
+              new ReadHandlerUnavailable({
+                code: 'read_handler_unavailable',
+                reason: 'Standing subject proofs require an individual source processing check',
+              }),
+            ),
+          ),
+          Effect.map(({ result }) => result),
+        ),
       { concurrency: 1 },
     );
     return { evidence: { resultCount: decisions.length }, result: { decisions } };

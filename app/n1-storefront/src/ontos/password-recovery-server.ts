@@ -3,11 +3,7 @@ import { Effect, Match, Redacted, Schema } from "effect";
 import { Cookies } from "effect/http";
 import type { StorefrontConfiguration } from "./config";
 import { readConfiguration } from "./config";
-import {
-  readPasswordResetCallbackWithOwner,
-  requestPasswordResetWithOwner,
-  resetPasswordWithOwner,
-} from "./portal-server";
+import { requestPasswordResetWithOwner, resetPasswordWithOwner } from "./portal-server";
 import { PasswordRecoveryRequestSchema, PasswordRecoveryResetSchema } from "./password-recovery";
 import type { PasswordRecoveryRequest, PasswordRecoveryReset } from "./password-recovery";
 
@@ -44,31 +40,40 @@ const configuration = () =>
     Effect.mapError(() => new PasswordRecoveryFailure({ state: "unavailable" })),
   );
 type OwnerRecoveryFailure = Effect.Error<
-  | ReturnType<typeof requestPasswordResetWithOwner>
-  | ReturnType<typeof resetPasswordWithOwner>
-  | ReturnType<typeof readPasswordResetCallbackWithOwner>
+  ReturnType<typeof requestPasswordResetWithOwner> | ReturnType<typeof resetPasswordWithOwner>
 >;
 const ownerFailure = (problem: OwnerRecoveryFailure) =>
   Match.value(problem).pipe(
-    Match.tag("PortalFailure", () => new PasswordRecoveryFailure({ state: "unavailable" })),
     Match.tag(
-      "CommercePortalAuthRecoveryInvalidProblem",
-      () => new PasswordRecoveryFailure({ state: "invalid" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthRecoveryForbiddenProblem",
-      () => new PasswordRecoveryFailure({ state: "forbidden" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthRecoveryRateLimitedProblem",
-      () => new PasswordRecoveryFailure({ state: "rate-limited" }),
-    ),
-    Match.tag(
-      "CommercePortalAuthRecoveryRejectedProblem",
-      (value) =>
+      "PortalFailure",
+      ({ reason }) =>
         new PasswordRecoveryFailure({
-          state: value.code === "INVALID_TOKEN" ? invalidTokenState : "invalid",
+          state: reason === "unconfirmed" ? "unconfirmed" : "unavailable",
         }),
+    ),
+    Match.tag("StorefrontRouteRefusal", ({ code }) =>
+      Match.value(code ?? "").pipe(
+        Match.when(
+          "PORTAL_LINK_INVALID",
+          () => new PasswordRecoveryFailure({ state: invalidTokenState }),
+        ),
+        Match.when(
+          (value) => value === "ACTION_INVALID_INPUT" || value === "REQUEST_INVALID",
+          () => new PasswordRecoveryFailure({ state: "invalid" }),
+        ),
+        Match.when(
+          (value) =>
+            value === "ORIGIN_NOT_ALLOWED" ||
+            value === "PROFILE_ACCESS_DENIED" ||
+            value.startsWith("STOREFRONT_"),
+          () => new PasswordRecoveryFailure({ state: "forbidden" }),
+        ),
+        Match.when(
+          "ACTION_RATE_LIMITED",
+          () => new PasswordRecoveryFailure({ state: "rate-limited" }),
+        ),
+        Match.orElse(() => new PasswordRecoveryFailure({ state: "unconfirmed" })),
+      ),
     ),
     Match.orElse(() => new PasswordRecoveryFailure({ state: "unconfirmed" })),
   );
@@ -118,24 +123,15 @@ export const resetPasswordRecoveryWithConfiguration = (
       Match.exhaustive,
     );
   });
-export const acceptPasswordRecoveryWithConfiguration = (
-  config: StorefrontConfiguration,
-  token: string,
-  callbackURL?: string,
-) =>
-  Effect.gen(function* acceptPasswordRecovery() {
-    const checked = yield* Schema.decodeUnknownEffect(TokenSchema)(token).pipe(
-      Effect.mapError(() => new PasswordRecoveryFailure({ state: invalidTokenState })),
-    );
-    const secret = Redacted.make(checked);
-    const result = yield* readPasswordResetCallbackWithOwner(config, secret, callbackURL).pipe(
-      Effect.mapError(ownerFailure),
-    );
-    if (result.outcome !== "PASSWORD_RESET_PENDING") {
-      return yield* new PasswordRecoveryFailure({ state: invalidTokenState });
-    }
-    return secret;
-  });
+/**
+ * A password mail link's token, kept for the reset form. The realm decides it once, when the new password is set with
+ * it; here only its form is checked.
+ */
+export const acceptPasswordRecoveryToken = (token: string) =>
+  Schema.decodeUnknownEffect(TokenSchema)(token).pipe(
+    Effect.map(Redacted.make),
+    Effect.mapError(() => new PasswordRecoveryFailure({ state: invalidTokenState })),
+  );
 export const requestPasswordRecovery = (input: PasswordRecoveryRequest, origin: string) =>
   configuration().pipe(
     Effect.flatMap((config) => requestPasswordRecoveryWithConfiguration(config, input, origin)),
@@ -149,8 +145,4 @@ export const resetPasswordRecovery = (
     Effect.flatMap((config) =>
       resetPasswordRecoveryWithConfiguration(config, input, cookie, origin),
     ),
-  );
-export const acceptPasswordRecovery = (token: string, callbackURL?: string) =>
-  configuration().pipe(
-    Effect.flatMap((config) => acceptPasswordRecoveryWithConfiguration(config, token, callbackURL)),
   );

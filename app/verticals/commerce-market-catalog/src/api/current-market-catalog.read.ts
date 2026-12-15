@@ -41,7 +41,7 @@ export const handleCurrentMarketCatalog = Effect.fn('CurrentMarketCatalogRead.ha
 export const currentMarketCatalogRead = defineRead(
   {
     accessActor: {
-      // Demo divergence: the Storefront API edge relays the demo storefronts' market directory (demo-owner-requests).
+      // Demo divergence: the Storefront API edge relays the demo storefronts' market directory (`storefront-catalog-reads`).
       callers: ['pricing', 'assortment', 'commerce-storefront-api'],
       reason:
         'Pricing and Assortment read Current Markets on behalf of the verified requester; the Storefront API edge relays a registered demo storefront.',

@@ -26,6 +26,7 @@ import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase } from '@app/core-runtime/db/client';
+import { reconcileFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { installedModuleKeysOf, stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { APP_ENV_PATH, APP_WORKSPACE_ROOT } from '@app/core-runtime/workspace-environment';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -33,6 +34,7 @@ import { betterAuth } from 'better-auth';
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import { Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 
 import { AccessChangesStore } from '../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
 import type { Cell } from '../../../../packages/core-runtime/src/access/model.ts';
@@ -55,6 +57,8 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { buildApplicationCompositionCatalog } from '../../../../packages/core-runtime/src/modules/application-composition-catalog.ts';
+import { decodeActiveApplicationCompositionSnapshot } from '../../../../scripts/active-application-composition.mts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import { loadAuthConfig } from '../../api/auth/config.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -225,8 +229,25 @@ const swapBackAssignments = Effect.fn('swapBackE2eAssignments')(function* swapBa
   yield* transaction.insert(accessAssignments).values([...input.regranted]);
 });
 
+/** The run metadata `playwright.config.ts` publishes: the `/active` URL of the E2E composition fixture. */
+export const CompositionFixtureMetadataSchema = Schema.Struct({
+  activeApplicationCompositionUrl: Schema.URLFromString,
+});
+
+/**
+ * The composition the browser Shell serves, read from the E2E composition fixture's `/active` publication: the
+ * module contracts whose staff search an activation provisions.
+ */
+const servedComposition = Effect.fn('servedE2eComposition')(function* servedE2eComposition(compositionUrl: string) {
+  const response = yield* HttpClient.get(compositionUrl, { headers: { connection: 'close' } }).pipe(
+    Effect.flatMap(HttpClientResponse.filterStatusOk),
+  );
+  const snapshot = yield* decodeActiveApplicationCompositionSnapshot(yield* response.text);
+  return yield* buildApplicationCompositionCatalog(snapshot.composition);
+});
+
 export const createAuthenticationFixture = Effect.fn('createAuthenticationFixture')(
-  function* createAuthenticationFixtureEffect() {
+  function* createAuthenticationFixtureEffect(compositionUrl: string) {
     const crypto = yield* SecureRandom.SecureRandom;
     const fixtureId = yield* crypto.uuidV4();
     const e2eCredentials = {
@@ -413,6 +434,20 @@ export const createAuthenticationFixture = Effect.fn('createAuthenticationFixtur
       });
     const firstTenantAccess = yield* bootstrapE2eTenant(e2eTenants.first);
     yield* bootstrapE2eTenant(e2eTenants.second);
+    // The module states above are written with the fixture's own SQL, so each tenant's OntOS Search staff corpus is
+    // reconciled with the served composition afterwards, exactly as an activation or the stage bootstrap leaves it.
+    const composition = yield* servedComposition(compositionUrl);
+    yield* Effect.forEach(
+      Object.values(e2eTenants),
+      ({ principalId, tenantId }) =>
+        reconcileFixtureStaffSearch(coreDatabase, {
+          composition,
+          enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT,
+          principalId,
+          tenantId,
+        }),
+      { concurrency: 1, discard: true },
+    );
     // v2 has no per-module accessor tuple to delete: the first owner's authority is its role
     // assignments. One scoped browser step revokes exactly those, assigns the same scopes a role of
     // every owner cell except Party Registry's, and reconciles, so only Contacts is refused while the
@@ -545,7 +580,7 @@ export const createAuthenticationFixture = Effect.fn('createAuthenticationFixtur
       });
     return { acquireFirstTenantContactsAccessRevocation, credentials: e2eCredentials, tenants: e2eTenants };
   },
-  Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+  Effect.provide(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, NodeServices.layer)),
 );
 
 export type AuthenticationFixture = Effect.Success<ReturnType<typeof createAuthenticationFixture>>;

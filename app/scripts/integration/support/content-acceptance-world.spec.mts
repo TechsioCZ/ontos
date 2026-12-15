@@ -307,7 +307,11 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   yield* bindProvider(outsider, 'user', shell.providerUserId);
   // Both Tenants' modules are active, so their staff corpora are provisioned as an activation leaves them.
   for (const principal of [editor, outsider]) {
-    yield* provisionFixtureStaffSearch({ adminConnectionString: adminUrl, snapshot, ...principal });
+    yield* provisionFixtureStaffSearch({
+      runtimeConnectionString: Redacted.make(database.connections.runtime.connectionString),
+      snapshot,
+      ...principal,
+    });
   }
 
   const spiceConfig = yield* Config.all({

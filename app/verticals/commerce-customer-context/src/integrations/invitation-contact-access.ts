@@ -19,7 +19,7 @@ import {
 import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import { executeContactPointCounterpartyLinkWithAuthorization } from '@app/party-registry/apis/contact-point-counterparty-link/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Option, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -62,10 +62,17 @@ export interface InvitationContactQuestion {
   readonly scope: CounterpartyPermissionScope;
 }
 
-/** Succeeds only when the inviter is entitled to be mailed through that contact, with the rule that admitted it. */
-export type RequireReadableInvitationContact = (
+/** Only the staff Read exposes a validity window. Neither the address nor the delegated credential leaves the Read. */
+interface ContactWindow {
+  readonly validFrom: number;
+  readonly validUntil: number;
+}
+
+type ContactEvidence = { readonly rule: 'COMPANY_TIE' } | (ContactWindow & { readonly rule: 'PARTY_READ' });
+
+type PrepareInvitationContact = (
   question: InvitationContactQuestion,
-) => Effect.Effect<InvitationContactRule, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable>;
+) => Effect.Effect<ContactEvidence, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable>;
 
 type ContactRequest = Parameters<typeof executePartyContactPointDetail>[0];
 type ContactAnswer = Effect.Success<ReturnType<typeof executePartyContactPointDetail>>;
@@ -132,7 +139,7 @@ export const requireReadableInvitationContact = <Failure, Requirements>(
   tenantId: string,
   named: InvitationContactPoint,
   read: InvitationContactRead<Failure, Requirements>,
-): Effect.Effect<void, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable, Requirements> =>
+): Effect.Effect<ContactWindow, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable, Requirements> =>
   read({ contactPointRef: contactPointRefOf(tenantId, named) }).pipe(
     // a failed answer can repeat what it carried, so only its kind is kept
     Effect.mapError((cause) => (isFinalContactRefusal(cause) ? refused() : unavailable(cause))),
@@ -143,7 +150,13 @@ export const requireReadableInvitationContact = <Failure, Requirements>(
       answer.state === 'ACTIVE' &&
       answer.revision === named.revision &&
       answer.value?.type === 'EMAIL'
-        ? Effect.void
+        ? Effect.succeed({
+            validFrom: DateTime.toEpochMillis(answer.validFrom),
+            validUntil: Math.min(
+              answer.validTo === null ? Infinity : DateTime.toEpochMillis(answer.validTo),
+              answer.end === null ? Infinity : DateTime.toEpochMillis(answer.end.effectiveEnd),
+            ),
+          })
         : Effect.fail(refused()),
     ),
   );
@@ -226,12 +239,25 @@ export const requireInvitationContactUsing =
     readonly readLink: InvitationContactLinkRead<LinkFailure, never>;
     readonly rule: InvitationContactRule;
     readonly tenantId: string;
-  }): RequireReadableInvitationContact =>
+  }): PrepareInvitationContact =>
   (question) =>
-    (input.rule === 'COMPANY_TIE'
-      ? requireTiedInvitationContact(input.tenantId, question, input.readLink)
-      : requireReadableInvitationContact(input.tenantId, question.contactPoint, input.readContact)
-    ).pipe(Effect.as(input.rule));
+    input.rule === 'COMPANY_TIE'
+      ? requireTiedInvitationContact(input.tenantId, question, input.readLink).pipe(
+          Effect.as({ rule: 'COMPANY_TIE' as const }),
+        )
+      : requireReadableInvitationContact(input.tenantId, question.contactPoint, input.readContact).pipe(
+          Effect.map((window) => ({ ...window, rule: 'PARTY_READ' as const })),
+        );
+
+/** A Current answer must not outlive a known End while the Action waits for its write locks. */
+export const currentInvitationContactRule = (evidence: ContactEvidence) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) =>
+      evidence.rule === 'COMPANY_TIE' || (now >= evidence.validFrom && now < evidence.validUntil)
+        ? Effect.succeed(evidence.rule)
+        : Effect.fail(refused()),
+    ),
+  );
 
 /** An inviter that is neither a portal administrator nor staff: no rule admits any contact of theirs. */
 const unknownInviter = () =>
@@ -251,7 +277,7 @@ export const invitationContactAccessForScope = (
     readonly link: ContactLinkRequirementKey;
     readonly read: ContactReadRequirementKey;
   },
-): RequireReadableInvitationContact =>
+): PrepareInvitationContact =>
   Option.match(invitationContactRuleOf(scope), {
     onNone: () => () => Effect.fail(unknownInviter()),
     onSome: (rule) =>

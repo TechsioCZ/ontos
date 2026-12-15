@@ -6,6 +6,7 @@
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
  *   node scripts/search-dev-proof/search-everything.mts work
+ *   node scripts/search-dev-proof/search-everything.mts staff-proof <new-private-file>
  *   node scripts/search-dev-proof/search-everything.mts commerce
  *   node scripts/search-dev-proof/search-everything.mts codes
  *   node scripts/search-dev-proof/search-everything.mts property
@@ -17,8 +18,9 @@
  * word (search page) and its prefix (suggestions): an account with the record's read finds it in both, every other
  * account gets no hit and no count. `brand` also renames the Brand and searches the new and the old word at once.
  * `assortment` creates a VISIBILITY Rule for a run Product and a SHARED B2C Binding that starts tomorrow, and proves
- * the owner's refusals: a Rule for a Product Catalog does not hold as ACTIVE, and a Closed Boundary, are refused with
- * their reason. `property` creates a Property, its Unit and Asset, a lease of the Unit, a Contract and its Document
+ * the owner's refusals: a Rule for a Product Catalog does not hold as ACTIVE, and a Closed Boundary for a Counterparty
+ * the company does not have, are refused with their reason. It creates a Closed Boundary for a Current Counterparty of
+ * the company and searches it by its Counterparty id. `property` creates a Property, its Unit and Asset, a lease of the Unit, a Contract and its Document
  * through Property Portfolio, Property Leasing and Legal Agreements, and searches each by its run word and by the first
  * letters of its code or id. `existing` judges one record already on DEV; `discover` lists what demo-owner finds for a query.
  * Credentials are read inside the run (`config.mts`) and never printed.
@@ -29,7 +31,9 @@ import { Argument, Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
+import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
+  CurrentSessionSchema,
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
@@ -96,11 +100,7 @@ import {
   RecordStockMovementPayloadSchema,
 } from '../../verticals/merchandise/shared/actions/apply-command.ts';
 import { executeRecordStockMovementWithAuthorization as executeRecordStockMovement } from '../../verticals/merchandise/src/api/record-stock-movement-action-client.ts';
-import {
-  OrderIdSchema,
-  PartyIdSchema,
-  ProductIdSchema,
-} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+import { OrderIdSchema, PartyIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { executeManageCatalogWithAuthorization as executeManageCatalog } from '../../verticals/merchandise/src/api/manage-catalog-action-client.ts';
 import { executeApplyCommandWithAuthorization as executeMerchandiseCommand } from '../../verticals/merchandise/src/api/apply-command-action-client.ts';
 import { executeOrderDetailWithAuthorization } from '../../verticals/merchandise/src/api/order-detail-client.ts';
@@ -115,12 +115,13 @@ import type { StaffSession } from '../search-local/session.mts';
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import { PROOF_ACCOUNT_KEYS, loadConfig, loadNamedAccounts } from './config.mts';
 import type { DevProofConfig, ProofAccountKey } from './config.mts';
-import { decodeAnswer, exchange, shellPost, statusField } from './http.mts';
+import { decodeAnswer, exchange, shellGet, shellPost, statusField } from './http.mts';
 import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive, check, record } from './report.mts';
 import { seedRun } from './seed.mts';
 import { explainedReaders, signInAccount, signInAll } from './staff.mts';
 import type { StaffBrowser } from './staff.mts';
+import { taskProof, witnesses as taskWitnesses, writeTaskProof } from './task-proof.mts';
 
 const PHASE = 'staff-search';
 const PHASE_STOREFRONT = 'storefront';
@@ -128,7 +129,7 @@ const CATALOG_MODULE = 'commerce.catalog';
 const SEED = 'seed';
 const PARTY_AUDIENCE = 'party-registry';
 const PRODUCT_NOT_ACTIVE = 'deny.owner.product_not_active';
-const BOUNDARY_UNPROVABLE = 'deny.owner.boundary_subject_currentness_unpublished';
+const NOT_COUNTERPARTY = 'deny.owner.boundary_counterparty_not_found';
 
 export type Signed = Readonly<Partial<Record<ProofAccountKey, StaffBrowser>>>;
 export type HitMatch = (title: string, resourceId: string) => boolean;
@@ -431,7 +432,9 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     const bindingId = binding.applicabilityBindingRef.resourceId;
     yield* record(check(SEED, `create binding effective ${tomorrow}`, 'PASS', { fields: { bindingId } }));
 
-    // A Closed Boundary for a fixture customer of the demo company is refused at once, with its reason.
+    // A Closed Boundary for a Current Counterparty of the demo company is created: Party Registry proves the
+    // Counterparty Current, Catalog the admitted Product. A Counterparty the company does not have is refused, with its
+    // reason. A Boundary cannot be ended yet, so each run takes the first Counterparty and purpose still free of one.
     const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', PARTY_AUDIENCE);
     const counterpartyQuery = yield* Config.String('SEARCH_EVERYTHING_COUNTERPARTY').pipe(
       Config.withDefault('adrp3p99m5'),
@@ -442,32 +445,68 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
       yield* newId,
       { baseUrl: partyContext.baseUrl, compositionRevision: partyContext.compositionRevision },
     ).pipe(Effect.orDie);
-    const [counterparty] = counterparties;
-    if (counterparty === undefined) {
-      yield* record(check(SEED, 'a Closed Boundary is refused', 'BLOCKED', { expected: 'a fixture Counterparty' }));
-    } else {
-      const boundary = yield* Effect.flip(
-        governedAction({
-          audience: 'assortment',
-          candidate: {
-            ...provenance,
-            admissionSet: { entries: [{ kind: 'PRODUCT', productRef }] },
-            commercialScope,
-            decisionPurpose: 'PURCHASE',
-            effectiveFrom: tomorrow,
-            subject: { counterpartyRef: counterparty.ref, kind: 'COUNTERPARTY' },
-          },
-          context: ownerCallContext(session, SEED, 'boundary', 'assortment'),
-          execute: executeCreateClosedAssortmentBoundaryWithAuthorization,
-          idempotencyKey: `search-everything-${ruleWord}-boundary`,
-          phase: SEED,
-          schema: CreateClosedAssortmentBoundaryPayloadSchema,
-          session,
-          step: 'create boundary',
-        }),
-      );
-      yield* refusalCheck('a Closed Boundary is refused', boundary, BOUNDARY_UNPROVABLE);
-    }
+    const boundaryScope = {
+      channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2B'),
+      sellingLegalEntityRef: commercialScope.sellingLegalEntityRef,
+    };
+    const createBoundary = (
+      counterpartyRef: { readonly resourceId: string },
+      purpose: 'PURCHASE' | 'VISIBILITY',
+      key: string,
+    ) =>
+      governedAction({
+        audience: 'assortment',
+        candidate: {
+          ...provenance,
+          admissionSet: { entries: [{ kind: 'PRODUCT', productRef }] },
+          commercialScope: boundaryScope,
+          decisionPurpose: purpose,
+          effectiveFrom: tomorrow,
+          subject: { counterpartyRef, kind: 'COUNTERPARTY' },
+        },
+        context: ownerCallContext(session, SEED, 'boundary', 'assortment'),
+        execute: executeCreateClosedAssortmentBoundaryWithAuthorization,
+        idempotencyKey: `search-everything-${ruleWord}-${key}`,
+        phase: SEED,
+        schema: CreateClosedAssortmentBoundaryPayloadSchema,
+        session,
+        step: 'create boundary',
+      });
+    const unknown = tenantRef(session, 'party.registry', 'party.registry.counterparty', yield* newId);
+    const foreign = yield* Effect.flip(createBoundary(unknown, 'PURCHASE', 'boundary-unknown'));
+    yield* refusalCheck(
+      'a Boundary for a Counterparty the company does not have is refused',
+      foreign,
+      NOT_COUNTERPARTY,
+    );
+    const candidates = counterparties.flatMap((counterparty) =>
+      (['PURCHASE', 'VISIBILITY'] as const).map((purpose) => ({ counterparty, purpose })),
+    );
+    const createdBoundary = yield* Effect.reduce(
+      candidates,
+      () => Option.none<{ readonly boundaryId: string; readonly counterpartyId: string }>(),
+      (found, { counterparty, purpose }) =>
+        Option.isSome(found)
+          ? Effect.succeed(found)
+          : createBoundary(counterparty.ref, purpose, `boundary-${counterparty.ref.resourceId}-${purpose}`).pipe(
+              Effect.map((boundary) =>
+                Option.some({
+                  boundaryId: boundary.boundaryRef.resourceId,
+                  counterpartyId: counterparty.ref.resourceId,
+                }),
+              ),
+              Effect.orElseSucceed(() => found),
+            ),
+    );
+    yield* record(
+      Option.match(createdBoundary, {
+        onNone: () =>
+          check(SEED, 'create a Closed Boundary', 'FAIL', {
+            expected: `a free Counterparty for "${counterpartyQuery}"`,
+          }),
+        onSome: (created) => check(SEED, 'create a Closed Boundary', 'PASS', { fields: { ...created } }),
+      }),
+    );
 
     const visibleKeys = yield* Config.String('SEARCH_EVERYTHING_ASSORTMENT_VISIBLE').pipe(Config.withDefault('owner'));
     const visibleTo = accountKeys(visibleKeys);
@@ -477,6 +516,11 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     yield* visibility(signed, fallback, 'Assortment Rule', ruleWord, isRule, visibleTo);
     yield* visibility(signed, fallback, 'Assortment Rule Revision', ruleWord, isRevision, visibleTo);
     yield* visibility(signed, fallback, 'scheduled Assortment Binding', ruleWord, isBinding, visibleTo);
+    if (Option.isSome(createdBoundary)) {
+      const { boundaryId, counterpartyId } = createdBoundary.value;
+      const isBoundary: HitMatch = (_, id) => id === boundaryId;
+      yield* visibility(signed, fallback, 'Closed Assortment Boundary', counterpartyId, isBoundary, visibleTo);
+    }
   });
 
 /** The current revision an owner's records read answers, which its next command must name. */
@@ -521,8 +565,8 @@ const readersOf = (config: ProofRun['config'], signed: Signed, resourceType: str
     return yield* explainedReaders(config, owner, { resourceId, resourceType });
   });
 
-/** demo-owner creates a Task titled by the run word through Work Tasks' own Action; its id, empty when none came back. */
-const createTask = (session: StaffSession, taskWord: string) =>
+/** demo-owner creates a Task titled by the run word through Work Tasks' own Action and keeps its receipt. */
+const createTaskReceipt = (session: StaffSession, taskWord: string) =>
   Effect.gen(function* task() {
     const work = 'work-tasks';
     const created = yield* governedAction({
@@ -540,7 +584,105 @@ const createTask = (session: StaffSession, taskWord: string) =>
     });
     const taskId = created.task?.ref.resourceId ?? '';
     yield* record(check(SEED, `create task "${taskWord}"`, taskId === '' ? 'FAIL' : 'PASS', { fields: { taskId } }));
-    return taskId;
+    return yield* required(Option.fromUndefinedOr(created.task), 'created Task receipt');
+  });
+
+const createTask = (session: StaffSession, taskWord: string) =>
+  createTaskReceipt(session, taskWord).pipe(Effect.map((task) => task.ref.resourceId));
+
+const createTagReceipt = (session: StaffSession, tagWord: string) =>
+  Effect.gen(function* createTag() {
+    const tag = yield* governedAction({
+      audience: 'tagging',
+      candidate: {
+        command: { _tag: 'CreateTag', color: 'blue', name: `Proof ${tagWord}`, subjectKinds: ['customer'] },
+        expectedRevision: yield* currentRevision(session, 'tagging', executeTaggingRecords),
+      },
+      execute: executeTaggingCommand,
+      idempotencyKey: `search-everything-${tagWord}`,
+      phase: SEED,
+      schema: TagCreatePayloadSchema,
+      session,
+      step: 'create tag',
+    });
+    yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    return tag;
+  });
+
+const exportTaskProof = (path: string, { config, session, signed, word }: ProofRun) =>
+  Effect.gen(function* exportFixture() {
+    const { legalEntityId, tenantId } = config.demoTenant;
+    const query = word('ukol');
+    const owner = yield* required(Option.fromUndefinedOr(signed.owner), OWNER_SIGNED_IN);
+    const callers = yield* Effect.all(
+      taskWitnesses.map((key) =>
+        Effect.gen(function* verifyCaller() {
+          const { account, browser } = yield* required(Option.fromUndefinedOr(signed[key]), `${key} signed in`);
+          const current = yield* required(
+            decodeAnswer(CurrentSessionSchema, yield* shellGet(browser, '/auth/session')),
+            `${key} session`,
+          );
+          if (
+            current.state !== 'authenticated' ||
+            current.identity.impersonating ||
+            current.identity.tenantId !== tenantId ||
+            current.identity.legalEntityId !== legalEntityId ||
+            current.identity.email !== account.email ||
+            current.identity.principalId !== account.principalId ||
+            (key === 'owner' && (session.tenantId !== tenantId || session.principalId !== account.principalId))
+          ) {
+            return yield* new ProofInputMissing({ message: `${key} identity and company coverage` });
+          }
+          return {
+            email: account.email,
+            key,
+            legalEntityId: current.identity.legalEntityId,
+            principalId: account.principalId,
+          };
+        }),
+      ),
+    );
+    const task = yield* createTaskReceipt(session, query);
+    const tagQuery = word('stitek');
+    const tag = yield* createTagReceipt(session, tagQuery);
+    const explain = (moduleKey: string, resourceType: string, recordKey: string) =>
+      Effect.forEach(
+        callers,
+        Effect.fnUntraced(function* explainRecord({ principalId, ...caller }: (typeof callers)[number]) {
+          const question = {
+            capabilityKey: `${resourceType}.read`,
+            mode: 'run',
+            scope: { kind: 'company', legalEntityId },
+            target: { moduleKey, recordKey },
+          };
+          const answer = yield* shellPost(
+            owner.browser,
+            '/shell/access/explain',
+            caller.key === 'owner' ? question : { ...question, subjectPrincipalId: principalId },
+          );
+          const { outcome, reasonCodes } = yield* required(
+            decodeAnswer(ExplainAccessResponseSchema, answer),
+            `${caller.key} ${resourceType} access`,
+          );
+          return { ...caller, outcome, reasonCodes };
+        }),
+        { concurrency: 1 },
+      );
+    const proof = yield* required(
+      taskProof(
+        config.demoTenant,
+        task,
+        query,
+        yield* explain(task.ref.moduleId, task.ref.resourceType, task.ref.resourceId),
+        {
+          decisions: yield* explain('demo.tagging', 'demo.tagging.tag', tag.tagId),
+          query: tagQuery,
+          tagId: tag.tagId,
+        },
+      ),
+      'Task and Tag with verified owner access and a restricted denial',
+    );
+    yield* writeTaskProof(path, proof);
   });
 
 /**
@@ -827,20 +969,7 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
 
     // A tag, found by name and by id.
     const tagWord = word('stitek');
-    const tag = yield* governedAction({
-      audience: 'tagging',
-      candidate: {
-        command: { _tag: 'CreateTag', color: 'blue', name: `Proof ${tagWord}`, subjectKinds: ['customer'] },
-        expectedRevision: yield* currentRevision(session, 'tagging', executeTaggingRecords),
-      },
-      execute: executeTaggingCommand,
-      idempotencyKey: `search-everything-${tagWord}`,
-      phase: SEED,
-      schema: TagCreatePayloadSchema,
-      session,
-      step: 'create tag',
-    });
-    yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    const tag = yield* createTagReceipt(session, tagWord);
     const tagging = yield* readersOf(config, signed, 'demo.tagging.tag', tag.tagId);
     yield* visibility(signed, fallback, 'Tag', tagWord, byId(tag.tagId), tagging);
     yield* visibility(signed, fallback, 'Tag by id', tag.tagId, byId(tag.tagId), tagging, tag.tagId, true);
@@ -1700,6 +1829,12 @@ export const proofRun = Effect.gen(function* prepare() {
     'the DEV proof configuration',
   );
   const signed = yield* signInAll(config);
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(Object.values(signed), ({ browser }) => shellPost(browser, '/auth/sign-out', {}), {
+      concurrency: 1,
+      discard: true,
+    }),
+  );
   const fallback = yield* required(
     Option.flatMap(Option.fromUndefinedOr(signed.owner), ({ compositionRevision }) => compositionRevision),
     OWNER_SIGNED_IN,
@@ -1709,6 +1844,7 @@ export const proofRun = Effect.gen(function* prepare() {
     legalEntityId: config.demoTenant.legalEntityId,
     password: config.accounts.owner.password,
   });
+  yield* Effect.addFinalizer(() => session.client.authentication.signOut({}).pipe(Effect.ignore));
   const token = runToken(yield* newId).slice(2);
   yield* Console.log(`run ${token}`);
   const run: ProofRun = { config, fallback, session, signed, word: (prefix) => `${prefix}${token}` };
@@ -1869,6 +2005,9 @@ const cli = Command.make('search-everything').pipe(
   Command.withSubcommands([
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
+    Command.make('staff-proof', { path: Argument.String('path') }, ({ path }) =>
+      proofRun.pipe(Effect.flatMap((run) => exportTaskProof(path, run))),
+    ),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
     Command.make('merchandise', {}, () => proofRun.pipe(Effect.flatMap(merchandiseProof))),
     Command.make('commerce', {}, () => proofRun.pipe(Effect.flatMap(commerceProof))),

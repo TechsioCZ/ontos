@@ -2327,28 +2327,52 @@ const readRuntimeFromDependencies = <
       const sanitizeOwnerFailure = Effect.mapError((failure: unknown) =>
         sanitizeReadHandlerFailure(getReadDomainErrorSchema(registration), failure),
       );
+      let finishing = false;
+      const requireFinish = Effect.suspend(() =>
+        finishing
+          ? Effect.void
+          : Effect.fail(
+              new ReadHandlerUnavailable({
+                code: 'read_handler_unavailable',
+                reason: 'The owner transaction is outside the Read finish step',
+              }),
+            ),
+      );
       /**
        * A short, admitted, scoped, guarded owner transaction for `finish`: an evaluation that
        * interleaves remote owner calls with owner-state reads opens one per read, and no remote call
        * ever runs while one is open (D14).
        */
       const ownerTransaction: ReadOwnerTransaction = (use) =>
-        executor
-          .transaction((transaction) =>
-            fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision).pipe(
-              Effect.andThen(() => installOperationalScope(transaction, scope, options.databaseIdentities)),
-              Effect.flatMap((nextScoped) => use(nextScoped)),
-              insideDatabaseTransaction(descriptor.readKey),
+        Effect.andThen(requireFinish, () =>
+          executor
+            .transaction((transaction) =>
+              fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision).pipe(
+                Effect.andThen(() => installOperationalScope(transaction, scope, options.databaseIdentities)),
+                Effect.flatMap((installed) => {
+                  // A fresh transaction needs its own live witness to recheck source receipts.
+                  // Never reuse load's executor or infer a workload from the caller's credentials.
+                  const admission = bindScopedWorkloadAdmission(
+                    installed,
+                    { carrier: accessCarrier, scope },
+                    gateAuthorization.mainAccessDecision,
+                  );
+                  return Effect.andThen(requireFinish, () => use(admission.transaction)).pipe(
+                    Effect.ensuring(Effect.sync(admission.close)),
+                  );
+                }),
+                insideDatabaseTransaction(descriptor.readKey),
+              ),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                new ReadHandlerUnavailable({
+                  code: 'read_handler_unavailable',
+                  reason: 'The owner transaction scope is unavailable',
+                }).pipe((failure) => preserveFailureCause(failure, cause)),
+              ),
             ),
-          )
-          .pipe(
-            Effect.mapError((cause) =>
-              new ReadHandlerUnavailable({
-                code: 'read_handler_unavailable',
-                reason: 'The owner transaction scope is unavailable',
-              }).pipe((failure) => preserveFailureCause(failure, cause)),
-            ),
-          );
+        );
       // The gate's own row and field answers reach every owner step, exactly as a single-handler Read
       // receives them (O17, O25): a staged `load` applies the row filter in its own query and a staged
       // `finish` filters fields with the same answer.
@@ -2500,7 +2524,15 @@ const readRuntimeFromDependencies = <
         // The transaction's own failures (scope install, settlement, an unavailable transaction time)
         // propagate untouched; only the owner's after-commit step is sanitized as an owner failure.
         const finish = yield* transactionResult;
-        const handlerResult = yield* finish.pipe(sanitizeOwnerFailure);
+        finishing = true;
+        const handlerResult = yield* finish.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              finishing = false;
+            }),
+          ),
+          sanitizeOwnerFailure,
+        );
         const result = yield* Schema.decodeUnknownEffect(Schema.toType(descriptor.resultSchema), {
           onExcessProperty: 'error',
         })(handlerResult.result).pipe(

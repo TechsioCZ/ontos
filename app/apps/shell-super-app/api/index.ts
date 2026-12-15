@@ -26,6 +26,7 @@ import {
 import {
   delegationNamespaceRegistryEffect,
   delegationNamespaceRegistryOf,
+  privacyDispatchOriginatorNamespaces,
 } from './auth/gateway-delegation-namespaces.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
@@ -125,6 +126,7 @@ import {
   API_KEY_GATEWAY_CONTEXT_HEADER,
   GATEWAY_MODULE_NOT_INSTALLED_TYPE,
   GatewayContextResponseSchema,
+  GatewayPrivacyDispatchSubjectSchema,
 } from '@app/shared-contracts';
 import type { ApiKeyGatewayContextRequest, GatewayContextProblem, GatewayRefusalReason } from '@app/shared-contracts';
 import {
@@ -268,8 +270,8 @@ import { LiveScopeResolver, SHELL_APP } from './live-changes/live-scope.ts';
 import type { LiveScope } from './live-changes/live-scope.ts';
 import { LiveScopeUnavailable } from './live-changes/live-scope-unavailable.ts';
 import { LiveChangesRouteLive } from './live-changes/transport.ts';
-import { dispatchEmailBatch } from '@app/email-delivery/dispatcher';
-import { listDeliveries } from '@app/email-delivery/deliveries';
+import { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
+import { listDeliveries } from '@app/email-dispatch/deliveries';
 
 import { EmailRequestDatabaseLive } from './email/request-database.ts';
 import { EmailDeliveryRequests, ShellEmailReceiptHandlersLive } from './email/transport.ts';
@@ -572,6 +574,7 @@ import type {
   ShellResourceGateways,
 } from './modules/shell-resources.ts';
 import { moduleSearchProviderGateway } from './modules/shell-search-provider-gateway.ts';
+import { ownerRecordGateway } from './modules/owner-record-gateway.ts';
 
 const RequestHeadersSchema = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Undefined]));
 type RequestHeaders = Schema.Schema.Type<typeof RequestHeadersSchema>;
@@ -3597,7 +3600,13 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             }),
           );
           yield* refuseStorefrontClientCaller(verified.providerKeyId);
-          const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
+          // Only the finite Privacy dispatch resolves the original human at Privacy. The issuer
+          // independently checks the authenticated module binding and the native dispatch evidence.
+          const delegationNamespaceRegistry = yield* (
+            Schema.is(GatewayPrivacyDispatchSubjectSchema)(payload.subject)
+              ? privacyDispatchOriginatorNamespaces
+              : delegationNamespaceRegistryOf(verified.providerKeyId)
+          ).pipe(
             Effect.catchTag('GatewayDelegationError', (error) =>
               refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
             ),
@@ -6140,8 +6149,11 @@ export const shellProductionRuntimeArguments = Object.freeze([
   undefined,
   true,
   ExternalIdentityProviderContextAccessLive.pipe(Layer.provide(approvedModuleCatalogLive)),
-  // Search reaches each provider's approved owner release; resource detail providers are not served yet.
-  { resource: unavailableResourceGateways.resource, search: moduleSearchProviderGateway },
+  // Search and record views reach each owner's approved release; owner timelines are not served yet.
+  {
+    resource: { detail: ownerRecordGateway.detail, timeline: unavailableResourceGateways.resource.timeline },
+    search: moduleSearchProviderGateway,
+  },
   defaultScopedModuleStateFactory,
   ExternalIdentityProviderDeploymentLive.pipe(Layer.provide(approvedModuleCatalogLive)),
 ] as const satisfies ShellAuthenticationApiRuntimeArguments);

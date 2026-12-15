@@ -1,6 +1,11 @@
 import { GuestCoverageSliceSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source';
-import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import {
+  CoreSearchProjectionUnavailable,
+  makeInMemoryCoreSearchProjectionStore,
+  scopedRoutineInvokerFromTransaction,
+} from '@app/core-runtime';
+import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Schema } from 'effect';
@@ -169,6 +174,7 @@ const fakePorts = (
           options.calls.push(['describe', slice.sliceId]);
           return descriptor;
         }),
+  needsDocumentRebuild: () => Effect.succeed(false),
   promote: (promoted) =>
     Effect.sync(() => {
       options.calls.push(['promote', promoted.laneId]);
@@ -194,6 +200,24 @@ it.effect(
         ['promote', plannedLaneId],
       ]);
     }),
+);
+
+it.effect('an idle serving lane with an obsolete document layout is rebuilt and resealed without a REBUILD', () =>
+  Effect.gen(function* upgradesServingDocuments() {
+    const calls: Call[] = [];
+    const { serving, work } = yield* fixtureSlices();
+    const ports = fakePorts({ ...work, slices: [serving] }, { calls });
+    const result = yield* buildRequestedLanes(
+      { ...ports, needsDocumentRebuild: () => Effect.succeed(true) },
+      { ...deadline, requests: [] },
+    );
+    expect(result).toEqual({ pending: false });
+    expect(calls).toEqual([
+      ['describe', servingSliceId],
+      ['claim', `${servingSliceId}:true`],
+      ['build', servingSliceId],
+    ]);
+  }),
 );
 
 it.effect('a REBUILD builds a new generation of the serving lane and reseals it in place without promotion', () =>
@@ -400,6 +424,60 @@ const context = {
   topic: 'commerce.search.projection-work-requested.v1',
   workerKey: 'commerce.search.run-search-projection-work',
 } satisfies OutboxWorkerHandlerContext;
+
+it.effect('the idle layout check compares the active Core generation with the effective descriptor', () =>
+  Effect.gen(function* checksDocumentBinding() {
+    const capabilities = yield* CommerceSearchCapabilities;
+    const { serving, work } = yield* fixtureSlices();
+    const { withLease } = sqlFixture();
+    const legacy = {
+      activeGenerationKey: 'live',
+      activeRevision: '1',
+      coverageVerified: true,
+      coveredInvalidationRevision: '0',
+      invalidationRevision: '0',
+      latestProjectionVersion: '1',
+      rebuildVersion: '1',
+    };
+    const portsFor = (state: CoreSearchGenerationState) =>
+      deliveryLaneBuildPorts(
+        {
+          capabilities,
+          context,
+          leaseDurationMs: 300_000,
+          owners: {
+            catalog: () => Effect.die('unused'),
+            coverage: () => Effect.die('unused'),
+            sliceBasis: () => Effect.die('unused'),
+          },
+          runState: { forScope: makeRunState },
+          seller: { legalEntityId: seller, tenantId },
+          stores: {
+            forRegistration: (registration) =>
+              Effect.succeed({
+                ...makeInMemoryCoreSearchProjectionStore([registration]),
+                readGenerationForWorker: (unit, worker) => {
+                  expect(unit).toMatchObject({ projection: { sliceKey: servingLaneId }, tenantId });
+                  expect(worker).toBe(context);
+                  return Effect.succeed(state);
+                },
+              }),
+          },
+        },
+        { deadlineMs: 60_000, runnerId: 'runner', withLease },
+      );
+    const ports = portsFor(legacy);
+    const active = yield* ports.describe(work, serving);
+    const facetDictionaryBinding =
+      active.structuredFor(servingLaneId).facetDictionaryBinding ??
+      (yield* Effect.die('A new lane must register the dictionary layout'));
+    expect(yield* ports.needsDocumentRebuild(work, serving)).toBe(true);
+    expect(
+      yield* portsFor({ ...legacy, facetDictionaryBinding: 'a'.repeat(64) }).needsDocumentRebuild(work, serving),
+    ).toBe(true);
+    expect(yield* portsFor({ ...legacy, facetDictionaryBinding }).needsDocumentRebuild(work, serving)).toBe(false);
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+);
 
 it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
   Effect.gen(function* claimsAFreshRun() {

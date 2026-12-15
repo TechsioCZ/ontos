@@ -3,7 +3,7 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
-import { opportunityListRead } from './search/opportunity-list.read.ts';
+import { opportunityListRead } from './staff-search/opportunity-list.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'demo.sales-pipeline';

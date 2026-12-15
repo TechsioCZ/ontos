@@ -53,6 +53,7 @@ import { accessMemberships, accessScopes, coreRelations } from '../../src/db/sch
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
 import { makeTestDatabase, makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
 /*
  * The tenant intent loader is the one reader of intent, so it has to be exact twice over: complete and
@@ -521,6 +522,7 @@ const makeIntentLoaderSchema = Effect.gen(function* intentLoaderSchema() {
     }
   }
   for (const statement of [
+    ...(yield* projectionTokenTableStatements),
     'grant usage on schema "core" to ontos_runtime',
     'grant select, insert, update, delete on all tables in schema "core" to ontos_runtime',
   ]) {
@@ -933,11 +935,15 @@ it.layer(nativeServices)('the tenant intent loader', (suite) => {
       expect(resolvedTenant.holderDeadlines.map(({ deadlines }) => deadlines.map(({ source }) => source))).toEqual([
         ['membership'],
       ]);
+      expect(resolvedTenant.projectionToken).toBeUndefined();
+      yield* schema.admin.unsafe(`insert into "core"."access_projection_tokens" (tenant_id, projection_token)
+        values ('${tenantA}', 'projection-a'), ('${tenantB}', 'projection-b')`);
       const akrosDeadlines = yield* loader.loadScope(schema.scopeAkros, {
         holders: [person(jana), agentHolder(janaAgent)],
         legalEntityId: LegalEntityIdSchema.make(legalEntityAkros),
         tenantId: TenantIdSchema.make(tenantA),
       });
+      expect(Option.getOrThrow(akrosDeadlines).projectionToken).toBe('projection-a');
       // The company scope needs the company membership too: the person carries both ends, the agent
       // only the tenant's, exactly as each of them holds them (D6, M2).
       expect(

@@ -9,7 +9,7 @@ import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
 } from '@app/core-runtime/modules/active-application-composition';
-import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
+import { partyRegistryApiContract } from '@app/party-registry/api';
 import { executePartyDetailWithAuthorization } from '@app/party-registry/api/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
@@ -678,7 +678,7 @@ const retainedServerScopeSchema = Schema.Struct({
   managerPrincipalId: PrincipalIdSchema,
   tenantId: EnrollmentTenantIdSchema,
 });
-const retainedPartyAppId = 'party-registry';
+const retainedPartyAppId = partyRegistryApiContract.ownerId;
 const actualPartyModule = (entry: { readonly deployment: { readonly appId: string } }) =>
   entry.deployment.appId === retainedPartyAppId;
 type RetainedServerPartyFailure =
@@ -739,10 +739,10 @@ const retainedPartyDetailTransportLive = Layer.effect(
             crypto,
           );
           serverPartyObservation.stage = 'GATEWAY_ISSUED';
+          // Delegation addresses the approved owner backend, not the Shell's document relay.
           if (
             gateway.compositionRevision !== expected.compositionRevision ||
-            new URL(gateway.apiBaseUrl).pathname !==
-              moduleReleaseApiBaseUrl(retainedPartyAppId, party.deployment.buildMarker)
+            gateway.apiBaseUrl !== new URL(partyRegistryApiContract.apiPrefix, party.backend.baseUrl).href
           ) {
             return yield* new ProfilePersistenceDependencyFailure({
               reason: 'The actual Party gateway release does not match the owner preparation',

@@ -65,7 +65,9 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('search.') ||
-        routeKey.startsWith('customer-enrollment')
+        routeKey.startsWith('customer-enrollment') ||
+        // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only.
+        routeKey.startsWith('portal-account')
       ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {

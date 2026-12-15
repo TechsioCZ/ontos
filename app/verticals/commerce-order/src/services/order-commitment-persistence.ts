@@ -703,7 +703,7 @@ export const makeOrderCommitmentPersistence = (
       if (retainedRowsInconsistent(attempt, orderRow, obligation)) {
         return yield* unavailable();
       }
-      const state = yield* Schema.decodeUnknownEffect(OrderCommitmentStateSchema)({
+      const state = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(OrderCommitmentStateSchema))({
         attempt: {
           binding,
           commitmentCorrelationId: attempt.commitmentCorrelationId,
@@ -1042,7 +1042,10 @@ export const makeOrderCommitmentPersistence = (
       bundleVersion: acceptanceBundleVersion,
     }).pipe(Effect.mapError(unavailable));
     const bundle: OrderAcceptanceBundle = { ...unsignedBundle, bundleHash };
-    const snapshot = yield* Schema.encodeEffect(OrderAcceptanceBundleSchema)(bundle).pipe(Effect.mapError(unavailable));
+    // Pricing evidence contains native UTC values even in the domain schema's Encoded form.
+    const snapshot = yield* Schema.encodeEffect(Schema.toCodecJson(OrderAcceptanceBundleSchema))(bundle).pipe(
+      Effect.mapError(unavailable),
+    );
     yield* transaction
       .insert(acceptanceBundles)
       .values({
@@ -1185,9 +1188,9 @@ export const makeOrderCommitmentPersistence = (
       orderRef,
       pricingProof,
     };
-    const { consumptionStatus: _consumptionStatus, ...snapshot } = yield* Schema.encodeEffect(CommittedOrderSchema)(
-      order,
-    ).pipe(Effect.mapError(unavailable));
+    const { consumptionStatus: _consumptionStatus, ...snapshot } = yield* Schema.encodeEffect(
+      Schema.toCodecJson(CommittedOrderSchema),
+    )(order).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.JsonObject)), Effect.mapError(unavailable));
     const ownerScope = yield* scoped();
     yield* transaction
       .insert(committedOrders)

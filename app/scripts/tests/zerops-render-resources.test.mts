@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import diagnosticsChannel from 'node:diagnostics_channel';
 
 // Exercise the installed patch, not a second implementation of the framework middleware.
 const fromTools = createRequire(import.meta.resolve('@modern-js/app-tools'));
@@ -22,9 +23,24 @@ const { injectResourcePlugin } =
   format === 'cjs'
     ? fromServer('@modern-js/server-core/node')
     : await import(pathToFileURL(path.join(root, 'dist', format, 'adapters/node/plugins/resource.mjs')).href);
+// Production installs the runtime extensions' render-resources plugin first: it sets the loading mode from the
+// environment and publishes each render bundle load on its diagnostics channel.
+const extensionRoot = path.resolve(path.dirname(fromTools.resolve('@modern-js/server-runtime-extensions')), '../..');
+const { injectRenderResourcesPlugin } =
+  format === 'cjs'
+    ? fromTools(path.join(extensionRoot, 'dist/cjs/render-resources/plugin.js'))
+    : await import(pathToFileURL(path.join(extensionRoot, 'dist/esm-node/render-resources/plugin.mjs')).href);
+const withRenderResources = (context) => {
+  injectRenderResourcesPlugin().setup({
+    getServerContext: () => context,
+    onPrepare: () => {},
+    updateServerContext: (patch) => Object.assign(context, patch),
+  });
+  return context;
+};
 const directory = await mkdtemp(path.join(tmpdir(), 'ontos-render-resources-'));
 const bundleSamples = [];
-globalThis.ontosRenderBundleObserver = sample => bundleSamples.push(sample);
+diagnosticsChannel.channel('modern-js:server:render-bundle-load').subscribe((sample) => bundleSamples.push(sample));
 try {
   await mkdir(path.join(directory, 'bundles'));
   await writeFile(path.join(directory, 'index.html'), '<html>owner template</html>');
@@ -36,12 +52,12 @@ try {
     path.join(directory, 'bundles/index-server-loaders.js'),
     'exports.loadModules = async () => { globalThis.ontosLoaderLoads = (globalThis.ontosLoaderLoads || 0) + 1; return { fixture: true }; };',
   );
-  const context = {
+  const context = withRenderResources({
     distDirectory: directory,
     middlewares: [],
     renderMiddlewares: [],
     routes: [{ bundle: 'bundles/index.js', entryName: 'index', entryPath: 'index.html', isSSR: true, urlPath: '/' }],
-  };
+  });
   let prepare;
   injectResourcePlugin().setup({
     getServerContext: () => context,
@@ -53,7 +69,8 @@ try {
   if (mode === 'lazy') {
     assert.equal(globalThis.ontosRenderLoads, undefined);
     assert.equal(globalThis.ontosLoaderLoads, undefined);
-    assert.equal(context.middlewares.length, 1);
+    // Lazy resources mount as render middlewares only: inject-server-manifest and inject-html.
+    assert.equal(context.middlewares.length, 0);
     assert.equal(context.renderMiddlewares.length, 2);
     // The production render plugin mounts these after the BFF and static responders.
     const { Hono } = fromTools('hono');
@@ -82,11 +99,11 @@ try {
     assert.equal(globalThis.ontosOtherRenderLoads, undefined);
   } else {
     assert.equal(context.renderMiddlewares.length, 0);
-    assert.equal(context.middlewares.length, 3);
+    assert.equal(context.middlewares.length, 2);
   }
   const requests = Array.from({ length: 3 }, () => {
     const values = new Map();
-    return { get: (key) => values.get(key), set: (key, value) => values.set(key, value) };
+    return { get: (key) => values.get(key), req: { path: '/' }, set: (key, value) => values.set(key, value) };
   });
   const handlers = mode === 'lazy' ? context.renderMiddlewares : context.middlewares;
   for (const { handler } of handlers) {
@@ -106,7 +123,7 @@ try {
       : await import(pathToFileURL(path.join(readerRoot, 'dist/esm-node/node/fileReader.mjs')).href);
     await reader.fileReader.reset();
     const values = new Map();
-    const freshRequest = { get: key => values.get(key), set: (key, value) => values.set(key, value) };
+    const freshRequest = { get: key => values.get(key), req: { path: '/' }, set: (key, value) => values.set(key, value) };
     await handlers.find(middleware => middleware.name === 'inject-html').handler(freshRequest, async () => {});
     assert.equal(Object.values(freshRequest.get('templates'))[0], '<html>updated template</html>');
   } else {

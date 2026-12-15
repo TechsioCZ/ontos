@@ -24,7 +24,7 @@ import {
 } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
-import { OrderMarketSchema, convertGrossMinor } from '../../shared/domain/market-offers.ts';
+import { OrderMarketSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { Order, ProductRecord } from '../../shared/apis/records.ts';
 import { OrderEditForm } from '../../src/routes/[lang]/prodej/objednavky/order-edit-form.tsx';

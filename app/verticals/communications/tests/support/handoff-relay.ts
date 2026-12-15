@@ -5,7 +5,7 @@ import {
   createActionCollector,
   makeActionTestHarness,
 } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Effect, Option, Schema } from 'effect';
 
 import { RelayMessageHandoffPayloadSchema } from '../../shared/message-handoff-relay.ts';
 import {
@@ -96,7 +96,17 @@ const relayOf = (tenantId: string, principalId: string) => ({
 
 export const relayActionOf = Effect.fn('HandoffRelayTest.relayAction')(function* relayAction(world: World) {
   const principalId = yield* nextId;
-  const relay = MessageHandoffRelay.of({ read: (payload) => relayAnswerOf(world, payload) });
+  const transaction = Context.Reference<Option.Option<ScopedTransactionExecutor>>(
+    '@app/communications/tests/HandoffRelayTransaction',
+    { defaultValue: () => Option.none() },
+  );
+  const relay = MessageHandoffRelay.of({
+    read: (payload) =>
+      Effect.gen(function* readInTransaction() {
+        const services = yield* relayMessageHandoffService(Option.getOrThrow(yield* transaction));
+        return yield* services.relay.read(payload);
+      }),
+  });
   const harness = yield* makeActionTestHarness({
     access: 'allowed',
     ownerRegistration: communicationsRegistration,
@@ -106,20 +116,25 @@ export const relayActionOf = Effect.fn('HandoffRelayTest.relayAction')(function*
   const ask = (payload: RelayMessageHandoffPayload) => {
     sequence += 1;
     const key = `relay-call-${String(sequence)}`;
-    return harness.runtime
-      .runAction({
-        payload: encode(payload),
-        principal: relayOf(world.tenantId, principalId),
-        registration: relayMessageHandoffAction,
-        transport: { correlationId: key, idempotencyKey: key },
-      })
-      .pipe(
-        Effect.match({
-          onFailure: ({ code }) => code,
-          onSuccess: ({ outcome }) => outcome,
-        }),
-        Effect.provide(world.portsFor(world.types)),
-      );
+    return world.database
+      .inTenant(world.tenantId, (scoped) =>
+        harness.runtime
+          .runAction({
+            payload: encode(payload),
+            principal: relayOf(world.tenantId, principalId),
+            registration: relayMessageHandoffAction,
+            transport: { correlationId: key, idempotencyKey: key },
+          })
+          .pipe(
+            Effect.match({
+              onFailure: ({ code }) => code,
+              onSuccess: ({ outcome }) => outcome,
+            }),
+            Effect.provide(world.portsFor(world.types)),
+            Effect.provideService(transaction, Option.some(scoped)),
+          ),
+      )
+      .pipe(Effect.orDie);
   };
   const queued = () =>
     harness

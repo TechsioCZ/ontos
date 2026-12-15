@@ -15,8 +15,8 @@ import {
   mediaAssetIdOf,
   photoLibraryAfter,
   shownPhotosOf,
-} from '../../shared/domain/product-images.ts';
-import type { CatalogCategory, Product } from '../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/product-images';
+import type { CatalogCategory, Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { categories } from '../database/schema.ts';
 import {
   decodeCategoryRow,

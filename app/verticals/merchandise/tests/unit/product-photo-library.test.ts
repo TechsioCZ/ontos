@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { PRODUCT_PHOTO_LIBRARY_LIMIT, photoLibraryAfter } from '../../shared/domain/product-images.ts';
+import { PRODUCT_PHOTO_LIBRARY_LIMIT, photoLibraryAfter } from '@app/merchandise-storefront-contracts/product-images';
 
 const gallery = 'https://www.akros.cz/data/product/banner.jpg';
 const hook = 'https://www.akros.cz/data/product/hak-9822.jpg';

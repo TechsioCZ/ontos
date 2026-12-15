@@ -1,8 +1,8 @@
 import { observeRuntimeJob } from '@app/core-runtime/observability/runtime-jobs';
 import type { DatabaseConfigError, DatabaseConnectionError } from '@app/core-runtime';
-import type { dispatchEmailBatch } from '@app/email-delivery/dispatcher';
-import type { DeliveryReadScope, listDeliveries } from '@app/email-delivery/deliveries';
-import { emailEnvironment, emailTransport } from '@app/email-delivery/transport';
+import type { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
+import type { DeliveryReadScope, listDeliveries } from '@app/email-dispatch/deliveries';
+import { emailEnvironment, emailTransport } from '@app/email-dispatch/transport';
 import {
   EmailDeliveryReceiptsResponseSchema,
   EmailDeliverySourceSchema,
@@ -11,7 +11,7 @@ import {
   EmailReceiptsAuthenticationProblemSchema,
   EmailReceiptsForbiddenProblemSchema,
   EmailReceiptsInvalidProblemSchema,
-} from '@app/email-delivery/receipt-api';
+} from '@app/email-dispatch/receipt-api';
 import { Context, Effect, Option, Redacted, Schema } from 'effect';
 import type { Digest } from 'effect/crypto';
 import { Cookies, HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';

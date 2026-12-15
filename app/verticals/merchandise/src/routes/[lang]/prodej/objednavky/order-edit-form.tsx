@@ -35,8 +35,8 @@ import { useEffect, useRef, useState } from 'react';
 import { constVoid } from 'effect/Function';
 import { createPortal } from 'react-dom';
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { ProductId, ShippingMethod, VariantId } from '../../../../../shared/domain/merchandise-model.ts';
-import { convertGrossMinor } from '../../../../../shared/domain/market-offers.ts';
+import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   orderCurrency,
   ProductIdSchema,
@@ -44,12 +44,12 @@ import {
   ShippingMethodSchema,
   shippingMethods,
   VariantIdSchema,
-} from '../../../../../shared/domain/merchandise-model.ts';
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   firstOrderableQuantity,
   isOrderQuantityValid,
   orderQuantityRules,
-} from '../../../../../shared/domain/order-quantity.ts';
+} from '@app/merchandise-storefront-contracts/order-quantity';
 import { recordGrossForQuantity } from '../../../../../shared/domain/unit-price.ts';
 import { fullOrderTotals, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';

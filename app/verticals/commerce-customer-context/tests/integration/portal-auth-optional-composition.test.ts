@@ -124,6 +124,7 @@ it.effect('fails the portal-auth routes closed with the retryable unavailable pr
 const verificationRequest = {
   audience: 'commerce-customer-context',
   authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
+  authenticationOperation: 'resolve',
   nonce: '33333333-3333-4333-8333-333333333333',
   operation: 'commerce-portal-authentication.verify-external-authentication.v1',
   operationRef: '44444444-4444-4444-8444-444444444444',

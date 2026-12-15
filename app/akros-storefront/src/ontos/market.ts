@@ -6,14 +6,13 @@ import "server-only";
 //      „dočasně nedostupný“, a locale without an association = unknown (404). (`resolve-commerce-market` needs a
 //      trusted-storefront gateway context that the Shell gateway does not issue to the storefront service key.)
 //   3. merchandise `storefrontCatalog {marketId}` returns the market's currency and whether its offer is configured.
-// Before any market exists (no market of this seller, no association of this storefront, or the market owner not
-// part of this storefront's approved composition yet), `/cs` serves the Czech CZK catalogue without a market filter; every other
+// Before any market exists (no market of this seller and no association of this storefront), `/cs` serves the Czech CZK catalogue without a market filter; every other
 // locale is unknown. As soon as one market or association exists, only the owners' markets are served.
 // The path locale is only a selector: nothing a browser sends is used before the owners confirmed it.
-import { Effect, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { isOperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
-import { createOperation, OntosError, readRecords } from "./gateway";
+import { createOperation, OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
 import { isLocaleSegment } from "./market-locale";
 import { isStoreCurrency } from "@/lib/format";
@@ -26,7 +25,6 @@ const MARKET_TTL_MS = 60_000;
 const sharedDirectory = createSharedReader<MarketDirectory>();
 const sharedOffer = createSharedReader<MarketOffer>();
 
-const MARKET_CATALOG_AUDIENCE = "commerce-market-catalog";
 const NOT_ACTIVE = "not-active";
 const CHANNEL = "B2C";
 
@@ -203,14 +201,6 @@ export const hasMarketData = <Input>(
   );
 };
 
-/**
- * An audience rejection identifies a market owner absent from the approved composition.
- * A denied read or missing handler cannot prove that unrestricted catalogue access is appropriate.
- */
-const AudienceRejection = Schema.Struct({ _tag: Schema.Literal("GatewayAudienceInvalidProblem") });
-export const isMarketOwnerNotProvisioned = <Input>(error: Input): boolean =>
-  OntosError.is(error) && error.status === 400 && Schema.is(AudienceRejection)(error.body);
-
 /** The storefront's only market before any market exists: Czech, CZK, the whole published catalogue. */
 export const UNMARKETED_LOCALE = "cs";
 const UNMARKETED_MARKET: ActiveMarket = {
@@ -261,27 +251,12 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
   const now = Date.now();
   const { appId, legalEntityId } = getConfig();
   const identity: StorefrontIdentity = { appId, legalEntityId };
-  let body: unknown;
-  try {
-    body = await readRecords(
-      MARKET_CATALOG_AUDIENCE,
-      "current-market-catalog",
-      {
-        at: new Date(now).toISOString(),
-      },
-      options,
-    );
-  } catch (error) {
-    if (!isMarketOwnerNotProvisioned(error)) {
-      throw error;
-    }
-    storefrontRuntime.runSync(
-      Effect.logWarning(
-        "commerce-market-catalog is not available to this storefront; serving /cs without a market",
-      ),
-    );
-    return { entries: [], unmarketed: true };
-  }
+  // Only the owner's empty catalog proves a pre-market installation; any refusal is surfaced, never widened.
+  const body = await storefrontRead(
+    "/catalog-reads/market-catalog",
+    { at: new Date(now).toISOString() },
+    options,
+  );
   return {
     entries: storefrontMarkets(body, now, identity),
     unmarketed: !hasMarketData(body, identity),
@@ -291,9 +266,8 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
 /** Read market currency and offer state without loading products or category trees. */
 const loadMarketOffer = async (marketId: string, options: OperationOptions): Promise<MarketOffer> =>
   marketOfferOf(
-    await readRecords(
-      "merchandise",
-      "records",
+    await storefrontRead(
+      "/merchandise/records",
       {
         view: {
           storefront: true,

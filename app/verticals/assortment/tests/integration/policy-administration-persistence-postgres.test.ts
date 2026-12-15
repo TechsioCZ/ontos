@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Schema } from 'effect';
+import { DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  findPostgresFailure,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
+import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
@@ -20,7 +24,7 @@ import {
   RetireRulePayloadSchema,
 } from '../../shared/actions/policy-administration.ts';
 import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import {
   assortmentRelations,
   applicabilityBindingEndFacts,
@@ -35,9 +39,7 @@ import {
   assortmentPolicyPersistenceForScope,
 } from '../../src/services/policy-administration.service.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { grantRuntimeOwnerTableAccess } from '../support/runtime-owner-access.ts';
-
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
+import { assortmentRequestTransactions, identityConnectionString } from '../support/guest-visibility-fixture.ts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -55,34 +57,18 @@ const sellingLegalEntityRef = {
   tenantId,
 } as const;
 const scope = {
-  authContextRef: `better-auth-session:${randomUUID()}`,
-  authMethod: 'session',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
   tenantId,
 } satisfies OperationalScope;
 
-type CoreTestDatabase = TestDatabaseFromClient<typeof coreRelations>;
-
 const instant = (value: string) => Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(value);
 const at = instant('2030-01-01T00:00:00.000Z');
 const later = instant('2030-02-01T00:00:00.000Z');
-
-const runScoped = <Value>(
-  database: CoreTestDatabase,
-  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, unknown>,
-) =>
-  database.transaction((transaction) =>
-    Effect.gen(function* runOwnerScopedOperation() {
-      const scopedTransaction = yield* installOperationalScope(
-        transaction,
-        scope,
-        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-      );
-      return yield* operation(scopedTransaction);
-    }),
-  );
 
 const InitialRuleRevisionIdSchema = Schema.String.pipe(Schema.brand('AssortmentInitialRuleRevisionId'));
 const StableRuleIdSchema = Schema.String.pipe(Schema.brand('AssortmentStableRuleId'));
@@ -134,12 +120,60 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* policyAdministrationPersistenceAcceptance() {
-        const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+        const connections = yield* loadDatabaseIdentityConnections({
+          enrollment: defineDatabaseIdentityEnrollment([]),
+          envPath: '/dev/null',
+        });
+        const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
         const admin = yield* makeTestDatabaseFromClient(adminClient, assortmentRelations);
-        // The owner service runs as the enrolled runtime role, under its row-level security; only an
-        // enrolled session-setting identity may install operational scope.
-        const ownerDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-        yield* grantRuntimeOwnerTableAccess(admin);
+        // The owner service runs as the Assortment request login under a gateway scope grant, as its Actions do.
+        const databases = {
+          admin: yield* makeTestDatabaseFromClient(adminClient, coreRelations),
+          gateway: {
+            admin: adminClient,
+            issuer: yield* makeTestPgClient(
+              yield* identityConnectionString(connections, SHELL_GATEWAY_ISSUER_IDENTITY),
+            ),
+          },
+          runtime: yield* makeTestDatabaseFromClient(
+            yield* makeTestPgClient(yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY)),
+            coreRelations,
+          ),
+        };
+        // A request login cannot manufacture an owner scope by setting the shared runtime's session variables.
+        const denied = yield* databases.runtime
+          .transaction((transaction) =>
+            Effect.gen(function* forgedScope() {
+              yield* transaction.execute(
+                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+                'objects',
+              );
+              return yield* transaction.execute(
+                sql`select * from assortment.lock_binding(${tenantId}::uuid, ${legalEntityId}::uuid, ${randomUUID()}::uuid)`,
+                'objects',
+              );
+            }),
+          )
+          .pipe(Effect.flip);
+        expect(Option.getOrUndefined(findPostgresFailure(denied))?.code).toBe('42501');
+        const [authority] = yield* databases.runtime.execute(
+          sql`select current_user as login,
+          has_any_column_privilege(current_user, 'assortment.assortment_applicability_bindings', 'UPDATE') as mutable,
+          has_any_column_privilege(current_user, 'assortment.assortment_rule_retirement_facts', 'INSERT') as direct_retirement,
+          has_any_column_privilege(current_user, 'assortment.assortment_applicability_binding_end_facts', 'INSERT') as direct_end,
+          has_any_column_privilege(current_user, 'assortment.assortment_closed_boundaries', 'INSERT') as direct_boundary`,
+          'objects',
+        );
+        expect(authority).toEqual({
+          direct_boundary: false,
+          direct_end: false,
+          direct_retirement: false,
+          login: 'assortment_runtime',
+          mutable: false,
+        });
+        const runScoped = assortmentRequestTransactions(databases, scope);
+        const { legalEntityId: _seller, ...ruleScope } = scope;
+        const runRule = assortmentRequestTransactions(databases, ruleScope);
 
         const cleanup = () =>
           admin.transaction((transaction) =>
@@ -177,8 +211,8 @@ it.live(
         });
         const createInvocation = randomUUID();
         const createdRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
               actionInvocationId: createInvocation,
               actorPrincipalId: principalId,
@@ -188,7 +222,7 @@ it.live(
         );
         expect(createdRule.created).toBe(true);
         expect(createdRule.initialRevisionNumber).toBe(1);
-        const storedSelectorOwner = yield* runScoped(ownerDatabase, (transaction) =>
+        const storedSelectorOwner = yield* runScoped((transaction) =>
           transaction
             .select({ ownerModuleId: ruleRevisions.selectorTargetOwnerModuleId })
             .from(ruleRevisions)
@@ -198,8 +232,8 @@ it.live(
         expect(storedSelectorOwner[0]?.ownerModuleId).toBe('commerce.catalog');
 
         const replayedRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
               actionInvocationId: createInvocation,
               actorPrincipalId: principalId,
@@ -210,8 +244,8 @@ it.live(
         expect(replayedRule.created).toBe(false);
         expect(replayedRule.stableRuleId).toBe(createdRule.stableRuleId);
 
-        const businessConflict = yield* runScoped(ownerDatabase, (transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+        const businessConflict = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
             ...createRuleInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: principalId,
@@ -237,8 +271,8 @@ it.live(
         });
         const revisionInvocation = randomUUID();
         const revisionTwo = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
               actionInvocationId: revisionInvocation,
               actorPrincipalId: principalId,
@@ -250,8 +284,8 @@ it.live(
         expect(revisionTwo.revisionNumber).toBe(2);
 
         const replayedRevision = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
               actionInvocationId: revisionInvocation,
               actorPrincipalId: principalId,
@@ -262,8 +296,8 @@ it.live(
         expect(replayedRevision.created).toBe(false);
         expect(replayedRevision.ruleRevisionId).toBe(revisionTwo.ruleRevisionId);
 
-        const revisionInvocationConflict = yield* runScoped(ownerDatabase, (transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+        const revisionInvocationConflict = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionTwoInput,
             actionInvocationId: revisionInvocation,
             actorPrincipalId: principalId,
@@ -276,8 +310,8 @@ it.live(
           kind: 'conflict',
         });
 
-        const staleRevision = yield* runScoped(ownerDatabase, (transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRuleRevision({
+        const staleRevision = yield* runRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
             ...revisionTwoInput,
             actionInvocationId: randomUUID(),
             actorPrincipalId: principalId,
@@ -323,7 +357,7 @@ it.live(
         });
         const bindingInvocation = randomUUID();
         const bindingResult = Schema.decodeUnknownSync(BindingPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
               ...createBindingInput,
               actionInvocationId: bindingInvocation,
@@ -336,7 +370,7 @@ it.live(
         expect(bindingResult.created).toBe(true);
 
         const replayedBinding = Schema.decodeUnknownSync(BindingPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
               ...createBindingInput,
               actionInvocationId: bindingInvocation,
@@ -349,7 +383,7 @@ it.live(
         expect(replayedBinding.created).toBe(false);
         expect(replayedBinding.bindingId).toBe(bindingResult.bindingId);
 
-        const bindingInvocationConflict = yield* runScoped(ownerDatabase, (transaction) =>
+        const bindingInvocationConflict = yield* runScoped((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
             ...createBindingInput,
             actionInvocationId: bindingInvocation,
@@ -376,7 +410,7 @@ it.live(
         const { resource } = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
           resource: oldBindingRef,
         });
-        const { configuration } = yield* runScoped(ownerDatabase, (transaction) =>
+        const { configuration } = yield* runScoped((transaction) =>
           assortmentConfigurationReadSourceForScope(transaction, scope).resolve(resource, scope),
         );
         if (configuration.kind !== 'BINDING') {
@@ -414,7 +448,7 @@ it.live(
           provenanceRef: 'acceptance:stale-end',
           reason: 'Reject a stale end basis',
         });
-        const staleEnd = yield* runScoped(ownerDatabase, (transaction) =>
+        const staleEnd = yield* runScoped((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
             ...staleEndInput,
             actionInvocationId: randomUUID(),
@@ -448,7 +482,7 @@ it.live(
           },
         };
         const failedReplacement = yield* Effect.exit(
-          runScoped(ownerDatabase, (transaction) =>
+          runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).replaceBinding({
               ...invalidWithUntrimmedChannel,
               actionInvocationId: randomUUID(),
@@ -483,7 +517,7 @@ it.live(
         });
         const replacementInvocation = randomUUID();
         const replacement = Schema.decodeUnknownSync(ReplacementPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).replaceBinding({
               ...replacementInput,
               actionInvocationId: replacementInvocation,
@@ -497,7 +531,7 @@ it.live(
         expect(replacement.endedBindingId).toBe(oldBindingId);
 
         const replacementReplay = Schema.decodeUnknownSync(ReplacementPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).replaceBinding({
               ...replacementInput,
               actionInvocationId: replacementInvocation,
@@ -536,7 +570,7 @@ it.live(
         });
         const endInvocation = randomUUID();
         const ended = Schema.decodeUnknownSync(EndPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
               ...endInput,
               actionInvocationId: endInvocation,
@@ -548,7 +582,7 @@ it.live(
         );
         expect(ended.ended).toBe(true);
         const endedReplay = Schema.decodeUnknownSync(EndPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
+          yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
               ...endInput,
               actionInvocationId: endInvocation,
@@ -574,8 +608,8 @@ it.live(
         });
         const retireInvocation = randomUUID();
         const retired = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).retireRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,
               actionInvocationId: retireInvocation,
               actorPrincipalId: principalId,
@@ -585,8 +619,8 @@ it.live(
         );
         expect(retired.retired).toBe(true);
         const retiredReplay = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
-          yield* runScoped(ownerDatabase, (transaction) =>
-            assortmentPolicyPersistenceForScope(transaction, scope).retireRule({
+          yield* runRule((transaction) =>
+            assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,
               actionInvocationId: retireInvocation,
               actorPrincipalId: principalId,

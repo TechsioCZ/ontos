@@ -42,6 +42,7 @@ import {
 } from './counterparty-invitation-deployed-owner.spec.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from './counterparty-invitation-proof-capture.ts';
 import { attachInvitationOwnerReads, INVITATION_OWNER_FICTIONS } from './invitation-owner-reads.spec.ts';
+import { registerInvitationReader } from './invitation-reader-access.ts';
 import type { InvitationOwnerAttachment } from './invitation-owner-reads.spec.ts';
 
 export {
@@ -101,16 +102,14 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
   const admin = yield* connect(connections.admin.connectionString);
   // the Communications principals the Shell would name: the handoff job and the integration principal that started it
   const handoffSystem = readerPrincipal([INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
-  const handoffRelay = readerPrincipal(
-    [ORIGIN_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY],
-    randomUUID(),
-    randomUUID(),
-  );
+  // The relay owns the original admission, not the receiver's company authority.
+  const handoffRelay = readerPrincipal([ORIGIN_KEY], randomUUID(), randomUUID());
   const prepare = yield* Effect.gen(function* seedCaller() {
     yield* seedReaderPrincipals(realm.tenantId, [
       { ...handoffSystem, kind: 'system', subjectType: '' },
       { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     ]);
+    yield* registerInvitationReader(realm.tenantId, realm.legalEntityId, handoffSystem);
     return yield* claimDelivery(realm.tenantId, PREPARE_WORKER);
   }).pipe(Effect.provide(admin));
   // the claimed delivery is scripted: it must not stay behind as work of the shared database
@@ -162,8 +161,11 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
       yield* owner.createPayload(deliveryReference),
       randomUUID(),
     );
+    if (response.status !== 200) {
+      return yield* Effect.die(`The governed create Action returned HTTP ${response.status}`);
+    }
     const { invitation, outcome } = yield* decodeCreated(response.body).pipe(Effect.orDie);
-    if (response.status !== 200 || outcome !== 'CREATED') {
+    if (outcome !== 'CREATED') {
       return yield* Effect.die('The governed create Action created no invitation');
     }
     const committed: CommittedInvitation = {

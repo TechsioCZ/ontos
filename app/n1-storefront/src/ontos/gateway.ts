@@ -1,28 +1,19 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { Clock, Effect, Exit, Schedule, Schema } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
 import { recoverableReadAdmission } from "@ontos/storefront-runtime";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { boundedBody, withOwnerOperation } from "./owner-operation";
-import { ownerBaseUrl, relayOwnerClient, storefrontAccessToken } from "./edge";
-import type { Shopper } from "./edge";
+import { refusedToken, storefrontAccessToken, storefrontRequest } from "./edge";
+import type { Shopper, StorefrontRouteRequest } from "./edge";
 import type { StorefrontConfiguration } from "./config";
 
-type OwnerReadQuery =
+/** The body of a governed question: the instant of the market catalog, a product image, or a records view. */
+type StorefrontQuestion =
   | { readonly at: string }
   | { readonly image: string; readonly productId: string; readonly rendition: "full" | "thumbnail" }
-  | {
-      readonly view: {
-        readonly storefront: true;
-        readonly storefrontCustomerOrders: {
-          readonly customerAccountId: string;
-          readonly offset: number;
-          readonly orderId?: string;
-        };
-      };
-    }
   | {
       readonly view: {
         readonly includeCategories: false;
@@ -77,17 +68,21 @@ export class StorefrontReadUnavailable extends Schema.TaggedError<StorefrontRead
   },
 ) {}
 
-type OwnerAudience = "merchandise" | "commerce-market-catalog";
-type OwnerReadName = "records" | "current-market-catalog" | "media";
+/** The governed reads N1 makes (`/storefront/v1/...`): questions, and the signed-in customer's own orders. */
+export type StorefrontReadRoute =
+  | "/catalog-reads/market-catalog"
+  | "/merchandise/media"
+  | "/merchandise/records"
+  | `/merchandise/customer-orders?${string}`;
 
 /** The gateway's phase timings are short `name;dur=` entries; bound the value so a log line stays one line. */
 const SERVER_TIMING_LOG_LIMIT = 512;
 
-interface OwnerReadAttempt {
+interface StorefrontReadAttempt {
   readonly attempt: number;
-  readonly audience: OwnerAudience;
   readonly correlationId: string;
-  readonly readName: OwnerReadName;
+  /** The route without its query: the customer's order selectors are never logged. */
+  readonly route: string;
   readonly startedAt: number;
 }
 
@@ -95,8 +90,8 @@ interface OwnerReadAttempt {
  * One Info line (visible on stage; Debug is below Effect's default minimum) per upstream attempt, so a slow render
  * explains itself by correlation id. Only closed identifiers and timings: never the key, query, body or customer data.
  */
-const logOwnerRead = (
-  read: OwnerReadAttempt,
+const logStorefrontRead = (
+  read: StorefrontReadAttempt,
   status: number | "transport",
   serverTiming: string | null,
 ) =>
@@ -105,10 +100,9 @@ const logOwnerRead = (
       Effect.logInfo("N1 gateway read").pipe(
         Effect.annotateLogs({
           attempt: read.attempt,
-          audience: read.audience,
           correlationId: read.correlationId,
           durationMs: endedAt - read.startedAt,
-          readName: read.readName,
+          route: read.route,
           serverTiming:
             serverTiming === null
               ? "none"
@@ -153,14 +147,13 @@ const decodeOwnerResponse = <A, I>(
   });
 
 /**
- * One owner read through the Storefront API edge, with the storefront's access token; a signed-in shopper's read
- * carries their portal session. The credential never crosses the server edge.
+ * One governed read of the Storefront API with the storefront's access token: a question (`POST` with its body) or a
+ * `GET`; a signed-in shopper's read carries their portal session. The credential never crosses the server edge.
  */
-export const readOwner = <A, I>(
+export const readStorefront = <A, I>(
   config: StorefrontConfiguration,
-  audience: OwnerAudience,
-  readName: OwnerReadName,
-  query: OwnerReadQuery,
+  route: StorefrontReadRoute,
+  question: StorefrontQuestion | undefined,
   schema: Schema.Codec<A, I>,
   { shopper, ...options }: OperationOptions & { readonly shopper?: Shopper } = {},
 ) =>
@@ -168,34 +161,32 @@ export const readOwner = <A, I>(
     Effect.suspend(() => {
       // Counted per execution of this read, across its retries.
       let attempt = 0;
-      return Effect.gen(function* readOwnerProgram() {
+      return Effect.gen(function* readStorefrontProgram() {
         attempt += 1;
         const correlationId = randomUUID();
         const token = yield* storefrontAccessToken(config).pipe(
           Effect.mapError(() => new StorefrontReadUnavailable({ reason: "transport" })),
         );
-        const request = yield* HttpClientRequest.bodyJson(
-          HttpClientRequest.post(`${ownerBaseUrl(audience)}/reads/${readName}`).pipe(
-            HttpClientRequest.setHeaders({
-              authorization: `Bearer ${token}`,
-              "x-correlation-id": correlationId,
-            }),
-          ),
-          query,
-        ).pipe(Effect.mapError(() => new StorefrontReadUnavailable({ reason: "contract" })));
-        const client = relayOwnerClient(config, audience, shopper)(yield* HttpClient.HttpClient);
-        const read: OwnerReadAttempt = {
+        const sent: StorefrontRouteRequest =
+          question === undefined
+            ? { method: "GET", path: route, shopper: shopper ?? {} }
+            : { body: question, method: "POST", path: route, shopper: shopper ?? {} };
+        const request = storefrontRequest(config, token, sent, correlationId);
+        const client = yield* HttpClient.HttpClient;
+        const read: StorefrontReadAttempt = {
           attempt,
-          audience,
           correlationId,
-          readName,
+          route: route.split("?", 1)[0] ?? route,
           startedAt: yield* Clock.currentTimeMillis,
         };
         const response = yield* client.execute(request).pipe(
-          Effect.onExitIf(Exit.isFailure, () => logOwnerRead(read, "transport", null)),
+          Effect.onExitIf(Exit.isFailure, () => logStorefrontRead(read, "transport", null)),
           Effect.mapError(() => new StorefrontReadUnavailable({ reason: "transport" })),
         );
-        yield* logOwnerRead(read, response.status, response.headers["server-timing"] ?? null);
+        yield* logStorefrontRead(read, response.status, response.headers["server-timing"] ?? null);
+        if (response.status === 401) {
+          refusedToken(config, token);
+        }
         return yield* decodeOwnerResponse(response, schema);
       }).pipe(
         Effect.retry({
