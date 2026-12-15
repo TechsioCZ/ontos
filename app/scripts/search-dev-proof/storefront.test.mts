@@ -1,0 +1,116 @@
+import { Duration, Effect, Fiber, Redacted, Ref } from 'effect';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { pollSearch, scopedBearer } from './storefront.mts';
+
+const issue = Effect.sync(() => Redacted.make('offline'));
+const answer = (status: number | null) => ({ body: '{"state":"suggestions","groups":[]}', elapsedMs: 0, status });
+
+it.effect('reads immediately and stops on transport, redirects, client errors, success or a zero timeout', () =>
+  Effect.gen(function* terminal() {
+    for (const status of [null, 302, 400, 499, 200, 201, 503]) {
+      const timeout = status === 503 || status === 201 ? Duration.zero : Duration.seconds(30);
+      const result = yield* pollSearch(
+        'suggestions',
+        () => true,
+        timeout,
+        issue,
+        () => Effect.succeed(answer(status)),
+      );
+      expect(result).toMatchObject({
+        attempts: 1,
+        elapsedMs: 0,
+        fields: { statuses: status === null ? 'none' : String(status) },
+        non200: status === 200 ? 0 : 1,
+        passes: status === 200,
+      });
+    }
+  }),
+);
+
+it.effect('spaces reads after each answer and keeps availability evidence through the deadline read', () =>
+  Effect.gen(function* cadence() {
+    let calls = 0;
+    const fiber = yield* pollSearch(
+      'suggestions',
+      () => false,
+      Duration.seconds(3),
+      issue,
+      () =>
+        Effect.gen(function* delayedRead() {
+          calls += 1;
+          yield* Effect.sleep('500 millis');
+          return answer(calls === 2 ? 200 : 503);
+        }),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust('3500 millis');
+    expect(yield* Fiber.join(fiber)).toMatchObject({
+      attempts: 3,
+      elapsedMs: 3500,
+      fields: { statuses: '200,503' },
+      non200: 2,
+      passes: false,
+    });
+    expect(calls).toBe(3);
+  }),
+);
+
+it.effect('counts issuance toward renewal and stops on a refused renewal without another search', () =>
+  Effect.gen(function* renewal() {
+    let issued = 0;
+    let reads = 0;
+    const renew = Effect.gen(function* renew() {
+      issued += 1;
+      if (issued > 1) {
+        return yield* Effect.fail(answer(503));
+      }
+      yield* Effect.sleep('2 seconds');
+      return yield* issue;
+    });
+    const fiber = yield* pollSearch(
+      'suggestions',
+      () => false,
+      Duration.minutes(5),
+      renew,
+      () =>
+        Effect.gen(function* delayedFailure() {
+          reads += 1;
+          yield* Effect.sleep('237 seconds');
+          return answer(503);
+        }),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust('240 seconds');
+    expect(yield* Fiber.join(fiber)).toMatchObject({
+      attempts: 2,
+      elapsedMs: 240_000,
+      fields: { problem: 'token problem' },
+      non200: 1,
+      passes: false,
+    });
+    expect(reads).toBe(1);
+    expect(issued).toBe(2);
+  }),
+);
+
+it.effect('wipes a superseded credential immediately, then closes the last generation on scope exit', () =>
+  Effect.gen(function* credentials() {
+    const count = yield* Ref.make(0);
+    const last = yield* Effect.scoped(
+      Effect.gen(function* withinScope() {
+        const read = yield* scopedBearer(
+          Ref.updateAndGet(count, (n) => n + 1).pipe(Effect.map((n) => Redacted.make(String(n)))),
+        );
+        const first = yield* read;
+        yield* TestClock.adjust('239 seconds');
+        expect(yield* read).toBe(first);
+        yield* TestClock.adjust('1 second');
+        const second = yield* read;
+        expect(Redacted.wipeUnsafe(first)).toBe(false);
+        expect(Redacted.value(second)).toBe('2');
+        return second;
+      }),
+    );
+    expect(Redacted.wipeUnsafe(last)).toBe(false);
+  }),
+);

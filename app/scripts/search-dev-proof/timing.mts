@@ -1,15 +1,15 @@
-import { Effect, Option, Redacted } from 'effect';
+import { Array as Arr, Effect, Option, Result, Stream } from 'effect';
 import { HttpClient } from 'effect/http';
 
 import { SEARCH_LOCAL_BUDGETS_MS } from '../search-local/timing.mts';
 import type { DevProofConfig } from './config.mts';
-import { exchange } from './http.mts';
+import { exchange, statusField } from './http.mts';
 import type { Exchange } from './http.mts';
-import { recordTiming } from './report.mts';
+import { check, record, recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
 import { decodeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffSearchMode } from './staff.mts';
-import { edgeRequest, issueToken, productsOf, questionOf } from './storefront.mts';
+import { edgeRequest, issueBearer, productsOf, questionOf, scopedBearer } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
@@ -45,7 +45,7 @@ export const summarizeTiming = (
   const statuses = Object.fromEntries(
     [...new Set(statusKeys)].map((key) => [key, statusKeys.filter((each) => each === key).length]),
   );
-  const errors = samples.filter(({ ok }) => !ok).length;
+  const errors = samples.filter(({ ok, status }) => status !== 200 || !ok).length;
   const maxMs = sorted.at(-1) ?? 0;
   const budgetMs = BUDGETS[kind];
   return {
@@ -61,19 +61,30 @@ export const summarizeTiming = (
   };
 };
 
-const timeKind = (
+export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
   kind: TimingKind,
   samples: number,
-  send: Effect.Effect<{ readonly answer: Exchange; readonly ok: boolean }>,
-) =>
-  Effect.gen(function* timeSequential() {
-    const measured: { elapsedMs: number; ok: boolean; status: number | null }[] = [];
-    for (let sample = 0; sample < samples; sample += 1) {
-      const { answer, ok } = yield* send;
-      measured.push({ elapsedMs: answer.elapsedMs, ok, status: answer.status });
-    }
-    yield* recordTiming(summarizeTiming(kind, measured));
-  });
+  send: Effect.Effect<{ readonly answer: Exchange; readonly ok: boolean }, Exchange, R>,
+) {
+  const attempts = yield* Stream.fromEffectRepeat(
+    send.pipe(
+      Effect.map(({ answer, ok }) => ({ elapsedMs: answer.elapsedMs, ok, status: answer.status })),
+      Effect.result,
+    ),
+  ).pipe(Stream.take(samples), Stream.takeUntil(Result.isFailure), Stream.runCollect);
+  const summary = summarizeTiming(kind, Arr.getSuccesses(attempts));
+  const [refusal] = Arr.getFailures(attempts);
+  if (refusal !== undefined) {
+    yield* record(
+      check('storefront', `${kind} timing credential`, 'FAIL', {
+        ...statusField(refusal),
+        expected: 'a current storefront token',
+        fields: { measured: summary.samples, requested: samples },
+      }),
+    );
+  }
+  yield* recordTiming(refusal === undefined ? summary : { ...summary, verdict: 'BLOCKED' });
+});
 
 export interface TimingInput {
   readonly config: DevProofConfig;
@@ -103,17 +114,16 @@ export const runTimings = (input: TimingInput) =>
       ['storefront.full', 'full', query],
       ['storefront.suggestions', 'suggestions', typedPrefix(query)],
     ];
-    for (const [kind, route, text] of routes) {
-      // One token per kind, issued before its clock starts: 20 requests stay well inside its lifetime.
-      const issued = yield* issueToken(input.config, client);
-      const token = issued.token.pipe(Option.map(({ access_token: accessToken }) => Redacted.make(accessToken)));
-      const send = Option.match(token, {
-        onNone: () => Effect.succeed({ answer: issued.answer, ok: false }),
-        onSome: (bearer) =>
-          exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text))).pipe(
-            Effect.map((answer) => ({ answer, ok: Option.isSome(productsOf(route, answer)) })),
-          ),
-      });
-      yield* timeKind(kind, input.samples, send);
-    }
+    const measure = Effect.fnUntraced(function* measureRoute([kind, route, text]: (typeof routes)[number]) {
+      const next = yield* scopedBearer(issueBearer(input.config, client));
+      yield* timeKind(
+        kind,
+        input.samples,
+        next.pipe(
+          Effect.flatMap((bearer) => exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text)))),
+          Effect.map((answer) => ({ answer, ok: Option.isSome(productsOf(route, answer)) })),
+        ),
+      );
+    }, Effect.scoped);
+    yield* Effect.forEach(routes, measure, { concurrency: 1, discard: true });
   });

@@ -1,4 +1,4 @@
-import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref } from 'effect';
+import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref, Schedule, ScopedRef } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -123,6 +123,9 @@ export const productsOf = (
   readonly fields: ProofFields;
   readonly productIds: readonly string[];
 }> => {
+  if (answer.status !== 200) {
+    return Option.none();
+  }
   if (route === 'listing') {
     return decodeAnswer(StorefrontProductSearchResponseSchema, answer).pipe(
       Option.map((page) =>
@@ -551,12 +554,101 @@ interface PollOutcome {
 }
 
 /** A token is used for at most this long: well inside its 300 s lifetime, so no request carries an expired one. */
-const TOKEN_REUSE_MS = 240_000;
+const TOKEN_REUSE = Duration.seconds(240);
 
-/**
- * Asks one route until the condition holds or the timeout passes, one second apart. The token is issued outside the
- * request and renewed before it could expire, so a long wait never searches with an expired one.
- */
+export const issueBearer = (config: DevProofConfig, client: StorefrontClient) =>
+  issueToken(config, client).pipe(
+    Effect.flatMap(({ answer, token }) =>
+      answer.status === 200 && Option.isSome(token)
+        ? Effect.succeed(Redacted.make(token.value.access_token))
+        : Effect.fail(answer),
+    ),
+  );
+
+const wipeBearer = (token: Redacted.Redacted) =>
+  Effect.sync(() => {
+    Redacted.wipeUnsafe(token);
+  });
+
+// A single sequential reader owns the scope. Replacing the bearer immediately closes the previous generation.
+export const scopedBearer = <R,>(issue: Effect.Effect<Redacted.Redacted, Exchange, R>) =>
+  Effect.gen(function* openBearerScope() {
+    const acquire = Effect.gen(function* acquireBearer() {
+      const started = yield* Clock.currentTimeMillis;
+      const bearer = yield* Effect.acquireRelease(issue, wipeBearer, { interruptible: true });
+      const elapsedMs = (yield* Clock.currentTimeMillis) - started;
+      if (elapsedMs >= Duration.toMillis(TOKEN_REUSE)) {
+        return yield* Effect.fail({ body: '', elapsedMs, status: null });
+      }
+      return { bearer, renewAt: started + Duration.toMillis(TOKEN_REUSE) };
+    });
+    const current = yield* ScopedRef.make<Option.Option<Effect.Success<typeof acquire>>>(Option.none);
+    return Effect.gen(function* nextBearer() {
+      const cached = yield* ScopedRef.get(current);
+      if (Option.isSome(cached) && (yield* Clock.currentTimeMillis) < cached.value.renewAt) {
+        return cached.value.bearer;
+      }
+      yield* ScopedRef.set(current, acquire.pipe(Effect.map(Option.some)));
+      return (yield* ScopedRef.get(current).pipe(Effect.flatMap(Effect.fromOption), Effect.orDie)).bearer;
+    });
+  });
+
+export const pollSearch = <R,>(
+  route: StorefrontRoute,
+  holds: (productIds: readonly string[]) => boolean,
+  timeout: Duration.Duration,
+  issue: Effect.Effect<Redacted.Redacted, Exchange, R>,
+  search: (bearer: Redacted.Redacted) => Effect.Effect<Exchange>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* poll() {
+      const started = yield* Clock.currentTimeMillis;
+      const progress = yield* Ref.make({ attempts: 0, non200: 0, statuses: new Set<string>() });
+      const next = yield* scopedBearer(issue);
+      const read = Effect.gen(function* readRoute() {
+        const previous = yield* Ref.get(progress);
+        const attempts = previous.attempts + 1;
+        const bearer = yield* next.pipe(Effect.mapError((answer) => ({ ...previous, answer, attempts })));
+        const answer = yield* search(bearer);
+        const statuses = new Set(previous.statuses).add(answer.status === null ? 'none' : String(answer.status));
+        const non200 = previous.non200 + (answer.status === 200 ? 0 : 1);
+        yield* Ref.set(progress, { attempts, non200, statuses });
+        const products = productsOf(route, answer);
+        const passes = Option.exists(products, ({ productIds }) => holds(productIds));
+        const elapsedMs = (yield* Clock.currentTimeMillis) - started;
+        return { answer, attempts, elapsedMs, non200, passes, products, statuses };
+      });
+      return yield* Effect.repeat(read, {
+        schedule: Schedule.spaced(POLL_INTERVAL),
+        until: ({ answer: { status }, elapsedMs, passes }) =>
+          passes || status === null || (status >= 300 && status < 500) || elapsedMs >= Duration.toMillis(timeout),
+      }).pipe(
+        Effect.matchEffect({
+          onFailure: ({ statuses, ...outcome }) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((now): PollOutcome => ({
+                ...outcome,
+                elapsedMs: now - started,
+                fields: { problem: `token ${problemOf(outcome.answer)}`, statuses: [...statuses].toSorted().join(',') },
+                passes: false,
+              })),
+            ),
+          onSuccess: ({ products, statuses, ...outcome }) =>
+            Effect.succeed<PollOutcome>({
+              ...outcome,
+              fields: {
+                ...Option.match(products, {
+                  onNone: () => ({ problem: problemOf(outcome.answer) }),
+                  onSome: ({ fields }) => fields,
+                }),
+                statuses: [...statuses].toSorted().join(','),
+              },
+            }),
+        }),
+      );
+    }),
+  );
+
 const pollRoute = (
   config: DevProofConfig,
   client: StorefrontClient,
@@ -565,61 +657,11 @@ const pollRoute = (
   holds: (productIds: readonly string[]) => boolean,
   timeout: Duration.Duration,
 ) =>
-  Effect.gen(function* poll() {
+  Effect.gen(function* pollRouteWithClient() {
     const http = yield* HttpClient.HttpClient;
-    const started = yield* Clock.currentTimeMillis;
-    let attempts = 0;
-    let non200 = 0;
-    const statuses = new Set<string>();
-    let bearer: Redacted.Redacted | undefined;
-    let issuedAt = 0;
-    for (;;) {
-      attempts += 1;
-      const now = yield* Clock.currentTimeMillis;
-      if (bearer === undefined || now - issuedAt >= TOKEN_REUSE_MS) {
-        const issued = yield* issueToken(config, client);
-        if (Option.isNone(issued.token)) {
-          return {
-            answer: issued.answer,
-            attempts,
-            elapsedMs: now - started,
-            fields: { problem: `token ${problemOf(issued.answer)}` },
-            non200,
-            passes: false,
-          } satisfies PollOutcome;
-        }
-        bearer = Redacted.make(issued.token.value.access_token);
-        issuedAt = now;
-      }
-      const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
-      const status = answer.status === null ? 'none' : String(answer.status);
-      statuses.add(status);
-      if (answer.status !== 200) {
-        non200 += 1;
-      }
-      const products = productsOf(route, answer);
-      const passes = Option.exists(products, ({ productIds }) => holds(productIds));
-      const elapsedMs = (yield* Clock.currentTimeMillis) - started;
-      // A redirect or a 4xx will not change by waiting; a 5xx may be a lane still building, so the poll goes on.
-      const settled = answer.status === null || (answer.status >= 300 && answer.status < 500);
-      if (passes || settled || elapsedMs >= Duration.toMillis(timeout)) {
-        return {
-          answer,
-          attempts,
-          elapsedMs,
-          fields: {
-            ...Option.match(products, {
-              onNone: () => ({ problem: problemOf(answer) }),
-              onSome: ({ fields }) => fields,
-            }),
-            statuses: [...statuses].toSorted().join(','),
-          },
-          non200,
-          passes,
-        } satisfies PollOutcome;
-      }
-      yield* Effect.sleep(POLL_INTERVAL);
-    }
+    return yield* pollSearch(route, holds, timeout, issueBearer(config, client), (bearer) =>
+      exchange(http, edgeRequest(config, route, bearer, questionOf(route, query))),
+    );
   });
 
 const recordPoll = (step: string, expected: string, query: string, outcome: PollOutcome) =>
