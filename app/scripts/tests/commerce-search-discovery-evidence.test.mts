@@ -29,6 +29,8 @@ import {
   cursorScenarioKey,
   czechLexicalScenarioKey,
   englishLexicalScenarioKey,
+  czechSlotsScenarioKey,
+  englishSlotsScenarioKey,
   defaultGroupsScenarioKey,
   configuredMembershipScenarioKey,
   defaultMembershipScenarioKey,
@@ -1074,7 +1076,25 @@ describe('H1–H5 native D24 scenario evidence', () => {
       const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: cursorArtifactRef, scenario: 'cursor' });
       expect(cursor.row.configRevision).not.toBe(host.composition.revision);
       const projectionRevision = `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`;
-      for (const [scenario, key, artifactRef, expectedKey, locale, caseCount, labels] of [
+      const scenarios = [
+        [
+          'czechSlots',
+          czechSlotsScenarioKey,
+          'h3-lexical-cs.jsonl',
+          'commerce/#1706/H3-LEXICAL/d24-cs/NATIVE_COMPOSITION',
+          'cs-CZ',
+          45,
+          ['setProduct4', 'czechRule'],
+        ],
+        [
+          'englishSlots',
+          englishSlotsScenarioKey,
+          'h3-lexical-en.jsonl',
+          'commerce/#1706/H3-LEXICAL/d24-en/NATIVE_COMPOSITION',
+          'en-US',
+          30,
+          ['setProduct4', 'setProduct5', 'permitted', 'englishRule'],
+        ],
         [
           'czechLexical',
           czechLexicalScenarioKey,
@@ -1093,7 +1113,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
           30,
           ['setProduct4', 'setProduct5', 'permitted', 'englishRule'],
         ],
-      ] as const) {
+      ] as const;
+      for (const [scenario, key, artifactRef, expectedKey, locale, caseCount, labels] of scenarios) {
         const request = { ...host, artifactRef, scenario };
         const { manifest, row } = yield* produceDiscoveryEvidence(request);
         const result = yield* admit(manifest, JSON.stringify(row), key);
@@ -1110,14 +1131,13 @@ describe('H1–H5 native D24 scenario evidence', () => {
           scopedFixtureRefs: { locale, subjectClass: 'guest' },
         });
         expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs, httpStatus: 200 });
-        yield* Effect.flip(
-          admit(
-            manifest,
-            JSON.stringify(row),
-            scenario === 'czechLexical' ? englishLexicalScenarioKey : czechLexicalScenarioKey,
-          ),
-        );
+        for (const [, otherKey] of scenarios) {
+          if (otherKey !== key) {
+            yield* Effect.flip(admit(manifest, JSON.stringify(row), otherKey));
+          }
+        }
         for (const patch of [
+          { projectionRevision: `${randomUUID()}:2:4:0` },
           { lexicalProof: { ...host.lexicalProof } },
           { lexicalProof: other.lexicalProof },
           { englishProjectionRevision: other.englishProjectionRevision },
@@ -1190,7 +1210,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 72 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 76 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1259,6 +1279,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
         [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
         [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
+        [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
+        [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
         [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
         [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
         [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
@@ -1279,7 +1301,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(72);
+      expect(writes.size).toBe(76);
       expect(writes).toEqual(expected);
     }),
   );

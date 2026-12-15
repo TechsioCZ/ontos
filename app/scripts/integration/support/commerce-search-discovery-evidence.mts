@@ -103,6 +103,8 @@ export const dualMatchScenarioKey = 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const publicationScenarioKey = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
 export const compatibilityScenarioKey = 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION';
+export const czechSlotsScenarioKey = 'commerce/#1706/H3-LEXICAL/d24-cs/NATIVE_COMPOSITION';
+export const englishSlotsScenarioKey = 'commerce/#1706/H3-LEXICAL/d24-en/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
@@ -130,12 +132,14 @@ const scenarios = {
   configuredMembership: { ...correctness, key: configuredMembershipScenarioKey },
   cursor: { ...isolation, key: cursorScenarioKey },
   czechLexical: { ...correctness, key: czechLexicalScenarioKey },
+  czechSlots: { ...correctness, key: czechSlotsScenarioKey },
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
   defaultMembership: { ...correctness, key: defaultMembershipScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
   dualMatch: { ...correctness, key: dualMatchScenarioKey },
   empty: { ...outcomes, key: emptyScenarioKey },
   englishLexical: { ...correctness, key: englishLexicalScenarioKey },
+  englishSlots: { ...correctness, key: englishSlotsScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
@@ -323,7 +327,9 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
           | ({ readonly englishProjectionRevision: string; readonly lexicalProof: DiscoveryLexicalProof } & (
               | { readonly scenario: 'czechLexical' }
+              | { readonly scenario: 'czechSlots' }
               | { readonly scenario: 'englishLexical' }
+              | { readonly scenario: 'englishSlots' }
             ))
           | (RankingObservation & { readonly scenario: 'ranking' })
           | { readonly scenario: 'configuredMembership' }
@@ -341,11 +347,15 @@ type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
 
 const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'blueValue', 'redSku'];
 const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
+const czechLabels = ['setProduct4', 'czechRule'];
+const englishLabels = ['setProduct4', 'setProduct5', 'permitted', 'englishRule'];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
   ['compatibility', ['setProduct6', ...colorControls]],
-  ['czechLexical', ['setProduct4', 'czechRule']],
+  ['czechLexical', czechLabels],
+  ['czechSlots', czechLabels],
   ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
-  ['englishLexical', ['setProduct4', 'setProduct5', 'permitted', 'englishRule']],
+  ['englishLexical', englishLabels],
+  ['englishSlots', englishLabels],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
   ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
@@ -407,6 +417,18 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   return labels;
 };
 
+const lexicalCounts = {
+  ...discoveryLexicalCounts,
+  czechSlots: discoveryLexicalCounts.czechLexical,
+  englishSlots: discoveryLexicalCounts.englishLexical,
+};
+
+const isLexicalAnswer = (input: DiscoveryAnswers) =>
+  input.scenario === 'czechLexical' ||
+  input.scenario === 'czechSlots' ||
+  input.scenario === 'englishLexical' ||
+  input.scenario === 'englishSlots';
+
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
     const activated = discoveryConfigurationRevision(
@@ -419,8 +441,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   }
   return input.scenario === 'productsOnly' ||
     input.scenario === 'ranking' ||
-    input.scenario === 'czechLexical' ||
-    input.scenario === 'englishLexical' ||
+    isLexicalAnswer(input) ||
     input.scenario === 'unavailable' ||
     input.scenario === 'policyIsolation' ||
     input.scenario === 'detail' ||
@@ -441,8 +462,7 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
     return `before:${input.initialProjectionRevision}:after:${input.projectionRevision}`;
   }
   if (
-    input.scenario === 'czechLexical' ||
-    input.scenario === 'englishLexical' ||
+    isLexicalAnswer(input) ||
     input.scenario === 'localeChanged' ||
     input.scenario === 'publication' ||
     input.scenario === 'retry'
@@ -467,7 +487,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     return yield* rejected();
   }
   const locale =
-    input.scenario === 'englishLexical' || input.scenario === 'localeChanged'
+    input.scenario === 'englishLexical' || input.scenario === 'englishSlots' || input.scenario === 'localeChanged'
       ? discoveryEnglish.languageTag
       : facts.intent.languageTag;
   const projectionRevision = projectionPin(input);
@@ -624,7 +644,7 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
   input: Extract<
     DiscoveryAnswers,
     {
-      readonly scenario: 'configuredMembership' | 'defaultMembership' | 'ranking' | keyof typeof discoveryLexicalCounts;
+      readonly scenario: 'configuredMembership' | 'defaultMembership' | 'ranking' | keyof typeof lexicalCounts;
     }
   >,
 ) {
@@ -644,7 +664,7 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
   if (!servingRevision(input.englishProjectionRevision) || !isDiscoveryLexicalProof(input.lexicalProof, input)) {
     return yield* rejected();
   }
-  return { caseCount: discoveryLexicalCounts[input.scenario], observations: { httpStatus: 200 } };
+  return { caseCount: lexicalCounts[input.scenario], observations: { httpStatus: 200 } };
 });
 
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
@@ -655,8 +675,7 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   }
   if (
     input.scenario === 'ranking' ||
-    input.scenario === 'czechLexical' ||
-    input.scenario === 'englishLexical' ||
+    isLexicalAnswer(input) ||
     input.scenario === 'defaultMembership' ||
     input.scenario === 'configuredMembership'
   ) {
@@ -874,6 +893,8 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
     [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
     [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
+    [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
+    [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
     [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
     [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
     [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],

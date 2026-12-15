@@ -1361,6 +1361,8 @@ jobs:
           verify_discovery 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION' subtree-manifest.json h3-06.jsonl
           verify_discovery 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION' publication-manifest.json h3-07.jsonl
           verify_discovery 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION' compatibility-manifest.json h3-08.jsonl
+          verify_discovery 'commerce/#1706/H3-LEXICAL/d24-cs/NATIVE_COMPOSITION' h3-lexical-cs-manifest.json h3-lexical-cs.jsonl
+          verify_discovery 'commerce/#1706/H3-LEXICAL/d24-en/NATIVE_COMPOSITION' h3-lexical-en-manifest.json h3-lexical-en.jsonl
           verify_discovery 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION' blank-manifest.json h4-01.jsonl
           verify_discovery 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION' invalid-manifest.json h4-02.jsonl
           verify_discovery 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION' empty-manifest.json h4-03.jsonl
@@ -1425,6 +1427,10 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h3-07.jsonl
             ${{ runner.temp }}/commerce-search-evidence/compatibility-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-08.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-cs-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-cs.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-en-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-en.jsonl
             ${{ runner.temp }}/commerce-search-evidence/blank-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-01.jsonl
             ${{ runner.temp }}/commerce-search-evidence/invalid-manifest.json
