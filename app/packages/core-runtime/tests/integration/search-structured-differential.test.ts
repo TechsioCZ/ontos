@@ -1,9 +1,9 @@
 import type { StructuredFixture } from '../support/structured-fixtures.ts';
-import { Effect, Struct } from 'effect';
+import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
-import { makeInMemoryCoreSearchProjectionStore } from '../../src/search/projection.ts';
+import { CoreSearchProjectionUnavailable, makeInMemoryCoreSearchProjectionStore } from '../../src/search/projection.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -24,9 +24,11 @@ import {
   filterTerm,
   generationOne,
   generationOps,
+  generationTwo,
   inStock,
   pinId,
   priceOrder,
+  red,
   seededCorpus,
   seededRequests,
   size,
@@ -107,10 +109,12 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
     expect(ids(page).at(-1)).toBe(unknownId);
   });
 
-const fixtureEffect = () =>
+const entry = (term: string) => ({ facet: color, payload: `catalog:${term}`, term });
+const fixtureEffect = (facetDictionaryBinding?: string) =>
   installSearchTestAuthority().pipe(
     Effect.andThen(
       structuredFixture({
+        facetDictionaryBinding,
         makeCoreSearchProjectionStoreLive,
         makeCoreSearchStructuredStoreLive,
         makeInMemoryCoreSearchProjectionStore,
@@ -121,6 +125,67 @@ const fixtureEffect = () =>
   );
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
+  suite.effect('publishes the matching facet dictionary with the page, never the staged or deleted vocabulary', () =>
+    Effect.gen(function* facetGenerations() {
+      const binding = 'b'.repeat(64);
+      const fixture = yield* fixtureEffect(binding);
+      const { context, memory, postgres, product, requestOf, scope, unit } = fixture;
+      const colored = (term: string, version: string) =>
+        product(
+          'shirt',
+          'Shirt',
+          {
+            facetDictionary: { binding, entries: [entry(term)] },
+            facets: [{ facet: color, values: [{ kind: 'term', value: term }] }],
+          },
+          version,
+        );
+      const request = requestOf({ counts: [{ facet: color, kind: 'terms', limit: 10 }] });
+      const dictionary = { binding, profileFingerprint: request.profileFingerprint, unit };
+      yield* seedStores(fixture, [colored(blue, '1')]);
+      for (const { projectionStore, structuredStore } of [postgres, memory]) {
+        const check = (term: string) =>
+          Effect.gen(function* checkPublished() {
+            const indexed = yield* structuredStore.readFacetDictionary(dictionary, scope);
+            const page = yield* structuredStore.queryPage(request, scope);
+            expect(indexed.entries).toEqual([entry(term)]);
+            expect(indexed.basis).toEqual(Struct.omit(page.basis, ['fingerprint']));
+            expect(page.counts).toEqual([{ facet: color, kind: 'terms', values: [{ count: 1, value: term }] }]);
+            expect((yield* projectionStore.readGenerationForWorker(unit, context)).facetDictionaryBinding).toBe(
+              binding,
+            );
+          });
+        const replacement = generationOps(fixture, projectionStore, generationTwo, { active: '1', invalidation: '0' });
+        yield* replacement.begin('2');
+        const next = colored(red, '2');
+        const staged = yield* replacement.stage([next]);
+        yield* check(blue);
+        yield* replacement.activate(staged);
+        yield* check(red);
+        const mismatched = yield* structuredStore.readFacetDictionary(
+          { ...dictionary, binding: 'c'.repeat(64) },
+          scope,
+        );
+        expect(mismatched.entries).toBeNull();
+        yield* projectionStore.applyChange(
+          {
+            changeKey: 'withdraw-shirt',
+            mutation: {
+              kind: 'delete',
+              projection: unit.projection,
+              projectionVersion: '3',
+              ref: next.ref,
+            },
+          },
+          context,
+        );
+        const refused = yield* Effect.flip(structuredStore.readFacetDictionary(dictionary, scope));
+        expect(Schema.is(CoreSearchProjectionUnavailable)(refused)).toBe(true);
+        yield* generationOps(fixture, projectionStore, generationTwo, { active: '3', invalidation: '1' }).checkpoint();
+        expect((yield* structuredStore.readFacetDictionary(dictionary, scope)).entries).toEqual([]);
+      }
+    }),
+  );
   suite.effect('agrees with the reference evaluator through the last page of every request', () =>
     Effect.gen(function* differential() {
       const fixture = yield* fixtureEffect();
