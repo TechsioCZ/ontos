@@ -1,6 +1,8 @@
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
+import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
 import { describe, expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Option, Result, Schema } from 'effect';
+import { Context, Effect, Option, Redacted, Result, Schema } from 'effect';
 
 import {
   CapabilityKeySchema,
@@ -14,11 +16,12 @@ import {
   commerceSearchCapabilitiesRevision,
   commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
+  commerceSearchRequestContext,
 } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
 import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
-import { moduleCursorKeyring } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
 const seedLexicon = { coverage: 'seed', version: '2026-11-20.0a1b2c3d' } as const;
@@ -227,37 +230,30 @@ describe('capability requirements', () => {
   });
 });
 
-const withCredential = (credential?: string) =>
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown(credential === undefined ? {} : { ONTOS_GATEWAY_MODULE_API_KEY: credential }),
-  );
-
-const installation = (credential?: string) =>
-  Effect.gen(function* readInstallation() {
-    const keyring = yield* moduleCursorKeyring;
-    const states = yield* (yield* CommerceSearchCapabilities).read;
-    return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
-  }).pipe(Effect.provide(CommerceSearchCapabilitiesLive), Effect.provide(withCredential(credential)));
-
-describe('module cursor keyring', () => {
-  it.effect('installs the keyring of the provisioned module credential and reports it installed', () =>
-    Effect.gen(function* credentialed() {
-      expect(yield* installation('synthetic-commerce-search-module-credential-0123456789')).toEqual({
-        keyring: true,
-        state: 'installed',
-      });
-    }),
-  );
-
-  it.effect('a host without a credential has no keyring and reports it not installed', () =>
-    Effect.gen(function* uncredentialed() {
-      expect(yield* installation()).toEqual({ keyring: false, state: 'not_installed' });
-    }),
-  );
-
-  it.effect('an empty credential is no credential and never yields a generated key', () =>
-    Effect.gen(function* emptyCredential() {
-      expect(yield* installation('')).toEqual({ keyring: false, state: 'not_installed' });
-    }),
-  );
-});
+it.effect('reports cursor capability only for the Search credential handed over to this process', () =>
+  Effect.gen(function* capabilityHandover() {
+    const installation = Effect.gen(function* readInstallation() {
+      const context = yield* commerceSearchRequestContext;
+      const keyring = Context.getOption(context, CursorKeyring);
+      const registry = Context.get(context, CommerceSearchCapabilities);
+      const states = yield* registry.read;
+      expect(registry.revision).toBe(capabilitiesRevisionOf(states));
+      return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
+    });
+    const absent = { keyring: false, state: 'not_installed' };
+    expect(yield* installation).toEqual(absent);
+    const host = yield* claimHostedModuleCredentials(['catalog', 'commerce-search']);
+    yield* host.accept({
+      credentials: { catalog: Redacted.make('synthetic-catalog-module-credential') },
+      schemaVersion: 1,
+    });
+    expect(yield* installation).toEqual(absent);
+    yield* host.accept({ credentials: { 'commerce-search': Redacted.make('') }, schemaVersion: 1 });
+    expect(yield* installation).toEqual(absent);
+    yield* host.accept({
+      credentials: { 'commerce-search': Redacted.make('synthetic-commerce-search-module-credential') },
+      schemaVersion: 1,
+    });
+    expect(yield* installation).toEqual({ keyring: true, state: 'installed' });
+  }).pipe(Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive])),
+);
