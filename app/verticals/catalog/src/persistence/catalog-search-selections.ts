@@ -22,6 +22,9 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { DISCOVERY_VARIANT_TYPE } from '../../shared/domain/discovery-field-use.ts';
+import { catalogQuantityHandoffForScope } from './catalog-quantity-handoff.ts';
+import { prepareSearchPricing } from './catalog-search-pricing.ts';
+import type { SearchPricingInput } from './catalog-search-pricing.ts';
 import { captureCatalogSearchReadInstant, readCatalogSearchBasis } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import { assembleCatalogSearchMembers, resolveCatalogSearchMemberGrants } from './catalog-search-member-facts.ts';
@@ -214,6 +217,7 @@ const checkedDecision = (
   return Schema.is(CatalogQuantityBasisSchema)(quantityBasis)
     ? {
         assessedAt,
+        basis: evidence.basis,
         quantityBasis,
         untyped: singleSource(basis.get('PRODUCT_TYPE_UNTYPED_DECISION'))?.revision,
         validUntil: evidence.validUntil,
@@ -229,6 +233,7 @@ const verifyChoices = (
 ) => {
   const untyped = new Map<string, number>();
   const choices = [];
+  const purchaseBasis = [];
   let latestObservation = asOf;
   let earliestExpiry: DateTime.Utc | null = null;
   for (const [index, target] of targets.entries()) {
@@ -250,10 +255,12 @@ const verifyChoices = (
       const expiry = DateTime.makeUnsafe(checked.validUntil);
       earliestExpiry = earliestExpiry === null ? expiry : DateTime.min(earliestExpiry, expiry);
     }
+    purchaseBasis.push(checked.basis);
     choices.push({ ...target, quantityBasis: checked.quantityBasis });
   }
   return {
     choices,
+    purchaseBasis,
     untyped,
     window: {
       earliestExpiry: earliestExpiry === null ? null : DateTime.formatIso(earliestExpiry),
@@ -268,6 +275,7 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
     executor: CatalogSearchBasisExecutor,
     request: CatalogSearchSelectionsRequest,
     owner: Pick<ReturnType<typeof catalogSelectionEvidenceForScope>, 'assessMany'>,
+    pricing?: SearchPricingInput,
   ) {
     const parsed = Schema.decodeUnknownOption(requestSchema)(request, CATALOG_SEARCH_PARSE_OPTIONS);
     if (Option.isNone(parsed)) {
@@ -300,6 +308,9 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
       return incomplete;
     }
     const targets = disclosed.flat();
+    if (pricing !== undefined && targets.length > 30) {
+      return incomplete;
+    }
     const decisions = yield* owner.assessMany(targets.map(({ selection }) => ({ purpose, selection })));
     if (decisions.some(({ evidence }) => unavailableEvidence(evidence))) {
       return unavailable;
@@ -312,22 +323,28 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
       return incomplete;
     }
     const { choices, untyped, window } = verified;
+    const prepared =
+      pricing === undefined ? undefined : yield* prepareSearchPricing(pricing, choices, verified.purchaseBasis, window);
+    if (prepared === null) {
+      return incomplete;
+    }
     const current = yield* selectionSourcesCurrent(
       executor,
       pin,
       productIds,
       choices.map(({ quantityBasis }) => quantityBasis),
       untyped,
-      window,
+      prepared?.window ?? window,
     );
     if (!current) {
       return incomplete;
     }
     const grouped = Map.groupBy(choices, ({ selection }) => selection.productRef.resourceId);
-    return {
+    const result = {
       kind: 'verified',
       products: productRefs.map((productRef) => ({ productRef, selections: grouped.get(productRef.resourceId) ?? [] })),
     } as const;
+    return prepared === undefined ? result : { ...result, handoffs: prepared.handoffs };
   },
   Effect.catchTag(['DiscoveryAuthorityInvalid', 'SchemaError'], () => Effect.succeed(incomplete)),
   Effect.orElseSucceed(() => unavailable),
@@ -345,3 +362,24 @@ export const readCatalogSearchSelections = (
   transaction.scope.tenantId === scope.tenantId && transaction.scope.legalEntityId === scope.legalEntityId
     ? readCatalogSearchSelectionsWith(transaction, request, catalogSelectionEvidenceForScope(transaction, scope))
     : Effect.succeed(incomplete);
+
+export const readCatalogSearchPricing = Effect.fn('Catalog.readSearchPricing')(function* readPricing(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  request: CatalogSearchSelectionsRequest,
+  amount: string,
+) {
+  if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
+    return incomplete;
+  }
+  const result = yield* readCatalogSearchSelectionsWith(
+    transaction,
+    request,
+    catalogSelectionEvidenceForScope(transaction, scope),
+    { amount, owner: catalogQuantityHandoffForScope(transaction, scope) },
+  );
+  if (result.kind !== 'verified') {
+    return result;
+  }
+  return 'handoffs' in result ? result : incomplete;
+});

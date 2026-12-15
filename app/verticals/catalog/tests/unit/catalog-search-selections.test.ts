@@ -15,6 +15,8 @@ import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
+import { assembleCatalogQuantityHandoff } from '../../shared/domain/catalog-quantity-handoff.ts';
+import type { CatalogQuantityHandoffRequest } from '../../src/persistence/catalog-quantity-handoff.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
 import { catalogSearchMemberStatements } from '../../src/persistence/catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from '../../src/persistence/catalog-search-member-facts.ts';
@@ -176,6 +178,7 @@ interface Script {
   readonly input?: CatalogSearchSelectionsRequest;
   readonly members?: CatalogSearchMemberRows;
   readonly packageCount?: number;
+  readonly pricing?: 'exact' | 'rounded' | 'open' | 'role';
   readonly releaseBoundary?: string | null;
   readonly releaseCurrent?: boolean;
   readonly releaseEpoch?: string;
@@ -216,6 +219,73 @@ const read = (script: Script = {}) => {
     (key) => ({ sql: dialect.sqlToQuery(statements[key]).sql, values: members[key] }),
   );
   const reads: CatalogSelection[] = [];
+  const prepared: CatalogQuantityHandoffRequest[] = [];
+  const prepare = (preparation: CatalogQuantityHandoffRequest) => {
+    prepared.push(preparation);
+    const { amount, selection } = preparation;
+    const { packageOption } = selection;
+    const current = observation(selection, 6, false);
+    if (current.status !== 'OBSERVED') {
+      throw new Error('Expected observation');
+    }
+    const changed = script.pricing === 'rounded' && packageOption !== undefined;
+    return Effect.succeed(
+      assembleCatalogQuantityHandoff({
+        basis: {
+          contentPath:
+            packageOption === undefined
+              ? []
+              : [
+                  {
+                    amount: '10',
+                    configurationKey: null,
+                    lowerCount: null,
+                    packageDefinitionId: packageOption.optionRef.resourceId,
+                    revision: 7,
+                    unitId: unitRef.resourceId,
+                  },
+                ],
+          productRevision: 3,
+          unit: {
+            divisible: false,
+            id: unitRef.resourceId,
+            rounding: 'UP',
+            ruleRevision: 6,
+            step: '1',
+            targetDivisibilityRevision: packageOption === undefined ? 1 : 2,
+          },
+          variantRevision: 2,
+        },
+        current: {
+          ...current,
+          basis: [
+            ...current.basis.map((entry) =>
+              entry.role === 'PACKAGE_OPTION_ROLE' && script.pricing === 'role'
+                ? fact(entry.role, entry.source.resourceRef, 9)
+                : entry,
+            ),
+            fact('CATEGORY', ref('commerce.catalog.product-category', uuid(24)), 1),
+          ],
+          purpose: preparation.purpose,
+          validUntil: script.pricing === 'open' ? undefined : '2026-12-10T09:01:00.000Z',
+        },
+        quantity: {
+          changed,
+          notice: changed ? 'ROUNDED' : null,
+          requested: amount,
+          resulting: changed ? '3' : amount,
+          rounding: 'UP',
+          status: 'VALID',
+          step: '1',
+          targetId: (packageOption?.optionRef ?? selection.variantRef).resourceId,
+          tenantId,
+          unitId: unitRef.resourceId,
+          unitRuleRevision: 6,
+        },
+        selection,
+      }),
+    );
+  };
   const releases: (readonly unknown[])[] = [];
   const owned: string[] = [];
   const execute = (text: string, params: readonly unknown[]) => {
@@ -275,11 +345,16 @@ const read = (script: Script = {}) => {
         Effect.flatMap((executor) =>
           members === empty
             ? readCatalogSearchSelections(executor, scope, input)
-            : readCatalogSearchSelectionsWith(executor, input, owner),
+            : readCatalogSearchSelectionsWith(
+                executor,
+                input,
+                owner,
+                script.pricing === undefined ? undefined : { amount: '2', owner: { prepare } },
+              ),
         ),
       ),
     );
-    return { owned, reads, releases, result };
+    return { owned, prepared, reads, releases, result };
   }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
 };
 
@@ -429,3 +504,36 @@ for (const fail of ['STORAGE', 'OWNER'] as const) {
     }),
   );
 }
+
+it.effect('prepares exact Pricing handoffs including uncoded options before one shared release', () =>
+  Effect.gen(function* pricing() {
+    const { prepared, releases, result } = yield* read({ pricing: 'exact' });
+    expect(
+      prepared.map(({ amount, purpose, selection }) => [purpose, amount, selection.packageOption?.optionRef]),
+    ).toStrictEqual([
+      ['PRICING', '2', undefined],
+      ['PRICING', '2', optionRef],
+      ['PRICING', '2', secondRef],
+    ]);
+    expect(result).toMatchObject({
+      handoffs: [{ status: 'READY' }, { status: 'READY' }, { status: 'READY' }],
+      kind: 'verified',
+    });
+    expect(releases[0]).toContain('2026-12-10T09:01:00.000Z');
+    expect((yield* read({ pricing: 'exact', releaseCurrent: false })).result).toStrictEqual({ kind: 'incomplete' });
+  }),
+);
+it.effect('withholds the entire Pricing page on rounding, missing expiry, role drift or excess targets', () =>
+  Effect.gen(function* withheld() {
+    for (const pricing of ['rounded', 'open', 'role'] as const) {
+      const { prepared, releases, result } = yield* read({ pricing });
+      expect(prepared).toHaveLength(2);
+      expect(releases).toHaveLength(0);
+      expect(result).toStrictEqual({ kind: 'incomplete' });
+    }
+    const overflow = yield* read({ members: population(29), pricing: 'exact' });
+    expect(overflow.prepared).toHaveLength(0);
+    expect(overflow.reads).toHaveLength(0);
+    expect(overflow.result).toStrictEqual({ kind: 'incomplete' });
+  }),
+);

@@ -1,3 +1,6 @@
+import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
+import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
+import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
@@ -40,6 +43,11 @@ import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/te
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 
+import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
+import { readCatalogSearchPricing } from '../../src/persistence/catalog-search-selections.ts';
+import { productTypeUntypedDecisionPersistenceForScope } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
+import { productUnitPersistenceForScope } from '../../src/persistence/product-unit-persistence.ts';
+import { productUnitTargetBasisForScope } from '../../src/persistence/product-unit-target-basis.ts';
 import { attributeValueItems, attributeValueSets } from '../../src/database/schema.ts';
 import { effectiveAttributeValueReadsForScope } from '../../src/persistence/effective-attribute-value-reads.ts';
 import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
@@ -1991,6 +1999,103 @@ it.live(
 );
 
 // ---------------------------------------------------------------------------------------------
+it.live(
+  'hands off an exact classified Variant for pricing only with its identity display grant',
+  () =>
+    Effect.gen(function* searchPricing() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const product = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      yield* addTitledProduct(admin, tenant, product, 'Single piece');
+      const variant = yield* addVariant(admin, tenant, product);
+      yield* assignCategory(admin, tenant, product, yield* addGrantedCategory(admin, tenant, null));
+      const decision = yield* Schema.decodeUnknownEffect(DecideProductTypeUnnecessaryPayloadSchema)({
+        decisionState: 'CONFIRMED',
+        evidenceRefs: ['catalog:search-pricing'],
+        expectedAxisRevision: 1,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: 1,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${variant}:1`],
+        productRef: refOf(tenant, product),
+        reason: 'No structured attributes or variant axes required',
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      });
+      const { productRef } = decision;
+      const variantRef = yield* Schema.decodeUnknownEffect(VariantRefSchema)({
+        ...productRef,
+        resourceId: variant,
+        resourceType: variantType,
+      });
+      const unitRef = yield* Schema.decodeUnknownEffect(ProductUnitRefSchema)({
+        ...productRef,
+        resourceId: yield* uuid,
+        resourceType: 'commerce.catalog.product-unit',
+      });
+      const revision = yield* Schema.decodeUnknownEffect(CatalogRevisionNumberSchema)(1);
+      const evidence = { evidenceRefs: ['catalog:search-pricing'], reason: 'Sold in whole pieces' } as const;
+      yield* inTenant(runtime, scope, (tx) =>
+        Effect.gen(function* prepareVariant() {
+          const types = yield* productTypeUntypedDecisionPersistenceForScope(tx, scope);
+          yield* types.decide({ actionInvocationId: yield* uuid, payload: decision, principalId });
+          const units = productUnitPersistenceForScope(tx, scope, productUnitTargetBasisForScope(tx, scope));
+          expect(
+            yield* units
+              .create({
+                actionInvocationId: yield* uuid,
+                payload: { ...evidence, code: 'piece', label: 'Piece', rule: { rounding: 'UP', step: '1' }, unitRef },
+                principalId,
+              })
+              .pipe(withUnrecordedStaffWrites),
+          ).toMatchObject({ unit: unitRef });
+          expect(
+            yield* units.setTargetDivisibility({
+              actionInvocationId: yield* uuid,
+              payload: {
+                ...evidence,
+                divisible: false,
+                expectedSources: {
+                  product: { resourceRef: productRef, revision },
+                  variant: { resourceRef: variantRef, revision },
+                },
+                target: { targetId: variantRef.resourceId, targetType: variantType, tenantId: tenant, unit: unitRef },
+              },
+              principalId,
+            }),
+          ).toMatchObject({ changed: true, unit: unitRef });
+        }).pipe(Effect.provide(NodeCrypto.layer)),
+      );
+      const price = (amount: string) =>
+        inTenant(runtime, scope, (tx) =>
+          clockBasis(tx, tenant).pipe(
+            Effect.flatMap((expectedBasis) =>
+              readCatalogSearchPricing(tx, scope, { expectedBasis, productRefs: [productRef] }, amount),
+            ),
+            Effect.provide(NodeCrypto.layer),
+          ),
+        );
+      expect(yield* price('2')).toEqual({ kind: 'incomplete' });
+      yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display));
+      expect(yield* price('2')).toMatchObject({
+        handoffs: [
+          {
+            evidence: { purpose: 'PRICING' },
+            quantity: { changed: false, requested: '2', resulting: '2' },
+            selection: { productRef, variantRef },
+            status: 'READY',
+            unitRef,
+          },
+        ],
+        kind: 'verified',
+      });
+      expect(yield* price('1.5')).toEqual({ kind: 'incomplete' });
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
 // Case 11: the first attested Product establishes a real classification fence.
 
 const recordCreation = (client: Client, tenant: string, product: string) =>
