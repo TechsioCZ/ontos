@@ -6,13 +6,14 @@ import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
 import { DATABASE_POOLS } from '../../../packages/core-runtime/src/db/pool-configuration.ts';
+import { judgeCapacity } from './acceptance.mts';
 import { readPasswords } from './accounts.mts';
 import { cpuMarkdown, layoutOf, segmentCpu, takeSnapshot } from './cpu.mts';
 import type { SegmentCpu } from './cpu.mts';
 import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fixture.mts';
 import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
-import { failuresOf, judgeAll, verdictMarkdown } from './measure.mts';
+import { failuresOf, verdictMarkdown } from './measure.mts';
 import type { AttemptRecord } from './measure.mts';
 import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
@@ -39,8 +40,7 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  *   (seed, digest, population), the schedule digest, the pool limits and the edge's client limits the run needs.
  * - Each window runs every class mixed over the 50 workers, then each class alone at 50 in flight (sustained).
  * - p50/p95/p99/max per phase, class, route, window and cohort, PASS only when the class failed no attempt and every
- *   p99 is inside the owner's bound: 800 ms storefront full search and listing, 300 ms storefront suggestions, under
- *   1 s staff search, staff suggestions and every operator operation.
+ *   p99 is inside the owner's bound: 800 ms full search and listing, 300 ms suggestions, under 1 s for operators.
  * - App CPU per request of every process per segment, when the operator gives a snapshot command (`--cpu-snapshot`).
  *
  * Secrets: staff passwords are read from the accounts file inside the run and used only as sign-in bodies; the
@@ -106,6 +106,7 @@ interface RunOptions {
   readonly dryRun: boolean;
   readonly expectedSha: string;
   readonly interleaveSeed: number;
+  readonly load: boolean;
   readonly manifestPath: string;
   readonly operatorAttempts: number;
   readonly origin: string;
@@ -284,14 +285,16 @@ interface CapacityReport {
   readonly failedTokenRenewals: number;
   readonly kind: 'ontos.search-capacity.report';
   readonly layout: ReturnType<typeof layoutOf> | null;
+  readonly missing: readonly string[];
   readonly networkFloor: Effect.Success<ReturnType<typeof measureNetworkFloor>>;
+  readonly outcome: ReturnType<typeof judgeCapacity>['outcome'];
   readonly pass: boolean;
   readonly pins: CapacityPins;
   readonly records: readonly AttemptRecord[];
   readonly schemaVersion: 2;
   readonly startedAtEpochMs: number;
   readonly target: string;
-  readonly verdicts: ReturnType<typeof judgeAll>;
+  readonly verdicts: ReturnType<typeof judgeCapacity>['verdicts'];
 }
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -308,7 +311,7 @@ const writeReport = Effect.fn('SearchCapacity.writeReport')(function* writeRepor
   }
 });
 
-/** Measures the three windows and writes the report; answers whether every class passed. */
+/** Measures the three windows and writes the report; keeps incomplete evidence distinct from a measured failure. */
 const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   options: RunOptions,
   manifest: CapacityFixtureManifest,
@@ -331,11 +334,10 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   });
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
   const { cpu, records } = yield* runWindows(target, clients, schedule, options);
-  const verdicts = judgeAll(records);
-  const pass = verdicts.every((verdict) => verdict.pass);
+  const { missing, outcome, verdicts } = judgeCapacity(manifest, records);
   const failed = verdicts.reduce((total, verdict) => total + failuresOf(verdict.overall), 0);
   const markdown = [
-    `## Search capacity on ${target.origin.origin}: ${pass ? 'PASS' : 'FAIL'}`,
+    `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
     `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries, no answer caching. Failed attempts: ${String(failed)}.`,
     layout === null
@@ -348,7 +350,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     verdictMarkdown(verdicts),
     '',
     cpuMarkdown(cpu),
-    ...manifest.unmeasured.map(({ gate, reason }) => `\nUnmeasured: ${gate}. ${reason}`),
+    ...missing.map((gate) => `\nUnmeasured: ${gate}`),
   ].join('\n');
   yield* writeReport(
     options,
@@ -359,8 +361,10 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
       failedTokenRenewals: yield* Ref.get(failedRenewals),
       kind: 'ontos.search-capacity.report',
       layout,
+      missing,
       networkFloor,
-      pass,
+      outcome,
+      pass: outcome === 'PASS',
       pins,
       records,
       schemaVersion: 2,
@@ -371,11 +375,14 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     markdown,
   );
   yield* Console.log(markdown);
-  return pass;
+  return outcome;
 });
 
 const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCapacity(options: RunOptions) {
   const fs = yield* FileSystem.FileSystem;
+  if (options.load === options.dryRun) {
+    return yield* new CapacityTargetError({ reason: 'select exactly one of --dry-run or --load' });
+  }
   const manifestText = yield* fs
     .readFileString(options.manifestPath)
     .pipe(Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest cannot be read' })));
@@ -412,8 +419,11 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
       `dry run: ${String(plan.attemptsPerWindow)} attempts per window, schedule ${schedule.digest}`,
     );
   }
-  const pass = yield* Effect.scoped(measure(options, manifest, schedule, pins));
-  if (!pass) {
+  const outcome = yield* Effect.scoped(measure(options, manifest, schedule, pins));
+  if (outcome === 'BLOCKED') {
+    return yield* new CapacityTargetError({ reason: 'capacity evidence is incomplete; see the report' });
+  }
+  if (outcome === 'FAIL') {
     return yield* new CapacityTargetError({ reason: 'at least one class missed its bound' });
   }
   return yield* Console.log('every class is inside its bound');
@@ -441,6 +451,10 @@ const cli = Command.make(
     ),
     expectedSha: Flag.String('sha').pipe(Flag.withDescription('The commit DEV must be running')),
     interleaveSeed: integerFlag('interleave-seed', 1599),
+    load: Flag.Boolean('load').pipe(
+      Flag.withDefault(false),
+      Flag.withDescription('Explicitly run the approved 50-in-flight workload'),
+    ),
     manifestPath: Flag.String('manifest').pipe(Flag.withDescription('The seeded fixture manifest with its oracles')),
     operatorAttempts: integerFlag('operator-attempts', 300),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),

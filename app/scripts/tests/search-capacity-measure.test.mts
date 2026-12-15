@@ -39,6 +39,43 @@ const attempts = (count: number, outcomeOf: (index: number) => AttemptOutcome): 
   }));
 
 describe('search capacity verdicts', () => {
+  it('fails a rare slow operator open even when the class, windows and cohort have fast p99s', () => {
+    const records = attempts(300, () => ({ kind: 'answered' })).map((record, index) => ({
+      ...record,
+      capacityClass: 'operator' as const,
+      elapsedMs: index === 0 ? 1000 : 100,
+      route: index === 0 ? '/shell-super-app-api/shell/resource' : 'commerce-search /reads/search-projection-status',
+    }));
+    const verdict = judgeAll(records).find(({ capacityClass }) => capacityClass === 'operator');
+    expect(verdict?.overall.p99).toBe(100);
+    expect(verdict?.windows.every(({ pass }) => pass)).toBe(true);
+    expect(verdict?.cohorts.every(({ pass }) => pass)).toBe(true);
+    expect(verdict?.routes.filter(({ pass }) => !pass).map(({ route }) => route)).toEqual([
+      '/shell-super-app-api/shell/resource',
+    ]);
+    expect(verdict?.pass).toBe(false);
+  });
+
+  it('compares unrounded p99s against inclusive staff limits and the strict operator limit', () => {
+    for (const [capacityClass, elapsedMs, pass] of [
+      [STAFF, 800, true],
+      [STAFF, 800.01, false],
+      ['staff.suggestions', 300, true],
+      ['staff.suggestions', 300.01, false],
+      ['operator', 999.99, true],
+      ['operator', 1000, false],
+    ] as const) {
+      const records = attempts(3, () => ({ kind: 'answered' })).map((record) => ({
+        ...record,
+        capacityClass,
+        elapsedMs,
+      }));
+      const verdict = judgeAll(records).find((entry) => entry.capacityClass === capacityClass);
+      expect(verdict?.overall.p99).toBe(elapsedMs);
+      expect(verdict?.pass).toBe(pass);
+    }
+  });
+
   it('fails a class with one wrong answer in 3,000 even though its p99 is far inside the bound', () => {
     const records = attempts(3000, (index) =>
       index === 1234 ? { kind: 'wrong-answer', reason: '1 required Products missing' } : { kind: 'answered' },
