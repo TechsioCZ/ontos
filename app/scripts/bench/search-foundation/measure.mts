@@ -35,11 +35,11 @@ export interface AttemptRecord {
   readonly window: number;
 }
 
-/** The owner's uncached p99 bounds: 800 ms full search and listing, 300 ms suggestions, under 1 s for staff. */
+/** Uncached p99 bounds from docs/architecture/search/OVERVIEW.md. */
 export const capacityBudgets = {
   operator: { boundMs: 1000, comparison: 'below' },
-  'staff.full': { boundMs: 1000, comparison: 'below' },
-  'staff.suggestions': { boundMs: 1000, comparison: 'below' },
+  'staff.full': { boundMs: 800, comparison: 'at-most' },
+  'staff.suggestions': { boundMs: 300, comparison: 'at-most' },
   'storefront.full': { boundMs: 800, comparison: 'at-most' },
   'storefront.listing': { boundMs: 800, comparison: 'at-most' },
   'storefront.suggestions': { boundMs: 300, comparison: 'at-most' },
@@ -64,11 +64,9 @@ export interface LatencySummary {
   readonly p99: number | null;
 }
 
-/** Nearest-rank percentile; `null` when nothing was answered. */
-const percentile = (sorted: readonly number[], rank: number): number | null => {
-  const value = sorted[Math.max(0, Math.ceil((rank / 100) * sorted.length) - 1)];
-  return value === undefined ? null : Math.round(value * 10) / 10;
-};
+/** Keep the nearest-rank sample exact for budget comparisons; `null` when nothing was answered. */
+const percentile = (sorted: readonly number[], rank: number): number | null =>
+  sorted[Math.ceil((rank * sorted.length) / 100) - 1] ?? null;
 
 const countOf = (records: readonly AttemptRecord[], kinds: readonly AttemptOutcome['kind'][]) => {
   const counted = new Set(kinds);
@@ -100,7 +98,7 @@ export const summarize = (records: readonly AttemptRecord[]): LatencySummary => 
 export const failuresOf = ({ failures }: LatencySummary) =>
   failures.correctness + failures.non2xx + failures.otherTransport + failures.resets + failures.timeouts;
 
-const withinBudget = (capacityClass: CapacityClass, summary: LatencySummary) => {
+export const withinBudget = (capacityClass: CapacityClass, summary: LatencySummary) => {
   const { boundMs, comparison } = capacityBudgets[capacityClass];
   if (summary.attempts === 0 || summary.p99 === null || failuresOf(summary) > 0) {
     return false;
@@ -134,7 +132,7 @@ export interface ClassVerdict {
 
 /**
  * A class passes a phase only when it failed no attempt and its p99 is inside the bound overall, in each of the three
- * windows and in each cohort: a good window or a mild cohort never averages out a bad one.
+ * windows, in each cohort and on each route. A rare slow route can disappear from the pooled p99.
  */
 const judgeClass = (phase: CapacityPhase, capacityClass: CapacityClass, records: readonly AttemptRecord[]) => {
   const own = records.filter((record) => record.capacityClass === capacityClass && record.phase === phase);
@@ -168,14 +166,17 @@ const judgeClass = (phase: CapacityPhase, capacityClass: CapacityClass, records:
       .slice(0, 50)
       .map(({ cohort, outcome, questionId, window }) => ({ cohort, outcome, questionId, window })),
     overall: overall.summary,
-    pass: overall.pass && windows.every(({ pass }) => pass) && cohorts.every(({ pass }) => pass),
+    pass:
+      overall.pass &&
+      windows.every(({ pass }) => pass) &&
+      cohorts.every(({ pass }) => pass) &&
+      routes.every(({ pass }) => pass),
     phase,
     routes,
     windows,
   } satisfies ClassVerdict;
 };
 
-/** Every class in every phase that asked it. */
 /**
  * Every class in every phase that asked it, and every class in the mixed phase even when nothing asked it: a class the
  * manifest could not ask (no question survived at rest) is reported as measured by nothing, and fails.
@@ -198,7 +199,7 @@ const summaryCells = (summary: LatencySummary) => [
   String(summary.attempts),
   ms(summary.p50),
   ms(summary.p95),
-  ms(summary.p99),
+  String(summary.p99 ?? '–'),
   ms(summary.max),
   String(summary.failures.correctness),
   String(summary.failures.non2xx),

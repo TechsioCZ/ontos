@@ -179,8 +179,11 @@ jobs:
           )
           if [[ "$INPUT_DRY_RUN" == 'true' ]]; then
             flags+=(--dry-run)
-          elif [[ -n "${CPU_SNAPSHOT:-}" ]]; then
-            flags+=(--cpu-snapshot "$CPU_SNAPSHOT")
+          elif [[ "$INPUT_DRY_RUN" == 'false' ]]; then
+            flags+=(--load)
+            if [[ -n "${CPU_SNAPSHOT:-}" ]]; then
+              flags+=(--cpu-snapshot "$CPU_SNAPSHOT")
+            fi
           fi
           mise exec -- node ./scripts/bench/search-foundation/run.mts "${flags[@]}"
 

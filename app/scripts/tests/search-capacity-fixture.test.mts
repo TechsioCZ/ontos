@@ -3,6 +3,9 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { AccessPersonSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
+import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
+import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
+import type { AttemptRecord } from '../bench/search-foundation/measure.mts';
 import { buildCapacityManifest } from '../bench/search-foundation/fixture.mts';
 import type { CapacitySeedFacts, SeededRecord } from '../bench/search-foundation/fixture.mts';
 import { capacityCohorts, decodeCapacityFixtureManifest } from '../bench/search-foundation/manifest.mts';
@@ -190,3 +193,61 @@ describe('Search capacity fixture manifest', () => {
       }),
   );
 });
+
+it.effect('requires a complete population, measured opens and sustained windows before reporting capacity', () =>
+  Effect.gen(function* coverage() {
+    const fixture = yield* decodedManifest;
+    const complete = {
+      ...fixture,
+      population: { ...fixture.population, maxCodesPerProduct: 4000, products: 100_000, variants: 500_000 },
+      unmeasured: [],
+    };
+    const schedule = buildCapacitySchedule({
+      attemptsPerClass: {
+        operator: 50,
+        'staff.full': 50,
+        'staff.suggestions': 50,
+        'storefront.full': 50,
+        'storefront.listing': 50,
+        'storefront.suggestions': 50,
+      },
+      interleaveSeed: 1599,
+      questions: fixture.questions,
+      sustainedAttemptsPerClass: 50,
+    });
+    const records = schedule.windows.flat().flatMap(({ attempts }) =>
+      attempts.map(({ cohort, phase, question, sequence, window }): AttemptRecord => ({
+        capacityClass: question.class,
+        cohort,
+        elapsedMs: 20,
+        outcome: { kind: 'answered' },
+        phase,
+        questionId: question.id,
+        route: question.class,
+        sequence,
+        window,
+      })),
+    );
+    expect(judgeCapacity(complete, records).outcome).toBe('PASS');
+    expect(judgeCapacity({ ...complete, population: fixture.population }, records).outcome).toBe('BLOCKED');
+    expect(judgeCapacity({ ...complete, unmeasured: fixture.unmeasured }, records).outcome).toBe('BLOCKED');
+    const noOpens = records.map((attempt) =>
+      attempt.questionId.startsWith('operator.open-hit.')
+        ? { ...attempt, questionId: 'operator.projection-status' }
+        : attempt,
+    );
+    expect(judgeCapacity(complete, noOpens).outcome).toBe('BLOCKED');
+    expect(
+      judgeCapacity(
+        complete,
+        records.filter(({ phase }) => phase === 'mixed'),
+      ).outcome,
+    ).toBe('BLOCKED');
+    expect(
+      judgeCapacity(
+        fixture,
+        records.map((attempt) => ({ ...attempt, elapsedMs: 2000 })),
+      ).outcome,
+    ).toBe('FAIL');
+  }),
+);
