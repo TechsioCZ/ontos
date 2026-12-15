@@ -19,6 +19,11 @@ Reservation guarantee as Availability, exact-address deliverability as Availabil
 requested Quantity + Unit, trusted Commerce Purchasing Context, and stated use boundary. The Decision
 has exactly one Availability Decision Outcome and retains the Decision Evidence required to explain
 and validate that result.
+For a **Cart**, the requested amount is the total of the Catalog-prepared quantities in the
+proposed revision for that exact **Catalog Selection** with a compatible **Unit** and quantity
+basis. Each **Purchase Demand Occurrence** retains its own requested amount and identity. An edit
+replaces the old contribution, and an **Availability Informational Projection** cannot establish
+this purchase decision.
 _Avoid_: boolean `isAvailable`, Product-level status, Search/listing flag as authority, result reused
 across different purchase contexts.
 
