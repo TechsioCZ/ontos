@@ -1076,8 +1076,8 @@ const bothHints = (
     Effect.provide(inspection.layer),
   );
 
-it.effect('uses a fresh authoritative read after a speculative batch fails', () =>
-  Effect.gen(function* speculativeBatchUnavailable() {
+it.effect('fails the hints when the first batch cannot decide a key, although asking it again would succeed', () =>
+  Effect.gen(function* firstBatchUnavailable() {
     // alpha's only allowed Action is its first key; beta allows both of its Actions.
     const { installed, keyOf, snapshot } = yield* actionModulesCatalog({
       'alpha.mod': [moduleAction('alpha.mod', 'alpha.mod.first'), moduleAction('alpha.mod', 'alpha.mod.second')],
@@ -1103,12 +1103,13 @@ it.effect('uses a fresh authoritative read after a speculative batch fails', () 
       snapshot,
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
-    const result = yield* subjectModuleAccess(humanRequest).pipe(
+    const failure = yield* subjectModuleAccess(humanRequest).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(inspection.layer),
+      Effect.flip,
     );
-    expect([...result.run].toSorted()).toEqual(['alpha.mod', 'beta.mod']);
-    expect([...result.access].toSorted()).toEqual(['alpha.mod', 'beta.mod']);
+    // An incomplete authority snapshot cannot publish hints with a silently missing module.
+    expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
     expect(flakyReads).toBe(2);
     flakyReads = 0;
     const authority = yield* loadActingAuthority(scope, {
@@ -1119,8 +1120,9 @@ it.effect('uses a fresh authoritative read after a speculative batch fails', () 
     }).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(inspection.layer),
+      Effect.flip,
     );
-    expect([...authority.live.write].toSorted()).toEqual(['alpha.mod', 'beta.mod']);
+    expect(Predicate.isTagged(authority, 'ConnectionUnavailable')).toBe(true);
     expect(flakyReads).toBe(2);
   }),
 );
