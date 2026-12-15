@@ -3,21 +3,28 @@ import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-cont
 import { isVerifiedGatewayPrincipalContext, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { readVerifiedGatewayCompositionRevision } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayCompositionRevision,
+  readVerifiedStorefrontSearchRead,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Context, DateTime, Duration, Effect, Predicate, Redacted, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { Aead, CryptoError, SecureRandom } from 'effect/crypto';
 import { storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 import type { PreviewRequest } from './preview.ts';
 
-/** Server-provisioned, non-extractable AES-GCM keys dedicated to Search preview only. */
+interface PreviewRing {
+  readonly activeKeyId: string;
+  readonly keys: ReadonlyMap<string, Redacted.Redacted<CryptoKey>>;
+}
+
+/** Import only after authorization; the caller owns a fresh scope for each cryptographic operation. */
 export class PreviewKeys extends Context.Service<
   PreviewKeys,
-  {
-    readonly activeKeyId: string;
-    readonly keys: ReadonlyMap<string, Redacted.Redacted<CryptoKey>>;
-  }
+  { readonly open: Effect.Effect<PreviewRing, InstanceType<typeof QueryUnavailable>, Scope.Scope> }
 >()('@app/commerce-search/query/preview-authorization/PreviewKeys') {}
 
 const purpose = 'commerce.search.guest-preview.v2';
@@ -45,7 +52,7 @@ const denied = () => new ReadPermissionDenied({ code: 'read_permission_denied', 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const failUnavailable = () => Effect.fail(unavailable());
 const failDenied = () => Effect.fail(denied());
-const keyFor = Effect.fnUntraced(function* keyFor(ring: PreviewKeys['Service'], id: string) {
+const keyFor = Effect.fnUntraced(function* keyFor(ring: PreviewRing, id: string) {
   const entry = ring.keys.get(id);
   if (entry === undefined || !Schema.is(previewKeyId)(id)) {
     return yield* unavailable();
@@ -69,6 +76,7 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
   const composition = readVerifiedGatewayCompositionRevision(staff);
   if (
     !isVerifiedGatewayPrincipalContext(staff) ||
+    readVerifiedGatewayActor(staff) !== undefined ||
     staff.authMethod !== 'session' ||
     staff.authenticationNamespaceId !== STAFF_AUTHENTICATION_NAMESPACE_ID ||
     !Schema.is(Schema.NonEmptyString)(staff.legalEntityId) ||
@@ -78,7 +86,7 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
   ) {
     return yield* denied();
   }
-  const ring = yield* PreviewKeys;
+  const ring = yield* (yield* PreviewKeys).open;
   const id = ring.activeKeyId;
   const key = yield* keyFor(ring, id);
   const issuedAt = yield* DateTime.now;
@@ -101,7 +109,7 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
     Effect.catchTag('SchemaError', failUnavailable),
   );
   return Redacted.make(token);
-});
+}, Effect.scoped);
 
 export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPreviewAuthorization(
   request: PreviewRequest,
@@ -114,13 +122,15 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
     !Schema.is(Schema.NonEmptyString)(composition) ||
     !Schema.is(Schema.NonEmptyString)(guest.correlationId) ||
     !Schema.is(Schema.NonEmptyString)(guest.legalEntityId) ||
+    // The shared storefront admission can carry an earlier correlation. Preview requires a fresh delegation.
+    readVerifiedStorefrontSearchRead(guest) !== undefined ||
     relay === undefined ||
     relay.storefrontAppId !== request.storefrontAppId ||
     'cursor' in request.intent
   ) {
     return yield* denied();
   }
-  const ring = yield* PreviewKeys;
+  const ring = yield* (yield* PreviewKeys).open;
   const active = yield* keyFor(ring, ring.activeKeyId);
   const token = yield* Effect.try(() => Redacted.value(proof)).pipe(Effect.catchTag('UnknownError', failDenied));
   const parts = yield* Schema.decodeUnknownEffect(receipt)(token).pipe(Effect.catchTag('SchemaError', failDenied));
@@ -168,4 +178,4 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
     return yield* denied();
   }
   return allowsReleaseAt;
-});
+}, Effect.scoped);

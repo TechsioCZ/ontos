@@ -1,7 +1,6 @@
 import { InitialFullSearchIntentSchema } from '../domain/full-search-intent.ts';
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
 import {
-  StorefrontListingFacetsSchema,
   StorefrontSearchEmptySchema,
   StorefrontSearchProductPageSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
@@ -25,7 +24,6 @@ export const GuestPreviewRequestSchema = Schema.Struct({
 });
 
 const side = Schema.Struct({
-  facets: StorefrontListingFacetsSchema.members[0],
   productRefs: Schema.Array(DiscoveryProductHitSchema.fields.identity.fields.productRef).check(Schema.isMaxLength(24)),
   total: StorefrontSearchProductPageSchema.fields.total.schema.fields.value,
 });

@@ -43,7 +43,9 @@ const scope = (
     },
     revision.repeat(64),
     undefined,
-    { appId: 'commerce-storefront-api', buildMarker: 'preview-test', principalId },
+    authMethod === 'session'
+      ? undefined
+      : { appId: 'commerce-storefront-api', buildMarker: 'preview-test', principalId },
   );
 const generate = (length = 256, extractable = false) =>
   Effect.promise(() =>
@@ -64,7 +66,9 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const ring = { activeKeyId: 'first', keys };
   const staff = scope('session');
   const guest = scope('api_key');
-  const proof = yield* issuePreviewAuthorization(request, staff).pipe(Effect.provideService(PreviewKeys, ring));
+  const proof = yield* issuePreviewAuthorization(request, staff).pipe(
+    Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+  );
   return { guest, proof, request, ring, staff };
 });
 
@@ -101,7 +105,7 @@ describe('Search preview authorization', () => {
         yield* verifyPreviewAuthorization(request, guest, next);
         expect(HashSet.size(yield* Ref.get(consumed))).toBe(2);
       }).pipe(
-        Effect.provideService(PreviewKeys, ring),
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.provideService(GatewayAssertionRedemptionService, ledger),
       );
     }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -110,7 +114,7 @@ describe('Search preview authorization', () => {
     Effect.gen(function* redemptionFailure() {
       const { guest, proof, request, ring } = yield* fixture();
       const attempt = verifyPreviewAuthorization(request, guest, proof).pipe(
-        Effect.provideService(PreviewKeys, ring),
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.flip,
       );
       const outage = yield* attempt.pipe(
@@ -138,7 +142,7 @@ describe('Search preview authorization', () => {
       const rotated = { activeKeyId: 'next', keys };
       yield* TestClock.setTime(30_999);
       const verified = yield* verifyPreviewAuthorization(request, guest, proof).pipe(
-        Effect.provideService(PreviewKeys, rotated),
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(rotated) }),
         Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
       );
       expect(Object.keys(verified)).toEqual([]);
@@ -147,7 +151,9 @@ describe('Search preview authorization', () => {
       keys.delete('first');
       expect(
         yield* Effect.flip(
-          verifyPreviewAuthorization(request, guest, proof).pipe(Effect.provideService(PreviewKeys, rotated)),
+          verifyPreviewAuthorization(request, guest, proof).pipe(
+            Effect.provideService(PreviewKeys, { open: Effect.succeed(rotated) }),
+          ),
         ),
       ).toMatchObject({
         code: 'read_permission_denied',
@@ -155,7 +161,9 @@ describe('Search preview authorization', () => {
       yield* TestClock.setTime(31_000);
       expect(
         yield* Effect.flip(
-          verifyPreviewAuthorization(request, guest, proof).pipe(Effect.provideService(PreviewKeys, ring)),
+          verifyPreviewAuthorization(request, guest, proof).pipe(
+            Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+          ),
         ),
       ).toMatchObject({
         code: 'read_permission_denied',
@@ -172,7 +180,9 @@ describe('Search preview authorization', () => {
       Redacted.wipeUnsafe(wiped);
       expect(
         yield* Effect.flip(
-          verifyPreviewAuthorization(request, guest, wiped).pipe(Effect.provideService(PreviewKeys, ring)),
+          verifyPreviewAuthorization(request, guest, wiped).pipe(
+            Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+          ),
         ),
       ).toMatchObject({
         code: 'read_permission_denied',
@@ -192,14 +202,18 @@ describe('Search preview authorization', () => {
             const invalid = { ...ring, keys: new Map([['first', entry]]) };
             expect(
               yield* Effect.flip(
-                issuePreviewAuthorization(request, staff).pipe(Effect.provideService(PreviewKeys, invalid)),
+                issuePreviewAuthorization(request, staff).pipe(
+                  Effect.provideService(PreviewKeys, { open: Effect.succeed(invalid) }),
+                ),
               ),
             ).toMatchObject({
               code: 'commerce_search_unavailable',
             });
             expect(
               yield* Effect.flip(
-                verifyPreviewAuthorization(request, guest, proof).pipe(Effect.provideService(PreviewKeys, invalid)),
+                verifyPreviewAuthorization(request, guest, proof).pipe(
+                  Effect.provideService(PreviewKeys, { open: Effect.succeed(invalid) }),
+                ),
               ),
             ).toMatchObject({
               code: 'commerce_search_unavailable',
@@ -221,7 +235,7 @@ describe('Search preview authorization', () => {
         reason: new CryptoError.Unsupported({ description: 'unavailable' }),
       });
       const failure = yield* verifyPreviewAuthorization(request, guest, proof).pipe(
-        Effect.provideService(PreviewKeys, ring),
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.updateService(Aead.Aead, (service) => ({ ...service, decrypt: () => Effect.fail(error) })),
         Effect.flip,
       );
@@ -234,7 +248,9 @@ describe('Search preview authorization', () => {
   it.effect('types provider timeouts while preserving defects and interruption for the HTTP boundary', () =>
     Effect.gen(function* providerExit() {
       const { guest, proof, request, ring } = yield* fixture();
-      const attempt = verifyPreviewAuthorization(request, guest, proof).pipe(Effect.provideService(PreviewKeys, ring));
+      const attempt = verifyPreviewAuthorization(request, guest, proof).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+      );
       const defect = yield* attempt.pipe(
         Effect.updateService(Aead.Aead, (service) => ({ ...service, decrypt: () => Effect.die(query) })),
         Effect.exit,
@@ -298,7 +314,7 @@ describe('Search preview authorization', () => {
           Effect.gen(function* invalidAttempt() {
             const failure = yield* Effect.flip<unknown, Effect.Error<typeof attempt>, Effect.Services<typeof attempt>>(
               attempt,
-            ).pipe(Effect.provideService(PreviewKeys, ring));
+            ).pipe(Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }));
             expect(failure).toMatchObject({ code: 'read_permission_denied' });
             expect(String(failure)).not.toContain(query);
             expect(String(failure)).not.toContain(Redacted.value(proof));
@@ -307,13 +323,19 @@ describe('Search preview authorization', () => {
       );
       const missing = { ...ring, keys: new Map<string, Redacted.Redacted<CryptoKey>>() };
       expect(
-        yield* Effect.flip(issuePreviewAuthorization(request, staff).pipe(Effect.provideService(PreviewKeys, missing))),
+        yield* Effect.flip(
+          issuePreviewAuthorization(request, staff).pipe(
+            Effect.provideService(PreviewKeys, { open: Effect.succeed(missing) }),
+          ),
+        ),
       ).toMatchObject({
         code: 'commerce_search_unavailable',
       });
       expect(
         yield* Effect.flip(
-          verifyPreviewAuthorization(request, guest, proof).pipe(Effect.provideService(PreviewKeys, missing)),
+          verifyPreviewAuthorization(request, guest, proof).pipe(
+            Effect.provideService(PreviewKeys, { open: Effect.succeed(missing) }),
+          ),
         ),
       ).toMatchObject({
         code: 'commerce_search_unavailable',

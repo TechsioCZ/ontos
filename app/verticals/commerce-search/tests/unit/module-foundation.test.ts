@@ -61,11 +61,13 @@ import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/config
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryProfileFingerprint, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import { guestPreviewRead } from '../../src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from '../../src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from '../../src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from '../../src/api/search-configuration-current.read.ts';
 import { searchConfigurationRevisionsRead } from '../../src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from '../../src/api/search-projection-status.read.ts';
+import { staffPreviewAuthorizeRead } from '../../src/api/staff-preview-authorize.read.ts';
 import {
   runStorefrontProductSearch,
   storefrontProductSearchRead,
@@ -143,6 +145,10 @@ const storefrontReads = [
   { entrypointKey: 'commerce.search.api.storefront-product-search', read: storefrontProductSearchRead },
   { entrypointKey: 'commerce.search.api.storefront-search', read: storefrontSearchRead },
   { entrypointKey: 'commerce.search.api.storefront-search-suggestions', read: storefrontSearchSuggestionsRead },
+] as const;
+const discoveryReads = [
+  { entrypointKey: 'commerce.search.api.guest-preview', read: guestPreviewRead },
+  ...storefrontReads,
 ] as const;
 const storefrontActor = {
   callers: ['commerce-storefront-api'],
@@ -241,6 +247,7 @@ describe('native Commerce Search consumer module', () => {
       'foundation',
       'activateStorefrontSearchConfigurationAction',
       'activateTenantSearchConfigurationAction',
+      'guestPreview',
       'requestSearchProjectionWorkAction',
       'saveSearchConfigurationDraftAction',
       'saveSearchLexiconDraftAction',
@@ -250,6 +257,7 @@ describe('native Commerce Search consumer module', () => {
       'searchConfigurationCurrent',
       'searchConfigurationRevisions',
       'searchProjectionStatus',
+      'staffPreviewAuthorize',
       'storefrontProductSearch',
       'storefrontSearch',
       'storefrontSearchSuggestions',
@@ -257,11 +265,13 @@ describe('native Commerce Search consumer module', () => {
     ]);
     expect(Object.keys(commerceSearchApi.groups.foundation.endpoints)).toEqual(['readiness']);
     const readKeys = [
+      'guest-preview',
       'search-configuration-activation-status',
       'search-configuration-capabilities',
       'search-configuration-current',
       'search-configuration-revisions',
       'search-projection-status',
+      'staff-preview-authorize',
       'storefront-product-search',
       'storefront-search',
       'storefront-search-suggestions',
@@ -272,6 +282,14 @@ describe('native Commerce Search consumer module', () => {
     expect(Object.keys(mcpReads)).toEqual(readKeys);
     expect(Object.values(mcpReads).every((visibility) => visibility === OntosMcpHidden)).toBe(true);
     expect(Object.keys(getVerticalRuntimeEntrypoints(commerceSearchRegistration).api)).toEqual(readKeys);
+    expect(
+      commerceSearchManifest.publicSurface.operationContracts
+        ?.filter(({ apiKey }) => apiKey === 'guest-preview' || apiKey === 'staff-preview-authorize')
+        .map(({ apiKey, registration }) => [apiKey, registration]),
+    ).toEqual([
+      ['guest-preview', guestPreviewRead],
+      ['staff-preview-authorize', staffPreviewAuthorizeRead],
+    ]);
     const governedReads = [
       searchConfigurationActivationStatusRead,
       searchConfigurationCapabilitiesRead,
@@ -284,15 +302,17 @@ describe('native Commerce Search consumer module', () => {
         apiKey: descriptor.readKey.slice('commerce.search.api.'.length),
         authorization: descriptor.entrypoint.authorization.kind,
         evidence: descriptor.evidencePolicy.captureMode,
+        key: descriptor.accessDeclaration?.key,
         legalEntityScope: descriptor.legalEntityScope,
         placement: descriptor.accessDeclaration?.placement,
         risk: descriptor.accessDeclaration?.risk,
       })),
     ).toEqual(
-      readKeys.slice(0, 5).map((apiKey) => ({
+      readKeys.slice(1, 6).map((apiKey) => ({
         apiKey,
         authorization: 'protected',
         evidence: 'metadata_only',
+        key: `commerce.search.${apiKey}.read`,
         legalEntityScope:
           apiKey === 'search-configuration-capabilities' || apiKey === 'search-projection-status'
             ? 'required'
@@ -306,9 +326,28 @@ describe('native Commerce Search consumer module', () => {
     );
   });
 
+  it('reserves preview authorization for staff in a legal entity without discovery calls', () => {
+    const { descriptor } = staffPreviewAuthorizeRead;
+    expect(descriptor.readKey).toBe('commerce.search.api.staff-preview-authorize');
+    expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.readKey);
+    expect(descriptor.entrypoint.authorization.kind).toBe('protected');
+    expect(descriptor.legalEntityScope).toBe('required');
+    expect(descriptor.accessDeclaration).toEqual({
+      key: 'commerce.search.preview.authorize',
+      kind: 'read',
+      modes: ['run'],
+      placement: { group: 'staff-preview-authorize', level: 'basic' },
+      risk: 'sensitive',
+      selectors: [],
+    });
+    expect(descriptor.accessActor).toBeUndefined();
+    expect(Object.hasOwn(descriptor, 'accessWorkload')).toBe(false);
+    expect(getReadCalls(staffPreviewAuthorizeRead)).toEqual({});
+  });
+
   it('publishes all storefront reads behind the managed edge, with Retail admission only for listings', () => {
     expect(
-      storefrontReads.map(({ read }) => {
+      discoveryReads.map(({ read }) => {
         const { descriptor } = read;
         return {
           accessActor: descriptor.accessActor,
@@ -323,7 +362,7 @@ describe('native Commerce Search consumer module', () => {
         };
       }),
     ).toEqual(
-      storefrontApiKeys.map((apiKey) => ({
+      ['guest-preview', ...storefrontApiKeys].map((apiKey) => ({
         accessActor:
           apiKey === 'storefront-product-search'
             ? {
@@ -357,7 +396,7 @@ describe('native Commerce Search consumer module', () => {
   it('declares one manifest requirement per discovery call of each storefront read and nothing of the old path', () => {
     const operations = commerceSearchManifest.requirements?.operations ?? [];
     const manifestKeys = operations.map(({ key }) => key);
-    for (const { entrypointKey, read } of storefrontReads) {
+    for (const { entrypointKey, read } of discoveryReads) {
       expect(operations.filter((requirement) => requirement.entrypointKey === entrypointKey)).toEqual(
         discoveryQueryRequirements(entrypointKey),
       );
@@ -366,7 +405,7 @@ describe('native Commerce Search consumer module', () => {
         expect(operations.find(({ key }) => key === requirementKey)?.provider).toEqual(operation.provider);
       }
     }
-    const storefrontEntrypoints = new Set<string>(storefrontReads.map(({ entrypointKey }) => entrypointKey));
+    const storefrontEntrypoints = new Set<string>(discoveryReads.map(({ entrypointKey }) => entrypointKey));
     expect(manifestKeys.filter((key) => retiredRequirementKeys.has(key))).toEqual([]);
     expect(
       operations.filter(

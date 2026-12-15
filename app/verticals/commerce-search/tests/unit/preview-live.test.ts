@@ -52,7 +52,7 @@ const verified = (
     buildMarker: 'preview-test',
     principalId: fields.principalId,
   });
-const calls = discoveryQueryCalls('commerce.search.api.storefront-search');
+const calls = discoveryQueryCalls('commerce.search.api.guest-preview');
 const unexpected = () => Effect.die('Unexpected query');
 const execution = (profile: PreviewQueryServices['readPreviewProfile'] = unexpected) =>
   makeExecutionStandIn<PreviewQueryServices, typeof calls>(calls, {

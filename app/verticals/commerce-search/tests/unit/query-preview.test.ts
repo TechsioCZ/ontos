@@ -76,18 +76,25 @@ const principalFields = (authMethod: 'api_key' | 'session', tenant: string, stor
   trustedStorefrontId: storefront,
 });
 const verified = (fields: ReturnType<typeof principalFields>) =>
-  trustVerifiedGatewayPrincipalContext(fields, 'a'.repeat(64), undefined, {
-    appId: 'commerce-storefront-api',
-    buildMarker: 'preview-test',
-    principalId,
-  });
+  trustVerifiedGatewayPrincipalContext(
+    fields,
+    'a'.repeat(64),
+    undefined,
+    fields.authMethod === 'session'
+      ? undefined
+      : {
+          appId: 'commerce-storefront-api',
+          buildMarker: 'preview-test',
+          principalId,
+        },
+  );
 const principal = (authMethod: 'api_key' | 'session', tenant = tenantId, storefront = storefrontAppId) =>
   verified(principalFields(authMethod, tenant, storefront));
 const staffScope = principal('session');
 const guestScope = principal('api_key');
 /** The same storefront API key fields without the Shell-verified gateway provenance. */
 const unverifiedApiKeyScope = principalFields('api_key', tenantId, storefrontAppId);
-const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
+const calls = discoveryQueryCalls('commerce.search.api.guest-preview');
 const keyLayer = cursorKeyringLayer({
   activeKeyId: 'unit-key',
   credentials: [{ credential: Redacted.make('synthetic-preview-module-credential-0123456789'), id: 'unit-key' }],
@@ -610,6 +617,9 @@ describe('Guest configuration preview', () => {
       });
       expect(test.plans).toEqual([liveRevisionId, revisionId]);
       expect(test.requests.map(({ unit }) => unit.projection.sliceKey)).toEqual([liveId, candidateId]);
+      expect(test.requests.map(({ counts }) => counts)).toEqual([[], []]);
+      expect(result).not.toHaveProperty('live.facets');
+      expect(result).not.toHaveProperty('proposed.facets');
       expect(test.requests[0]?.order).not.toEqual(test.requests[1]?.order);
       expect(test.requests.every(({ after }) => after === undefined)).toBe(true);
       expect(test.steps.filter((step) => step !== 'lane')).toEqual([
@@ -657,7 +667,7 @@ describe('Guest configuration preview', () => {
     Effect.gen(function* confirmedEmpty() {
       const test = yield* fixture({ noMatch: true });
       const empty = { productRefs: [], total: 0 };
-      expect(yield* test.run()).toMatchObject({ kind: 'comparison', live: empty, proposed: empty });
+      expect(yield* test.run()).toEqual({ kind: 'comparison', live: empty, proposed: empty });
       expect(test.steps.filter((step) => step === 'coverage')).toHaveLength(2);
     }),
   );

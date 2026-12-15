@@ -1,4 +1,4 @@
-import { Config, Effect, Layer, Redacted, Schema } from 'effect';
+import { Config, Duration, Effect, Layer, RcRef, Redacted, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import { PreviewKeys, previewKeyId } from '../src/query/preview-authorization.ts';
@@ -44,28 +44,32 @@ const importKey = (encoded: string) =>
       }),
   );
 
-/** Provide only around protected preview operations. First key issues receipts; older keys verify in-flight receipts. */
+/** Import on first authorized use, share across requests, and wipe on host shutdown. */
 export const previewKeysLayer = Layer.effect(
   PreviewKeys,
-  Effect.gen(function* previewKeysLayer() {
-    const entries = yield* Effect.acquireUseRelease(
-      Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS'),
-      (secret) => Schema.decodeUnknownEffect(configuration)(Redacted.value(secret)),
-      wipe,
-    );
-    if (
-      new Set(entries.map(({ key }) => key)).size !== entries.length ||
-      new Set(entries.map(({ id }) => id)).size !== entries.length
-    ) {
-      return yield* unavailable();
-    }
-    const keys = yield* Effect.forEach(
-      entries,
-      ({ id, key }) => Effect.acquireRelease(importKey(key), wipe).pipe(Effect.map((handle) => [id, handle] as const)),
-      { concurrency: 1 },
-    );
-    return { activeKeyId: entries[0].id, keys: new Map(keys) };
-  }).pipe(
-    Effect.catchTags({ ConfigError: failUnavailable, EncodingError: failUnavailable, SchemaError: failUnavailable }),
-  ),
+  RcRef.make({
+    acquire: Effect.gen(function* open() {
+      const entries = yield* Effect.acquireUseRelease(
+        Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS'),
+        (secret) => Schema.decodeUnknownEffect(configuration)(Redacted.value(secret)),
+        wipe,
+      );
+      if (
+        new Set(entries.map(({ key }) => key)).size !== entries.length ||
+        new Set(entries.map(({ id }) => id)).size !== entries.length
+      ) {
+        return yield* unavailable();
+      }
+      const keys = yield* Effect.forEach(
+        entries,
+        ({ id, key }) =>
+          Effect.acquireRelease(importKey(key), wipe).pipe(Effect.map((handle) => [id, handle] as const)),
+        { concurrency: 1 },
+      );
+      return { activeKeyId: entries[0].id, keys: new Map(keys) };
+    }).pipe(
+      Effect.catchTags({ ConfigError: failUnavailable, EncodingError: failUnavailable, SchemaError: failUnavailable }),
+    ),
+    idleTimeToLive: Duration.infinity,
+  }).pipe(Effect.map((ring) => ({ open: RcRef.get(ring) }))),
 );

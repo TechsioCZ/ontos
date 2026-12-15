@@ -14,7 +14,9 @@ describe('protected preview keys', () => {
   it.effect('imports both generations without export access and wipes their handles on release', () =>
     Effect.gen(function* custody() {
       const handles = yield* Effect.gen(function* handles() {
-        const ring = yield* PreviewKeys;
+        const { open } = yield* PreviewKeys;
+        const ring = yield* Effect.scoped(open);
+        expect(yield* Effect.scoped(open)).toBe(ring);
         expect(ring.activeKeyId).toBe(active.id);
         expect([...ring.keys.keys()]).toEqual([active.id, previous.id]);
         for (const handle of ring.keys.values()) {
@@ -24,7 +26,11 @@ describe('protected preview keys', () => {
           expect(key.usages).toEqual(['encrypt', 'decrypt']);
         }
         return [...ring.keys.values()];
-      }).pipe(Effect.provide(previewKeysLayer), Effect.provide(configured(JSON.stringify([active, previous]))));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(previewKeysLayer),
+        Effect.provide(configured(JSON.stringify([active, previous]))),
+      );
       for (const handle of handles) {
         expect(Result.isFailure(Result.try(() => Redacted.value(handle)))).toBe(true);
       }
@@ -46,6 +52,8 @@ describe('protected preview keys', () => {
       (value) =>
         Effect.gen(function* invalidConfig() {
           const error = yield* PreviewKeys.pipe(
+            Effect.flatMap(({ open }) => open),
+            Effect.scoped,
             Effect.provide(previewKeysLayer),
             Effect.provide(configured(value)),
             Effect.flip,

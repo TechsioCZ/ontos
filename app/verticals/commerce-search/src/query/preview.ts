@@ -131,13 +131,14 @@ const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   result: Effect.Success<ReturnType<typeof runBoundDiscoveryQuery>>,
 ) {
   const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-  const { facets, total } = result.page;
+  const { total } = result.page;
   // CATCHING_UP proves at most the surviving page hits, never a comparable result set or its aggregates.
-  if (observation.proof.rejectedProductRefs !== undefined || total === undefined || facets.state !== 'ready') {
+  if (observation.proof.rejectedProductRefs !== undefined || total === undefined) {
     return yield* unavailable();
   }
   const hits = yield* assembleProducts(observation);
-  return { observation, page: { facets, productRefs: hits.map(({ identity }) => identity.productRef), total } };
+  // Full search requests no facet counts; an empty projection is not a measured result.
+  return { observation, page: { productRefs: hits.map(({ identity }) => identity.productRef), total } };
 });
 
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
