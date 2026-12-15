@@ -15,8 +15,8 @@ import {
   Redacted,
   Schedule,
   Schema,
-  Stream,
 } from 'effect';
+import { fetchArtifact, unobservable } from './application-artifact.mts';
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
@@ -45,7 +45,6 @@ import {
 } from './configure-runtime-composition-source.mts';
 
 import {
-  ONTOS_MODULE_CONTRACT_MAX_BYTES,
   ONTOS_MODULE_CONTRACT_PATH,
   OntosDeploymentAppIdSchema,
   OntosDeploymentIdentitySchema,
@@ -124,12 +123,6 @@ const PUBLICATION_READBACK_TIMEOUT = Duration.minutes(2);
  * between dedicated workers and the one host fails instead of silently running the other mode.
  */
 const readOutboxWorkerMode = Config.schema(OutboxWorkerModeSchema, 'OUTBOX_WORKER_MODE');
-
-/** One required deployed artifact could not be observed; the complete publication fails. */
-export class ActiveApplicationCompositionObservationError extends Schema.TaggedError<ActiveApplicationCompositionObservationError>()(
-  'ActiveApplicationCompositionObservationError',
-  { appId: OntosDeploymentAppIdSchema, cause: Schema.optional(Schema.Defect()), message: Schema.String },
-) {}
 
 const TopologySchema = Schema.Struct({
   verticals: Schema.Array(
@@ -227,57 +220,6 @@ const writeGitHubOutput = (line: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     return yield* fileSystem.writeFileString(outputPath.value, `${line}\n`, { flag: 'a' });
   });
-
-const unobservable = (appId: string, message: string) => (cause: unknown) =>
-  new ActiveApplicationCompositionObservationError({ appId, cause, message });
-
-/** Bounded, uncached fetch of the exact bytes one deployed service serves. */
-interface ArtifactBody {
-  readonly bytes: number;
-  readonly chunks: readonly Uint8Array[];
-}
-
-export const fetchArtifact = Effect.fn('ActiveApplicationComposition.fetchArtifact')(function* fetchArtifact(
-  appId: string,
-  url: string,
-) {
-  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-  const body = yield* client
-    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeader('cache-control', 'no-cache')))
-    .pipe(
-      Effect.flatMap((response) =>
-        Stream.runFoldEffect(
-          response.stream,
-          (): ArtifactBody => ({ bytes: 0, chunks: [] }),
-          (previous, chunk) => {
-            const bytes = previous.bytes + chunk.byteLength;
-            return bytes > ONTOS_MODULE_CONTRACT_MAX_BYTES
-              ? Effect.fail(
-                  new ActiveApplicationCompositionObservationError({
-                    appId,
-                    message: `${url} exceeds the artifact size bound`,
-                  }),
-                )
-              : Effect.succeed({ bytes, chunks: [...previous.chunks, chunk] });
-          },
-        ),
-      ),
-      Effect.mapError(unobservable(appId, `${url} could not be observed`)),
-      Effect.timeoutOrElse({
-        duration: ARTIFACT_FETCH_TIMEOUT,
-        orElse: () =>
-          Effect.fail(new ActiveApplicationCompositionObservationError({ appId, message: `${url} timed out` })),
-      }),
-    );
-  const bytes = new Uint8Array(body.bytes);
-  let offset = 0;
-  for (const chunk of body.chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const artifact: ObservedArtifact = { bytes, url };
-  return artifact;
-});
 
 /** The stage service id of a setup, or `undefined` when the stage has no such service. */
 const provisionedStageServiceId = Effect.fn('ActiveApplicationComposition.provisionedStageServiceId')(
