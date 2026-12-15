@@ -96,17 +96,18 @@ const effectQuery = (rows: QueryRows | Effect.Effect<QueryRows, unknown>, events
 const fakeTransaction = ({ events, insertResults = [], selectResults = [] }: FakeTransactionOptions) => {
   let insertIndex = 0;
   let selectIndex = 0;
-  // SAFETY: The harness deliberately implements only the select/insert/invoke capabilities consumed by the owner service.
+  // SAFETY: The harness deliberately implements only the select/invoke capabilities consumed by the owner service.
   return {
-    insert: () => {
-      const currentInsertIndex = insertIndex;
+    invoke: (routine: ScopedRoutineDefinition) => {
+      if (routine.name === 'lock_closed_assortment_boundary_scope') {
+        events.push('lock');
+        return Effect.succeed([{ locked: true }]);
+      }
+      expect(['create_boundary', 'end_boundary']).toContain(routine.name);
+      const result = insertResults[insertIndex] ?? [];
       insertIndex += 1;
-      const result = insertResults[currentInsertIndex] ?? [];
-      return effectQuery(result, events, `insert:${insertIndex}`);
-    },
-    invoke: (_routine: ScopedRoutineDefinition) => {
-      events.push('lock');
-      return Effect.succeed([{ locked: true }]);
+      events.push(`insert:${insertIndex}`);
+      return Effect.isEffect(result) ? result : Effect.succeed(result);
     },
     select: () => {
       const currentSelectIndex = selectIndex;
@@ -471,7 +472,7 @@ it.effect('allows a disjoint scope while retaining owner-derived admission evide
     const service = boundaryAdministrationPersistenceForScope(
       fakeTransaction({
         events,
-        insertResults: [[{ id: 'boundary-2' }], [{ id: 'revision-2' }], [{ id: 'set-2' }], []],
+        insertResults: [[{ boundary_id: 'boundary-2', revision_id: 'revision-2' }]],
         selectResults: [
           [],
           [
@@ -576,7 +577,7 @@ it.effect('uses one transaction seam for replace and propagates create rollback 
     const replacement = boundaryAdministrationPersistenceForScope(
       fakeTransaction({
         events,
-        insertResults: [[{ id: 'end-fact-1' }], Effect.fail('create failed')],
+        insertResults: [[{ accepted: true }], Effect.fail('create failed')],
         selectResults: [
           [],
           [
@@ -750,7 +751,7 @@ it.effect('replaces the covering Boundary against the combined resulting state b
     const service = boundaryAdministrationPersistenceForScope(
       fakeTransaction({
         events,
-        insertResults: [[{ id: 'end' }], [{ id: 'new-cover' }], [{ id: 'revision' }], [{ id: 'set' }]],
+        insertResults: [[{ accepted: true }], [{ boundary_id: 'new-cover', revision_id: 'revision' }]],
         selectResults: [
           [],
           [

@@ -3,12 +3,6 @@ import { eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
   CreateClosedAssortmentBoundaryPayloadSchema,
@@ -32,17 +26,46 @@ import {
   boundaryAdministrationPersistenceForScope,
   boundaryRef,
 } from '../../src/services/boundary-administration.service.ts';
+import { assortmentRequestTransactions, identityConnectionString } from '../support/guest-visibility-fixture.ts';
+
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { grantRuntimeOwnerTableAccess } from '../support/runtime-owner-access.ts';
+import type { GuestVisibilityDatabases } from '../support/guest-visibility-fixture.ts';
 
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
+/** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
+const requestLogin = Effect.gen(function* requestLogin() {
+  const connections = yield* loadDatabaseIdentityConnections({
+    enrollment: defineDatabaseIdentityEnrollment([]),
+    envPath: '/dev/null',
+  });
+  const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+  const issuer = yield* makeTestPgClient(yield* identityConnectionString(connections, SHELL_GATEWAY_ISSUER_IDENTITY));
+  const request = yield* makeTestPgClient(yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY));
+  const [admin, runtime] = yield* Effect.all(
+    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
+    { concurrency: 1 },
+  );
+  const databases: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return databases;
+});
 
-type OwnerDatabase = TestDatabaseFromClient<typeof coreRelations>;
 interface PersistedBoundaryLifecycleFixture {
   effectiveFrom: string;
   effectiveTo?: string;
 }
-type BoundaryFixture = Readonly<{ database: OwnerDatabase; scope: OperationalScope & { legalEntityId: string } }>;
+type BoundaryFixture = Readonly<{
+  run: ReturnType<typeof assortmentRequestTransactions>;
+  scope: OperationalScope & { legalEntityId: string };
+}>;
 const t0 = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
 const t1 = DateTime.makeUnsafe('2030-02-01T00:00:00.000Z');
 const t2 = DateTime.makeUnsafe('2030-03-01T00:00:00.000Z');
@@ -55,13 +78,7 @@ const overlap = { conflict: 'CONCURRENT_OVERLAP', kind: 'conflict' };
 const runScoped = <Value>(
   fixture: BoundaryFixture,
   operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, unknown>,
-) =>
-  fixture.database.transaction((transaction) =>
-    Effect.gen(function* runBoundaryOperation() {
-      const scoped = yield* installOperationalScope(transaction, fixture.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-      return yield* operation(scoped);
-    }),
-  );
+) => fixture.run(operation);
 
 const cleanupFixture = (admin: TestDatabaseFromClient<typeof assortmentRelations>, scope: OperationalScope) =>
   admin.transaction((transaction) =>
@@ -78,12 +95,10 @@ const cleanupFixture = (admin: TestDatabaseFromClient<typeof assortmentRelations
 const withFixture = <Value>(run: (fixture: BoundaryFixture) => Effect.Effect<Value, unknown>) =>
   Effect.scoped(
     Effect.gen(function* boundaryFixture() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-      // Owner operations run as the enrolled runtime role, under its row-level security.
-      const database = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-      const admin = yield* makeTestDatabaseFromClient(adminClient, assortmentRelations);
-      yield* grantRuntimeOwnerTableAccess(admin);
+      const databases = yield* requestLogin;
+      const admin = yield* makeTestDatabaseFromClient(databases.gateway.admin, assortmentRelations);
       const scope = {
+        authBindingId: randomUUID(),
         authContextRef: `better-auth-session:${randomUUID()}`,
         authMethod: 'session' as const,
         correlationId: randomUUID(),
@@ -92,7 +107,7 @@ const withFixture = <Value>(run: (fixture: BoundaryFixture) => Effect.Effect<Val
         tenantId: randomUUID(),
       } satisfies OperationalScope;
       yield* Effect.addFinalizer(() => cleanupFixture(admin, scope).pipe(Effect.orDie));
-      return yield* run({ database, scope });
+      return yield* run({ run: assortmentRequestTransactions(databases, scope), scope });
     }),
   );
 

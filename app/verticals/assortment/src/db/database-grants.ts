@@ -50,6 +50,12 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       executableBy.includes(ASSORTMENT_REQUEST_IDENTITY.role) ? [signature] : [],
     ),
     ...STRUCTURED_SEARCH_STAFF_ROUTINES,
+    'assortment.lock_closed_assortment_boundary_scope(uuid,uuid,text,text,text,text)',
+    'assortment.retire_rule(uuid,jsonb)',
+    'assortment.end_binding(uuid,uuid,jsonb)',
+    'assortment.end_boundary(uuid,uuid,jsonb)',
+    'assortment.create_boundary(uuid,uuid,jsonb)',
+    'assortment.lock_binding(uuid,uuid,uuid)',
     'assortment.lock_decision_set_fence(uuid)',
     // The live Guest coverage verifier: one nonlocking statement over the fence, the seal and its requested members.
     'assortment.read_guest_coverage_verification(uuid,uuid,jsonb)',

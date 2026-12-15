@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Schema } from 'effect';
+import { DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
   ASSORTMENT_REQUEST_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  findPostgresFailure,
   loadDatabaseIdentityConnections,
 } from '@app/core-runtime';
 import {
@@ -139,6 +140,37 @@ it.live(
             coreRelations,
           ),
         };
+        // A request login cannot manufacture an owner scope by setting the shared runtime's session variables.
+        const denied = yield* databases.runtime
+          .transaction((transaction) =>
+            Effect.gen(function* forgedScope() {
+              yield* transaction.execute(
+                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+                'objects',
+              );
+              return yield* transaction.execute(
+                sql`select * from assortment.lock_binding(${tenantId}::uuid, ${legalEntityId}::uuid, ${randomUUID()}::uuid)`,
+                'objects',
+              );
+            }),
+          )
+          .pipe(Effect.flip);
+        expect(Option.getOrUndefined(findPostgresFailure(denied))?.code).toBe('42501');
+        const [authority] = yield* databases.runtime.execute(
+          sql`select current_user as login,
+          has_any_column_privilege(current_user, 'assortment.assortment_applicability_bindings', 'UPDATE') as mutable,
+          has_any_column_privilege(current_user, 'assortment.assortment_rule_retirement_facts', 'INSERT') as direct_retirement,
+          has_any_column_privilege(current_user, 'assortment.assortment_applicability_binding_end_facts', 'INSERT') as direct_end,
+          has_any_column_privilege(current_user, 'assortment.assortment_closed_boundaries', 'INSERT') as direct_boundary`,
+          'objects',
+        );
+        expect(authority).toEqual({
+          direct_boundary: false,
+          direct_end: false,
+          direct_retirement: false,
+          login: 'assortment_runtime',
+          mutable: false,
+        });
         const runScoped = assortmentRequestTransactions(databases, scope);
         const { legalEntityId: _seller, ...ruleScope } = scope;
         const runRule = assortmentRequestTransactions(databases, ruleScope);

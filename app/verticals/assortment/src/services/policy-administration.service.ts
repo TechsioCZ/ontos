@@ -1,7 +1,7 @@
 import { defineScopedRoutine, findPostgresFailure } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { ScopedRoutineInvocationError, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { and, desc, eq } from 'drizzle-orm';
@@ -151,6 +151,45 @@ const unavailable = (cause?: unknown): PersistenceUnavailable => {
 const query = <Value, Failure>(effect: Effect.Effect<Value, Failure>): Effect.Effect<Value, PersistenceUnavailable> =>
   effect.pipe(Effect.mapError(unavailable));
 
+const retireRuleRoutine = defineScopedRoutine({
+  name: 'retire_rule',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ accepted: Schema.Boolean }),
+  routineKey: 'policy.retire_rule',
+  schema: 'assortment',
+});
+const endBindingRoutine = defineScopedRoutine({
+  name: 'end_binding',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ accepted: Schema.Boolean }),
+  routineKey: 'policy.end_binding',
+  schema: 'assortment',
+});
+const lockBindingRoutine = defineScopedRoutine({
+  name: 'lock_binding',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ accepted: Schema.Boolean }),
+  routineKey: 'policy.lock_binding',
+  schema: 'assortment',
+});
+
+const requireAcceptance = (rows: readonly { readonly accepted: boolean }[]) =>
+  rows.length === 1 && rows[0]?.accepted === true ? Effect.void : Effect.fail(unavailable());
+
 const uniqueViolationSqlState = ['23', '505'].join('');
 const PolicyWriteConstraintNameSchema = Schema.Literals([
   'assortment_binding_end_facts_binding_uk',
@@ -176,7 +215,7 @@ const policyWriteConflictConstraints = {
   assortment_stable_rules_idempotency_uk: 'IDEMPOTENCY_REUSED',
 } satisfies Readonly<Record<PolicyWriteConstraintName, AssortmentPolicyConflictKind>>;
 const mutation = <Value>(
-  effect: Effect.Effect<Value, EffectDrizzleQueryError>,
+  effect: Effect.Effect<Value, EffectDrizzleQueryError | ScopedRoutineInvocationError>,
   constraints: Readonly<Record<string, AssortmentPolicyConflictKind>> = policyWriteConflictConstraints,
 ): Effect.Effect<Value | PolicyConflict, PersistenceUnavailable> =>
   effect.pipe(
@@ -186,7 +225,11 @@ const mutation = <Value>(
         ({ code, constraint }) =>
           code === uniqueViolationSqlState && constraint !== undefined && constraint in constraints,
       );
-      const constraint = Option.isSome(metadata) ? metadata.value.constraint : undefined;
+      const queryConstraint = Option.isSome(metadata) ? metadata.value.constraint : undefined;
+      const constraint =
+        'postgresCode' in failure && Option.contains(failure.postgresCode, uniqueViolationSqlState)
+          ? Option.getOrUndefined(failure.constraint)
+          : queryConstraint;
       const conflict = constraint === undefined ? undefined : constraints[constraint];
       return conflict === undefined ? unavailable(failure) : { conflict, kind: 'conflict' as const };
     }),
@@ -808,6 +851,9 @@ export const assortmentPolicyPersistenceForScope = (
   const retireRule: AssortmentPolicyPersistence['retireRule'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.retireRule',
   )(function* retireRuleEffect(input) {
+    if (scope.principalId !== input.actorPrincipalId) {
+      return yield* unavailable();
+    }
     if (!trustedTenant(scope, input.tenantId, [input.stableRuleRef.tenantId])) {
       return yield* unavailable();
     }
@@ -886,20 +932,21 @@ export const assortmentPolicyPersistenceForScope = (
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
     const inserted = yield* mutation(
-      transaction.insert(ruleRetirementFacts).values({
-        actionInvocationId: input.actionInvocationId,
-        actorPrincipalId: input.actorPrincipalId,
-        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
-        idempotencyKey: input.actionInvocationId,
-        provenanceRef: input.provenanceRef,
-        reason: input.reason,
-        stableRuleId: input.stableRuleRef.resourceId,
-        tenantId: input.tenantId,
-      }),
+      transaction.invoke(retireRuleRoutine, [
+        {
+          action: input.actionInvocationId,
+          actor: input.actorPrincipalId,
+          effectiveAt: DateTime.formatIso(input.effectiveAt),
+          provenance: input.provenanceRef,
+          reason: input.reason,
+          target: input.stableRuleRef.resourceId,
+        },
+      ]),
     );
     if ('kind' in inserted) {
       return inserted;
     }
+    yield* requireAcceptance(inserted);
     return { retired: true };
   });
 
@@ -1013,6 +1060,9 @@ export const assortmentPolicyPersistenceForScope = (
   const endBinding: AssortmentPolicyPersistence['endBinding'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.endBinding',
   )(function* endBindingEffect(input) {
+    if (scope.principalId !== input.actorPrincipalId) {
+      return yield* unavailable();
+    }
     if (
       !trustedTenant(scope, input.tenantId, [input.applicabilityBindingRef.tenantId]) ||
       scope.legalEntityId !== input.legalEntityId
@@ -1038,6 +1088,9 @@ export const assortmentPolicyPersistenceForScope = (
       }
       return { ended: false };
     }
+    yield* query(transaction.invoke(lockBindingRoutine, [input.applicabilityBindingRef.resourceId])).pipe(
+      Effect.flatMap(requireAcceptance),
+    );
     const binding = yield* query(
       transaction
         .select()
@@ -1049,7 +1102,7 @@ export const assortmentPolicyPersistenceForScope = (
             eq(applicabilityBindings.applicabilityBindingId, input.applicabilityBindingRef.resourceId),
           ),
         )
-        .for('update')
+
         .limit(1),
     );
     const [row] = binding;
@@ -1076,27 +1129,30 @@ export const assortmentPolicyPersistenceForScope = (
       return { kind: 'lifecycle_conflict' as const };
     }
     const inserted = yield* mutation(
-      transaction.insert(applicabilityBindingEndFacts).values({
-        actionInvocationId: input.actionInvocationId,
-        actorPrincipalId: input.actorPrincipalId,
-        applicabilityBindingId: input.applicabilityBindingRef.resourceId,
-        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
-        idempotencyKey: input.actionInvocationId,
-        legalEntityId: input.legalEntityId,
-        provenanceRef: input.provenanceRef,
-        reason: input.reason,
-        tenantId: input.tenantId,
-      }),
+      transaction.invoke(endBindingRoutine, [
+        {
+          action: input.actionInvocationId,
+          actor: input.actorPrincipalId,
+          effectiveAt: DateTime.formatIso(input.effectiveAt),
+          provenance: input.provenanceRef,
+          reason: input.reason,
+          target: input.applicabilityBindingRef.resourceId,
+        },
+      ]),
     );
     if ('kind' in inserted) {
       return inserted;
     }
+    yield* requireAcceptance(inserted);
     return { ended: true };
   });
 
   const replaceBinding: AssortmentPolicyPersistence['replaceBinding'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.replaceBinding',
   )(function* replaceBindingEffect(input) {
+    if (scope.principalId !== input.actorPrincipalId) {
+      return yield* unavailable();
+    }
     const { legalEntityId } = input;
     if (!trustedReplacementInput(scope, input)) {
       return yield* unavailable();
@@ -1141,6 +1197,9 @@ export const assortmentPolicyPersistenceForScope = (
         replaced: false,
       };
     }
+    yield* query(transaction.invoke(lockBindingRoutine, [input.existingBindingRef.resourceId])).pipe(
+      Effect.flatMap(requireAcceptance),
+    );
     const existing = yield* query(
       transaction
         .select()
@@ -1152,7 +1211,7 @@ export const assortmentPolicyPersistenceForScope = (
             eq(applicabilityBindings.applicabilityBindingId, input.existingBindingRef.resourceId),
           ),
         )
-        .for('update')
+
         .limit(1),
     );
     const [old] = existing;
@@ -1220,21 +1279,21 @@ export const assortmentPolicyPersistenceForScope = (
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
     const insertedEnd = yield* mutation(
-      transaction.insert(applicabilityBindingEndFacts).values({
-        actionInvocationId: input.actionInvocationId,
-        actorPrincipalId: input.actorPrincipalId,
-        applicabilityBindingId: old.applicabilityBindingId,
-        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
-        idempotencyKey: input.actionInvocationId,
-        legalEntityId,
-        provenanceRef: input.provenanceRef,
-        reason: input.reason,
-        tenantId: input.tenantId,
-      }),
+      transaction.invoke(endBindingRoutine, [
+        {
+          action: input.actionInvocationId,
+          actor: input.actorPrincipalId,
+          effectiveAt: DateTime.formatIso(input.effectiveAt),
+          provenance: input.provenanceRef,
+          reason: input.reason,
+          target: old.applicabilityBindingId,
+        },
+      ]),
     );
     if ('kind' in insertedEnd) {
       return insertedEnd;
     }
+    yield* requireAcceptance(insertedEnd);
     const audience = audienceColumns(input.proposedAudience);
     const rows = yield* mutation(
       transaction

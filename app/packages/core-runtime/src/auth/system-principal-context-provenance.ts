@@ -168,6 +168,9 @@ export const RegisteredGatewayRouteScopeSchema = Schema.Struct({
   replayIdempotencyDigest: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)).pipe(Schema.brand('GatewayRouteReplayDigest')),
   ),
+  routeCode: Schema.optionalKey(
+    Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
+  ),
   routeId: decodedStringBrand(uuid, 'GatewayRouteId'),
   routeKey: decodedStringBrand(routeIdentity, 'GatewayRouteKey'),
   routeRevision: decodedStringBrand(routeIdentity, 'GatewayRouteRevision'),

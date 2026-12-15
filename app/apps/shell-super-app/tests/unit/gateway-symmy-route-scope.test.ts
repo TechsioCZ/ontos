@@ -65,7 +65,7 @@ import { makeStorefrontClientAdmissionDouble } from '../support/storefront-clien
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
-import { admitAssertionSubject } from '../../api/auth/gateway-assertion-evidence.ts';
+import { admitAssertionSubject, readVerifiedGatewayAssertion } from '../../api/auth/gateway-assertion-evidence.ts';
 import { GatewayDelegationVerification } from '../../api/auth/gateway-delegation-verification.ts';
 import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
 import { admitNativeRouteRead, readAdmittedNativeRouteRead } from '../../api/auth/gateway-native-route-read.ts';
@@ -367,6 +367,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
     | 'integration.symmy-customer-export';
   readonly receiver?: NativeTestReceiver;
   readonly replayIdempotencyDigest?: string;
+  readonly resolvedCode?: string;
   readonly responseTenant?: string;
 }) {
   const { privateKey, publicKey } = yield* Effect.promise(() =>
@@ -391,6 +392,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
     const ownerResponse = {
       ...(options.companyless === true ? companylessRoute : response),
       allowedOwnerOperations: options.allowedOwnerOperations ?? response.allowedOwnerOperations,
+      resolvedCode: options.resolvedCode,
       tenantId: options.responseTenant ?? response.tenantId,
     };
     if (options.replayIdempotencyDigest !== undefined) {
@@ -665,10 +667,12 @@ it.effect(
           }),
         });
         yield* Effect.gen(function* exactNativeIntake() {
+          const routeRequest =
+            routeKey === 'customerGroupCustomersBatch' ? { code: 'erp-group-42', routeKey } : { routeKey };
           const routeProof = yield* acquireSymmyRouteScopeProof({
             ...request,
             compositionRevision: snapshot.composition.revision,
-            routeRequest: { routeKey },
+            routeRequest,
           });
           const original = yield* issueSymmyRouteScopeAssertion(routeProof, {
             audience: 'symmy-integration',
@@ -692,7 +696,20 @@ it.effect(
             requestHash: 'b'.repeat(64),
             source: verifiedSource.verifiedAssertion,
           };
+          const source = readVerifiedGatewayAssertion(input.source);
+          if (source?.routeScope === undefined) {
+            throw new Error('Expected signed intake route');
+          }
+          const { routeCode, ...unselected } = source.routeScope;
+          expect(routeCode).toBe(routeRequest.code);
+          const invalidRoute = routeCode === undefined ? { ...unselected, routeCode: 'erp-group-42' } : unselected;
+          expect(
+            yield* symmyNativeRoutePolicy.admitIntake(input, source, invalidRoute).pipe(Effect.flip),
+          ).toMatchObject({
+            code: 'forbidden',
+          });
           const witness = yield* admitNativeRouteRead(input);
+          expect(current.calls.map(({ body }) => JSON.parse(body))).toEqual([routeRequest, routeRequest]);
           expect(Object.isFrozen(readAdmittedNativeRouteRead(witness)?.routeScope)).toBe(true);
           const issued = yield* issueNativeRouteReadGatewayContextAssertion(witness);
           const jwt = yield* Effect.promise(() =>
@@ -1661,6 +1678,21 @@ it.effect('signs only the exact enrolled company catalog import and revision ope
   }),
 );
 
+it.effect('refuses missing membership selectors and conflicting physical group codes', () =>
+  Effect.gen(function* membershipBinding() {
+    const current = yield* fixture({ resolvedCode: 'different-group' });
+    const routeKey = 'customerGroupCustomersBatch' as const;
+    for (const routeRequest of [{ routeKey }, { code: 'erp-group-42', routeKey }]) {
+      const failure = yield* acquireSymmyRouteScopeProof({ ...request, routeRequest }).pipe(
+        Effect.provide(current.layer),
+        Effect.flip,
+      );
+      expect(failure).toMatchObject({ code: 'forbidden' });
+    }
+    expect(current.calls).toHaveLength(1);
+  }),
+);
+
 it.effect('obtains route scope from the protected generated owner Read and refuses reflective or copied proofs', () =>
   Effect.gen(function* actualRouteRead() {
     const current = yield* fixture({});
@@ -2036,7 +2068,10 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
           const proof = yield* acquireSymmyRouteScopeProof({
             ...request,
             compositionRevision: input.catalog.composition.revision,
-            routeRequest: { routeKey: input.routeKey },
+            routeRequest:
+              input.routeKey === 'customerGroupCustomersBatch'
+                ? { code: 'erp-group-42', routeKey: input.routeKey }
+                : { routeKey: input.routeKey },
           });
           const target = { audience: 'commerce-customer-context', principal };
           return yield* issueSymmyRouteScopeAssertion(
@@ -2102,6 +2137,7 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
     expect(membership.payload['routeScope']).toMatchObject({
       legalEntityId,
       operations: [{ entrypointKey: profileRead, schemaVersion: '1' }],
+      routeCode: 'erp-group-42',
       routeKey: 'customerGroupCustomersBatch',
     });
     // A membership route whose callers order their own memberships enrolls no profile read and is signed none.

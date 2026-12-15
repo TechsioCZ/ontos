@@ -14,9 +14,9 @@ import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Option, Ref, Schema } from 'effect';
 
+import type { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import type { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -198,7 +198,7 @@ export const guestVisibilityFixture = (
   // Policy is written as Assortment's own Actions write it: the request login under the grant's scope.
   const asRuntime = assortmentRequestTransactions(databases, scope);
   // Rules are Tenant-wide: the Tenant's caller writes them, the Seller's caller binds them.
-  const { legalEntityId: _seller, ...ruleScope } = scope;
+  const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
   const asRuleWriter = assortmentRequestTransactions(databases, ruleScope);
 
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({

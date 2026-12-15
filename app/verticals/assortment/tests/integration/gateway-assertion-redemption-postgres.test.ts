@@ -189,11 +189,21 @@ it.layer(services, { excludeTestServices: true })('Assortment durable gateway re
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
             const rows = yield* test.runtime.unsafe(
               'select audience from assortment.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toEqual([{ audience: input.audience }]);
+            // The ledger identity still separates audiences, independently of this verifier's admission policy.
+            yield* test.admin
+              .unsafe(`insert into assortment.gateway_assertion_redemptions (issuer, audience, jti, expires_at)
+              select issuer, 'other-owned-audience', jti, expires_at from assortment.gateway_assertion_redemptions`);
+            expect(
+              yield* test.runtime.unsafe(
+                'select audience from assortment.gateway_assertion_redemptions order by audience',
+              ),
+            ).toEqual([{ audience: input.audience }, { audience: 'other-owned-audience' }]);
           }),
         ),
         Effect.scoped,

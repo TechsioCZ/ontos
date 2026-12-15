@@ -146,6 +146,21 @@ const verificationRoutinePolicy = (
     using: sql`session_user = 'assortment_runtime' and ${trustedSeller(table)}`,
   });
 
+// FORCE RLS applies to the lifecycle definer and its admission consistency trigger.
+const lifecyclePolicies = (
+  prefix: string,
+  relation: (typeof ASSORTMENT_TABLE_INVENTORY)[number],
+  scope: ReturnType<typeof trustedTenant>,
+) => {
+  const target = sql.raw(`'assortment.${relation}'::regclass`);
+  const predicate = sql`session_user = 'assortment_runtime' and current_user <> session_user and current_user = (select pg_catalog.pg_get_userbyid(relowner) from pg_catalog.pg_class where oid = ${target}) and ${scope}`;
+  const insert = pgPolicy(`${prefix}_lifecycle_insert`, { for: 'insert', to: 'public', withCheck: predicate });
+  if (relation !== 'assortment_admission_sets' && relation !== 'assortment_admission_set_entries') {
+    return [insert];
+  }
+  return [insert, pgPolicy(`${prefix}_lifecycle_select`, { for: 'select', to: 'public', using: predicate })];
+};
+
 const nonFixtureProvenance = (column: AnyPgColumn) => sql`not starts_with(${column}, 'internal-c14-assortment:')`;
 
 const scopedPolicies = (
@@ -294,6 +309,11 @@ export const ruleRetirementFacts = assortmentSchema.table.withRLS(
     }).onDelete('restrict'),
     trimmed('assortment_rule_retirement_facts_provenance_ck', table.provenanceRef),
     ...tenantPolicies('assortment_rule_retirement_facts_scope', table),
+    ...lifecyclePolicies(
+      'assortment_rule_retirement_facts_scope',
+      'assortment_rule_retirement_facts',
+      sql`${trustedTenant(table)} and (select trust.current_legal_entity_id()) is null`,
+    ),
   ],
 );
 
@@ -384,6 +404,11 @@ export const applicabilityBindingEndFacts = assortmentSchema.table.withRLS(
       name: 'assortment_binding_end_facts_binding_fk',
     }).onDelete('restrict'),
     ...scopedPolicies('assortment_binding_end_facts_scope', table),
+    ...lifecyclePolicies(
+      'assortment_binding_end_facts_scope',
+      'assortment_applicability_binding_end_facts',
+      trustedSeller(table),
+    ),
   ],
 );
 
@@ -423,6 +448,7 @@ export const closedBoundaries = assortmentSchema.table.withRLS(
     check('assortment_closed_boundaries_purpose_ck', sql`${table.purpose} in ('VISIBILITY', 'PURCHASE')`),
     trimmed('assortment_closed_boundaries_channel_ck', table.channelResourceId),
     ...scopedPolicies('assortment_closed_boundaries_scope', table),
+    ...lifecyclePolicies('assortment_closed_boundaries_scope', 'assortment_closed_boundaries', trustedSeller(table)),
   ],
 );
 
@@ -450,6 +476,11 @@ export const closedBoundaryEndFacts = assortmentSchema.table.withRLS(
       name: 'assortment_boundary_end_facts_boundary_fk',
     }).onDelete('restrict'),
     ...scopedPolicies('assortment_boundary_end_facts_scope', table),
+    ...lifecyclePolicies(
+      'assortment_boundary_end_facts_scope',
+      'assortment_closed_boundary_end_facts',
+      trustedSeller(table),
+    ),
   ],
 );
 
@@ -493,6 +524,11 @@ export const collectionRevisions = assortmentSchema.table.withRLS(
     check('assortment_collection_revisions_completeness_ck', sql`${table.completeness} = 'COMPLETE'`),
     check('assortment_collection_revisions_hash_ck', sql`${table.contentHash} ~ '^[0-9a-f]{64}$'`),
     ...scopedPolicies('assortment_collection_revisions_scope', table),
+    ...lifecyclePolicies(
+      'assortment_collection_revisions_scope',
+      'assortment_collection_revisions',
+      trustedSeller(table),
+    ),
   ],
 );
 
@@ -534,6 +570,7 @@ export const admissionSets = assortmentSchema.table.withRLS(
     check('assortment_admission_sets_purpose_ck', sql`${table.purpose} in ('VISIBILITY', 'PURCHASE')`),
     check('assortment_admission_sets_kind_ck', sql`${table.setKind} in ('EMPTY', 'ENTRIES')`),
     ...scopedPolicies('assortment_admission_sets_scope', table),
+    ...lifecyclePolicies('assortment_admission_sets_scope', 'assortment_admission_sets', trustedSeller(table)),
   ],
 );
 
@@ -580,6 +617,11 @@ export const admissionSetEntries = assortmentSchema.table.withRLS(
       sql`(${table.coverageKind} = 'ALL' and ${table.targetOwnerModuleId} is null and ${table.targetResourceId} is null and ${table.targetResourceType} is null) or (${table.coverageKind} <> 'ALL' and ${table.targetResourceId} is not null and ${table.targetResourceType} is not null and (${table.targetOwnerModuleId} is null or ${table.targetOwnerModuleId} ~ '^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$'))`,
     ),
     ...scopedPolicies('assortment_admission_entries_scope', table),
+    ...lifecyclePolicies(
+      'assortment_admission_entries_scope',
+      'assortment_admission_set_entries',
+      trustedSeller(table),
+    ),
   ],
 );
 

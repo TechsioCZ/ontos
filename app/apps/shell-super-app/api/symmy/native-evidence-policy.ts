@@ -367,6 +367,9 @@ const intakeDestinationContractAllows = (
   );
 };
 
+const isIntakeRoute = ({ routeCode, routeKey }: NativeReadRouteScope) =>
+  routeCode === undefined ? routeKey === 'customersBatch' : routeKey === 'customerGroupCustomersBatch';
+
 const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeReadEligibility')(function* eligibility(
   input: NativeReadAdmissionInput,
   source: VerifiedNativeReadSource | undefined,
@@ -383,7 +386,7 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
     signedRoute === undefined ||
     source.workload !== undefined ||
     signedRoute.nativeReadReceiver !== undefined ||
-    (signedRoute.routeKey !== 'customersBatch' && signedRoute.routeKey !== 'customerGroupCustomersBatch') ||
+    !isIntakeRoute(signedRoute) ||
     source.principal.authMethod !== 'api_key' ||
     source.principal.authenticationNamespaceId === undefined ||
     source.principal.legalEntityId === undefined ||
@@ -398,9 +401,10 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
   ) {
     return yield* delegationForbidden('conditional_requirement_refused')();
   }
-  const routeRequest: typeof SymmyRouteContextRequestSchema.Encoded = {
-    routeKey: signedRoute.routeKey,
-  };
+  const routeRequest: RouteRequest =
+    signedRoute.routeCode === undefined
+      ? { routeKey: 'customersBatch' }
+      : { code: signedRoute.routeCode, routeKey: 'customerGroupCustomersBatch' };
   return {
     destinationModuleId: privacyModule,
     entrypointKey: privacyRead,
