@@ -104,7 +104,7 @@ jobs:
           retention-days: 7
 
   lint-profile:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/oxlint-750745fe48'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/sonarjs-423-750745fe48'
     name: Oxlint CPU and rule timings (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -160,86 +160,3 @@ jobs:
           path: ${{ runner.temp }}/timing.log
           retention-days: 3
           if-no-files-found: error
-      - name: Compare four and nine threads without profiling overhead
-        if: ${{ !cancelled() && matrix.shard == 2 }}
-        run: |
-          cat >"$RUNNER_TEMP/probe.py" <<'PYTHON'
-          import hashlib
-          import os
-          from pathlib import Path
-          import shutil
-          import subprocess as sp
-          import sys
-          import tempfile
-
-          BASE = '750745fe48a236070d7fc1dfb3c8a5260036714b'
-          APP = '017c28d0293607488a426817081c6489364b8938'
-          HOOK = 'b3afdf887bff6cd90afdfed18bb688d6d17ceb46'
-          COMMAND = ('pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts '
-                     '--disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern')
-
-
-          def git(*args):
-              return sp.check_output(['git', *args], text=True).strip()
-
-
-          def sample(ref):
-              if git('rev-parse', ref + ':app', ref + ':lefthook.yml').splitlines() != [APP, HOOK]:
-                  sys.exit('Expected app and lefthook.yml from ' + BASE)
-              if '      run: ' + COMMAND.replace(' --fix', ' --debug timings --format=default --fix') + ' {staged_files}' not in git('show', ref + ':lefthook.yml').splitlines():
-                  sys.exit('Unexpected lint invocation')
-              rows = git('ls-tree', '-rl', ref, 'app/scripts/tests/').splitlines()
-              sizes = {}
-              for row in rows:
-                  info, name = row.split('\t')
-                  path = Path(name).relative_to('app')
-                  if path.parent == Path('scripts/tests') and path.suffix == '.mts':
-                      sizes[str(path)] = int(info.split()[-1])
-              # One midpoint per size stratum plus the mandatory deployment contract.
-              required = 'scripts/tests/zerops-deployment-contract.test.mts'
-              others = sorted(sizes.keys() - {required}, key=lambda p: (sizes[p], p))
-              files = sorted([required] + [others[(2*i+1)*len(others)//318] for i in range(159)])
-              print(f'{len(files)}/{len(sizes)} files, {sum(sizes[p] for p in files)} bytes, '
-                    f'manifest sha256={hashlib.sha256(chr(10).join(files).encode()).hexdigest()}', flush=True)
-              return files
-
-
-          def probe():
-              files = sample('HEAD')
-              if sys.platform != 'linux' or not shutil.which('pnpm') or not shutil.which('/usr/bin/time'):
-                  sys.exit('Requires Linux, pnpm and GNU time')
-              with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
-                  target = Path(tmp) / 'app'
-                  with sp.Popen(['git', 'archive', 'HEAD', 'app'], stdout=sp.PIPE) as archive:
-                      sp.run(['tar', '-xf', '-', '-C', tmp], stdin=archive.stdout, check=True)
-                      if archive.wait():
-                          sys.exit('Archive failed')
-                  # Reuse the gate install, including package-local dependencies, not checkout sources.
-                  for folder, dirs, _ in os.walk(target):
-                      dest = Path(folder) / 'node_modules'
-                      source = Path.cwd() / dest.relative_to(tmp)
-                      if source.is_dir():
-                          dest.symlink_to(source, target_is_directory=True)
-                  original = {p: (target / p).read_bytes() for p in files}
-                  metrics = Path(tmp) / 'time'
-                  print('phase,threads,wall_s,user_s,system_s,max_rss_KiB', flush=True)
-                  for i, threads in enumerate([4, 9, 4, 9, 9, 4]):
-                      cmd = COMMAND.replace('--threads=9', f'--threads={threads}').split()
-                      sp.run(['/usr/bin/time', '-o', metrics, '-f', '%e,%U,%S,%M', *cmd, *files],
-                             cwd=target, check=True, env={**os.environ, 'LC_ALL': 'C'})
-                      if any((target / p).read_bytes() != data for p, data in original.items()):
-                          sys.exit('Invalid probe: --fix changed inputs; discard all measurements')
-                      phase = 'warmup' if i < 2 else f'pair{(i-2)//2+1}'
-                      print(f'{phase},{threads},{metrics.read_text().strip()}', flush=True)
-
-
-          if __name__ == '__main__':
-              os.chdir(git('rev-parse', '--show-toplevel'))
-              if sys.argv[1:] == ['--inspect']:
-                  sample(BASE)
-              elif sys.argv[1:] == ['--run']:
-                  probe()
-              else:
-                  sys.exit('Choose --inspect or --run')
-          PYTHON
-          mise exec --cd app -- python3 "$RUNNER_TEMP/probe.py" --run
