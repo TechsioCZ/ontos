@@ -398,6 +398,19 @@ const nativeIntakeRequestMatches = (
   );
 };
 
+const customerProfileProofMatches = (request: SourceProcessingEligibilityRequest): boolean => {
+  const { partySourceReference, source } = request;
+  return (
+    request.consumerModuleId === commerceConsumer &&
+    request.operation === 'customer-profile-source.read' &&
+    isProfileTarget(request.target) &&
+    source !== null &&
+    partySourceReference !== undefined &&
+    privacySourceSubjectIdentityKey({ ...partySourceReference.source, recordId: partySourceReference.recordId }) ===
+      privacySourceSubjectIdentityKey(source)
+  );
+};
+
 // A selected membership is resolved against the customer's own route, not the membership route.
 // Only the two owner prerequisites can name that separately granted customer on the signed handoff.
 const nativeCustomerProofMatches = (
@@ -426,15 +439,36 @@ const nativeCustomerProofMatches = (
       partySourceReference === undefined
     );
   }
+  return selected && actor === commerceCustomerContextAppId && customerProfileProofMatches(request);
+};
+
+/** A source customer page is not the company-wide export. Its owner reads need the same standing
+ * grant for the signed API principal and the receiver, on the customer's exact logical route. */
+const customerPageReadMatches = (
+  route: RegisteredGatewayRouteScope,
+  request: SourceProcessingEligibilityRequest,
+  scope: OperationalScope,
+): boolean => {
+  if (
+    route.routeCode !== undefined ||
+    request.source?.recordType !== 'CUSTOMER' ||
+    request.source.routeRef !== route.sourceRouteId ||
+    request.describedSubjectSource !== undefined ||
+    readVerifiedOriginalAdmissionCustody(scope) !== 'native_tenant' ||
+    !nativeSourceReadMatches(route, request, scope)
+  ) {
+    return false;
+  }
+  const actor = readVerifiedGatewayActor(scope)?.appId;
+  if (actor === commerceCustomerContextAppId) {
+    return customerProfileProofMatches(request);
+  }
   return (
-    selected &&
-    actor === commerceCustomerContextAppId &&
-    request.consumerModuleId === commerceConsumer &&
-    request.operation === 'customer-profile-source.read' &&
-    isProfileTarget(target) &&
-    partySourceReference !== undefined &&
-    privacySourceSubjectIdentityKey({ ...partySourceReference.source, recordId: partySourceReference.recordId }) ===
-      privacySourceSubjectIdentityKey(source)
+    actor === partyRegistryAppId &&
+    request.consumerModuleId === partyConsumer &&
+    request.partySourceReference === undefined &&
+    ((request.operation === 'EVIDENCE_READ' && (request.target === null || request.target.kind === 'PARTY')) ||
+      (request.operation === 'PROFILE_EXPORT' && request.target?.kind === 'PARTY'))
   );
 };
 
@@ -941,6 +975,20 @@ const resolveSourceUse = Effect.fn('Privacy.resolveSourceUse')(function* resolve
     request.source !== null
   ) {
     const active = yield* services.authorizations(request.source);
+    const route = readVerifiedGatewayRouteScope(scope);
+    if (route?.routeKey === 'adminCustomers' && route.nativeReadReceiver !== undefined) {
+      if (!customerPageReadMatches(route, request, scope)) {
+        return missing('NO_CONTEXT');
+      }
+      return yield* resolveStandingUse(
+        request,
+        scope,
+        services,
+        evaluatedAt,
+        active,
+        route.nativeReadReceiver.originalPrincipalId,
+      );
+    }
     // A governed route remains governed after revocation. A signed personal Symmy call never consults exact contexts,
     // even before the first grant.
     if (
