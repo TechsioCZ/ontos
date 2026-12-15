@@ -24768,7 +24768,7 @@
                                   }
                                 ]
                               },
-                              "target": {
+                              "exactTarget": {
                                 "anyOf": [
                                   {
                                     "type": "object",
@@ -24833,7 +24833,8 @@
                                     ],
                                     "additionalProperties": false
                                   }
-                                ]
+                                ],
+                                "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                               }
                             },
                             "required": [
@@ -26060,7 +26061,7 @@
                                       }
                                     ]
                                   },
-                                  "target": {
+                                  "exactTarget": {
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -26125,7 +26126,8 @@
                                         ],
                                         "additionalProperties": false
                                       }
-                                    ]
+                                    ],
+                                    "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                                   }
                                 },
                                 "required": [
@@ -26643,7 +26645,7 @@
                                             }
                                           ]
                                         },
-                                        "target": {
+                                        "exactTarget": {
                                           "anyOf": [
                                             {
                                               "type": "object",
@@ -26708,7 +26710,8 @@
                                               ],
                                               "additionalProperties": false
                                             }
-                                          ]
+                                          ],
+                                          "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                                         }
                                       },
                                       "required": [

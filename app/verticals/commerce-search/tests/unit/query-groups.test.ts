@@ -1129,8 +1129,8 @@ describe('commerce discovery groups', () => {
       expect(exactHits(yield* read('RED-01'))).toEqual([
         {
           ...hit,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       expect(exactHits(yield* read('OLD-01'))).toEqual([
@@ -1140,8 +1140,8 @@ describe('commerce discovery groups', () => {
       expect(exactHits(yield* read(packageSku))).toEqual([
         {
           ...hit,
+          exactTarget: optionTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
-          targetHint: optionTarget,
         },
       ]);
       expect(exactHits(yield* read(packageGtin))).toEqual([
@@ -1162,7 +1162,35 @@ describe('commerce discovery groups', () => {
     }),
   );
 
-  it.effect('releases a code reason only for an actual Catalog MATCH grant and a hint only for a shown target', () =>
+  it.effect('keeps the same Current SKU choice in Full Search and suggestions, but not for a prefix', () =>
+    Effect.gen(function* exactNavigation() {
+      const { context, options, provide } = yield* fixture({ patch: disabledOptions, withVariants: true });
+      const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
+      const option = { kind: 'package_option', packageDefinitionRef: packageOptionRef, variantRef: redVariant };
+      for (const [text, exactTarget] of [
+        ['RED-01', publicRedTarget],
+        [packageSku, option],
+      ] as const) {
+        const request = { languageTag, query: text };
+        const hits = [
+          { ...product, exactTarget, matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }] },
+        ];
+        const full = yield* provide(runFullSearch(request, options, context));
+        expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+        expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+          groups: [{ group: 'PRODUCTS', hits }],
+          state: 'suggestions',
+        });
+      }
+      const prefix = yield* provide(runSuggestions({ languageTag, query: 'PACK-1' }, options, context));
+      expect(prefix).toEqual({
+        groups: [{ group: 'PRODUCTS', hits: [{ ...product, matchReasons: [] }] }],
+        state: 'suggestions',
+      });
+    }),
+  );
+
+  it.effect('releases a code reason only for a Catalog MATCH grant and an exact target only for a shown choice', () =>
     Effect.gen(function* checkCodeGrants() {
       const read = Effect.fnUntraced(function* readCode(codeScenario: CodeScenario | undefined, text: string) {
         const { context, listingOptions, provide } = yield* fixture(
@@ -1173,20 +1201,20 @@ describe('commerce discovery groups', () => {
       });
       const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
       const optionTarget = { kind: 'package_option', packageDefinitionRef: packageOptionRef, variantRef: redVariant };
-      // LOOKUP + MATCH + DISPLAY: the reason, and the shown target as the selectable hint.
+      // LOOKUP + MATCH + DISPLAY: the reason, and the exact selectable target.
       expect(yield* read(undefined, 'RED-01')).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
-      // LOOKUP + DISPLAY: the exact hit stays, with neither a reason nor an indirectly derived hint.
+      // LOOKUP + DISPLAY: the exact hit stays, with neither a reason nor an indirectly derived target.
       expect(yield* read('lookup', 'RED-01')).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', packageSku)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', 'OLD-01')).toEqual([{ ...product, matchReasons: [] }]);
-      // A target that may not be shown is neither disclosed nor offered as a hint.
+      // A target that may not be shown is not released for exact navigation.
       expect(yield* read('hidden-target', 'RED-01')).toEqual([
         { ...product, matchReasons: [{ codeKind: 'sku', kind: 'current_code' }] },
       ]);
@@ -1199,20 +1227,20 @@ describe('commerce discovery groups', () => {
       ]);
       expect(yield* read('hidden-target', 'OLD-01')).toEqual([]);
       // A competing, undisplayable Variant whose SKU is spelled like the GTIN makes the probe ambiguous:
-      // the hit stays, with no reason and no hint; the unique SKU of the same fixture keeps its reason.
+      // the hit stays, with no reason and no exact target; the unique SKU of the same fixture keeps its reason.
       expect(yield* read('ambiguous', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('ambiguous', 'RED-01')).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       expect(yield* read(undefined, packageSku)).toEqual([
         {
           ...product,
+          exactTarget: optionTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
-          targetHint: optionTarget,
         },
       ]);
     }),
@@ -1407,8 +1435,8 @@ describe('commerce discovery groups', () => {
       expect(exact.state === 'results' && 'appliedSort' in exact ? exact.products.hits : undefined).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       // A nonmatching code of the same length is a released, verified zero, never a match of everything.
@@ -1493,7 +1521,7 @@ describe('commerce discovery groups', () => {
         state: 'results',
       });
       expect(result.state === 'results' && 'appliedSort' in result && result.products.hits[0]).not.toHaveProperty(
-        'targetHint',
+        'exactTarget',
       );
     }),
   );

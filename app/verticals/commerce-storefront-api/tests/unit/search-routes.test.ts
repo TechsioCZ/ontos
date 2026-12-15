@@ -74,6 +74,7 @@ const frozenMillis = 1_700_000_000_000;
 const maxBodyBytes = 1024;
 const locale = 'cs-CZ';
 const tenantId = '50000000-0000-4000-8000-000000000001';
+const foreignTenant = '50000000-0000-4000-8000-000000000002';
 const productId = '10000000-0000-4000-8000-000000000001';
 const variantId = '10000000-0000-4000-8000-000000000002';
 const brandId = '10000000-0000-4000-8000-000000000003';
@@ -915,6 +916,22 @@ const publicProduct = {
   name: 'Drill',
   productId,
 };
+const productAnswer = (route: SearchRouteKey, hit: Schema.JsonObject) => {
+  const hits = [hit];
+  if (route === 'search.suggestions') {
+    return searchAnswer({ groups: [{ group: 'PRODUCTS', hits }], state: 'suggestions' });
+  }
+  return searchAnswer(
+    route === 'search.list'
+      ? { appliedSort: 'RELEVANCE', products: { hits }, state: 'results' }
+      : {
+          categories: { state: 'disabled' },
+          content: { state: 'disabled' },
+          products: { hits, state: 'ready' },
+          state: 'results',
+        },
+  );
+};
 const categoryHit = {
   identity: { categoryRef: catalogRef('product-category', categoryId), kind: 'category' },
   title: 'Drills',
@@ -943,6 +960,74 @@ const ownerOnly = [
 ];
 
 describe('Commerce Search routes: the answer', () => {
+  it.effect.each(searchRouteKeys)('preserves only the exact choice released by Search (%s)', (route) =>
+    Effect.gen(function* exactChoice() {
+      const edge = yield* makeEdge();
+      const variant = { kind: 'variant', variantRef };
+      const code = { codeKind: 'sku', kind: 'current_code', target: variant };
+      const match = { code: 'SKU', historical: false, kind: 'code' };
+      for (const [choice, navigation] of [
+        [{ exactTarget: variant, matchReasons: [code] }, { exactTarget: { kind: 'variant', variantId } }],
+        [
+          { exactTarget: packageOption, matchReasons: [{ ...code, target: packageOption }] },
+          { exactTarget: { kind: 'package', packageId, variantId } },
+        ],
+        // A disclosed reason alone is not a request for exact navigation.
+        [{ matchReasons: [code] }, {}],
+      ] as const) {
+        edge.owners.answers.search = productAnswer(route, { ...productHit, ...choice });
+        const answer = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
+        expect(answer.status).toBe(200);
+        const items = [{ matches: [match], name: 'Drill', productId, ...navigation }];
+        const expected = {
+          'search.full': {
+            categories: { state: 'disabled' },
+            content: { state: 'disabled' },
+            products: { items },
+            state: 'results',
+          },
+          'search.list': { items, sort: 'RELEVANCE', state: 'results' },
+          'search.suggestions': { groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' },
+        };
+        expect(JSON.parse(answer.text)).toEqual(expected[route]);
+      }
+    }),
+  );
+
+  it.effect.each(searchRouteKeys)('refuses a substituted exact target instead of returning the Product (%s)', (route) =>
+    Effect.gen(function* wrongChoice() {
+      const edge = yield* makeEdge();
+      const matchReasons = [{ codeKind: 'sku', kind: 'current_code', target: packageOption }];
+      for (const exactTarget of [
+        { kind: 'variant', variantRef },
+        { ...packageOption, variantRef: catalogRef('variant', secondVariantId) },
+        { ...packageOption, variantRef: { ...variantRef, tenantId: foreignTenant } },
+      ]) {
+        edge.owners.answers.search = productAnswer(route, { ...productHit, exactTarget, matchReasons });
+        const answer = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
+        expect([answer.status, problemCode(answer.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        expect(answer.text).not.toContain(productId);
+      }
+    }),
+  );
+
+  it.effect.each(searchRouteKeys)('refuses a coherent Product and exact target from another Tenant (%s)', (route) =>
+    Effect.gen(function* foreignProduct() {
+      const edge = yield* makeEdge();
+      const exactTarget = { kind: 'variant', variantRef: { ...variantRef, tenantId: foreignTenant } };
+      edge.owners.answers.search = productAnswer(route, {
+        ...productHit,
+        exactTarget,
+        identity: { kind: 'product', productRef: { ...productRef, tenantId: foreignTenant } },
+        matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }],
+      });
+      const answer = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
+      expect(answer.status).toBe(503);
+      expect(problemCode(answer.text)).toBe('SEARCH_UNAVAILABLE');
+      expect(answer.text).not.toContain(variantId);
+    }),
+  );
+
   it.effect.each(['search.list', 'search.full'] as const)(
     'refuses a continuation Search no longer serves as SEARCH_RESTART_REQUIRED (%s)',
     (routeKey) =>
@@ -1027,13 +1112,13 @@ describe('Commerce Search routes: the answer', () => {
         products: {
           hits: [
             {
+              exactTarget: packageOption,
               identity: { kind: 'product', productRef },
               matchReasons: [
                 { codeKind: 'sku', kind: 'current_code', target: packageOption },
                 { codeKind: 'sku', kind: 'historical_code', originalTarget: packageOption },
                 { filter: 'brand', kind: 'applied_filter' },
               ],
-              targetHint: packageOption,
               title: 'Drill',
             },
             {
@@ -1083,6 +1168,7 @@ describe('Commerce Search routes: the answer', () => {
         },
         items: [
           {
+            exactTarget: { kind: 'package', packageId, variantId },
             matches: [
               { code: 'SKU', historical: false, kind: 'code' },
               { code: 'SKU', historical: true, kind: 'code' },
@@ -1090,7 +1176,6 @@ describe('Commerce Search routes: the answer', () => {
             ],
             name: 'Drill',
             productId,
-            target: { kind: 'package', packageId, variantId },
           },
           {
             matches: [{ field: 'VARIANT_AXIS_VALUE', kind: 'text', mechanism: 'PREFIX' }],

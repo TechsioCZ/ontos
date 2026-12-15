@@ -226,22 +226,22 @@ const filterMatch = Schema.Struct({
 export const StorefrontSearchMatchSchema = Schema.Union([textMatch, codeMatch, filterMatch]);
 export type StorefrontSearchMatch = typeof StorefrontSearchMatchSchema.Type;
 
-/**
- * The one Variant, or selectable package of a Variant, a match names unambiguously. It is a hint for opening the
- * Product, never a selection or a purchase grant.
- */
-export const StorefrontSearchTargetSchema = Schema.Union([
+export const StorefrontSearchExactTargetSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('variant'), variantId }),
   Schema.Struct({ kind: Schema.Literal('package'), packageId, variantId }),
-]);
-export type StorefrontSearchTarget = typeof StorefrontSearchTargetSchema.Type;
+]).annotate({
+  description:
+    'Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant.',
+});
+export type StorefrontSearchExactTarget = typeof StorefrontSearchExactTargetSchema.Type;
 
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
-  target: Schema.optionalKey(StorefrontSearchTargetSchema),
+  /** Omission requests the Product alone; clients must not infer a choice from matches. */
+  exactTarget: Schema.optionalKey(StorefrontSearchExactTargetSchema),
 });
 export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 

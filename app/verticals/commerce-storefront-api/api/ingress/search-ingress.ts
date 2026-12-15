@@ -21,6 +21,7 @@ import type {
   StorefrontSearchAttributeValue,
   StorefrontSearchCategory,
   StorefrontSearchContent,
+  StorefrontSearchExactTarget,
   StorefrontSearchFacet,
   StorefrontSearchFacetValue,
   StorefrontSearchFacets,
@@ -31,7 +32,6 @@ import type {
   StorefrontSearchSort,
   StorefrontSearchSuggestionsRequest,
   StorefrontSearchSuggestionsResponse,
-  StorefrontSearchTarget,
 } from '@app/commerce-storefront-api-contracts/search';
 import type { DiscoveryProductHit } from '@app/commerce-search-contracts/domain/discovery-result';
 import type { FacetGroup, FacetKey, FacetValue } from '@app/commerce-search-contracts/domain/facets';
@@ -51,7 +51,7 @@ import type {
   StorefrontSuggestionsRequest,
   StorefrontSuggestionsResponse,
 } from '@app/commerce-search-contracts/domain/storefront-search';
-import type { TargetHint } from '@app/commerce-search-contracts/domain/target-hint';
+import type { ExactTarget } from '@app/commerce-search-contracts/domain/target-hint';
 import { StorefrontProductSearchRequestSchema as SearchListingRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { executeStorefrontProductSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-product-search/client';
 import { StorefrontSearchRequestSchema as SearchFullRequestSchema } from '@app/commerce-search-contracts/storefront-search';
@@ -61,7 +61,7 @@ import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-c
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Record, Schema } from 'effect';
+import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Predicate, Record, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -209,7 +209,7 @@ const textMechanisms = {
 const codeKinds = { gtin: 'GTIN', sku: 'SKU' } as const;
 const filterKinds = { attribute: 'ATTRIBUTE', brand: 'BRAND', category: 'CATEGORY' } as const;
 
-/** Why a Product matched, without the Variant or code target it names: `target` states the one unambiguous target. */
+/** Reasons explain the match, but only the separately released exactTarget can request a preselection. */
 const projectMatch = (reason: MatchReason): StorefrontSearchMatch =>
   Match.value(reason).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -239,8 +239,8 @@ const projectMatches = (reasons: readonly MatchReason[]): readonly StorefrontSea
   ).values(),
 ];
 
-const projectTarget = (hint: TargetHint): StorefrontSearchTarget =>
-  Match.value(hint).pipe(
+const projectExactTarget = (target: ExactTarget): StorefrontSearchExactTarget =>
+  Match.value(target).pipe(
     Match.discriminatorsExhaustive('kind')({
       package_option: ({ packageDefinitionRef, variantRef }) => ({
         kind: 'package' as const,
@@ -252,15 +252,15 @@ const projectTarget = (hint: TargetHint): StorefrontSearchTarget =>
   );
 
 const projectProduct = ({
+  exactTarget,
   identity,
   matchReasons,
-  targetHint,
   title,
 }: DiscoveryProductHit): StorefrontSearchProduct => ({
+  ...stated('exactTarget', exactTarget === undefined ? undefined : projectExactTarget(exactTarget)),
   matches: projectMatches(matchReasons),
   name: title,
   productId: identity.productRef.resourceId,
-  ...stated('target', targetHint === undefined ? undefined : projectTarget(targetHint)),
 });
 
 const projectCategory = ({ identity, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
@@ -276,12 +276,25 @@ const projectContent = ({ identity, title }: CommerceSearchContentHit): Storefro
 });
 
 type ProductPage = Extract<StorefrontListingResponse, { readonly state: 'results' }>['products'];
+type SearchProjectionContext = Pick<StorefrontChannelRequestContext, 'refuse' | 'tenantId'>;
 
-const projectProductPage = ({ hits, next, total }: ProductPage) => ({
-  items: hits.map(projectProduct),
-  ...stated('nextCursor', next),
-  ...stated('total', total?.value),
-});
+/** Search binds each target to its Product's Tenant. Bind that Tenant to the token before dropping the references. */
+const projectProducts = (
+  hits: readonly DiscoveryProductHit[],
+  channel: SearchProjectionContext,
+): Effect.Effect<readonly StorefrontSearchProduct[], Effect.Error<ReturnType<typeof channel.refuse>>> =>
+  hits.every(({ identity }) => identity.productRef.tenantId === channel.tenantId)
+    ? Effect.succeed(hits.map(projectProduct))
+    : refuseOwnerFailure(channel, searchUnavailable);
+
+const projectProductPage = ({ hits, next, total }: ProductPage, channel: SearchProjectionContext) =>
+  projectProducts(hits, channel).pipe(
+    Effect.map((items) => ({
+      items,
+      ...stated('nextCursor', next),
+      ...stated('total', total?.value),
+    })),
+  );
 
 const projectFacetKey = (key: FacetKey) =>
   Match.value(key).pipe(
@@ -336,19 +349,21 @@ const disabled = { state: 'disabled' } as const;
 /** Search's Product search answer, field by field; a stale continuation is the declared restart refusal. */
 export const projectProductSearchAnswer = (
   answer: StorefrontListingResponse,
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  channel: SearchProjectionContext,
 ): Effect.Effect<StorefrontProductSearchResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
       results: ({ appliedSort, facets, products, state }) =>
-        Effect.succeed({
-          ...projectProductPage(products),
-          ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
-          sort: publicSorts[appliedSort],
-          state,
-        }),
+        projectProductPage(products, channel).pipe(
+          Effect.map((page) => ({
+            ...page,
+            ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
+            sort: publicSorts[appliedSort],
+            state,
+          })),
+        ),
     }),
   );
 
@@ -365,40 +380,54 @@ const projectGroup =
 /** Search's Full Search answer, field by field; a group turned off stays a typed `disabled` state. */
 export const projectSearchAnswer = (
   answer: StorefrontFullSearchResponse,
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  channel: SearchProjectionContext,
 ): Effect.Effect<StorefrontSearchResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
       results: ({ categories, content, products, state }) =>
-        Effect.succeed({
-          categories: projectGroup(projectCategory)(categories),
-          content: projectGroup(projectContent)(content),
-          products: projectProductPage(products),
-          state,
-        }),
+        projectProductPage(products, channel).pipe(
+          Effect.map((page) => ({
+            categories: projectGroup(projectCategory)(categories),
+            content: projectGroup(projectContent)(content),
+            products: page,
+            state,
+          })),
+        ),
+    }),
+  );
+
+type SuggestionGroup = Extract<StorefrontSuggestionsResponse, { state: 'suggestions' }>['groups'][number];
+
+type ProjectedGroup = Extract<StorefrontSearchSuggestionsResponse, { state: 'suggestions' }>['groups'][number];
+
+const projectSuggestionGroup = (
+  group: SuggestionGroup,
+  channel: SearchProjectionContext,
+): Effect.Effect<ProjectedGroup, Effect.Error<ReturnType<typeof channel.refuse>>> =>
+  Match.value(group).pipe(
+    Match.discriminatorsExhaustive('group')({
+      CATEGORIES: ({ group: name, hits }) => Effect.succeed({ group: name, items: hits.map(projectCategory) }),
+      CONTENT: ({ group: name, hits }) => Effect.succeed({ group: name, items: hits.map(projectContent) }),
+      PRODUCTS: ({ group: name, hits }) =>
+        projectProducts(hits, channel).pipe(Effect.map((items) => ({ group: name, items }))),
     }),
   );
 
 /** Search's suggestions, field by field, each group once. */
-export const projectSuggestionsAnswer = (answer: StorefrontSuggestionsResponse): StorefrontSearchSuggestionsResponse =>
+export const projectSuggestionsAnswer = (
+  answer: StorefrontSuggestionsResponse,
+  channel: SearchProjectionContext,
+): Effect.Effect<StorefrontSearchSuggestionsResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
-      disabled: () => disabled,
-      empty_query: () => emptyQuery,
-      suggestions: ({ groups, state }) => ({
-        groups: groups.map((group) =>
-          Match.value(group).pipe(
-            Match.discriminatorsExhaustive('group')({
-              CATEGORIES: ({ group: name, hits }) => ({ group: name, items: hits.map(projectCategory) }),
-              CONTENT: ({ group: name, hits }) => ({ group: name, items: hits.map(projectContent) }),
-              PRODUCTS: ({ group: name, hits }) => ({ group: name, items: hits.map(projectProduct) }),
-            }),
-          ),
+      disabled: () => Effect.succeed(disabled),
+      empty_query: () => Effect.succeed(emptyQuery),
+      suggestions: ({ groups, state }) =>
+        Effect.forEach(groups, (group) => projectSuggestionGroup(group, channel), { concurrency: 1 }).pipe(
+          Effect.map((projected) => ({ groups: projected, state })),
         ),
-        state,
-      }),
     }),
   );
 
@@ -438,7 +467,13 @@ const retryAfterKeepingTransport =
         const headers = new globalThis.Headers(init?.headers);
         headers.set(REQUEST_DEADLINE_HEADER, String(boundMillis));
         return yield* Effect.tryPromise({
-          catch: (cause) => new Cause.UnknownError(cause),
+          // A transport error can quote the request body. Client spans export its cause before HTTP mapping.
+          catch: (cause) =>
+            new Cause.UnknownError(
+              Predicate.hasProperty(cause, 'name') && cause.name === 'AbortError'
+                ? 'Search transport aborted'
+                : 'Search transport failed',
+            ),
           try: (signal): PromiseLike<Response> =>
             transport.fetch(input, {
               ...init,
@@ -542,7 +577,9 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
     'search.suggestions',
     executeStorefrontSearchSuggestionsWithAuthorization(question, credential, channel.correlationId, options),
   );
-  return yield* answerable(StorefrontSearchSuggestionsResponseSchema, channel)(projectSuggestionsAnswer(answer));
+  return yield* projectSuggestionsAnswer(answer, channel).pipe(
+    Effect.flatMap(answerable(StorefrontSearchSuggestionsResponseSchema, channel)),
+  );
 });
 
 export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'search', (handlers) =>

@@ -62,7 +62,7 @@ const UndisclosedMemberTextMatchReasonSchema = Schema.Struct({
   variantRef: Schema.optionalKey(Schema.Never),
 });
 
-/** A text match of the Product's own text. It names no Variant, so it never contradicts a hint. */
+/** A match of the Product's own text neither establishes nor contradicts an exact Variant. */
 const ProductTextMatchReasonSchema = Schema.Struct({
   field: Schema.Literals(productFields),
   kind: Schema.Literal(textKind),
