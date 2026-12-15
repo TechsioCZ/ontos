@@ -12,6 +12,7 @@ import {
   executeConfirmVariantCombinationWithAuthorization,
   executeCreateProductCategoryWithAuthorization,
   executeCreateProductWithAuthorization,
+  executeDecideProductTypeUnnecessaryWithAuthorization,
   executeGovernDiscoveryAuthorityWithAuthorization,
   executeGovernVariantAxesWithAuthorization,
   executeSetProductLocalizedFactsWithAuthorization,
@@ -41,6 +42,7 @@ import { AssignSkuResultSchema } from '../../../verticals/catalog/shared/actions
 import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
 import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
 import { CreateProductCategoryResultSchema } from '../../../verticals/catalog/shared/actions/create-product-category.ts';
+import { DecideProductTypeUnnecessaryResultSchema } from '../../../verticals/catalog/shared/actions/decide-product-type-unnecessary.ts';
 import { GovernDiscoveryAuthorityResultSchema } from '../../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared/actions/govern-variant-axes.ts';
 import { SetProductLocalizedFactsResultSchema } from '../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
@@ -272,8 +274,11 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
     return yield* unexpected('update-product');
   }
   return {
-    product: { resourceRef: product.productRef, revision: product.revision },
-    variant: { resourceRef: variant.variantRef, revision: confirmed.variantRevision },
+    axisRevision: axes.axisRevision,
+    sources: {
+      product: { resourceRef: product.productRef, revision: product.revision },
+      variant: { resourceRef: variant.variantRef, revision: confirmed.variantRevision },
+    },
   };
 });
 
@@ -382,8 +387,40 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
     return yield* Effect.fail(new Error('Discovery fixture needs four distinct Catalog identities'));
   }
   // Both localized Products must be candidates. Only Assortment decides which one a Guest can see.
-  const permittedSources = yield* activateMug(act, permitted, discoveryEnglish.permittedTitle);
+  const { axisRevision, sources: permittedSources } = yield* activateMug(
+    act,
+    permitted,
+    discoveryEnglish.permittedTitle,
+  );
   yield* activateMug(act, hidden, discoveryEnglish.hiddenTitle);
+  const action = 'decide-product-type-unnecessary';
+  const { product, variant } = permittedSources;
+  const decision = yield* act(action, DecideProductTypeUnnecessaryResultSchema, (...args) =>
+    executeDecideProductTypeUnnecessaryWithAuthorization(
+      {
+        decisionState: 'CONFIRMED',
+        evidenceRefs,
+        expectedAxisRevision: axisRevision,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: product.revision,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${variant.resourceRef.resourceId}:${variant.revision}`],
+        productRef: product.resourceRef,
+        reason,
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      },
+      ...args,
+    ),
+  );
+  if (
+    !decision.changed ||
+    decision.decisionState !== 'CONFIRMED' ||
+    decision.decisionRevision !== 1 ||
+    !sameProduct(decision.productRef, product.resourceRef)
+  ) {
+    return yield* unexpected(action);
+  }
   const expectedRevision = yield* assignCurrentSku(act, permitted.variantRef, discoveryFormerSku);
   const renamed = yield* act('rename-sku', RenameSkuResultSchema, (...args) =>
     executeRenameSkuWithAuthorization(
@@ -533,7 +570,7 @@ const sameUnitAssignment = Schema.toEquivalence(SetProductUnitTargetDivisibility
 
 export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function* seedPackage(
   access: DiscoveryCatalogAccess,
-  expectedSources: Effect.Success<ReturnType<typeof activateMug>>,
+  expectedSources: Effect.Success<ReturnType<typeof activateMug>>['sources'],
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;

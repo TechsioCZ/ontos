@@ -14,6 +14,7 @@ import { CreateProductTypeActionApi } from '../../../verticals/catalog/shared/ap
 import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
 import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
+import { DecideProductTypeUnnecessaryActionApi } from '../../../verticals/catalog/shared/apis/decide-product-type-unnecessary-action.ts';
 import { GovernProductAttributeApplicabilityActionApi } from '../../../verticals/catalog/shared/apis/govern-product-attribute-applicability-action.ts';
 import { GovernVariantAxesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-axes-action.ts';
 import { ConfirmVariantCombinationActionApi } from '../../../verticals/catalog/shared/apis/confirm-variant-combination-action.ts';
@@ -84,6 +85,7 @@ const actionApis = {
   'create-rule': actionContract(CreateRuleActionApi),
   'create-rule-revision': actionContract(CreateRuleRevisionActionApi),
   'create-variant': actionContract(CreateVariantActionApi),
+  'decide-product-type-unnecessary': actionContract(DecideProductTypeUnnecessaryActionApi),
   'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
   'govern-product-attribute-applicability': actionContract(GovernProductAttributeApplicabilityActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),

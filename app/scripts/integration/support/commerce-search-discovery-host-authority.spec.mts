@@ -46,6 +46,7 @@ const capabilityKeys = [
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.product-type.create',
   'commerce.catalog.product-type.set',
+  'commerce.catalog.product-type-unnecessary.decide',
   'commerce.catalog.product-attribute-applicability.govern',
   'commerce.catalog.product-attribute-values.set',
   'commerce.catalog.product-category.create',

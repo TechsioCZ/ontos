@@ -103,12 +103,14 @@ const activation = (item: typeof permitted) =>
     ['set-product-localized-facts', { changed: true, revision: 1 }],
     ['update-product', item.active],
   ] as const;
+const decision = { changed: true, decisionRevision: 1, decisionState: 'CONFIRMED', productRef: permitted.productRef };
 const receipts = [
   ['create-product-category', category],
   [createProductAction, permitted.created],
   [createProductAction, hidden.created],
   ...activation(permitted),
   ...activation(hidden),
+  ['decide-product-type-unnecessary', decision],
   [assignSkuAction, { revision: 1 }],
   ['rename-sku', { revision: 1 }],
   [authorityAction, { changes }],
@@ -249,6 +251,26 @@ describe('Guest Czech mug Catalog setup', () => {
       }),
   );
 
+  it.effect('confirms no type is needed against the permitted Product’s exact active inventory', () =>
+    Effect.gen(function* confirmInventory() {
+      const { calls, seed } = exercise();
+      yield* seed;
+      expect(calls[13]?.body).toStrictEqual({
+        decisionState: 'CONFIRMED',
+        evidenceRefs,
+        expectedAxisRevision: permitted.axes.axisRevision,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: permitted.active.product.revision,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${permitted.variantRef.resourceId}:${permitted.confirmed.variantRevision}`],
+        productRef: permitted.productRef,
+        reason,
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      });
+    }),
+  );
+
   it.effect('renames the permitted Variant SKU before granting lookup, explanation and navigation', () =>
     Effect.gen(function* seedSku() {
       const { calls, seed } = exercise();
@@ -300,15 +322,19 @@ describe('Guest Czech mug Catalog setup', () => {
     ['an unchanged English title', 6, { changed: false, revision: 1 }],
     ['a noninitial hidden English revision', 11, { changed: true, revision: 2 }],
     ['the wrong Product on activation', 7, hidden.active],
-    ['a noninitial SKU revision', 13, { revision: 2 }],
-    ['a noninitial renamed SKU revision', 14, { revision: 2 }],
+    ['an unchanged decision', 13, { ...decision, changed: false }],
+    ['a revoked decision', 13, { ...decision, decisionState: 'REVOKED' }],
+    ['a later decision', 13, { ...decision, decisionRevision: 2 }],
+    ['a hidden Product decision', 13, { ...decision, productRef: hidden.productRef }],
+    ['a noninitial SKU revision', 14, { revision: 2 }],
+    ['a noninitial renamed SKU revision', 15, { revision: 2 }],
     [
       'an unexpected rename target',
-      14,
+      15,
       { revision: 1, target: { kind: 'VARIANT', tenantId, variantId: hidden.variantRef.resourceId } },
     ],
-    ['a partial authority batch', 15, { changes: changes.slice(1) }],
-    ['duplicate grants', 15, { changes: changes.map(() => changes[0]) }],
+    ['a partial authority batch', 16, { changes: changes.slice(1) }],
+    ['duplicate grants', 16, { changes: changes.map(() => changes[0]) }],
   ] as const) {
     it.effect(`stops at ${label}`, () =>
       Effect.gen(function* rejectReceipt() {
@@ -341,11 +367,11 @@ describe('Guest Czech mug Catalog setup', () => {
         },
         { status: 409 },
       );
-      const { calls, seed } = exercise({ at: 13, reply });
+      const { calls, seed } = exercise({ at: 14, reply });
       expect((yield* Effect.flip(seed)).message).toBe(
         'Discovery fixture assign-sku: HTTP 409 (AssignSkuActionConflictProblem/sku_action_conflict)',
       );
-      expect(calls).toHaveLength(14);
+      expect(calls).toHaveLength(15);
     }),
   );
 });
