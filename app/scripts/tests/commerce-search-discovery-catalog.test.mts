@@ -7,6 +7,7 @@ import {
   seedDiscoveryCategories,
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
+  seedDiscoveryPrivateDefinition,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import {
@@ -16,6 +17,8 @@ import {
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
 const reason = 'D24 Guest Czech Mug discovery';
+const evidenceRefs = ['fixture:guest-czech-mug:1'];
+const unexpectedReceipt = 'unexpected owner receipt';
 const createProductAction = 'create-product';
 const authorityAction = 'govern-discovery-authority';
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -305,9 +308,30 @@ describe('Guest Czech result limit', () => {
   const products = discoveryLimitCorpus.products.map((name, index) =>
     mug(name, fixtureId(index * 2), fixtureId(index * 2 + 1)),
   );
+  const attributeDefinitionRef = {
+    moduleId: 'commerce.catalog',
+    resourceId: fixtureId(80),
+    resourceType: 'commerce.catalog.attribute-definition',
+    tenantId,
+  } as const;
+  const productTypeRef = ref('product-type', fixtureId(81));
+  const productRef = ref('product', fixtureId(0));
+  const assigned = { currentProductTypeRef: productTypeRef, productRef, revision: 2, unresolvedProductRefs: [] };
+  const applicability = { attributeDefinitionRef, productLevel: true, productRef, revision: 1, variantLevel: false };
+  const values = { attributeValueSetId: fixtureId(82), revision: 1, state: 'SET' };
+  const seedLimits = (access: Parameters<typeof seedDiscoveryCatalog>[0]) =>
+    seedDiscoveryLimitProducts(access, attributeDefinitionRef, '0');
   const replies = [
     ...products.map(({ created }) => [createProductAction, created] as const),
-    ...products.slice(0, 1).flatMap(activation),
+    ['create-product-type', { productTypeRef, revision: 1 }] as const,
+    ['set-product-type', assigned] as const,
+    ['govern-product-attribute-applicability', applicability] as const,
+    ['set-product-attribute-values', values] as const,
+    ...products
+      .slice(0, 1)
+      .flatMap((item) =>
+        activation({ ...item, active: { changed: true, product: { ...item.active.product, revision: 3 } } }),
+      ),
     ['assign-sku', { revision: 1 }] as const,
     ...products.slice(1).flatMap(activation),
   ];
@@ -316,35 +340,75 @@ describe('Guest Czech result limit', () => {
     'returns six ordered Product IDs and assigns only the first Variant a SKU without granting disclosure',
     () =>
       Effect.gen(function* seedLimit() {
-        const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies);
+        const { calls, seed } = exerciseSeed(seedLimits, replies);
         expect(products).toHaveLength(6);
-        expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
+        expect(yield* seed).toStrictEqual(products.map((item) => item.productRef.resourceId));
         expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
-        expect(calls[10]?.body).toStrictEqual({
+        const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
+        expect(calls.slice(6, 10).map(({ body }) => body)).toStrictEqual([
+          { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
+          {
+            expectedProductRevision: 1,
+            impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
+            nextProductTypeRef: productTypeRef,
+            productRef,
+            reason,
+          },
+          { ...basis, productLevel: true, variantLevel: false },
+          {
+            ...basis,
+            classification: { evidenceRefs, kind: 'EVIDENCED_CORRECTION', reason },
+            values: [{ kind: 'TEXT', text: 'Privátníobklad' }],
+          },
+        ]);
+        expect(calls[14]?.body).toStrictEqual({
           code: 'ARCHIVEX92741',
-          evidenceRefs: ['fixture:guest-czech-mug:1'],
+          evidenceRefs,
           expectedRevision: 0,
           reason,
           target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
         });
-        expect(calls[10]?.headers.get('authorization')).toBe('Bearer catalog-tenant-11');
-        for (const [index, { name, productRef }] of products.entries()) {
+        expect(calls[14]?.headers.get('authorization')).toBe('Bearer catalog-tenant-15');
+        for (const [index, { name, productRef: currentRef }] of products.entries()) {
           expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-          const start = products.length + index * 4 + (index === 0 ? 0 : 1);
-          expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
-          expect(calls[start + 3]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
+          const start = products.length + 4 + index * 4 + (index === 0 ? 0 : 1);
+          expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef: currentRef });
+          expect(calls[start + 3]?.body).toMatchObject({
+            expectedRevision: index === 0 ? 2 : 1,
+            productRef: currentRef,
+            targetLifecycle: 'ACTIVE',
+          });
         }
       }),
   );
 
+  for (const [label, at, body] of [
+    ['foreign type', 6, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
+    ['stale assignment', 7, { ...assigned, revision: 1 }],
+    ['unresolved Product', 7, { ...assigned, unresolvedProductRefs: [productRef] }],
+    ['wrong type', 7, { ...assigned, currentProductTypeRef: ref('product-type', fixtureId(84)) }],
+    ['Variant applicability', 8, { ...applicability, variantLevel: true }],
+    ['another definition', 8, { ...applicability, attributeDefinitionRef: ref('attribute-definition', fixtureId(85)) }],
+    ['removed value', 9, { ...values, state: 'REMOVED' }],
+    ['later value', 9, { ...values, revision: 2 }],
+  ] as const) {
+    it.effect(`stops before activation on ${label}`, () =>
+      Effect.gen(function* rejectAttribute() {
+        const { calls, seed } = exerciseSeed(seedLimits, replies, { at, reply: Response.json(body) });
+        expect((yield* Effect.flip(seed)).message).toContain(unexpectedReceipt);
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
+
   it.effect('stops before activating the next control on a noninitial SKU receipt', () =>
     Effect.gen(function* rejectControlSku() {
-      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
-        at: 10,
+      const { calls, seed } = exerciseSeed(seedLimits, replies, {
+        at: 14,
         reply: Response.json({ revision: 2 }),
       });
       expect((yield* Effect.flip(seed)).message).toBe('Discovery fixture assign-sku: unexpected owner receipt');
-      expect(calls).toHaveLength(11);
+      expect(calls).toHaveLength(15);
     }),
   );
 
@@ -356,7 +420,7 @@ describe('Guest Czech result limit', () => {
     it.effect(`rejects a ${label} on the last receipt before activation`, () =>
       Effect.gen(function* rejectDuplicate() {
         const duplicate = mug(discoveryLimitCorpus.products[5], productId, variantId);
-        const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
+        const { calls, seed } = exerciseSeed(seedLimits, replies, {
           at: 5,
           reply: Response.json(duplicate.created),
         });
@@ -482,7 +546,7 @@ describe('Guest package GTIN', () => {
     it.effect(`rejects a mismatched ${fault} receipt`, () =>
       Effect.gen(function* rejectPackage() {
         const { calls, seed } = exercisePackage(fault);
-        expect((yield* Effect.flip(seed)).message).toContain('unexpected owner receipt');
+        expect((yield* Effect.flip(seed)).message).toContain(unexpectedReceipt);
         expect(calls).toHaveLength(count);
       }),
     );
@@ -566,7 +630,7 @@ describe('Guest Czech categories', () => {
           target: { ...target, resourceId, resourceType, scope: 'B2C_GUEST_DISCOVERY', tenantId },
           use,
         },
-        evidenceRefs: ['fixture:guest-czech-mug:1'],
+        evidenceRefs,
         expectedRevision: 0,
         kind: 'FIELD_GRANT',
       });
@@ -622,8 +686,48 @@ describe('Guest Czech categories', () => {
     it.effect(`rejects ${label}`, () =>
       Effect.gen(function* rejectRoot() {
         const { calls, seed } = exerciseCategories({ at, reply: Response.json(body) });
-        expect((yield* Effect.flip(seed)).message).toContain('unexpected owner receipt');
+        expect((yield* Effect.flip(seed)).message).toContain(unexpectedReceipt);
         expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
+});
+
+describe('Private Product Attribute Definition', () => {
+  const action = 'create-attribute-definition';
+  const definition = ref('attribute-definition', fixtureId(80));
+  const exerciseDefinition = (attributeDefinitionRef = definition, revision = 1) =>
+    exerciseSeed(seedDiscoveryPrivateDefinition, [[action, { attributeDefinitionRef, revision }]]);
+
+  it.effect('returns only the owner ref without assigning a value or granting discovery rights', () =>
+    Effect.gen(function* seedDefinition() {
+      const { calls, seed } = exerciseDefinition();
+      expect(yield* seed).toStrictEqual(definition);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url.split('/').at(-1)).toBe(action);
+      expect(calls[0]?.headers.get('authorization')).toBe('Bearer catalog-tenant-1');
+      expect(calls[0]?.body).toStrictEqual({
+        label: 'Interníkartonáž',
+        levels: ['PRODUCT'],
+        meaning: 'Internal carton description for the Product',
+        multiplicity: 'SINGLE',
+        reason,
+        specialStates: [],
+        valueKind: 'TEXT',
+      });
+    }),
+  );
+  for (const [label, resource, revision] of [
+    ['foreign tenant', { ...definition, tenantId: fixtureId(81) }, 1],
+    ['wrong type', permitted.productRef, 1],
+    ['noncanonical identity', { ...definition, resourceId: permitted.productRef.resourceId.toUpperCase() }, 1],
+    ['later revision', definition, 2],
+  ] as const) {
+    it.effect(`rejects ${label}`, () =>
+      Effect.gen(function* rejectDefinition() {
+        const { calls, seed } = exerciseDefinition(resource, revision);
+        expect((yield* Effect.flip(seed)).message).toContain(action);
+        expect(calls).toHaveLength(1);
       }),
     );
   }

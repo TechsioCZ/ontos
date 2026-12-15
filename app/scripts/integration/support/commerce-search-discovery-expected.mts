@@ -62,4 +62,5 @@ export const discoveryPrivateFacts = Object.freeze({
   draftTitle: 'Rozpracovaná zirkonelka',
   historicalSku: 'ARCHIVEX92741',
   internalTitle: 'Redakčníkartotéka',
+  privateAttribute: 'Privátníobklad',
 });

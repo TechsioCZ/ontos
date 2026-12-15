@@ -61,7 +61,7 @@ const decode = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       locale: Schema.Literal(language),
-      query: Schema.Literals(['Porcelánové', 'Horní hrnek', 'Kameninová sada']),
+      query: Schema.Literals(['Porcelánové', 'Horní hrnek', 'Kameninová sada', 'Privátníobklad']),
     }),
   ),
   { onExcessProperty: 'error' },
@@ -75,6 +75,7 @@ const search = (query: ReturnType<typeof decode>['query'], suggest: boolean, onl
       content: [],
       products: [],
     },
+    Privátníobklad: { categories: [], content: [], products: [] },
   }[query];
   if (suggest) {
     const group = { group: 'PRODUCTS', items: products.slice(0, onlyProducts ? 1 : 5) };

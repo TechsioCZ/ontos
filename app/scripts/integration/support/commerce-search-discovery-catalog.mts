@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   executeActivatePackageDefinitionWithAuthorization,
   executeAddProductCategoryAssignmentWithAuthorization,
   executeConfirmGtinWithAuthorization,
+  executeCreateAttributeDefinitionWithAuthorization,
   executeCreatePackageDefinitionWithAuthorization,
   executeCreateProductUnitWithAuthorization,
   executeAssignSkuWithAuthorization,
@@ -13,6 +14,10 @@ import {
   executeGovernDiscoveryAuthorityWithAuthorization,
   executeGovernVariantAxesWithAuthorization,
   executeSetProductLocalizedFactsWithAuthorization,
+  executeCreateProductTypeWithAuthorization,
+  executeSetProductTypeWithAuthorization,
+  executeGovernProductAttributeApplicabilityWithAuthorization,
+  executeSetProductAttributeValuesWithAuthorization,
   executeUpdateProductWithAuthorization,
 } from '@app/catalog/api/client';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
@@ -23,6 +28,7 @@ import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { ActivatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/activate-package-definition.ts';
 import { AddProductCategoryAssignmentResultSchema } from '../../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import { CreateAttributeDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-attribute-definition.ts';
 import { CreatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-package-definition.ts';
 import { CreateProductUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-product-unit.ts';
 import { AssignSkuResultSchema } from '../../../verticals/catalog/shared/actions/assign-sku.ts';
@@ -32,8 +38,15 @@ import { CreateProductCategoryResultSchema } from '../../../verticals/catalog/sh
 import { GovernDiscoveryAuthorityResultSchema } from '../../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared/actions/govern-variant-axes.ts';
 import { SetProductLocalizedFactsResultSchema } from '../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
+import { CreateProductTypeResultSchema } from '../../../verticals/catalog/shared/actions/create-product-type.ts';
+import { SetProductTypeResultSchema } from '../../../verticals/catalog/shared/actions/set-product-type.ts';
+import { GovernProductAttributeApplicabilityResultSchema } from '../../../verticals/catalog/shared/actions/govern-product-attribute-applicability.ts';
+import { SetProductAttributeValuesResultSchema } from '../../../verticals/catalog/shared/actions/set-product-attribute-values.ts';
 import { UpdateProductResultSchema } from '../../../verticals/catalog/shared/actions/update-product.ts';
-import { DiscoveryResourceIdSchema } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
+import {
+  DiscoveryResourceIdSchema,
+  DiscoveryTenantIdSchema,
+} from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
 import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
@@ -90,6 +103,38 @@ const catalogActions =
         }),
       );
     });
+
+export const seedDiscoveryPrivateDefinition = Effect.fn('Discovery.seedPrivateDefinition')(
+  function* seedPrivateDefinition(access: DiscoveryCatalogAccess) {
+    const action = 'create-attribute-definition';
+    const { attributeDefinitionRef, revision } = yield* catalogActions(access)(
+      action,
+      CreateAttributeDefinitionResultSchema,
+      (...args) =>
+        executeCreateAttributeDefinitionWithAuthorization(
+          {
+            label: 'Interníkartonáž',
+            levels: ['PRODUCT'],
+            meaning: 'Internal carton description for the Product',
+            multiplicity: 'SINGLE',
+            reason,
+            specialStates: [],
+            valueKind: 'TEXT',
+          },
+          ...args,
+        ),
+    );
+    if (
+      attributeDefinitionRef.tenantId !== access.tenantId ||
+      !Schema.is(DiscoveryTenantIdSchema)(attributeDefinitionRef.tenantId) ||
+      !isResourceId(attributeDefinitionRef.resourceId) ||
+      revision !== 1
+    ) {
+      return yield* unexpected(action);
+    }
+    return attributeDefinitionRef;
+  },
+);
 
 const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: DiscoveryCatalogAccess, name: string) {
   const act = catalogActions(access);
@@ -317,8 +362,93 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   return ids;
 });
 
+type PrivateDefinition = Effect.Success<ReturnType<typeof seedDiscoveryPrivateDefinition>>;
+// Cart hashes its canonical JSON selection array and rechecks the token at assignment.
+const emptyCartDigest = createHash('sha256').update('[]').digest('hex');
+const sameAssignment = Schema.toEquivalence(SetProductTypeResultSchema);
+const sameApplicability = Schema.toEquivalence(GovernProductAttributeApplicabilityResultSchema);
+
+const setPrivateAttribute = Effect.fn('Discovery.setPrivateAttribute')(function* setPrivateAttribute(
+  act: ReturnType<typeof catalogActions>,
+  mug: Mug,
+  attributeDefinitionRef: PrivateDefinition,
+  generation: string,
+) {
+  const { productRef, revision } = mug;
+  const type = yield* act('create-product-type', CreateProductTypeResultSchema, (...args) =>
+    executeCreateProductTypeWithAuthorization(
+      { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
+      ...args,
+    ),
+  );
+  const { productTypeRef } = type;
+  if (
+    type.revision !== 1 ||
+    productTypeRef.tenantId !== productRef.tenantId ||
+    !isResourceId(productTypeRef.resourceId)
+  ) {
+    return yield* unexpected('create-product-type');
+  }
+  const assigned = yield* act('set-product-type', SetProductTypeResultSchema, (...args) =>
+    executeSetProductTypeWithAuthorization(
+      {
+        expectedProductRevision: revision,
+        impactBasis: `cart:v1:${productRef.tenantId}:${generation}:${emptyCartDigest}`,
+        nextProductTypeRef: productTypeRef,
+        productRef,
+        reason,
+      },
+      ...args,
+    ),
+  );
+  if (
+    !sameAssignment(assigned, {
+      currentProductTypeRef: productTypeRef,
+      productRef,
+      revision: revision + 1,
+      unresolvedProductRefs: [],
+    })
+  ) {
+    return yield* unexpected('set-product-type');
+  }
+  const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
+  const levels = { productLevel: true, variantLevel: false };
+  const applicability = yield* act(
+    'govern-product-attribute-applicability',
+    GovernProductAttributeApplicabilityResultSchema,
+    (...args) => executeGovernProductAttributeApplicabilityWithAuthorization({ ...basis, ...levels }, ...args),
+  );
+  if (
+    applicability.revision !== 1 ||
+    !sameApplicability(applicability, {
+      ...levels,
+      attributeDefinitionRef,
+      productRef,
+      revision: applicability.revision,
+    })
+  ) {
+    return yield* unexpected('govern-product-attribute-applicability');
+  }
+  const value = yield* act('set-product-attribute-values', SetProductAttributeValuesResultSchema, (...args) =>
+    executeSetProductAttributeValuesWithAuthorization(
+      {
+        ...basis,
+        classification: { evidenceRefs, kind: 'EVIDENCED_CORRECTION', reason },
+        values: [{ kind: 'TEXT', text: discoveryPrivateFacts.privateAttribute }],
+      },
+      ...args,
+    ),
+  );
+  if (value.revision !== 1 || value.state !== 'SET' || !isResourceId(value.attributeValueSetId)) {
+    return yield* unexpected('set-product-attribute-values');
+  }
+  return { ...mug, revision: assigned.revision };
+});
+
 export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
   access: DiscoveryCatalogAccess,
+  definitionRef: PrivateDefinition,
+  generation: string,
 ) {
   const act = catalogActions(access);
   const identities = new Set<string>();
@@ -333,7 +463,8 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     }
   }
   for (const [index, product] of products.entries()) {
-    yield* activateMug(act, product);
+    const draft = index === 0 ? yield* setPrivateAttribute(act, product, definitionRef, generation) : product;
+    yield* activateMug(act, draft);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
     }

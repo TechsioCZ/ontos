@@ -31,12 +31,20 @@ import {
   seedDiscoveryCategories,
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
+  seedDiscoveryPrivateDefinition,
 } from './commerce-search-discovery-catalog.mts';
-import { activateDiscoveryProductsOnly } from './commerce-search-discovery-configuration.mts';
+import {
+  activateDiscoveryProductsOnly,
+  rejectDiscoveryPrivatePolicy,
+} from './commerce-search-discovery-configuration.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import { startDiscoveryCursor, verifyDiscoveryRevocation } from './commerce-search-discovery-cursor.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
-import { runDiscoveryGroups, runDiscoveryProductsOnly } from './commerce-search-discovery-groups.mts';
+import {
+  runDiscoveryGroups,
+  runDiscoveryProductsOnly,
+  verifyDiscoveryPolicyIsolation,
+} from './commerce-search-discovery-groups.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage, verifyDiscoveryGtinAttribution } from './commerce-search-discovery-gtin-evidence.mts';
 import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
@@ -230,7 +238,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
   }
   const catalog = yield* seedDiscoveryCatalog(access);
-  const limitProductIds = yield* seedDiscoveryLimitProducts(access);
+  const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
+  const limitProductIds = yield* seedDiscoveryLimitProducts(access, definitionRef, population.generation);
   const packaging = yield* seedDiscoveryPackage(access, catalog);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
@@ -322,9 +331,21 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     }),
   });
   const cursor = yield* startDiscoveryCursor(groups);
-  const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, groupsProof, storefrontAppId });
+  const configuration = { ...access, groupsProof, storefrontAppId };
+  const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
+  const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
+    ...configuration,
+    configurationProof,
+    definitionRef,
+  });
+  const policyIsolationProof = yield* verifyDiscoveryPolicyIsolation({
+    ...groups,
+    configurationProof,
+    productsOnlyProof,
+    refusedPolicyProof,
+  });
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.
   yield* verifyDiscoveryGtinAttribution({ ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant });
   // Replacing the Allow invalidates the search population. Do it only after every positive Search read.
@@ -348,6 +369,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     groupsProof,
     gtinProof,
     guestProof,
+    policyIsolationProof,
     privateFactsProof,
     productsOnlyProof,
     projectionRevision,

@@ -15,8 +15,16 @@ import {
 } from '../../search-evidence/schema.mts';
 import { discoveryConfigurationRevision } from './commerce-search-discovery-configuration.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
-import { isDiscoveryGroupsProof, isDiscoveryProductsOnlyProof } from './commerce-search-discovery-groups.mts';
-import type { DiscoveryGroupsProof, DiscoveryProductsOnlyProof } from './commerce-search-discovery-groups.mts';
+import {
+  isDiscoveryGroupsProof,
+  isDiscoveryPolicyIsolationProof,
+  isDiscoveryProductsOnlyProof,
+} from './commerce-search-discovery-groups.mts';
+import type {
+  DiscoveryGroupsProof,
+  DiscoveryPolicyIsolationProof,
+  DiscoveryProductsOnlyProof,
+} from './commerce-search-discovery-groups.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
@@ -49,6 +57,7 @@ export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/N
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
 export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION';
 export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
+export const policyIsolationScenarioKey = 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION';
 export const cursorScenarioKey = 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION';
 export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION';
 export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION';
@@ -72,6 +81,7 @@ const scenarios = {
   invalid: { ...outcomes, key: invalidScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
+  policyIsolation: { ...isolation, key: policyIsolationScenarioKey },
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
@@ -129,6 +139,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
     readonly detailProof: DiscoveryDetailProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
     readonly questionsProof: DiscoveryQuestionsProof;
     readonly retailProof: DiscoveryRetailProof;
@@ -172,6 +183,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'attributedGtin' }
       ))
     | (ProductsOnlyObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
+    | (ProductsOnlyObservation & {
+        readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
+        readonly scenario: 'policyIsolation';
+      })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
@@ -188,6 +203,14 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   }
   if (scenario === 'staffRefusal') {
     return ['permitted', 'operator', 'absentOperator'];
+  }
+  if (scenario === 'policyIsolation') {
+    return [
+      'privateDefinition',
+      'privateAttribute',
+      'permitted',
+      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
+    ];
   }
   if (scenario === 'cursor') {
     return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
@@ -248,6 +271,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   );
   const configRevision =
     input.scenario === 'productsOnly' ||
+    input.scenario === 'policyIsolation' ||
     input.scenario === 'detail' ||
     input.scenario === 'cursor' ||
     input.scenario === 'revoked'
@@ -294,6 +318,39 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(
   return { caseCount: discoveryQuestionCounts[scenario], observations: questionOutcomes[scenario] };
 });
 
+const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
+  input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
+) {
+  if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'policyIsolation') {
+    if (!isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)) {
+      return yield* rejected();
+    }
+    // Four paired questions on both surfaces, before and after the rejected activation.
+    return { caseCount: 16, observations: {} };
+  }
+  if (input.scenario === 'productsOnly') {
+    // Three questions on two surfaces, before and after the activation.
+    return { caseCount: 12, observations: {} };
+  }
+  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'revoked') {
+    if (
+      !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
+      !isDiscoveryRevocationProof(input.revocationProof, input.cursorProof, input.detailProof)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: 3, observations: {} };
+  }
+  // The same Product opens once, then refuses after Assortment replaces its allow decision.
+  return { caseCount: 2, observations: { total: facts.exactSku.visibleProducts.length } };
+});
+
 const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
   input: Exclude<
     Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>,
@@ -329,27 +386,7 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
     // Defaults: all three queries on both routes. Current opens: two queries on both, two GETs and one refusal.
     return { caseCount: input.scenario === 'defaultGroups' ? 6 : 7, observations: {} };
   }
-  if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  if (input.scenario === 'productsOnly') {
-    // Three questions on two surfaces, before and after the activation.
-    return { caseCount: 12, observations: {} };
-  }
-  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
-    return yield* rejected();
-  }
-  if (input.scenario === 'revoked') {
-    if (
-      !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
-      !isDiscoveryRevocationProof(input.revocationProof, input.cursorProof, input.detailProof)
-    ) {
-      return yield* rejected();
-    }
-    return { caseCount: 3, observations: {} };
-  }
-  // The same Product opens once, then refuses after Assortment replaces its allow decision.
-  return { caseCount: 2, observations: { total: facts.exactSku.visibleProducts.length } };
+  return yield* verifyConfiguredAnswers(input);
 });
 
 const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {
@@ -444,6 +481,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
     ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
     ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
+    ['policyIsolation', 'policy-isolation-manifest.json', 'h2-08.jsonl'],
     ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
     ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
     ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],

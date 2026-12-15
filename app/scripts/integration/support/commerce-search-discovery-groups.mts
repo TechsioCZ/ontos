@@ -9,6 +9,11 @@ import {
   StorefrontSearchSuggestionsSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 
+import { isDiscoveryRefusedPolicyProof } from './commerce-search-discovery-configuration.mts';
+import type {
+  DiscoveryConfigurationProof,
+  DiscoveryRefusedPolicyProof,
+} from './commerce-search-discovery-configuration.mts';
 import { verifyDiscoveryContentDetails } from './commerce-search-discovery-content-detail.mts';
 import type { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import {
@@ -52,7 +57,7 @@ interface GroupObservation {
   readonly projectionRevision: string;
 }
 const enabled = new WeakMap<object, GroupObservation>();
-const productsOnly = new WeakMap<object, GroupObservation>();
+const productsOnly = new WeakMap<object, GroupObservation & { readonly answers: readonly GroupAnswer[] }>();
 
 const samePublication = (observation: GroupObservation | undefined, catalog: Catalog, revision: string) =>
   observation?.catalog.deref() === catalog && observation.projectionRevision === revision;
@@ -148,6 +153,9 @@ const expectedGroups = (input: GroupsInput, query: string, groups: Groups, onlyP
   const { categories, content, products } = groups;
   if (query === limitQuery) {
     return completeLimitGroups(input, groups, onlyProducts);
+  }
+  if (query === discoveryPrivateFacts.privateAttribute) {
+    return isDeepStrictEqual(groups, { categories: [], content: [], products: [] });
   }
   if (query === categoryQuery) {
     if (onlyProducts) {
@@ -266,13 +274,19 @@ const ask = Effect.fnUntraced(function* ask(
   if (groups === null || (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts))) {
     return yield* Effect.fail(new Error(`D24 ${route}: unexpected discovery groups`));
   }
-  return groups;
+  return { answer, groups };
 });
 
 const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProducts: boolean) {
-  for (const query of [categoryQuery, facts.title.query, limitQuery]) {
-    const results = yield* ask(input, query, onlyProducts, 'searches');
-    const suggested = yield* ask(input, query, onlyProducts, 'search-suggestions');
+  const answers: GroupAnswer[] = [];
+  const queries = [categoryQuery, facts.title.query, limitQuery];
+  if (onlyProducts) {
+    queries.push(discoveryPrivateFacts.privateAttribute);
+  }
+  for (const query of queries) {
+    const { answer: fullAnswer, groups: results } = yield* ask(input, query, onlyProducts, 'searches');
+    const { answer: suggestedAnswer, groups: suggested } = yield* ask(input, query, onlyProducts, 'search-suggestions');
+    answers.push(fullAnswer, suggestedAnswer);
     if (
       !isDeepStrictEqual(suggested, {
         categories: results.categories.slice(0, 2),
@@ -286,7 +300,7 @@ const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProd
       yield* verifyDiscoveryContentDetails({ ...input, hits: results.content });
     }
   }
-  return { catalog: new WeakRef(input.catalog), projectionRevision: input.projectionRevision };
+  return { answers, catalog: new WeakRef(input.catalog), projectionRevision: input.projectionRevision };
 });
 
 /** A published page without a Current selection and a labelled Category without display grants stay hidden. */
@@ -305,3 +319,42 @@ export const runDiscoveryProductsOnly = Effect.fn('Discovery.runProductsOnly')(f
   productsOnly.set(proof, observation);
   return proof;
 });
+
+const PolicyIsolationProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryPolicyIsolationProof'));
+export type DiscoveryPolicyIsolationProof = typeof PolicyIsolationProof.Type;
+interface PolicyControls {
+  readonly configurationProof: DiscoveryConfigurationProof;
+  readonly productsOnlyProof: DiscoveryProductsOnlyProof;
+}
+const isolated = new WeakMap<object, PolicyControls>();
+export const isDiscoveryPolicyIsolationProof = (proof: typeof Schema.Unknown.Type, controls: PolicyControls) => {
+  const verified = Schema.is(PolicyIsolationProof)(proof) ? isolated.get(proof) : undefined;
+  return (
+    verified?.configurationProof === controls.configurationProof &&
+    verified.productsOnlyProof === controls.productsOnlyProof
+  );
+};
+
+/** A blocked draft is not enough: the current storefront must return the very same ordered answers and totals. */
+export const verifyDiscoveryPolicyIsolation = Effect.fn('Discovery.verifyPolicyIsolation')(
+  function* verifyPolicyIsolation(
+    input: GroupsInput & PolicyControls & { readonly refusedPolicyProof: DiscoveryRefusedPolicyProof },
+  ) {
+    const { configurationProof, productsOnlyProof, refusedPolicyProof } = input;
+    const before = productsOnly.get(productsOnlyProof);
+    if (
+      before === undefined ||
+      !samePublication(before, input.catalog, input.projectionRevision) ||
+      !isDiscoveryRefusedPolicyProof(refusedPolicyProof, configurationProof)
+    ) {
+      return yield* Effect.fail(new Error('D24: missing active policy or rejection control'));
+    }
+    const after = yield* observe(input, true);
+    if (!isDeepStrictEqual(before.answers, after.answers)) {
+      return yield* Effect.fail(new Error('D24: Guest answers changed after a rejected private field'));
+    }
+    const proof = PolicyIsolationProof.make(Object.freeze({}));
+    isolated.set(proof, { configurationProof, productsOnlyProof });
+    return proof;
+  },
+);

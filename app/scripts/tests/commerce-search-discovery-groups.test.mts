@@ -9,8 +9,10 @@ import {
   isDiscoveryProductsOnlyProof,
   runDiscoveryGroups,
   runDiscoveryProductsOnly,
+  verifyDiscoveryPolicyIsolation,
 } from '../integration/support/commerce-search-discovery-groups.mts';
 
+import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { catalog, title } from './support/commerce-search-discovery-retail.spec.mts';
 
 import { groupClient, groupFixture, limitHits } from './support/commerce-search-discovery-groups.spec.mts';
@@ -269,7 +271,7 @@ describe('D24 products-only activation', () => {
       );
       const after = yield* productsOnly;
       const pair = ['searches', 'search-suggestions'];
-      expect(paths.map((path) => path.split('/').at(-1))).toStrictEqual([...pair, ...pair, ...pair]);
+      expect(paths.map((path) => path.split('/').at(-1))).toStrictEqual([...pair, ...pair, ...pair, ...pair]);
       for (const [check, proof, other] of [
         [isDiscoveryGroupsProof, before, after],
         [isDiscoveryProductsOnlyProof, after, before],
@@ -338,6 +340,41 @@ describe('D24 products-only activation', () => {
         );
         expect(error.message).not.toContain(value);
       }
+    }),
+  );
+});
+
+describe('D24 Guest privacy after a blocked field activation', () => {
+  it.effect('rejects a private hit or drift in an otherwise valid aggregate after the owner refused the policy', () =>
+    Effect.gen(function* observeAgain() {
+      const verified = yield* exerciseRefusal(undefined, projectionRevision).run;
+      const replay = verifyDiscoveryPolicyIsolation({ ...verified, ...input });
+      const original = groupClient(true);
+      for (const [at, answer] of [
+        [0, { ...onlyFull([]), products: { items: [], total: 0 } }],
+        [6, onlyFull(limitHits.products.slice(0, 1))],
+        [7, onlySuggestions(limitHits.products.slice(0, 1))],
+      ] as const) {
+        let count = 0;
+        const changed = HttpClient.make((request) => {
+          const index = count;
+          count += 1;
+          if (index !== at) {
+            return original.execute(request);
+          }
+          const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(answer, { headers })));
+        });
+        yield* Effect.flip(replay.pipe(Effect.provideService(HttpClient.HttpClient, changed)));
+        expect(count).toBeGreaterThan(at);
+      }
+      yield* Effect.flip(
+        verifyDiscoveryPolicyIsolation({
+          ...input,
+          ...verified,
+          refusedPolicyProof: { ...verified.refusedPolicyProof },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, original)),
+      );
     }),
   );
 });

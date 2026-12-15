@@ -20,6 +20,7 @@ import {
   revokedScenarioKey,
   cursorScenarioKey,
   defaultGroupsScenarioKey,
+  policyIsolationScenarioKey,
   privateFactsScenarioKey,
   staffRefusalScenarioKey,
   detailScenarioKey,
@@ -34,7 +35,7 @@ import {
 } from '../integration/support/commerce-search-discovery-evidence.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { runSearchAcceptance } from '../search-acceptance.mts';
-import { exercise } from './support/commerce-search-discovery-configuration.spec.mts';
+import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import { questionObservations } from './support/commerce-search-discovery-questions.spec.mts';
@@ -130,7 +131,7 @@ const admit = (
   );
 
 const observations = Effect.fnUntraced(function* observations(host: Effect.Success<ReturnType<typeof input>>) {
-  const groups = yield* exercise(undefined, undefined, host.composition.revision, host.projectionRevision).run;
+  const groups = yield* exerciseRefusal(host.composition.revision, host.projectionRevision).run;
   return { ...groups, ...(yield* isolationObservations(host.projectionRevision, groups.configurationProof)) };
 });
 
@@ -411,6 +412,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['revoked', revokedScenarioKey, undefined, 'revocationProof', 3],
         ['privateFacts', privateFactsScenarioKey, 200, 'privateFactsProof', 6],
         ['staffRefusal', staffRefusalScenarioKey, 400, 'staffRefusalProof', 24],
+        ['policyIsolation', policyIsolationScenarioKey, undefined, 'policyIsolationProof', 16],
         ['cursor', cursorScenarioKey, undefined, 'cursorProof', 6],
       ] as const) {
         const request = { ...host, artifactRef: `${scenario}.jsonl`, scenario };
@@ -427,7 +429,9 @@ describe('H1–H4 native D24 scenario evidence', () => {
         });
         expect(row.observedSafeFields.httpStatus).toBe(status);
         expect(row.observedSafeFields.total).toBeUndefined();
-        expect(row.configRevision === host.composition.revision).toBe(scenario !== 'cursor' && scenario !== 'revoked');
+        expect(row.configRevision === host.composition.revision).toBe(
+          scenario !== 'cursor' && scenario !== 'revoked' && scenario !== 'policyIsolation',
+        );
         const serialized = JSON.stringify({ manifest, row });
         for (const value of [
           ...Object.values(catalog),
@@ -435,6 +439,8 @@ describe('H1–H4 native D24 scenario evidence', () => {
           groupFixture.content.draftRevisionId,
           'Redakčníkartotéka',
           'ARCHIVEX92741',
+          'Privátníobklad',
+          'Interníkartonáž',
           'zirkonelka',
           'principalId',
           'nextCursor',
@@ -454,6 +460,9 @@ describe('H1–H4 native D24 scenario evidence', () => {
       );
       const other = yield* observations(basis);
       yield* Effect.flip(produceDiscoveryEvidence({ ...host, cursorProof: other.cursorProof, scenario: 'cursor' }));
+      const unsafe = { ...host, scenario: 'policyIsolation' as const };
+      yield* Effect.flip(produceDiscoveryEvidence({ ...unsafe, policyIsolationProof: other.policyIsolationProof }));
+      yield* Effect.flip(produceDiscoveryEvidence({ ...unsafe, productsOnlyProof: other.productsOnlyProof }));
       const denied = { ...host, scenario: 'revoked' as const };
       yield* Effect.flip(produceDiscoveryEvidence({ ...denied, detailProof: other.detailProof }));
       yield* Effect.flip(produceDiscoveryEvidence({ ...denied, revocationProof: other.revocationProof }));
@@ -513,80 +522,79 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect(
-    'publishes the thirty-four proof inputs only after checking this run’s compiled Shell and nine owners',
-    () =>
-      Effect.gen(function* published() {
-        const basis = yield* input();
-        const host = {
-          ...basis,
-          ...(yield* observations(basis)),
-          gtinProof: yield* journey().packaging(basis.projectionRevision),
-          questionsProof: yield* questionObservations(basis.projectionRevision),
-          retailProof: yield* journey().run,
-        };
-        const writes = new Map<string, string>();
-        const directory = '/run/discovery';
-        const { modules, shell } = host.composition;
-        const receipts = new Map([shell, ...modules].map(({ deployment: owner }) => [owner.appId, owner.buildMarker]));
-        const settings = {
-          D26_DISCOVERY_EVIDENCE_DIR: directory,
-          GITHUB_RUN_ATTEMPT: '2',
-          GITHUB_RUN_ID: '99',
-          GITHUB_SHA: buildSha,
-        };
-        const execute = (stale: 'commit' | 'marker' | 'none') =>
-          verifyDiscoveryJourney(host).pipe(
-            Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown(settings))]),
-            Effect.provideService(
-              FileSystem.FileSystem,
-              FileSystem.makeNoop({
-                makeDirectory: () => Effect.void,
-                readFileString: (name) =>
-                  Effect.sync(() => {
-                    const owner = name.split('/').at(-3) ?? '';
-                    const buildMarker =
-                      stale === 'marker' && owner === 'commerce-storefront-api' ? 'mismatch' : receipts.get(owner);
-                    const sourceRevision = stale === 'commit' && owner === 'shell-super-app' ? 'other' : buildSha;
-                    return JSON.stringify({ deliveryUnit: { buildMarker, sourceRevision } });
-                  }),
-                writeFileString: (name, value) =>
-                  Effect.sync(() => {
-                    writes.set(name, value);
-                  }),
-              }),
-            ),
-          );
-        yield* Effect.flip(execute('commit'));
-        yield* Effect.flip(execute('marker'));
-        expect(writes.size).toBe(0);
-        yield* execute('none');
-        const expected = new Map<string, string>();
-        for (const [scenario, file, artifactRef] of [
-          ['guest', 'guest-manifest.json', 'h1-01.jsonl'],
-          ['retail', 'retail-manifest.json', 'h1-02-retail.jsonl'],
-          ['sku', 'manifest.json', 'h1-03.jsonl'],
-          ['packaging', 'gtin-manifest.json', 'h1-04.jsonl'],
-          ['groups', 'groups-manifest.json', 'h1-05.jsonl'],
-          ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
-          ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
-          ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
-          ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
-          ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
-          ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
-          ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
-          ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
-          ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
-          ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
-          ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
-          ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
-        ] as const) {
-          const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', scenario });
-          expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
-          expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
-        }
-        expect(writes).toEqual(expected);
-      }),
+  it.effect('publishes the thirty-six proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+    Effect.gen(function* published() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        gtinProof: yield* journey().packaging(basis.projectionRevision),
+        questionsProof: yield* questionObservations(basis.projectionRevision),
+        retailProof: yield* journey().run,
+      };
+      const writes = new Map<string, string>();
+      const directory = '/run/discovery';
+      const { modules, shell } = host.composition;
+      const receipts = new Map([shell, ...modules].map(({ deployment: owner }) => [owner.appId, owner.buildMarker]));
+      const settings = {
+        D26_DISCOVERY_EVIDENCE_DIR: directory,
+        GITHUB_RUN_ATTEMPT: '2',
+        GITHUB_RUN_ID: '99',
+        GITHUB_SHA: buildSha,
+      };
+      const execute = (stale: 'commit' | 'marker' | 'none') =>
+        verifyDiscoveryJourney(host).pipe(
+          Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown(settings))]),
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({
+              makeDirectory: () => Effect.void,
+              readFileString: (name) =>
+                Effect.sync(() => {
+                  const owner = name.split('/').at(-3) ?? '';
+                  const buildMarker =
+                    stale === 'marker' && owner === 'commerce-storefront-api' ? 'mismatch' : receipts.get(owner);
+                  const sourceRevision = stale === 'commit' && owner === 'shell-super-app' ? 'other' : buildSha;
+                  return JSON.stringify({ deliveryUnit: { buildMarker, sourceRevision } });
+                }),
+              writeFileString: (name, value) =>
+                Effect.sync(() => {
+                  writes.set(name, value);
+                }),
+            }),
+          ),
+        );
+      yield* Effect.flip(execute('commit'));
+      yield* Effect.flip(execute('marker'));
+      expect(writes.size).toBe(0);
+      yield* execute('none');
+      const expected = new Map<string, string>();
+      for (const [scenario, file, artifactRef] of [
+        ['guest', 'guest-manifest.json', 'h1-01.jsonl'],
+        ['retail', 'retail-manifest.json', 'h1-02-retail.jsonl'],
+        ['sku', 'manifest.json', 'h1-03.jsonl'],
+        ['packaging', 'gtin-manifest.json', 'h1-04.jsonl'],
+        ['groups', 'groups-manifest.json', 'h1-05.jsonl'],
+        ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
+        ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
+        ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
+        ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
+        ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
+        ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
+        ['policyIsolation', 'policy-isolation-manifest.json', 'h2-08.jsonl'],
+        ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
+        ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
+        ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+        ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
+        ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
+        ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
+      ] as const) {
+        const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', scenario });
+        expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
+        expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
+      }
+      expect(writes).toEqual(expected);
+    }),
   );
 
   it.effect('without an artifact destination still checks the real answers and writes nothing', () =>

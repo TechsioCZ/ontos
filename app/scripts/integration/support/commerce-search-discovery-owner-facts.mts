@@ -8,13 +8,18 @@ import { HttpApi, HttpApiMiddleware, HttpApiSchema } from 'effect/http-api';
 import { ActivatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/activate-package-definition-action.ts';
 import { AddProductCategoryAssignmentActionApi } from '../../../verticals/catalog/shared/apis/add-product-category-assignment-action.ts';
 import { ConfirmGtinActionApi } from '../../../verticals/catalog/shared/apis/confirm-gtin-action.ts';
+import { CreateAttributeDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-attribute-definition-action.ts';
 import { CreatePackageDefinitionActionApi } from '../../../verticals/catalog/shared/apis/create-package-definition-action.ts';
+import { CreateProductTypeActionApi } from '../../../verticals/catalog/shared/apis/create-product-type-action.ts';
 import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
 import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
+import { GovernProductAttributeApplicabilityActionApi } from '../../../verticals/catalog/shared/apis/govern-product-attribute-applicability-action.ts';
 import { GovernVariantAxesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-axes-action.ts';
 import { ConfirmVariantCombinationActionApi } from '../../../verticals/catalog/shared/apis/confirm-variant-combination-action.ts';
+import { SetProductAttributeValuesActionApi } from '../../../verticals/catalog/shared/apis/set-product-attribute-values-action.ts';
 import { SetProductLocalizedFactsActionApi } from '../../../verticals/catalog/shared/apis/set-product-localized-facts-action.ts';
+import { SetProductTypeActionApi } from '../../../verticals/catalog/shared/apis/set-product-type-action.ts';
 import { UpdateProductActionApi } from '../../../verticals/catalog/shared/apis/update-product-action.ts';
 import { AssignSkuActionApi } from '../../../verticals/catalog/shared/apis/assign-sku-action.ts';
 import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/shared/apis/govern-discovery-authority-action.ts';
@@ -26,7 +31,10 @@ import { InitializePopulationAuthorityActionApi } from '../../../verticals/comme
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
-import { ActivateStorefrontSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
+import {
+  ActivateStorefrontSearchConfigurationActionApi,
+  ActivateStorefrontSearchConfigurationActionConflictProblemSchema,
+} from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-configuration-draft-action.ts';
 import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
@@ -63,16 +71,19 @@ const actionApis = {
   'confirm-gtin': actionContract(ConfirmGtinActionApi),
   'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
   'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
+  'create-attribute-definition': actionContract(CreateAttributeDefinitionActionApi),
   'create-content': actionContract(CreateContentActionApi),
   'create-market': actionContract(CreateMarketActionApi),
   'create-package-definition': actionContract(CreatePackageDefinitionActionApi),
   'create-product': actionContract(CreateProductActionApi),
   'create-product-category': actionContract(CreateProductCategoryActionApi),
+  'create-product-type': actionContract(CreateProductTypeActionApi),
   'create-product-unit': actionContract(CreateProductUnitActionApi),
   'create-rule': actionContract(CreateRuleActionApi),
   'create-rule-revision': actionContract(CreateRuleRevisionActionApi),
   'create-variant': actionContract(CreateVariantActionApi),
   'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
+  'govern-product-attribute-applicability': actionContract(GovernProductAttributeApplicabilityActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
   'initialize-population-authority': actionContract(InitializePopulationAuthorityActionApi),
   'publish-revision': actionContract(PublishRevisionActionApi),
@@ -82,7 +93,9 @@ const actionApis = {
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
   'save-search-configuration-draft': actionContract(SaveSearchConfigurationDraftActionApi),
+  'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
+  'set-product-type': actionContract(SetProductTypeActionApi),
   'update-product': actionContract(UpdateProductActionApi),
   'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
 };
@@ -124,7 +137,7 @@ export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
   });
 
 type Action = keyof typeof actionApis;
-const currentAction = Context.Reference<{ readonly action: Action; readonly replies: Response[] } | null>(
+const currentAction = Context.Reference<{ readonly action: Action; readonly replies: (Response | undefined)[] } | null>(
   'discovery-fixture/current-action',
   { defaultValue: () => null },
 );
@@ -136,8 +149,8 @@ const observeAction = (action: string, middleware: HttpApiMiddleware.AnyService)
       const capture = yield* currentAction;
       const response = yield* execute(request);
       const wire = HttpClientResponse.toWeb(response);
-      if (capture?.action === action && Option.isSome(wire) && !wire.value.redirected) {
-        capture.replies.push(wire.value.clone());
+      if (capture?.action === action) {
+        capture.replies.push(Option.isSome(wire) && !wire.value.redirected ? wire.value.clone() : undefined);
       }
       return response;
     }),
@@ -150,13 +163,9 @@ export const discoveryOwnerActionLayer = Layer.mergeAll(
   ),
 );
 
-export const runDiscoveryOwnerAction = <A, I>(
-  action: Action,
-  schema: Schema.Codec<A, I>,
-  invocationEffect: Effect.Effect<unknown, unknown>,
-) =>
-  Effect.gen(function* runAction() {
-    const replies: Response[] = [];
+const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* captureAction() {
+    const replies: (Response | undefined)[] = [];
     const result = yield* invocationEffect.pipe(
       Effect.updateService(currentAction, () => ({ action, replies })),
       Effect.result,
@@ -165,6 +174,42 @@ export const runDiscoveryOwnerAction = <A, I>(
     if (wire === undefined || replies.length !== 1) {
       return yield* Effect.fail(new Error(`Discovery fixture ${action}: transport or contract failure`));
     }
+    return { result, wire };
+  });
+
+export const expectDiscoveryBlockedActivation = (
+  invocationEffect: Effect.Effect<unknown, unknown>,
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* blockedActivation() {
+    const action = 'activate-storefront-search-configuration';
+    const { result, wire } = yield* captureOwnerAction(action, invocationEffect);
+    const failure = new Error(`Discovery fixture ${action}: expected stale_validation conflict`);
+    if (!Result.isFailure(result) || wire.status !== 409) {
+      yield* Effect.fail(failure);
+    }
+    const problem = yield* Effect.tryPromise(async () => await wire.text()).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.fromJsonString(ActivateStorefrontSearchConfigurationActionConflictProblemSchema),
+          {
+            onExcessProperty: 'error',
+          },
+        ),
+      ),
+      Effect.mapError(() => failure),
+    );
+    if (problem.code !== 'stale_validation') {
+      yield* Effect.fail(failure);
+    }
+  });
+
+export const runDiscoveryOwnerAction = <A, I>(
+  action: Action,
+  schema: Schema.Codec<A, I>,
+  invocationEffect: Effect.Effect<unknown, unknown>,
+) =>
+  Effect.gen(function* runAction() {
+    const { result, wire } = yield* captureOwnerAction(action, invocationEffect);
     const receipt = yield* decodeDiscoveryOwnerResponse(action, wire, schema);
     if (Result.isFailure(result) || wire.status !== 200) {
       return yield* Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));

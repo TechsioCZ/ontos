@@ -6,57 +6,139 @@ import { groupFixture, groupClient } from './commerce-search-discovery-groups.sp
 import {
   runDiscoveryGroups,
   runDiscoveryProductsOnly,
+  verifyDiscoveryPolicyIsolation,
 } from '../../integration/support/commerce-search-discovery-groups.mts';
 
-import { activateDiscoveryProductsOnly } from '../../integration/support/commerce-search-discovery-configuration.mts';
+import { AttributeDefinitionRefSchema } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
+import {
+  activateDiscoveryProductsOnly,
+  rejectDiscoveryPrivatePolicy,
+} from '../../integration/support/commerce-search-discovery-configuration.mts';
 import { discoveryOwnerActionLayer } from '../../integration/support/commerce-search-discovery-owner-facts.mts';
 
 export const compositionRevision = 'b'.repeat(64);
 export const storefrontAppId = 'czech-mugs';
 export const revisionId = randomUUID();
 export const validationId = randomUUID();
+export const privateRevisionId = randomUUID();
+export const privateValidationId = randomUUID();
 const replies = [
   { draftVersion: 1, revisionId },
   { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
   { activationId: randomUUID(), generation: 1, revisionId },
+  { draftVersion: 2, revisionId: privateRevisionId },
+  {
+    observedGeneration: 1,
+    outcome: 'BLOCKED',
+    problems: ['CATALOG_USE_NOT_GRANTED', 'PROFILE_GENERATION_REQUIRED'],
+    revisionId: privateRevisionId,
+    validationId: privateValidationId,
+    warnings: [],
+  },
+  {
+    _tag: 'ActivateStorefrontSearchConfigurationActionConflictProblem',
+    code: 'stale_validation',
+    detail: 'The Action conflicts with current state.',
+    status: 409,
+    title: 'Action conflict',
+    type: 'https://ontos.dev/problems/action-conflict',
+  },
 ];
-export const exercise = (
-  override?: { at: number; patch: object },
+interface Override {
+  at: number;
+  patch: object;
+  status?: number;
+}
+const fixture = (
+  override?: Override,
   appId = storefrontAppId,
   deployment = compositionRevision,
   projectionRevision = `${randomUUID()}:2:4:0`,
 ) => {
   const calls: { body: Schema.Json; headers: Headers; url: string }[] = [];
-  const send: typeof fetch = async (input, init) => {
+  const provideFetch = Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
     const request = new Request(input, init);
     const index = calls.length;
     const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
     calls.push({ body, headers: request.headers, url: request.url });
     const reply = replies[index];
-    return Response.json(override?.at === index ? { ...reply, ...override.patch } : reply);
-  };
+    const status = index === 5 ? 409 : 200;
+    if (override?.at === index) {
+      return Response.json(override.status === 200 ? override.patch : { ...reply, ...override.patch }, {
+        status: override.status ?? status,
+      });
+    }
+    return Response.json(reply, { status });
+  });
   let signatures = 0;
-  const run = Effect.gen(function* runConfiguration() {
-    const input = { ...groupFixture, projectionRevision };
+  const input = { ...groupFixture, projectionRevision };
+  const tenantId = randomUUID();
+  const activate = Effect.gen(function* runConfiguration() {
     const groupsProof = yield* runDiscoveryGroups(input).pipe(
       Effect.provideService(HttpClient.HttpClient, groupClient(false)),
     );
-    const configurationProof = yield* activateDiscoveryProductsOnly({
+    const access = {
       compositionRevision: deployment,
       groupsProof,
-      ownerBaseUrl: (app) => `https://fixture.invalid/${app}-api`,
-      signBuyer: (audience, legalEntity) =>
+      ownerBaseUrl: (app: string) => `https://fixture.invalid/${app}-api`,
+      signBuyer: (audience: string, legalEntity: boolean) =>
         Effect.sync(() => {
           signatures += 1;
           return Redacted.make(`Bearer ${audience}-${String(legalEntity)}-${signatures}`);
         }),
       storefrontAppId: appId,
-      tenantId: randomUUID(),
-    }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
-    const productsOnlyProof = yield* runDiscoveryProductsOnly(input).pipe(
-      Effect.provideService(HttpClient.HttpClient, groupClient(true)),
+      tenantId,
+    };
+    const configurationProof = yield* activateDiscoveryProductsOnly(access).pipe(
+      Effect.provide(discoveryOwnerActionLayer),
+      provideFetch,
     );
+    return { access, configurationProof, groupsProof };
+  });
+  const products = runDiscoveryProductsOnly(input).pipe(
+    Effect.provideService(HttpClient.HttpClient, groupClient(true)),
+  );
+  return { activate, calls, input, products, provideFetch, tenantId };
+};
+
+export const exercise = (...args: Parameters<typeof fixture>) => {
+  const { activate, calls, products } = fixture(...args);
+  const run = Effect.gen(function* productsOnly() {
+    const { configurationProof, groupsProof } = yield* activate;
+    const productsOnlyProof = yield* products;
     return { configurationProof, groupsProof, productsOnlyProof };
   });
   return { calls, run };
+};
+
+export const exerciseRefusal = (deployment?: string, projectionRevision?: string, override?: Override) => {
+  const { activate, calls, input, products, provideFetch, tenantId } = fixture(
+    override,
+    storefrontAppId,
+    deployment,
+    projectionRevision,
+  );
+  const definitionRef = Schema.decodeUnknownSync(AttributeDefinitionRefSchema)({
+    moduleId: 'commerce.catalog',
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.attribute-definition',
+    tenantId,
+  });
+  const run = Effect.gen(function* refusal() {
+    const { access, configurationProof, groupsProof } = yield* activate;
+    const productsOnlyProof = yield* products;
+    const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
+      ...access,
+      configurationProof,
+      definitionRef,
+    }).pipe(Effect.provide(discoveryOwnerActionLayer), provideFetch);
+    const policyIsolationProof = yield* verifyDiscoveryPolicyIsolation({
+      ...input,
+      configurationProof,
+      productsOnlyProof,
+      refusedPolicyProof,
+    }).pipe(Effect.provideService(HttpClient.HttpClient, groupClient(true)));
+    return { configurationProof, groupsProof, policyIsolationProof, productsOnlyProof, refusedPolicyProof };
+  });
+  return { calls, definitionRef, run };
 };

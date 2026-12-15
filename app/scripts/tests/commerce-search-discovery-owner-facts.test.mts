@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
-import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
+import {
+  executeActivateStorefrontSearchConfigurationWithAuthorization,
+  executeRequestSearchProjectionWorkWithAuthorization,
+} from '@app/commerce-search/api/client';
 import { Effect, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ActivatePackageDefinitionResultSchema } from '../../verticals/catalog/shared/actions/activate-package-definition.ts';
 import { ConfirmGtinResultSchema } from '../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkResultSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
 import {
   decodeDiscoveryOwnerResponse,
   discoveryOwnerActionLayer,
+  expectDiscoveryBlockedActivation,
   runDiscoveryOwnerAction,
 } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
@@ -30,11 +35,84 @@ const projection = () =>
 const observe = (effect = projection()) =>
   runDiscoveryOwnerAction(projectionAction, RequestSearchProjectionWorkResultSchema, effect);
 
+const activation = () =>
+  executeActivateStorefrontSearchConfigurationWithAuthorization(
+    Schema.decodeUnknownSync(ActivateStorefrontSearchConfigurationPayloadSchema)({
+      expectedGeneration: 0,
+      operation: { kind: 'ACTIVATE', revisionId: randomUUID(), validationId: randomUUID() },
+      storefrontAppId: 'native-shop-cz',
+    }),
+    'Bearer fixture',
+    randomUUID(),
+    {
+      baseUrl: 'https://fixture.invalid/commerce-search-api',
+      compositionRevision: '0'.repeat(64),
+      idempotencyKey: randomUUID(),
+    },
+  );
+const stale = {
+  _tag: 'ActivateStorefrontSearchConfigurationActionConflictProblem',
+  code: 'stale_validation',
+  detail: 'private owner details',
+  status: 409,
+  title: 'Conflict',
+  type: problemType,
+};
+
 describe('Discovery fixture governed Action receipts', () => {
+  it.effect('requires a single failed activation with the exact stale validation wire conflict', () =>
+    Effect.gen(function* blocked() {
+      yield* expectDiscoveryBlockedActivation(activation());
+      for (const invocation of [
+        Effect.fail('no response'),
+        activation().pipe(Effect.ignore),
+        activation().pipe(Effect.ignore, Effect.andThen(activation())),
+      ]) {
+        const error = yield* expectDiscoveryBlockedActivation(invocation).pipe(Effect.flip);
+        expect(error.message).toMatch(/transport or contract failure|expected stale_validation conflict/u);
+      }
+    }).pipe(
+      Effect.provide(discoveryOwnerActionLayer),
+      Effect.provideService(FetchHttpClient.Fetch, async () => Response.json(stale, { status: 409 })),
+    ),
+  );
+  it.effect(
+    'rejects redirects, other refusals, malformed problems and successful activation without leaking details',
+    () =>
+      Effect.gen(function* refused() {
+        const redirected = Response.json(stale, { status: 409 });
+        Object.defineProperty(redirected, 'redirected', { value: true });
+        for (const reply of [
+          redirected,
+          Response.json(stale, { status: 422 }),
+          Response.json({ activationId: randomUUID(), generation: 1, revisionId: randomUUID() }),
+          new Response('private cause', { status: 409 }),
+          ...[
+            { code: 'action_request_hash_conflict' },
+            { code: 'stale_generation' },
+            { _tag: 'OtherConflictProblem' },
+            { secret: 'private value' },
+            { status: 422 },
+          ].map((change) => Response.json({ ...stale, ...change }, { status: 409 })),
+        ]) {
+          const error = yield* expectDiscoveryBlockedActivation(activation()).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, async () => reply),
+            Effect.flip,
+          );
+          expect(error.message).toBe(
+            `Discovery fixture activate-storefront-search-configuration: ${reply.redirected ? 'transport or contract failure' : 'expected stale_validation conflict'}`,
+          );
+        }
+      }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+  );
   it.effect('recognizes owner conflicts without exposing owner details', () =>
     Effect.gen(function* conflicts() {
       for (const [action, tag] of [
         ['add-product-category-assignment', 'AddProductCategoryAssignmentActionConflictProblem'],
+        ['create-product-type', 'CreateProductTypeActionConflictProblem'],
+        ['govern-product-attribute-applicability', 'GovernProductAttributeApplicabilityActionConflictProblem'],
+        ['set-product-attribute-values', 'SetProductAttributeValuesActionConflictProblem'],
+        ['set-product-type', 'SetProductTypeActionConflictProblem'],
         ['create-rule-revision', 'CreateRuleRevisionActionConflictProblem'],
         ['replace-applicability-binding', 'ReplaceApplicabilityBindingActionConflictProblem'],
         ['change-selection', 'ChangeSelectionActionConflictProblem'],

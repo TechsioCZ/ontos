@@ -1351,6 +1351,7 @@ jobs:
           verify_discovery 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION' revoked-manifest.json h2-05-revoked.jsonl
           verify_discovery 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION' private-facts-manifest.json h2-06.jsonl
           verify_discovery 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION' staff-refusal-manifest.json h2-07.jsonl
+          verify_discovery 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION' policy-isolation-manifest.json h2-08.jsonl
           verify_discovery 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION' cursor-manifest.json h2-10.jsonl
           verify_discovery 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION' normalized-sku-manifest.json h3-01.jsonl
           verify_discovery 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION' attributed-gtin-manifest.json h3-02.jsonl
@@ -1386,6 +1387,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h2-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/staff-refusal-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/policy-isolation-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-08.jsonl
             ${{ runner.temp }}/commerce-search-evidence/cursor-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-10.jsonl
             ${{ runner.temp }}/commerce-search-evidence/normalized-sku-manifest.json
