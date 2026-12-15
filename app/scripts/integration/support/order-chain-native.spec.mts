@@ -312,14 +312,15 @@ const awaitOwner = <Value,>(
   read: Effect.Effect<{ readonly json: Schema.Json; readonly value: Value }, OrderChainFailure>,
   done: (answer: { readonly value: Value }) => boolean,
   failed: (answer: { readonly value: Value }) => boolean,
+  summarize: (value: Value) => string,
 ) =>
   Effect.gen(function* awaitOwnerOutcome() {
     yield* world.cycle().pipe(Effect.mapError((cause) => failure(`${stage}:cycle`, String(cause))));
     const answer = yield* read;
     if (failed(answer)) {
-      return yield* failure(`${stage}:failed`, describe(answer.json));
+      return yield* failure(`${stage}:failed`, summarize(answer.value));
     }
-    return done(answer) ? answer : yield* failure(`${stage}:pending`, describe(answer.json));
+    return done(answer) ? answer : yield* failure(`${stage}:pending`, summarize(answer.value));
   }).pipe(
     Effect.retry({
       schedule: Schedule.spaced(Duration.seconds(1)),
@@ -488,6 +489,7 @@ export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* comm
     readState('prepared-state', { preparation }, OrderPreparationProgressSchema),
     ({ value }) => value.status === 'PREPARED' && value.binding !== null,
     ({ value }) => value.status === 'FAILED',
+    ({ status }) => status,
   );
   const { binding } = yield* wire('prepared', PreparedWireSchema, prepared.json);
   const revalidationKey = chainKey('revalidate');
@@ -506,6 +508,8 @@ export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* comm
     ({ value }) =>
       value.recoveredRevalidation.status === 'READY' && value.recoveredRevalidation.revalidationRef !== null,
     ({ value }) => ['EXPIRED', 'FAILED', 'CANCELLED'].includes(value.recoveredRevalidation.status),
+    ({ recoveredRevalidation: { status, validUntil } }) =>
+      describe({ status, validUntil: validUntil === null ? null : DateTime.formatIso(validUntil) }),
   );
   const proof = yield* wire('proven', ProvenWireSchema, proven.json);
   const committed = yield* ownerCall(world, {

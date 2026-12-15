@@ -1047,6 +1047,9 @@ const orderChainFailureSpans = [
   'OrderCommitmentService.commit',
   'OrderCommitmentService.completePreparation',
   'OrderCommitmentService.recordProofSet',
+  'OrderCommitment.loadPreparedForVerifier',
+  'PreparedOrderPricingBindingRead.verify',
+  'PreparedOrderApprovalBindingRead.verify',
   'OrderFinalSources.verifyBeforeTax',
   'OrderFinalSources.resolvePreparation',
   'OrderFinalSources.pricingProof',
@@ -2435,6 +2438,9 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
           'makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway.verifyPurchaseSingleton',
           'ManageQuotationFreshCurrentAuthority.resolveFresh',
           'ManageQuotationAction.apply',
+          'PricingFinalization.verifyPermanentBinding',
+          'PricingFinalization.ownerCredential',
+          'PricingFinalization.readFinalCartCandidate',
         ].join(',');
       }
       return moduleEnvironment;
