@@ -377,14 +377,16 @@ const counterpartyRef = {
 };
 const searchAnswer = Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema)({
   suggestions: [
-    { kind: 'resource', ref: counterpartyRef, title: 'Jana Dvořáková' },
-    { kind: 'resource', ref: partyRef, title: 'Dvořák Stavby' },
+    { kind: 'resource', opens: { kind: 'record-view' }, ref: counterpartyRef, title: 'Jana Dvořáková' },
+    { kind: 'resource', opens: { kind: 'record-view' }, ref: partyRef, title: 'Dvořák Stavby' },
   ],
 });
 
 const earlierAnswer = (title: string) =>
   Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema)({
-    suggestions: [{ kind: 'resource', ref: { ...partyRef, resourceId: 'earlier' }, title }],
+    suggestions: [
+      { kind: 'resource', opens: { kind: 'record-view' }, ref: { ...partyRef, resourceId: 'earlier' }, title },
+    ],
   });
 
 /** A search the BFF receives and then holds open until the test releases its answer. */

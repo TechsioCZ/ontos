@@ -50,6 +50,7 @@ const shell = (): AuthenticatedHomePageModel => {
 const hit = (title?: string): OntosSearchResult => {
   const resource = {
     kind: 'resource' as const,
+    opens: { kind: 'record-view' as const },
     ref: { moduleId, resourceId: ResourceIdSchema.make('unit #1/2'), resourceType: 'inventory.stock.item' },
   };
   return title === undefined ? resource : { ...resource, title };
@@ -94,6 +95,15 @@ it.live('shows partial coverage separately from an empty authorized result', () 
     yield* renderSearch(ready([], true));
     expect(screen.getByText(translations.t('shell.search.partial'))).toBeTruthy();
     expect(screen.getByText(translations.t('shell.search.empty'))).toBeTruthy();
+  }),
+);
+
+it.live('shows a released result without a destination as text without inventing a record link', () =>
+  Effect.gen(function* resourceWithoutPage() {
+    yield* renderSearch(ready([{ kind: 'resource', ref: hit().ref, title: 'No record page' }]));
+    expect(screen.getByText('No record page')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'No record page' })).toBeNull();
+    expect(document.querySelector('a[href*="/resources/"]')).toBeNull();
   }),
 );
 

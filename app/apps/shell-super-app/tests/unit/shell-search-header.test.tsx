@@ -31,6 +31,7 @@ const renderBar = (element: ReactNode) =>
 const compositionRevision = 'a'.repeat(64);
 const hit = (moduleId: string, title: string): OntosSearchResult => ({
   kind: 'resource',
+  opens: { kind: 'record-view' },
   ref: {
     moduleId: ModuleIdSchema.make(moduleId),
     resourceId: ResourceIdSchema.make(title),
@@ -211,6 +212,30 @@ test.live('the bar labels modules, links hits and returns keyboard focus on Esca
     fireEvent.keyDown(second, { key: 'Escape' });
     expect(document.activeElement).toBe(field);
     expect(dismissals).toHaveLength(1);
+  }),
+);
+
+test.live('the bar keeps a result without a destination as text and leaves keyboard focus in the field', () =>
+  Effect.gen(function* suggestionWithoutPage() {
+    const unlinked: OntosSearchResult = { kind: 'resource', ref: customer.ref, title: 'No record page' };
+    yield* renderBar(
+      <ShellSearchBar
+        moduleLabel={() => 'Customers'}
+        onDismissSuggestions={noop}
+        onSearch={noop}
+        onValueChange={noop}
+        SuggestionLink={({ children }) => <Link to="/suggestion">{children}</Link>}
+        suggestions={{ groups: groupShellSearchSuggestions([unlinked]), query: 'customer', status: 'ready' }}
+        value="customer"
+      />,
+    );
+    const field = screen.getByRole('searchbox', { name: 'Search' });
+    fireEvent.focus(field);
+    expect(screen.getByText('No record page')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'No record page' })).toBeNull();
+    field.focus();
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(field);
   }),
 );
 
