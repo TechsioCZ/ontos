@@ -1331,9 +1331,9 @@ const cellQueryOf = (params: {
       };
 };
 
-/** One cell set per holder, capability and mode, whatever request or side asked for it. */
+/** A single search can ask the same holder and capability in both tenant and company scopes. */
 const cellQueryKey = (query: AuthorityCellQuery): string =>
-  [holderIdOf(query.holder), query.capabilityKey, query.mode].join('\u0000');
+  [query.tenantId, query.scopeId, holderIdOf(query.holder), query.capabilityKey, query.mode].join('\u0000');
 
 /** The cell sets one request needs, so the whole batch reads each of them exactly once. */
 const requiredCellQueries = (params: {
