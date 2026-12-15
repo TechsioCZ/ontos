@@ -313,13 +313,13 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
 }) => {
   await login(page, 'en', authentication.credentials);
 
-  // The sidebar search is controlled: typed text reaches the query only through the renderer's change event.
+  // The header search is controlled: typed text reaches the query only through the renderer's change event.
   await waitForInteractiveAccountMenu(page);
-  const sidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
-  await sidebar
+  const header = page.locator('header[aria-label="Dashboard header"]');
+  await header
     .getByRole('searchbox', { exact: true, name: 'Search this tenant and selected legal entity' })
     .fill('Unit 1');
-  await sidebar.getByRole('button', { exact: true, name: 'Search' }).click();
+  await header.getByRole('button', { exact: true, name: 'Search' }).click();
   await expect(page).toHaveURL(/\/en\/search\?q=Unit%201$/u);
 
   const expectPersistentShell = async (path: string, status: string) => {
@@ -455,13 +455,12 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
     await expect(page.getByRole('button', { exact: true, name: 'Reload page' })).toBeEnabled();
     await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
     await expect(sidebar).toBeVisible();
-    await sidebar
-      .getByRole('searchbox', { exact: true, name: 'Search this tenant and selected legal entity' })
-      .fill('still usable');
-    await expect(
-      sidebar.getByRole('searchbox', { exact: true, name: 'Search this tenant and selected legal entity' }),
-    ).toHaveValue('still usable');
-    await sidebar.getByRole('searchbox', { exact: true, name: 'Search this tenant and selected legal entity' }).clear();
+    const search = page
+      .locator('header')
+      .getByRole('searchbox', { exact: true, name: 'Search this tenant and selected legal entity' });
+    await search.fill('still usable');
+    await expect(search).toHaveValue('still usable');
+    await search.clear();
     await waitForInteractiveAccountMenu(page);
   } finally {
     await restoreFault.evaluate((restore) => restore());
@@ -926,12 +925,15 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
     async (route) => await route.abort('failed'),
   );
 
-  await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeInViewport();
-  await expect(page.getByRole('link', { name: 'Home' })).toBeInViewport();
   const dashboardHeader = page.locator('header[aria-label="Dashboard header"]');
-  await dashboardHeader.scrollIntoViewIfNeeded();
-  await expect(dashboardHeader).toBeInViewport();
+  await waitForInteractiveAccountMenu(page);
+  await expect(dashboardHeader.getByRole('searchbox')).toBeInViewport();
   await expect(page.getByRole('button', { name: 'E2E user' })).toBeInViewport();
+  const toggle = dashboardHeader.getByRole('button', { name: 'Toggle navigation' });
+  const drawer = page.getByRole('dialog', { name: 'Dashboard sidebar' });
+  await expect(drawer).toBeHidden();
+  await toggle.click();
+  await expect(drawer.getByRole('link', { name: 'Home' })).toBeInViewport();
   const tenant = page.getByRole('combobox', { name: 'Current tenant' });
   await tenant.scrollIntoViewIfNeeded();
   await expect(tenant).toBeInViewport();
@@ -943,6 +945,8 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
   await secondTenant.click();
   await expect(page.getByText('Tenant switching failed. Try again.')).toBeInViewport();
   await expect(tenant).toContainText(authentication.tenants.first.name);
+  await drawer.getByRole('button', { name: 'Close navigation' }).click();
+  await expect(drawer).toBeHidden();
   const authenticatedIdentity = page.getByRole('region', { name: 'Authenticated identity' });
   await authenticatedIdentity.scrollIntoViewIfNeeded();
   await expect(authenticatedIdentity).toBeInViewport();
