@@ -1538,7 +1538,6 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
         const initialPage = yield* loadOwnerPage(catalog, response, payload.documentLanguage).pipe(
           Effect.provideService(FetchHttpClient.RequestInit, { credentials: 'omit', redirect: 'error' }),
           Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-          Effect.provide(FetchHttpClient.layer),
           Effect.catch((error) =>
             Effect.logWarning('Owner document unavailable', error._tag).pipe(
               Effect.andThen(failShellProblem(shellCapabilityUnavailableProblem())),
@@ -4305,7 +4304,7 @@ export const makeShellAuthenticationApiRuntime = (
     identityGroupLive,
     tenantGroupLive,
     legalEntityGroupLive,
-    compositionGroupLive,
+    compositionGroupLive.pipe(Layer.provide(FetchHttpClient.layer)),
     resourcesGroupLive,
     gatewayContextGroupLive,
     storefrontClientTokenHandlersLive,
