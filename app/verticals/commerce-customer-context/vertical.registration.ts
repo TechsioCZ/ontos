@@ -87,6 +87,8 @@ import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-po
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
@@ -326,6 +328,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'guest-storefront-discovery-context': () =>
         import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
+      'issue-storefront-discovery-proof': () =>
+        import('@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client'),
       'market-affected-use-assessment': () =>
         import('@app/customer-market-retirement-contracts/market-affected-use-assessment/client'),
       'market-bootstrap-policy-current': () => import('./src/api/market-bootstrap-policy-current-client.ts'),
@@ -371,6 +375,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-detail': () => import('./src/api/saved-address-detail-client.ts'),
       'saved-address-list': () => import('./src/api/saved-address-list-client.ts'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
+      'signed-in-storefront-discovery-context': () =>
+        import('@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context/client'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
       'verify-effective-customer-group-membership-set-v1': () =>
@@ -461,6 +467,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,
+    issueStorefrontDiscoveryProofRead,
+    signedInStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,

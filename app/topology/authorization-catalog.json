@@ -10328,6 +10328,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.issue-storefront-discovery-proof.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "portal-access",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.issue-storefront-discovery-proof",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.market-bootstrap-policy.administer",
             "kind": "admin",
             "modes": [

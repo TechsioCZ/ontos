@@ -34,6 +34,7 @@ export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.delivery-destination.resolve',
     'commerce.customer-context.delivery-destination.set-default',
     'commerce.customer-context.invoice-recipient.resolve',
+    'commerce.customer-context.issue-storefront-discovery-proof.read',
     'commerce.customer-context.market-subject-restrictions.read',
     'commerce.customer-context.payment-terms.resolve',
     'commerce.customer-context.portal-access-subjects.read',
