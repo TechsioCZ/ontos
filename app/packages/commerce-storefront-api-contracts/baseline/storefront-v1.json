@@ -6823,6 +6823,21 @@
           "required": false,
           "type": "string"
         },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.sort": {
           "enum": [
             "RELEVANCE",
@@ -6838,6 +6853,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {

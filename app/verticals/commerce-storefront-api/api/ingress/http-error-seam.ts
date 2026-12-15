@@ -6,7 +6,7 @@ import { channelDiagnosticContext } from './channel-telemetry.ts';
 import { ChannelRequestIdentity, annotateWithRequestIdentity } from './request-identity-seam.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
-const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
+export const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
   HttpServerError.isHttpServerError(failure) &&
   Predicate.isTagged(failure.reason, 'RequestParseError') &&
   failure.reason.reason === 'BodyTooLarge';

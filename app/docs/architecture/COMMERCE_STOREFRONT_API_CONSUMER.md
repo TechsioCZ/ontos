@@ -66,7 +66,7 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `Authorization`          | always, `Bearer <access token>`                                                                                                     |
 | `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                                                                             |
-| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                                                                 |
+| `Ontos-Customer-Session` | customer routes and an explicit `retail` Product search: the Commerce Portal session cookie                                         |
 | `Ontos-Guest-Session`    | optional, Variant price and availability: a `guestSessionRef` of `POST guest-sessions`                                              |
 | `Idempotency-Key`        | every change method but a Search question; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it                                       |
 | `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it                                                       |
@@ -80,6 +80,14 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 | `204`, no body                   | removed or cleared, also when it was already gone                                                                        |
 | `Idempotent-Replayed: true`      | a repeat the owner had already recorded, on some change routes only: nothing more changed ([which](#repeating-a-change)) |
 | `412` `ACTION_REVISION_CONFLICT` | the resource changed since the `ETag` sent; read it again before deciding                                                |
+
+### Product search as a signed-in customer
+
+For `POST /storefront/v1/product-searches`, include `retail` with both `marketId` and `retailProfileId` in the
+JSON body and send `Ontos-Customer-Session` on **every page**. Omitting `retail` asks the public Guest question,
+even with a session header. This B2C selection does not unlock private Products or prices. Full search and
+suggestions remain anonymous. Do not retry a refused signed-in question as Guest. If the result includes an
+`exactTarget`, use that precise Variant or Package Option; a text match alone does not select either.
 
 ### Browser origins
 
@@ -219,26 +227,26 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                      | State                                                                                                                                                 |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Business context (Seller, Channel, Market)             | Published                                                                                                                                             |
-| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                           |
-| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                         |
-| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                          |
-| Guest session                                          | `POST guest-sessions`, `B2C`; optional on the Variant price and availability ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session))            |
-| Guest Quotation                                        | Not published                                                                                                                                         |
-| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`          |
-| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                   |
-| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                             |
-| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                        |
-| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                            |
-| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422`  |
-| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                      |
-| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                        |
-| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                                |
-| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                  |
-| Search (Product listing, full search, suggestions)     | Published for anonymous `B2C` visitors as questions: `POST` of the whole question as JSON, `200`, no `Idempotency-Key` (ADR-0037 amendment, proposed) |
-| Cart, Checkout, Order, Approval, history               | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                   |
+| Customer function                                      | State                                                                                                                                                |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)             | Published                                                                                                                                            |
+| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                          |
+| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                        |
+| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
+| Guest session                                          | `POST guest-sessions`, `B2C`; optional on the Variant price and availability ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session))           |
+| Guest Quotation                                        | Not published                                                                                                                                        |
+| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`         |
+| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
+| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                            |
+| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                       |
+| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                           |
+| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422` |
+| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                     |
+| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                       |
+| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                               |
+| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                 |
+| Search (Product listing, full search, suggestions)     | `B2C` questions use `POST`. Only Product listing accepts a signed-in [Retail selection](#product-search-as-a-signed-in-customer).                    |
+| Cart, Checkout, Order, Approval, history               | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                  |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02

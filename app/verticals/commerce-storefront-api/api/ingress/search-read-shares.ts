@@ -1,9 +1,9 @@
 /**
- * What the three storefront search routes (`search.list`, `search.full`, `search.suggestions`) share across requests
+ * What Guest storefront searches (`search.list`, `search.full`, `search.suggestions`) share across requests
  * in one edge process (owner decision of 11 December 2026, ADR-0034 and ADR-0039 decision 2): the module state of the
  * Tenant, the Current application of the Storefront and the storefront search read assertion of the Storefront Client
  * and selling company. Each is kept at most five seconds and only as a success; a refusal or a failure is asked again
- * by the next request. Every other route reads each of them per request.
+ * by the next request. A Retail listing bypasses both held and in-flight answers for every page.
  *
  * A suspended or retired Storefront still stops searching at the next request: Commerce Search admits every search
  * against Storefront Registry itself (its Guest admission, and the Registry generation it is admitted under), so only

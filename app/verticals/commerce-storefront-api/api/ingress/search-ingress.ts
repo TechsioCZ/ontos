@@ -1,13 +1,15 @@
 /**
- * The three Guest discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
- * `search.suggestions`; ADR-0037, decision 8, proposed). The boundary has already checked the body size, verified the storefront token and asked
- * Storefront Registry for the Current application before the body was decoded; each read is then one call of Commerce
- * Search through its published client, under a fresh single-use credential of the storefront workload. The question
+ * The three public discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
+ * `search.suggestions`; ADR-0037, decision 8, proposed). Only a Product listing can select Retail. The boundary
+ * verifies that customer's session, then Customer Context proves the selection under the customer credential.
+ * Search always receives the storefront workload, never a customer credential. The question
  * travels only as the JSON body of that call: never in a URL, a header, the correlation id, a span or a log.
  *
  * The public question is mapped member by member to Search's request, and Search's answer is projected field by field
  * to the edge's own schemas: nothing of the owner's contract is passed through.
  */
+import { issueStorefrontDiscoveryProofOperation } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { executeIssueStorefrontDiscoveryProofWithAuthorization } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
   StorefrontProductSearchResponseSchema,
@@ -17,6 +19,7 @@ import {
 import type {
   StorefrontProductSearchRequest,
   StorefrontProductSearchResponse,
+  StorefrontProductSearchRetail,
   StorefrontSearchAttributeFilter,
   StorefrontSearchAttributeValue,
   StorefrontSearchCategory,
@@ -61,11 +64,25 @@ import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-c
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Predicate, Record, Schema } from 'effect';
+import {
+  Cause,
+  Clock,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Match,
+  MutableRef,
+  Option,
+  Predicate,
+  Record,
+  Schema,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import {
+  callCustomerOwner,
   callStorefrontOwner,
   publicRead,
   refuseOwnerFailure,
@@ -437,8 +454,7 @@ type SearchRouteKey = Extract<ChannelRouteKey, `search.${string}`>;
 const searchCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('commerce-search');
 
 /**
- * The mapped question, strictly as Search's published request codec reads it, before any Search credential is taken: a
- * question Search's contract refuses is the storefront's invalid request, never a Search outage.
+ * Check each mapped question against its owner's published codec before taking that owner's credential.
  */
 const ownerQuestion = <Question>(
   schema: Schema.Codec<Question, unknown>,
@@ -450,15 +466,14 @@ const ownerQuestion = <Question>(
   );
 
 /**
- * The transport of one Search read: `fetch` run in the read's own context and bounded by what is left of the route's
- * deadline, which Search is told as well, so its own work and every owner it asks stop when the request does. It
- * keeps the `Retry-After` of each answer and answers what `run` answers.
+ * The transport of one discovery read: the owner gets the remaining deadline, never a fresh budget.
+ * Only Search's call needs to keep its HTTP Retry-After.
  */
 const retryAfterKeepingTransport =
   <Answer>(
     run: (send: Effect.Effect<Response, Cause.TimeoutError | Cause.UnknownError>) => Answer,
     transport: { readonly deadlineMillis: number; readonly fetch: typeof globalThis.fetch },
-    retryAfter: MutableRef.MutableRef<string | null>,
+    retryAfter?: MutableRef.MutableRef<string | null>,
   ) =>
   (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Answer =>
     run(
@@ -483,9 +498,23 @@ const retryAfterKeepingTransport =
             }),
         }).pipe(Effect.timeout(Duration.millis(boundMillis)));
       }).pipe(
-        Effect.tap((response) => Effect.sync(() => MutableRef.set(retryAfter, response.headers.get('retry-after')))),
+        Effect.tap((response) =>
+          retryAfter === undefined
+            ? Effect.void
+            : Effect.sync(() => MutableRef.set(retryAfter, response.headers.get('retry-after'))),
+        ),
       ),
     );
+
+const discoveryTransport = Effect.fnUntraced(function* discoveryTransport(
+  routeKey: SearchRouteKey,
+  retryAfter?: MutableRef.MutableRef<string | null>,
+) {
+  const fetch = yield* FetchHttpClient.Fetch;
+  const { deadlineMillis } = yield* channelRouteLimits(routeKey).pipe(Effect.orDie);
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  return Context.make(FetchHttpClient.Fetch, retryAfterKeepingTransport(run, { deadlineMillis, fetch }, retryAfter));
+});
 
 /**
  * One Search read through its published client. The client keeps no response header, so the read observes the
@@ -497,13 +526,9 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
   routeKey: SearchRouteKey,
   call: Effect.Effect<Value, Failure, Requirements>,
 ) {
-  const fetch = yield* FetchHttpClient.Fetch;
-  const { deadlineMillis } = yield* channelRouteLimits(routeKey).pipe(Effect.orDie);
-  const run = Effect.runPromiseWith(yield* Effect.context());
   const retryAfter = MutableRef.make<string | null>(null);
-  const observed = retryAfterKeepingTransport(run, { deadlineMillis, fetch }, retryAfter);
   const read = call.pipe(
-    Effect.provideContext(Context.make(FetchHttpClient.Fetch, observed)),
+    Effect.provideContext(yield* discoveryTransport(routeKey, retryAfter)),
     Effect.matchEffect({
       onFailure: (failure) =>
         Clock.currentTimeMillis.pipe(
@@ -527,20 +552,65 @@ const answerable =
   (answer: Answer) =>
     Schema.is(schema)(answer) ? Effect.succeed(answer) : refuseOwnerFailure(channel, searchUnavailable);
 
+const listingRoute = 'search.list';
+const canonicalLocale = Option.liftThrowable((locale: string) => Intl.getCanonicalLocales(locale)[0]);
+
+/** The customer selects a profile, not a subject or a visibility. Only the owner's opaque proof reaches Search. */
+const retailListingQuestion = Effect.fnUntraced(function* retailListingQuestion(
+  intent: StorefrontListingRequest,
+  { marketId, retailProfileId }: StorefrontProductSearchRetail,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (channel.channel !== 'B2C') {
+    return yield* channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+  }
+  if (channel.customer === undefined) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  const languageTag = Option.getOrUndefined(canonicalLocale(intent.languageTag));
+  if (languageTag === undefined) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const request = yield* ownerQuestion(
+    issueStorefrontDiscoveryProofOperation.request,
+    {
+      channel: channel.channel,
+      languageTag,
+      marketId,
+      retailProfileId,
+      storefrontAppId: channel.storefrontAppId,
+      tenantId: channel.tenantId,
+    },
+    channel,
+  );
+  const [credential, options] = ownerCall(yield* channel.customer.delegate('commerce-customer-context'));
+  const proof = yield* callCustomerOwner(
+    channel,
+    executeIssueStorefrontDiscoveryProofWithAuthorization(request, credential, channel.correlationId, options).pipe(
+      Effect.provideContext(yield* discoveryTransport(listingRoute)),
+    ),
+  );
+  if (proof.outcome === 'DENIED') {
+    return yield* refuseOwnerFailure(channel, { code: 'PROFILE_ACCESS_DENIED' });
+  }
+  if (proof.outcome !== 'ISSUED' || DateTime.toEpochMillis(proof.expiresAt) <= (yield* Clock.currentTimeMillis)) {
+    return yield* refuseOwnerFailure(channel, { code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  return { ...intent, languageTag, retail: { discoveryProof: proof.discoveryProof, marketId } };
+});
+
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
   { payload }: { readonly payload: StorefrontProductSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const question = yield* ownerQuestion(
-    SearchListingRequestSchema,
-    productSearchQuestion(payload, channel.tenantId),
-    channel,
-  );
+  const intent = productSearchQuestion(payload, channel.tenantId);
+  const listing = payload.retail === undefined ? intent : yield* retailListingQuestion(intent, payload.retail, channel);
+  const question = yield* ownerQuestion(SearchListingRequestSchema, listing, channel);
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.list',
+    listingRoute,
     executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
   );
   return yield* projectProductSearchAnswer(answer, channel).pipe(

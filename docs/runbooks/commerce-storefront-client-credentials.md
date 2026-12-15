@@ -17,7 +17,7 @@ The binding of a client Principal to its Tenant, Storefront application and Sell
 **Storefront Registry record**, not deployment configuration: adding or removing an e-shop is the command below, and
 needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
 binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
-record on every token request and every exchange; read-only storefront searches (`search.list`, `search.full`,
+record on every token request and every exchange; only anonymous storefront searches (`search.list`, `search.full`,
 `search.suggestions`) share one read per calling credential and client for up to five seconds, and read Commerce
 Search with a *storefront search read* assertion that lives at most five seconds and is reused by the edge and
 Search within that life ([ADR-0034](../adr/0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read),
@@ -115,9 +115,18 @@ limits are **per instance**: N instances together admit N times a limit that say
   `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
   `counterparty-invitation.deliver` (2 each).
 
-  The Search release (#1599) adds `search.list`, `search.full` and `search.suggestions` (at least 2 each:
-  Storefront Registry, then Commerce Search). Their `maxBodyBytes` bounds the question, which is the JSON
-  body of a `POST`.
+  Set `search.list` to **at least 3** owner attempts (Registry, Customer Context for a Retail selection,
+  then Search). `search.full` and `search.suggestions` need at least 2 each (Registry, Search). Their
+  `maxBodyBytes` bounds the JSON question. Signed-in listings never share the Guest assertion or binding cache.
+
+  For an existing tenant, the Retail role does not acquire a new capability automatically. An authorized
+  administrator must review `commerce.customer-context.issue-storefront-discovery-proof.read` in **Novinky**
+  (`/{lang}/access/changes`) or **Role** (`/{lang}/access/roles`). Select only
+  `commerce.customer-context.retail-customer` and verify one added `run` / `all` cell, its affected holders
+  and no removals before confirming. Check the new revision and effective access for an existing holder in
+  **Proč?**. The customer still needs an active binding and `retail.profile.read` for the chosen profile.
+  Test the listing with the same Market and profile on each page; an absent session must fail, not return
+  Guest results. This capability grants neither private products nor prices.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
