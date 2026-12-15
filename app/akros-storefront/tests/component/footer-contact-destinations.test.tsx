@@ -38,14 +38,14 @@ describe("Footer contact destinations", () => {
     ).toBe("/cs/reklamace");
   });
 
-  it("takes customer-information downloads navigation to the FAQ", () => {
+  it("labels the customer-information link after its FAQ destination", () => {
     renderStorefront(<SiteFooter />);
 
     const navigation = within(screen.getByRole("contentinfo")).getByRole("navigation", {
       name: "Informace pro zákazníky",
     });
     expect(
-      within(navigation).getByRole("link", { name: "Návody ke stažení" }).getAttribute("href"),
+      within(navigation).getByRole("link", { name: "Časté dotazy" }).getAttribute("href"),
     ).toBe("/cs/faq");
   });
 

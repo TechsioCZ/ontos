@@ -817,7 +817,7 @@ export const cs = {
     createdBy: "Tvorba eshopu:",
     customerInformation: "Informace pro zákazníky",
     delivery: "Doručení k Vám",
-    downloads: "Návody ke stažení",
+    faq: "Časté dotazy",
     followUs: "Sledujte nás",
     heurekaBadge: "Ověřeno zákazníky – Heureka",
     homeLinkLabel: (store: string) => `${store} – domovská stránka`,

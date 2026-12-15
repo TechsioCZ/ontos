@@ -109,11 +109,10 @@ const faqCs = (inquiryEmail: string): FaqCopy => ({
           question: "Jaké dopravce mohu využít?",
         },
         {
-          answer:
-            "Po expedici obdržíte číslo zásilky. V prototypu můžete otevřít ukázkové sledování zásilky.",
+          answer: "Stav objednávky najdete v historii objednávek ve svém účtu.",
           details: [
-            "Po převzetí zásilky dopravcem vám pošleme e-mail s číslem balíku a odkazem na sledování. Aktualizace se může u dopravce zobrazit s krátkým zpožděním po prvním naskenování.",
-            "Registrovaní zákazníci najdou stav také v historii objednávek. Pokud se stav několik pracovních dnů nezmění, kontaktujte nás a zásilku prověříme přímo u dopravce.",
+            "Pokud už máte od dopravce číslo zásilky, průběh doručení můžete ověřit přímo u něj.",
+            "Pokud objednávku v účtu nevidíte nebo potřebujete upřesnit stav doručení, kontaktujte nás.",
           ],
           question: "Jak zjistím stav zásilky?",
         },
@@ -244,11 +243,10 @@ const faqSk = (inquiryEmail: string): FaqCopy => ({
           question: "Akých dopravcov môžem využiť?",
         },
         {
-          answer:
-            "Po expedícii dostanete číslo zásielky. V prototype si môžete otvoriť ukážkové sledovanie zásielky.",
+          answer: "Stav objednávky nájdete v histórii objednávok vo svojom účte.",
           details: [
-            "Po prevzatí zásielky dopravcom vám pošleme e-mail s číslom balíka a odkazom na sledovanie. Aktualizácia sa môže u dopravcu zobraziť s krátkym oneskorením po prvom naskenovaní.",
-            "Registrovaní zákazníci nájdu stav aj v histórii objednávok. Ak sa stav niekoľko pracovných dní nezmení, kontaktujte nás a zásielku preveríme priamo u dopravcu.",
+            "Ak už máte od dopravcu číslo zásielky, priebeh doručenia si môžete overiť priamo u neho.",
+            "Ak objednávku v účte nevidíte alebo potrebujete upresniť stav doručenia, kontaktujte nás.",
           ],
           question: "Ako zistím stav zásielky?",
         },
@@ -378,11 +376,10 @@ const faqEn = (inquiryEmail: string): FaqCopy => ({
           question: "Which carriers can I use?",
         },
         {
-          answer:
-            "You will receive a parcel number once the order is dispatched. In the prototype you can open the demo tracking page.",
+          answer: "You can check the status of your order in your account’s order history.",
           details: [
-            "When the carrier collects the parcel, we will e-mail you the parcel number and a tracking link. Updates may appear with a short delay after the first scan.",
-            "Registered customers can also see the status in their order history. If it does not change for several working days, contact us and we will check the parcel directly with the carrier.",
+            "If you already have a tracking number from the carrier, you can check delivery progress directly with them.",
+            "Contact us if you can’t see the order in your account or need more information about delivery.",
           ],
           question: "How do I track my parcel?",
         },

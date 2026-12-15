@@ -821,7 +821,7 @@ export const en: Dictionary = {
     createdBy: "Online shop by:",
     customerInformation: "Customer information",
     delivery: "Delivery",
-    downloads: "Downloadable guides",
+    faq: "Frequently asked questions",
     followUs: "Follow us",
     heurekaBadge: "Verified by customers – Heureka",
     homeLinkLabel: (store: string) => `${store} – home page`,

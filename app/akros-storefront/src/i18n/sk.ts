@@ -819,7 +819,7 @@ export const sk: Dictionary = {
     createdBy: "Tvorba e-shopu:",
     customerInformation: "Informácie pre zákazníkov",
     delivery: "Doručenie k vám",
-    downloads: "Návody na stiahnutie",
+    faq: "Časté otázky",
     followUs: "Sledujte nás",
     heurekaBadge: "Overené zákazníkmi – Heureka",
     homeLinkLabel: (store: string) => `${store} – domovská stránka`,
