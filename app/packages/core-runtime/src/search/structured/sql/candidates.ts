@@ -654,6 +654,17 @@ export interface StructuredPopulationSql {
 }
 
 /**
+ * The public resource index is unique on (tenant, scope, resource). With distinct approvals,
+ * equal cardinality and membership of every entry prove equality. Read one extra key to detect
+ * an oversized corpus; neither unapproved ids nor document values leave the database.
+ */
+export const structuredPublicResourcesStatement = (scope: StructuredSqlScope, resourceIds: readonly string[]): SQL =>
+  sql`select count(*) = ${resourceIds.length}::integer and bool_and(resource_id collate "C" = any(${structuredTextArray(resourceIds)})) as approved
+      from (select e.resource_id from ${searchStructuredEntries} e
+            where ${structuredScopePredicate(scope, 'e')} and e.unit_id is null
+            limit ${resourceIds.length + 1}::integer) corpus`;
+
+/**
  * The visible population of the scope, restricted by `restriction` (a condition on `e`). A staff
  * entry is visible when it is in the serving epoch of its unit and an authorized unit of the same
  * identity, taken under the unit's current registration, covers its legal entity (or its absence)

@@ -71,6 +71,7 @@ import {
   STRUCTURED_HIDDEN_TITLE_BIT,
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
+  structuredPublicResourcesStatement,
   structuredStaffTypoFrequencyStatement,
   structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
@@ -117,6 +118,22 @@ const FIELD = 'field';
 const CODE = 'code';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
 const UNSCORED_WEIGHT: LexemePosition['weight'] = 'D';
+
+const decodePublicResources = structuredRowsDecoder(Schema.Struct({ approved: Schema.Boolean }));
+
+export const verifyStructuredPublicResources = Effect.fnUntraced(function* verifyStructuredPublicResources(
+  transaction: CoreTransaction,
+  scope: StructuredScope,
+  resourceIds: readonly string[],
+) {
+  const [corpus] = yield* executeStructured(transaction, structuredPublicResourcesStatement(scope, resourceIds)).pipe(
+    Effect.flatMap(decodePublicResources),
+  );
+  if (corpus?.approved !== true) {
+    return yield* structuredUnavailable();
+  }
+  return yield* Effect.void;
+});
 
 const decodeTypoLookupRows = structuredRowsDecoder(
   Schema.Struct({ doc_frequency: Schema.Number, term: Schema.String }),
