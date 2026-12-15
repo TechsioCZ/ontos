@@ -3,7 +3,7 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Context, Effect, Layer, Option } from 'effect';
 
-import type { SymmyExecutionJob } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyEffectClaim, SymmyExecutionJob } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobExecutionStoreError, symmyJobExecutionStore } from '../persistence/symmy-job-execution-store.ts';
 import { writeSymmyJobStaffEntryFromExecution } from './symmy-staff-index.service.ts';
 
@@ -17,22 +17,25 @@ export class SymmyJobExecutionPersistence extends Context.Service<
   }
 >()('@app/symmy-integration/services/symmy-job-execution-persistence.service/SymmyJobExecutionPersistence') {}
 
-/**
- * The execution store whose status transitions (claim, block, indeterminate, settle) also rewrite the job's staff
- * search entry from the job they left, in the same transaction: the status staff finds commits or rolls back with the
- * transition. `writeEntry` writes the entry of a loaded job; a failed write fails the transition.
- */
-/** A status transition of job `jobId`, then the rewrite of its staff entry from the job it left. */
-const indexedTransition = <Value>(
+const indexedTransition = <Value extends SymmyEffectClaim | boolean>(
   store: SymmyJobExecutionStore,
   writeEntry: (job: SymmyExecutionJob) => Effect.Effect<void, SymmyJobExecutionStoreError>,
   jobId: string,
   transition: Effect.Effect<Value, SymmyJobExecutionStoreError>,
 ) =>
-  Effect.tap(transition, () =>
-    Effect.flatMap(store.load(jobId), (job) => (Option.isSome(job) ? writeEntry(job.value) : Effect.void)),
-  );
+  Effect.tap(transition, (result) => {
+    // A refused mark or settlement leaves the version unchanged, even if lease expiry now reads as indeterminate.
+    if (result === false) {
+      return Effect.void;
+    }
+    return Effect.flatMap(store.load(jobId), (job) => (Option.isSome(job) ? writeEntry(job.value) : Effect.void));
+  });
 
+/**
+ * The execution store whose status transitions (claim, block, indeterminate, settle) also rewrite the job's staff
+ * search entry from the job they left, in the same transaction: the status staff finds commits or rolls back with the
+ * transition. `writeEntry` writes the entry of a loaded job; a failed write fails the transition.
+ */
 export const symmyStaffIndexedExecutionStore = (
   store: SymmyJobExecutionStore,
   writeEntry: (job: SymmyExecutionJob) => Effect.Effect<void, SymmyJobExecutionStoreError>,

@@ -1,7 +1,8 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CoreSearchProjectionInvalid, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope } from '@app/core-runtime';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import {
+  CoreSearchStaffWriters,
   admitCoreSearchStaffRegistration,
   coreSearchStaffRegistrationFingerprint,
 } from '@app/core-runtime/search/foundation/contracts';
@@ -23,6 +24,7 @@ import type {
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
+import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -34,6 +36,10 @@ import {
   syncAdmissionStaffIndexUnit,
   upsertSyncAdmissionStaffIndexEntry,
 } from '../../src/search/sync-admission.staff-index.ts';
+import {
+  SymmyJobExecutionPersistence,
+  SymmyJobExecutionPersistenceLive,
+} from '../../src/services/symmy-job-execution-persistence.service.ts';
 import {
   symmyJobStaffIndexEntry,
   symmySyncAdmissionStaffIndexEntry,
@@ -161,6 +167,30 @@ const admissionEntry = symmySyncAdmissionStaffIndexEntry({
   version: 1,
 });
 
+const staffSearch = Effect.gen(function* staffSearch() {
+  const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
+    binding,
+    corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
+    units: registrations,
+  });
+  const writer = corpus.writer(importJobStaffIndexUnit.writerModuleKey);
+  const serve = (unit: CoreSearchStaffUnitInput) =>
+    Effect.gen(function* serveUnit() {
+      const opened = yield* writer.changeEpoch({ kind: 'begin', unit }, tenantScope);
+      yield* writer.changeEpoch(
+        { expectedEpoch: opened.servingEpoch, kind: 'flip', nextEpoch: opened.buildingEpoch ?? '', unit },
+        tenantScope,
+      );
+    });
+  yield* serve(importJobStaffIndexUnit);
+  yield* serve(syncAdmissionStaffIndexUnit);
+  const write = <Value, Failure>(operation: Effect.Effect<Value, Failure, CoreSearchStaffWriter>) =>
+    operation.pipe(Effect.provideService(CoreSearchStaffWriter, writer));
+  const search = (text: string, prefix: boolean, authorization: CoreSearchStaffAuthorization) =>
+    corpus.queryPage(request(text, prefix), authorization, scope).pipe(Effect.map(found));
+  return { search, write, writer };
+});
+
 describe('Symmy staff search', () => {
   it('indexes jobs and admissions under their staff detail reads', () => {
     expect(
@@ -185,28 +215,9 @@ describe('Symmy staff search', () => {
 
   it.effect('finds a job and an admission by text and prefix with the read, nothing and no count without it', () =>
     Effect.gen(function* symmySearch() {
-      const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
-        binding,
-        corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
-        units: registrations,
-      });
-      const writer = corpus.writer(importJobStaffIndexUnit.writerModuleKey);
-      const serve = (unit: CoreSearchStaffUnitInput) =>
-        Effect.gen(function* serveUnit() {
-          const opened = yield* writer.changeEpoch({ kind: 'begin', unit }, tenantScope);
-          yield* writer.changeEpoch(
-            { expectedEpoch: opened.servingEpoch, kind: 'flip', nextEpoch: opened.buildingEpoch ?? '', unit },
-            tenantScope,
-          );
-        });
-      yield* serve(importJobStaffIndexUnit);
-      yield* serve(syncAdmissionStaffIndexUnit);
-      const write = <Value, Failure>(operation: Effect.Effect<Value, Failure, CoreSearchStaffWriter>) =>
-        operation.pipe(Effect.provideService(CoreSearchStaffWriter, writer));
+      const { search, write } = yield* staffSearch;
       yield* write(upsertImportJobStaffIndexEntry(jobEntry('running', 2), scope));
       yield* write(upsertSyncAdmissionStaffIndexEntry(admissionEntry, scope));
-      const search = (text: string, prefix: boolean, authorization: CoreSearchStaffAuthorization) =>
-        corpus.queryPage(request(text, prefix), authorization, scope).pipe(Effect.map(found));
 
       expect(yield* search('customersBatch', false, granted)).toEqual({ ids: [jobId], total: 1 });
       expect(yield* search('custom', true, granted)).toEqual({ ids: [jobId], total: 1 });
@@ -225,6 +236,106 @@ describe('Symmy staff search', () => {
 
       // The settlement rewrites the entry: the job is found by its new status, no longer by the old one.
       yield* write(upsertImportJobStaffIndexEntry(jobEntry('completed_all', 3), scope));
+      expect(yield* search('completed', false, granted)).toEqual({ ids: [jobId], total: 1 });
+      expect(yield* search('running', false, granted)).toEqual({ ids: [], total: 0 });
+    }),
+  );
+
+  it.effect('does not reindex an expired claim on a refused settlement or mark', () =>
+    Effect.gen(function* expiredClaim() {
+      const { search, write, writer } = yield* staffSearch;
+      const persistence = yield* SymmyJobExecutionPersistence.pipe(
+        Effect.provide(SymmyJobExecutionPersistenceLive),
+        Effect.provideService(CoreSearchStaffWriters, { forTransaction: () => Effect.succeed(writer) }),
+      );
+      const routeId = '70000000-0000-4000-8000-000000000001';
+      const itemId = '70000000-0000-4000-8000-000000000002';
+      const effectId = Schema.decodeSync(SymmyEffectIdSchema)('70000000-0000-4000-8000-000000000003');
+      const effect = {
+        effectKey: 'effect',
+        itemId,
+        ref: {
+          effectId,
+          mappingVersion: '1',
+          occurrence: {
+            occurrenceId: 'original',
+            record: {
+              entityKind: 'customer',
+              issuerId: 'internal',
+              route: { integrationRouteId: routeId, tenantId },
+              sourceNamespace: 'fixtures',
+              sourceRecordId: 'customer',
+            },
+          },
+          operation: {
+            entrypointKey: 'integration.symmy.fixture-effect',
+            moduleId: 'integration.symmy',
+            schemaVersion: '1',
+          },
+          routeRevision: '1',
+        },
+      };
+      const outcome = { effectId, owner: 'integration.symmy', status: 'denied' } as const;
+      let state: 'planned' | 'attempting' | 'indeterminate' | 'settled' = 'planned';
+      let version = 0;
+      let loads = 0;
+      const routineRow = (key: string) => {
+        if (key === 'symmy-job.claim-effect') {
+          version += 1;
+          state = 'attempting';
+          return { effect, mode: version === 1 ? 'execute' : 'recover', version };
+        }
+        if (key === 'symmy-job.settle-effect' && state === 'attempting') {
+          version += 1;
+          state = 'settled';
+          return { applied: true };
+        }
+        if (key !== 'symmy-job.read-execution') {
+          return { applied: false };
+        }
+        loads += 1;
+        return {
+          job: {
+            effects: [{ effect, outcome: state === 'settled' ? outcome : null, state, version }],
+            jobId,
+            legalEntityId,
+            mappingVersion: '1',
+            originalPrincipalId: partnerPrincipalId,
+            plan: { items: [{ effects: [effect], itemId, itemKey: 'item' }] },
+            routeId,
+            routeKey: 'customersBatch',
+            routeRevision: '1',
+          },
+          state: 'FOUND',
+        };
+      };
+      const store = persistence.storeFor(
+        {
+          invoke: (routine) =>
+            Schema.decodeUnknownEffect(routine.resultSchema)(routineRow(routine.routineKey)).pipe(
+              Effect.map((row) => [row]),
+              Effect.orDie,
+            ),
+        },
+        tenantId,
+      );
+      const claim = yield* store.claim(jobId, effectId, 'original');
+      expect(yield* search('running', false, granted)).toEqual({ ids: [jobId], total: 1 });
+      // The read routine projects lease expiry as indeterminate without advancing the stored effect version.
+      state = 'indeterminate';
+      const conflict = yield* write(upsertImportJobStaffIndexEntry(jobEntry('indeterminate', 2), scope)).pipe(
+        Effect.flip,
+      );
+      expect(Schema.is(CoreSearchProjectionInvalid)(conflict)).toBe(true);
+      expect(yield* store.settle(jobId, effectId, 'original', claim.version, outcome)).toBe(false);
+      expect(yield* store.markBlocked(jobId, effectId, 'original', claim.version)).toBe(false);
+      expect(yield* store.markIndeterminate(jobId, effectId, 'original', claim.version)).toBe(false);
+      expect(yield* store.markIndeterminate(jobId, effectId, 'original', claim.version, 'unavailable')).toBe(false);
+      expect(loads).toBe(1);
+      expect(yield* search('running', false, granted)).toEqual({ ids: [jobId], total: 1 });
+      const retry = yield* store.claim(jobId, effectId, 'retry');
+      expect(retry).toMatchObject({ mode: 'recover', version: 2 });
+      expect(yield* store.settle(jobId, effectId, 'retry', retry.version, outcome)).toBe(true);
       expect(yield* search('completed', false, granted)).toEqual({ ids: [jobId], total: 1 });
       expect(yield* search('running', false, granted)).toEqual({ ids: [], total: 0 });
     }),
