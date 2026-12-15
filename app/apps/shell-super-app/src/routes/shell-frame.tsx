@@ -1,13 +1,17 @@
 import { ChoiceField, FormBuilder, FormReact, FormRoot, useAtomSet, useAtomSubscribe } from '@app/core-runtime/ui/form';
 import { Link as LocalizedLink, useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
+import { Icon } from '@techsio/ui-kit/atoms/icon';
+import type { IconType } from '@techsio/ui-kit/atoms/icon';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Menu } from '@techsio/ui-kit/molecules/menu';
 import type { MenuItem } from '@techsio/ui-kit/molecules/menu';
 import { SearchForm } from '@techsio/ui-kit/molecules/search-form';
 import { Header } from '@techsio/ui-kit/organisms/header';
+import { Sidebar } from '@techsio/ui-kit/organisms/sidebar';
 import { useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
+import { UIProvider } from '@techsio/ui-kit/theme/ui-provider';
 import { Effect, Schema } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 import type { Atom } from 'effect/reactivity';
@@ -95,8 +99,6 @@ interface DashboardLegalEntitySelectorProps {
 interface DashboardSearchProps {
   readonly compositionRevision: string | undefined;
   readonly onSearch: (query: string) => void;
-  readonly onValueChange: (value: string) => void;
-  readonly value: string;
 }
 
 interface DashboardModuleNavigationItemProps {
@@ -115,7 +117,7 @@ interface DashboardNavigationProps {
   readonly unavailableDeployments: readonly ShellUnavailableDeployment[];
 }
 
-interface DashboardHeaderProps {
+interface DashboardHeaderProps extends DashboardSearchProps {
   readonly identity: DashboardAccount;
   readonly logoutPending: boolean;
   readonly onLogout: () => void;
@@ -303,7 +305,16 @@ const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosS
       {link === undefined ? (
         <span>{suggestion.title ?? t('shell.search.name_hidden')}</span>
       ) : (
-        <Link as={LocalizedLink} {...link}>
+        <Link
+          as={LocalizedLink}
+          onMouseDown={(event) => {
+            // WebKit blurs the input without focusing the link, removing it before click.
+            if (event.button === 0) {
+              event.preventDefault();
+            }
+          }}
+          {...link}
+        >
           {suggestion.title ?? t('shell.search.name_hidden')}
         </Link>
       )}
@@ -315,59 +326,106 @@ const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosS
 };
 
 /** The search bar: submitting opens the search page; typing shows the caller's typeahead suggestions. */
-const DashboardSearch = ({ compositionRevision, onSearch, onValueChange, value }: DashboardSearchProps) => {
+const DashboardSearch = ({ compositionRevision, onSearch }: DashboardSearchProps) => {
+  const [value, setValue] = useState('');
+  const [open, setOpen] = useState(false);
   const { language, t } = useModernI18n();
   const suggestions = useSearchSuggestions(compositionRevision, value, language);
 
   return (
-    <div className="grid gap-100">
+    <div className="col-span-2 row-start-2 min-w-0 flex-1 md:max-w-xl">
       <SearchForm
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            setOpen(false);
+          }
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            setOpen(false);
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           const query = value.trim();
           if (query.length > 0) {
+            setOpen(false);
             onSearch(query);
           }
         }}
-        onValueChange={onValueChange}
+        onValueChange={(next) => {
+          setValue(next);
+          setOpen(true);
+        }}
         value={value}
       >
-        <SearchForm.Label>{t('shell.search.label')}</SearchForm.Label>
+        <SearchForm.Label className="sr-only">{t('shell.search.label')}</SearchForm.Label>
         <SearchForm.Control>
-          <SearchForm.Input />
+          <SearchForm.Input placeholder={t('shell.search.submit')} />
           <SearchForm.ClearButton />
-          <SearchForm.Button showSearchIcon>{t('shell.search.submit')}</SearchForm.Button>
+          <SearchForm.Button aria-label={t('shell.search.submit')} showSearchIcon />
         </SearchForm.Control>
+        {!open || suggestions.length === 0 ? null : (
+          <ul
+            aria-label={t('shell.search.suggestions')}
+            className="absolute inset-x-0 top-full z-20 mt-100 grid max-h-command-list-max gap-150 overflow-y-auto rounded-md border border-base bg-surface p-200 shadow-md"
+          >
+            {suggestions.map((suggestion) => (
+              <DashboardSearchSuggestion
+                key={`${suggestion.ref.moduleId}:${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
+                suggestion={suggestion}
+              />
+            ))}
+          </ul>
+        )}
       </SearchForm>
-      {suggestions.length === 0 ? null : (
-        <ul aria-label={t('shell.search.suggestions')} className="grid gap-100">
-          {suggestions.map((suggestion) => (
-            <DashboardSearchSuggestion
-              key={`${suggestion.ref.moduleId}:${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
-              suggestion={suggestion}
-            />
-          ))}
-        </ul>
-      )}
     </div>
   );
 };
+
+const SidebarLink = ({
+  current,
+  icon,
+  label,
+  to,
+}: {
+  readonly current: boolean;
+  readonly icon: IconType;
+  readonly label: string;
+  readonly to: string;
+}) => (
+  <Sidebar.Context>
+    {({ closeMobile }) => (
+      <Link
+        aria-current={current ? 'page' : undefined}
+        as={LocalizedLink}
+        className={`flex w-full min-w-0 items-center gap-150 rounded-md px-150 py-150 text-fg-primary no-underline ${current ? 'bg-primary-light font-semibold' : 'hover:bg-base-dark'}`}
+        onClick={closeMobile}
+        size="sm"
+        to={to}
+      >
+        <Icon icon={icon} size="md" />
+        <Sidebar.Label>{label}</Sidebar.Label>
+      </Link>
+    )}
+  </Sidebar.Context>
+);
 
 const DashboardModuleNavigationItem = ({ currentModuleId, module }: DashboardModuleNavigationItemProps) => {
   const { t } = useModernI18n();
 
   return (
-    <li className="flex flex-wrap items-center gap-150">
+    <Sidebar.Item className="flex flex-wrap items-center gap-100">
       {module.enabled && module.href !== undefined ? (
-        <Link
-          aria-current={currentModuleId === module.moduleId ? 'page' : undefined}
-          as={LocalizedLink}
+        <SidebarLink
+          current={currentModuleId === module.moduleId}
+          icon={currentModuleId === module.moduleId ? 'token-icon-folder-open' : 'token-icon-folder'}
+          label={module.label}
           to={module.href}
-        >
-          {module.label}
-        </Link>
+        />
       ) : (
-        <span>{module.label}</span>
+        <span className="px-150 py-100 text-sm">{module.label}</span>
       )}
       {module.state === 'read_only' ? (
         <Badge severity="warning" size="sm">
@@ -384,7 +442,7 @@ const DashboardModuleNavigationItem = ({ currentModuleId, module }: DashboardMod
           {t('shell.modules.unavailable')}
         </StatusText>
       ) : null}
-    </li>
+    </Sidebar.Item>
   );
 };
 
@@ -392,12 +450,12 @@ const DashboardDeploymentNavigationItem = ({ deployment }: DashboardDeploymentNa
   const { t } = useModernI18n();
 
   return (
-    <li className="flex flex-wrap items-center gap-150">
+    <Sidebar.Item className="flex flex-wrap items-center gap-100 break-words px-150 py-100 text-sm">
       <span>{deployment.appId}</span>
       <StatusText showIcon size="sm" status="warning">
         {t(`shell.modules.discovery.${deployment.status === 'unavailable' ? deployment.reason : deployment.status}`)}
       </StatusText>
-    </li>
+    </Sidebar.Item>
   );
 };
 
@@ -411,26 +469,33 @@ const DashboardNavigation = ({
 
   return (
     <nav aria-label={t('shell.dashboard.navigation.label')}>
-      <ul className="flex flex-col gap-150">
-        <li>
-          <Link
-            aria-current={homeCurrent && currentModuleId === undefined ? 'page' : undefined}
-            as={LocalizedLink}
+      <Sidebar.Menu>
+        <Sidebar.Item>
+          <SidebarLink
+            current={homeCurrent && currentModuleId === undefined}
+            icon="token-icon-home"
+            label={t('shell.dashboard.navigation.home')}
             to="/"
-          >
-            {t('shell.dashboard.navigation.home')}
-          </Link>
-        </li>
+          />
+        </Sidebar.Item>
         {navigation.map((module) => (
           <DashboardModuleNavigationItem currentModuleId={currentModuleId} key={module.moduleId} module={module} />
         ))}
         {unavailableDeployments.map((deployment) => (
           <DashboardDeploymentNavigationItem deployment={deployment} key={deployment.appId} />
         ))}
-      </ul>
+      </Sidebar.Menu>
     </nav>
   );
 };
+
+const accessIcons = {
+  approvals: 'token-icon-check-circle',
+  changes: 'token-icon-file-document',
+  people: 'token-icon-clipboard',
+  roles: 'icon-[mdi--cog-outline]',
+  why: 'token-icon-information',
+} satisfies Record<AccessAdministrationPage, IconType>;
 
 /** Access administration is tenant work, so it is offered whether or not a company is selected. */
 const AccessAdministrationNavigation = ({
@@ -442,19 +507,24 @@ const AccessAdministrationNavigation = ({
   const label = t('shell.accessAdmin.accessible.navigation');
 
   return (
-    <section aria-label={label} className="flex flex-col gap-150">
-      <p>{t('shell.accessAdmin.navigation.label')}</p>
-      <nav aria-label={label}>
-        <ul className="flex flex-col gap-150">
-          {AccessAdministrationPageSchema.literals.map((page) => (
-            <li key={page}>
-              <Link aria-current={currentPage === page ? 'page' : undefined} as={LocalizedLink} to={`/access/${page}`}>
-                {t(`shell.accessAdmin.navigation.${page}`)}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+    <section aria-label={label}>
+      <Sidebar.Group>
+        <Sidebar.GroupLabel>{t('shell.accessAdmin.navigation.label')}</Sidebar.GroupLabel>
+        <nav aria-label={label}>
+          <Sidebar.Menu>
+            {AccessAdministrationPageSchema.literals.map((page) => (
+              <Sidebar.Item key={page}>
+                <SidebarLink
+                  current={currentPage === page}
+                  icon={accessIcons[page]}
+                  label={t(`shell.accessAdmin.navigation.${page}`)}
+                  to={`/access/${page}`}
+                />
+              </Sidebar.Item>
+            ))}
+          </Sidebar.Menu>
+        </nav>
+      </Sidebar.Group>
     </section>
   );
 };
@@ -492,7 +562,14 @@ const DashboardAppearance = () => {
   );
 };
 
-const DashboardHeader = ({ identity, logoutPending, onLogout, title }: DashboardHeaderProps) => {
+const DashboardHeader = ({
+  compositionRevision,
+  identity,
+  logoutPending,
+  onLogout,
+  onSearch,
+  title,
+}: DashboardHeaderProps) => {
   const { t } = useModernI18n();
   const hydrated = useHydrated();
   const accountItems: MenuItem[] = [
@@ -505,36 +582,40 @@ const DashboardHeader = ({ identity, logoutPending, onLogout, title }: Dashboard
   ];
 
   return (
-    <Header aria-label={t('shell.dashboard.header.label')}>
-      {title === undefined ? null : (
-        <Header.Container position="start">
-          <h1>{title}</h1>
+    <UIProvider size="sm">
+      <Header
+        aria-label={t('shell.dashboard.header.label')}
+        className="grid grid-cols-2 items-center gap-150 border-b border-base px-200 py-150 md:flex"
+      >
+        <div className="flex min-w-0 items-center gap-150 md:flex-1">
+          <Sidebar.Trigger aria-label={t('shell.dashboard.sidebar.toggle')} />
+          {title === undefined ? null : <h1 className="truncate font-semibold">{title}</h1>}
+        </div>
+        <DashboardSearch compositionRevision={compositionRevision} onSearch={onSearch} />
+        <Header.Container className="md:flex-1" position="end">
+          <Header.Actions>
+            <DashboardAppearance />
+            <Header.ActionItem data-hydrated={hydrated || undefined}>
+              <Menu
+                aria-label={t('shell.dashboard.account.label')}
+                items={accountItems}
+                onSelect={({ value }) => {
+                  if (value === 'logout') {
+                    onLogout();
+                  }
+                }}
+                triggerText={identity.displayName}
+              />
+            </Header.ActionItem>
+          </Header.Actions>
         </Header.Container>
-      )}
-      <Header.Container position="end">
-        <Header.Actions>
-          <DashboardAppearance />
-          <Header.ActionItem data-hydrated={hydrated || undefined}>
-            <Menu
-              aria-label={t('shell.dashboard.account.label')}
-              items={accountItems}
-              onSelect={({ value }) => {
-                if (value === 'logout') {
-                  onLogout();
-                }
-              }}
-              triggerText={identity.displayName}
-            />
-          </Header.ActionItem>
-        </Header.Actions>
-      </Header.Container>
-    </Header>
+      </Header>
+    </UIProvider>
   );
 };
 
 export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayoutProps) => {
   const { t } = useModernI18n();
-  const [searchValue, setSearchValue] = useState('');
   const { tenantSwitchFailed } = props;
 
   useEffect(() => {
@@ -544,56 +625,58 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   }, [tenantSwitchFailed]);
 
   return (
-    <div className="flex min-h-screen min-w-0 flex-col overflow-x-hidden bg-base text-fg-primary md:flex-row">
+    <Sidebar collapsible={{ start: 'offcanvas' }}>
       {props.compositionRevision === undefined ? null : (
         <meta content={props.compositionRevision} name="ontos-composition-revision" />
       )}
-      <aside
-        aria-label={t('shell.dashboard.sidebar.label')}
-        className="flex max-h-screen w-full shrink-0 flex-col gap-150 overflow-y-auto bg-surface p-200 md:max-h-none md:w-3xs md:gap-300 md:overflow-visible"
-      >
-        <div className="flex flex-col gap-150 md:gap-300">
-          <p>{t('shell.dashboard.brand')}</p>
-          <DashboardTenantSelector
-            currentTenantId={props.currentTenantId}
-            onTenantChange={props.onTenantChange}
-            tenantChoices={props.tenantChoices}
-            tenantState={props.tenantState}
-            tenantSwitchFailed={props.tenantSwitchFailed}
-            tenantSwitchPending={props.tenantSwitchPending}
-          />
-          <DashboardLegalEntitySelector
-            currentLegalEntityId={props.currentLegalEntityId}
-            legalEntityChoices={props.legalEntityChoices}
-            legalEntityState={props.legalEntityState}
-            legalEntitySwitchFailed={props.legalEntitySwitchFailed}
-            legalEntitySwitchPending={props.legalEntitySwitchPending}
-            onLegalEntityChange={props.onLegalEntityChange}
-          />
-          <DashboardSearch
-            compositionRevision={props.compositionRevision}
-            onSearch={props.onSearch}
-            onValueChange={setSearchValue}
-            value={searchValue}
-          />
+      <Sidebar.Panel aria-label={t('shell.dashboard.sidebar.label')}>
+        <Sidebar.Header>
+          <div className="flex items-center justify-between">
+            <span className="px-150 text-lg font-semibold">{t('shell.dashboard.brand')}</span>
+            <Sidebar.CloseTrigger aria-label={t('shell.dashboard.sidebar.close')} />
+          </div>
+        </Sidebar.Header>
+        <Sidebar.Content>
           <DashboardNavigation
             currentModuleId={props.currentModuleId}
-            homeCurrent={props.homeCurrent}
+            homeCurrent={props.currentAccessPage === undefined && (props.homeCurrent ?? true)}
             navigation={props.navigation}
             unavailableDeployments={props.unavailableDeployments}
           />
-        </div>
-        <AccessAdministrationNavigation currentPage={props.currentAccessPage} />
-      </aside>
-      <main className="flex min-w-0 flex-1 flex-col">
+          <AccessAdministrationNavigation currentPage={props.currentAccessPage} />
+        </Sidebar.Content>
+        <Sidebar.Footer>
+          <UIProvider size="sm">
+            <DashboardTenantSelector
+              currentTenantId={props.currentTenantId}
+              onTenantChange={props.onTenantChange}
+              tenantChoices={props.tenantChoices}
+              tenantState={props.tenantState}
+              tenantSwitchFailed={props.tenantSwitchFailed}
+              tenantSwitchPending={props.tenantSwitchPending}
+            />
+            <DashboardLegalEntitySelector
+              currentLegalEntityId={props.currentLegalEntityId}
+              legalEntityChoices={props.legalEntityChoices}
+              legalEntityState={props.legalEntityState}
+              legalEntitySwitchFailed={props.legalEntitySwitchFailed}
+              legalEntitySwitchPending={props.legalEntitySwitchPending}
+              onLegalEntityChange={props.onLegalEntityChange}
+            />
+          </UIProvider>
+        </Sidebar.Footer>
+      </Sidebar.Panel>
+      <Sidebar.Inset className="flex flex-col">
         <DashboardHeader
+          compositionRevision={props.compositionRevision}
           identity={props.identity}
           logoutPending={props.logoutPending}
           onLogout={props.onLogout}
+          onSearch={props.onSearch}
           title={props.title}
         />
         <div className="min-w-0 flex-1 px-150 py-200">{props.children}</div>
-      </main>
-    </div>
+      </Sidebar.Inset>
+    </Sidebar>
   );
 };

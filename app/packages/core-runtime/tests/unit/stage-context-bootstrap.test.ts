@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect } from 'effect';
+import { ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
@@ -9,9 +9,12 @@ import {
   installedModuleKeysOf,
   loadStageContextBootstrapConfiguration,
   stageBootstrapRefusal,
+  stageModuleKeys,
   stageScopeOf,
   stageTenantsFromAccountsFile,
 } from '../../src/install/stage-context-bootstrap.ts';
+import { OntosModuleDeploymentContractSchema } from '../../src/modules/manifest.ts';
+import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 
 /*
  * The stage bootstrap's decisions that do not need a database: how the operator file becomes the tenants
@@ -56,7 +59,7 @@ const modules: readonly AccessCatalogModule[] = [
   { descriptors: [declaration('commerce.catalog.product.read', 'commerce.catalog')], moduleId: 'commerce.catalog' },
 ];
 
-const accountsFile = JSON.stringify({
+const operatorFile = {
   retiredAccountEmails: [],
   retiredTenants: [
     {
@@ -99,8 +102,9 @@ const accountsFile = JSON.stringify({
       tenantId: '10000000-0000-4000-8000-0000000000a0',
     },
   ],
-});
+};
 
+const accountsFile = JSON.stringify(operatorFile);
 const providerUserIds = new Map<string, string>([
   ['20000000-0000-4000-8000-0000000000a1', 'auth-user-owner'],
   ['20000000-0000-4000-8000-0000000000a2', 'auth-user-colleague'],
@@ -125,6 +129,31 @@ it.effect('turns the accounts file into the tenants a stage run creates', () =>
       'auth-user-owner',
       'auth-user-colleague',
     ]);
+  }),
+);
+
+it.effect('only the opted-in tenant installs Projects from the running composition, not the undeployed catalog', () =>
+  Effect.gen(function* installDeployedModules() {
+    const contracts = yield* Effect.forEach(
+      [
+        { appId: 'party-registry', moduleId: 'party.registry' },
+        { appId: 'projects', moduleId: 'projects.core' },
+      ],
+      (unit) => Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)(makeModuleContractFixture(unit)),
+    );
+    const options = { authenticationNamespaceId: 'staff', composition: { contracts }, modules };
+    for (const enabled of [false, true]) {
+      const source = enabled
+        ? yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+            ...operatorFile,
+            tenants: operatorFile.tenants.map((tenant) => ({ ...tenant, installDeployedModules: true })),
+          })
+        : accountsFile;
+      const parsed = yield* parseStageAccountsFile({ mode: 0o600, source });
+      const tenants = yield* stageTenantsFromAccountsFile(parsed, providerUserIds);
+      const keys = tenants.flatMap(({ tenant }) => stageModuleKeys(tenant, options));
+      expect(keys).toEqual(['core.identity', 'core.shell', 'party.registry', ...(enabled ? ['projects.core'] : [])]);
+    }
   }),
 );
 

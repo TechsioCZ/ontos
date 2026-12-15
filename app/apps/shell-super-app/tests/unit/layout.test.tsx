@@ -227,7 +227,7 @@ test('supports module pages without a shell heading and keeps reduced horizontal
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(screen.queryByRole('heading')).toBeNull();
+  expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
   const content = screen.getByText('Module content').parentElement;
   expect(content?.classList.contains('px-150')).toBe(true);
   expect(content?.classList.contains('py-200')).toBe(true);
@@ -259,6 +259,7 @@ test('offers access administration in its own landmark and marks the current pag
     ['Why?', '/en/access/why'],
   ]);
   expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([null, null, null, 'page', null]);
+  expect(screen.getByRole('link', { name: 'Home' }).hasAttribute('aria-current')).toBe(false);
   expect(screen.getAllByRole('heading', { name: approvalsTitle })).toHaveLength(1);
 });
 

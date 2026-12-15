@@ -296,6 +296,8 @@ it.live('typing in the search bar shows caller-visible suggestions without unsup
     expect(screen.queryByRole('link', { name: 'Unit 1' })).toBeNull();
     expect(screen.getByRole('list', { name: 'Suggestions' })).toBeTruthy();
     expect(screen.getByText('stock-item')).toBeTruthy();
+    yield* Effect.promise(() => user.keyboard('{Escape}'));
+    expect(screen.queryByRole('list', { name: 'Suggestions' })).toBeNull();
     expect(sent(bff, 'suggestions').at(-1)).toEqual({
       acceptLanguage: 'en',
       body: { compositionRevision, purpose: 'suggestions', query: 'Uni' },
@@ -324,6 +326,37 @@ it.live('a suggestion opens the record page its owner declared', () => {
     yield* Effect.promise(() => user.type(screen.getByLabelText('Search this legal entity'), 'Uni'));
     const link = yield* Effect.promise(() => screen.findByRole('link', { name: 'Unit 1' }));
     expect(link.getAttribute('href')).toBe('/en/sklad/polozky?item=unit-1');
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.live('pressing a project suggestion keeps search focused until the link can activate', () => {
+  const bff = makeShellBff({
+    suggestions: () =>
+      Effect.succeed({
+        suggestions: [
+          {
+            kind: 'resource' as const,
+            opens: { kind: 'record-view' as const },
+            ref: {
+              moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('projects.core'),
+              resourceId: Schema.decodeUnknownSync(ResourceIdSchema)('project-1'),
+              resourceType: 'projects.project',
+            },
+            title: 'Project One',
+          },
+        ],
+      }),
+  });
+  return Effect.gen(function* pressSuggestion() {
+    const user = userEvent.setup();
+    yield* renderHome(authenticatedModel());
+    const input = screen.getByRole('searchbox');
+    yield* Effect.promise(() => user.type(input, 'Pro'));
+    const link = yield* Effect.promise(() => screen.findByRole('link', { name: 'Project One' }));
+    yield* Effect.promise(() => user.pointer({ keys: '[MouseLeft>]', target: link }));
+    expect(document.activeElement).toBe(input);
+    expect(link.getAttribute('href')).toBe('/en/resources/projects.core/projects.project/project-1');
+    yield* Effect.promise(() => user.pointer('[/MouseLeft]'));
   }).pipe(Effect.provide(bff.browser));
 });
 

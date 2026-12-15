@@ -56,11 +56,10 @@ import {
   InitialCutoverProviderError,
   verifyInitialCutoverProviderInventory,
 } from '../initial-composition-cutover-provider.mts';
+import { ActiveApplicationCompositionObservationError, fetchArtifact } from '../application-artifact.mts';
 import {
-  ActiveApplicationCompositionObservationError,
   ApplicationCompositionPublicationCandidateSchema,
   captureApprovedApplicationCompositionSnapshot,
-  fetchArtifact,
   observeCandidate,
   publicationUrl,
   prepareCandidate,
