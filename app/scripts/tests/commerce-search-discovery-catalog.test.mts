@@ -1,0 +1,278 @@
+import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { describe, expect, it } from 'effect-rstest';
+
+import { seedDiscoveryCatalog } from '../integration/support/commerce-search-discovery-catalog.mts';
+import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
+import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const compositionRevision = 'b'.repeat(64);
+const ownerBaseUrl = (appId: string) => `https://fixture.invalid/${appId}-api`;
+const {
+  1: { intent },
+} = discoveryExpectedFacts['guest-czech-mug'];
+const ref = (type: string, resourceId: string, tenant = tenantId) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: `commerce.catalog.${type}`,
+  tenantId: tenant,
+});
+const mug = (name: string, productId: string, variantId: string, tenant = tenantId) => {
+  const productRef = ref('product', productId, tenant);
+  const variantRef = ref('variant', variantId, tenant);
+  const variant = { lifecycle: 'ACTIVE', productRef, variantId, variantRef };
+  const product = {
+    catalogReady: false,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    lifecycle: 'DRAFT',
+    name,
+    productRef,
+    revision: 1,
+    updatedAt: '2026-12-01T10:00:00.000Z',
+    variants: [{ ...variant, lifecycle: 'WORK_IN_PROGRESS' }],
+  };
+  return {
+    active: { changed: true, product: { ...product, lifecycle: 'ACTIVE', revision: 2, variants: [variant] } },
+    axes: { axisRevision: 1, changed: true, productRef },
+    confirmed: {
+      changed: true,
+      combinationAxisRevision: 1,
+      combinationKey: 'a'.repeat(64),
+      variant,
+      variantRevision: 2,
+    },
+    created: { classification: { kind: 'INDEPENDENT_PRODUCT' }, initialVariantRevision: 1, product, variantId },
+    name,
+    productRef,
+    variantRef,
+  };
+};
+const permitted = mug(
+  intent.permittedTitle,
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+);
+const hidden = mug(intent.hiddenTitle, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+const category = {
+  category: {
+    categoryRef: ref('product-category', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+    lifecycle: 'ACTIVE',
+    name: 'Hrnky',
+    revision: 1,
+  },
+  changed: true,
+  hierarchyRevision: 1,
+};
+const changes = [
+  '22222222-2222-4222-8222-222222222222',
+  '33333333-3333-4333-8333-333333333333',
+  '44444444-4444-4444-8444-444444444444',
+  '55555555-5555-4555-8555-555555555555',
+].map((id) => ({ id, kind: 'FIELD_GRANT', revision: 1 }));
+
+const activation = (item: typeof permitted) =>
+  [
+    ['govern-variant-axes', item.axes],
+    ['confirm-variant-combination', item.confirmed],
+    ['set-product-localized-facts', { changed: true, revision: 1 }],
+    ['update-product', item.active],
+  ] as const;
+const receipts = [
+  ['create-product-category', category],
+  ['create-product', permitted.created],
+  ['create-product', hidden.created],
+  ...activation(permitted),
+  ...activation(hidden),
+  ['assign-sku', { revision: 1 }],
+  ['govern-discovery-authority', { changes }],
+] as const;
+
+/** Drive the real authorized clients offline. Only the Fetch transport supplies scripted owner replies. */
+const exercise = (override?: { readonly at: number; readonly reply: Response }) => {
+  const calls: { body: Schema.Json; headers: Headers; method: string; url: string }[] = [];
+  const send: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const index = calls.length;
+    const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
+    calls.push({ body, headers: request.headers, method: request.method, url: request.url });
+    if (override?.at === index) {
+      return override.reply;
+    }
+    const receipt = receipts[index];
+    return receipt === undefined ? new Response(null, { status: 404 }) : Response.json(receipt[1]);
+  };
+  let signatures = 0;
+  const seed = seedDiscoveryCatalog({
+    compositionRevision,
+    ownerBaseUrl,
+    signBuyer: (audience: string, legalEntity: boolean) =>
+      Effect.sync(() => {
+        signatures += 1;
+        return Redacted.make(`Bearer ${audience}-${legalEntity ? 'seller' : 'tenant'}-${signatures}`);
+      }),
+    tenantId,
+  }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  return { calls, seed };
+};
+
+describe('Guest Czech mug Catalog setup', () => {
+  it.effect('uses fresh tenant authorizations and activates both independently issued Products with Czech names', () =>
+    Effect.gen(function* seedProducts() {
+      const { calls, seed } = exercise();
+      expect(yield* seed).toStrictEqual({
+        hidden: hidden.productRef.resourceId,
+        hiddenVariant: hidden.variantRef.resourceId,
+        permitted: permitted.productRef.resourceId,
+        permittedVariant: permitted.variantRef.resourceId,
+      });
+      expect(calls.map(({ method, url }) => [method, url])).toEqual(
+        receipts.map(([action]) => ['POST', `https://fixture.invalid/catalog-api/catalog/actions/${action}`]),
+      );
+      for (const [index, { headers }] of calls.entries()) {
+        expect(headers.get('authorization')).toBe(`Bearer catalog-tenant-${index + 1}`);
+        expect(headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
+        expect(headers.has('x-action-intent')).toBe(false);
+      }
+      for (const name of ['idempotency-key', 'x-correlation-id']) {
+        const values = new Set(calls.map(({ headers }) => headers.get(name)));
+        expect(values.has(null)).toBe(false);
+        expect(values.size).toBe(calls.length);
+      }
+      for (const [index, item] of [permitted, hidden].entries()) {
+        expect(calls[index + 1]?.body).toStrictEqual({
+          classification: { kind: 'INDEPENDENT_PRODUCT' },
+          name: item.name,
+          reason: 'D24 Guest Czech Mug discovery',
+        });
+        const start = 3 + index * 4;
+        const { productRef, variantRef } = item;
+        expect(calls[start]?.body).toMatchObject({
+          axes: [],
+          classification: { kind: 'AXIS_INITIALIZATION' },
+          expectedAxisRevision: 0,
+          productRef,
+        });
+        expect(calls[start + 1]?.body).toMatchObject({
+          expectedAxisRevision: item.axes.axisRevision,
+          expectedVariantRevision: item.created.initialVariantRevision,
+          productRef,
+          variantRef,
+        });
+        expect(calls[start + 2]?.body).toMatchObject({
+          expectedRevision: 0,
+          facts: { name: item.name },
+          locale: 'cs-CZ',
+          productRef,
+        });
+        expect(calls[start + 3]?.body).toMatchObject({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
+      }
+    }),
+  );
+
+  it.effect('assigns the Current SKU only to the permitted Variant and grants lookup, explanation and navigation', () =>
+    Effect.gen(function* seedSku() {
+      const { calls, seed } = exercise();
+      const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
+      const { permittedVariant } = yield* seed;
+      expect(calls.at(-2)?.body).toMatchObject({
+        code: 'NATIVE-MUG-CS-001',
+        expectedRevision: 0,
+        target: { kind: 'VARIANT', tenantId, variantId: permittedVariant },
+      });
+      const grant = (field: string, use: string) => ({
+        decision: {
+          effectiveFrom,
+          revision: 1,
+          state: 'GRANTED',
+          target: {
+            field,
+            memberVariantId: permittedVariant,
+            resourceId: permittedVariant,
+            resourceType: 'commerce.catalog.variant',
+            scope: 'B2C_GUEST_DISCOVERY',
+            tenantId,
+          },
+          use,
+        },
+        expectedRevision: 0,
+        kind: 'FIELD_GRANT',
+      });
+      expect(calls.at(-1)?.body).toMatchObject({
+        changes: [
+          grant('SKU', 'LOOKUP'),
+          grant('SKU', 'MATCH'),
+          grant('SKU', 'DISPLAY'),
+          grant('VARIANT_IDENTITY', 'DISPLAY'),
+        ],
+      });
+    }),
+  );
+
+  for (const [label, at, body] of [
+    [
+      'another Tenant’s Product',
+      1,
+      mug(
+        permitted.name,
+        permitted.productRef.resourceId,
+        permitted.variantRef.resourceId,
+        '00000000-0000-4000-8000-000000000001',
+      ).created,
+    ],
+    ['a duplicate Product', 2, mug(hidden.name, permitted.productRef.resourceId, hidden.variantRef.resourceId).created],
+    ['a duplicate Variant', 2, mug(hidden.name, hidden.productRef.resourceId, permitted.variantRef.resourceId).created],
+    [
+      'an aliased Product and Variant',
+      2,
+      mug(hidden.name, hidden.productRef.resourceId, hidden.productRef.resourceId).created,
+    ],
+    ['an unbound initial Variant', 1, { ...permitted.created, variantId: hidden.variantRef.resourceId }],
+    ['an unknown receipt field', 1, { ...permitted.created, extra: 'private' }],
+    ['another Product’s axis revision', 3, hidden.axes],
+    ['another Product’s confirmed Variant', 4, hidden.confirmed],
+    ['a missing title change', 5, { changed: false, revision: 0 }],
+    ['the wrong Product on activation', 6, hidden.active],
+    ['a noninitial SKU revision', 11, { revision: 2 }],
+    ['a partial authority batch', 12, { changes: changes.slice(1) }],
+    ['duplicate grants', 12, { changes: changes.map(() => changes[0]) }],
+  ] as const) {
+    it.effect(`stops at ${label}`, () =>
+      Effect.gen(function* rejectReceipt() {
+        const { calls, seed } = exercise({ at, reply: Response.json(body) });
+        const failure = yield* Effect.flip(seed);
+        expect(failure.message).toMatch(/unexpected owner receipt|distinct Catalog identities|invalid success body/u);
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
+
+  it.effect('does not use a pending Product proposal as an owner-issued identity', () =>
+    Effect.gen(function* rejectPending() {
+      const { calls, seed } = exercise({ at: 1, reply: Response.json(permitted.created, { status: 202 }) });
+      expect((yield* Effect.flip(seed)).message).toBe('Discovery fixture create-product: unexpected owner receipt');
+      expect(calls).toHaveLength(2);
+    }),
+  );
+
+  it.effect('does not expose a failed SKU assignment detail or attempt to grant uncommitted facts', () =>
+    Effect.gen(function* rejectConflict() {
+      const reply = Response.json(
+        {
+          _tag: 'AssignSkuActionConflictProblem',
+          code: 'sku_action_conflict',
+          detail: 'private action detail',
+          status: 409,
+          title: 'Conflict',
+          type: 'about:blank',
+        },
+        { status: 409 },
+      );
+      const { calls, seed } = exercise({ at: 11, reply });
+      expect((yield* Effect.flip(seed)).message).toBe(
+        'Discovery fixture assign-sku: HTTP 409 (AssignSkuActionConflictProblem/sku_action_conflict)',
+      );
+      expect(calls).toHaveLength(12);
+    }),
+  );
+});
