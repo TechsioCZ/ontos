@@ -41,12 +41,10 @@ const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
   const pending = useMemo(() => ({ target: model.target, ...Promise.withResolvers<RemoteState>() }), [model.target]);
   useEffect(() => {
     const controller = new AbortController();
-    if (import.meta.env.MODERN_TARGET === 'browser') {
-      const load = loadRemotePage(pending.target).pipe(
-        Effect.tap((result) => Effect.sync(() => pending.resolve(result))),
-      );
-      void browserRuntime.runPromiseExit(load, { signal: controller.signal });
-    }
+    const load = loadRemotePage(pending.target).pipe(
+      Effect.tap((result) => Effect.sync(() => pending.resolve(result))),
+    );
+    void browserRuntime.runPromiseExit(load, { signal: controller.signal });
     return () => controller.abort();
   }, [pending]);
 
