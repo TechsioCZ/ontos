@@ -9,6 +9,7 @@ import {
 import {
   executeAssociateStorefrontWithAuthorization,
   executeCreateMarketWithAuthorization,
+  executeSuspendMarketWithAuthorization,
 } from '@app/commerce-market-catalog/api/client';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
@@ -36,6 +37,7 @@ import {
 import { ACTION_GATEWAY_AUDIENCE as assortment } from '../../../verticals/assortment/src/api/action-gateway.ts';
 import { AssociateStorefrontResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/associate-storefront.ts';
 import { CreateMarketResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/create-market.ts';
+import { SuspendMarketResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/suspend-market.ts';
 import { ACTION_GATEWAY_AUDIENCE as marketCatalog } from '../../../verticals/commerce-market-catalog/src/api/action-gateway.ts';
 import {
   discoveryEnglish,
@@ -260,11 +262,40 @@ export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')
   ) {
     return yield* Effect.fail(new Error('Discovery fixture needs 2 distinct Products and a Storefront registration'));
   }
-  const { bindVisibility, commercialScope, marketId } = yield* preparePolicy(input, productIds);
+  const { bindVisibility, commercialScope, invocation, market, marketId } = yield* preparePolicy(input, productIds);
   for (const productId of productIds) {
     yield* bindVisibility(productId, 'ALLOW');
   }
-  return { commercialScope, marketId };
+  const suspendMarket: Effect.Effect<void, Error> = yield* Effect.cached(
+    Effect.gen(function* suspendSecondMarket() {
+      const receipt = yield* runDiscoveryOwnerAction(
+        'suspend-market',
+        SuspendMarketResultSchema,
+        executeSuspendMarketWithAuthorization(
+          {
+            effectiveAt: yield* DateTime.now,
+            expectedCurrentDefinitionRevisionRef: market.definitionRevisionRef,
+            expectedRevision: market.revision,
+            marketRef: market.marketRef,
+            reason,
+          },
+          ...(yield* invocation(marketCatalog, true)),
+        ),
+      );
+      if (
+        !receipt.changed ||
+        receipt.lifecycle !== 'SUSPENDED' ||
+        receipt.revision !== market.revision + 1 ||
+        receipt.marketRef.tenantId !== input.tenantId ||
+        receipt.marketRef.resourceId !== marketId ||
+        receipt.definitionRevisionRef.tenantId !== input.tenantId ||
+        receipt.definitionRevisionRef.resourceId !== market.definitionRevisionRef.resourceId
+      ) {
+        yield* Effect.fail(new Error('Discovery fixture suspend-market: unexpected suspension receipt'));
+      }
+    }),
+  );
+  return { commercialScope, marketId, suspendMarket };
 });
 
 export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {

@@ -54,6 +54,8 @@ import {
   inventoryScenarioKey,
   lossScenarioKey,
   rebuildScenarioKey,
+  recoveryAScenarioKey,
+  recoveryBScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
@@ -77,6 +79,7 @@ import { rankingProductIds, runRanking } from './support/commerce-search-discove
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
 import { runReadAudit } from './support/commerce-search-discovery-read-audit.spec.mts';
 import { runDiagnostics } from './support/commerce-search-discovery-diagnostics.spec.mts';
+import { runRecovery } from './support/commerce-search-discovery-recovery.spec.mts';
 import { runRebuild } from './support/commerce-search-discovery-rebuild.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
@@ -215,6 +218,7 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     ...controls,
     ...(yield* runInventory(loss.initialProjectionRevision)),
     ...loss,
+    ...(yield* runRecovery({ ...host, ...controls, tenants: pair })),
     axis,
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     diagnosticsProof: yield* runDiagnostics({ ...host, ...controls, tenants: pair }),
@@ -1794,7 +1798,84 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 96 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('admits recovered operator lanes only for A while B remains unverified', () =>
+    Effect.gen(function* recovery() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)) };
+      const projectionRevision = `a:cs-CZ:${host.recoveredRevision}:en-US:${host.recoveredEnglishRevision}:b:unverified`;
+      const fixtureRecordRefs = ['recoveredSeller', 'unverifiedSeller', 'czechLane', 'englishLane'].map(
+        (label) => `fixture:guest-czech-mug:1:${label}`,
+      );
+      for (const [scenario, key, opposite, suffix, locale, scope, caseCount] of [
+        ['recoveryA', recoveryAScenarioKey, recoveryBScenarioKey, 'a', 'cs-CZ', 'operator-recovered-scope', 1],
+        ['recoveryB', recoveryBScenarioKey, recoveryAScenarioKey, 'b', 'en-US', 'operator-unaffected-scope', 2],
+      ] as const) {
+        const request = { ...host, artifactRef: `h6-06-${suffix}.jsonl`, scenario };
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        const result = yield* admit(manifest, JSON.stringify(row), key);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+          `commerce/#1709/H6-06/${scope}/NATIVE_COMPOSITION`,
+        ]);
+        expect(manifest.basis.projectionRevision).toBe(projectionRevision);
+        expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+        expect(row).toMatchObject({
+          caseCount,
+          fixtureId: operationsFixture,
+          projectionRevision,
+          scopedFixtureRefs: {
+            legalEntity: `synthetic-le-${suffix}`,
+            locale,
+            storefront: `synthetic-storefront-${suffix}`,
+            subjectClass: 'operator',
+            tenant: `synthetic-tenant-${suffix}`,
+          },
+        });
+        expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+        const serialized = JSON.stringify({ manifest, row }).replaceAll(projectionRevision, '');
+        for (const value of [
+          ...Object.values(host.tenants.first),
+          ...Object.values(host.tenants.second).flat(),
+          ...Object.values(catalog),
+          facts.exactSku.query,
+          facts.title.query,
+          offlinePassword,
+          offlineMachineKey,
+          cookie,
+          token,
+          'recoveryProof',
+          'diagnosticsProof',
+          'Bearer ',
+          'contractDocument',
+        ]) {
+          expect(serialized).not.toContain(value);
+        }
+        for (const wrong of [opposite, rebuildScenarioKey, diagnosticsScenarioKey]) {
+          yield* Effect.flip(admit(manifest, JSON.stringify(row), wrong));
+        }
+        for (const patch of [
+          { projectionRevision: projectionRevision.replace('b:unverified', 'b:verified') },
+          { caseCount: 0 },
+          { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: suffix === 'a' ? secondTenant : firstTenant } },
+          { observedSafeFields: { fixtureRecordRefs, query: facts.title.query } },
+        ]) {
+          yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), key));
+        }
+        for (const patch of [
+          { recoveryProof: { ...host.recoveryProof } },
+          { diagnosticsProof: { ...host.diagnosticsProof } },
+          { groupsProof: { ...host.groupsProof } },
+          { configurationProof: { ...host.configurationProof } },
+          { recoveredRevision: host.recoveredEnglishRevision },
+          { recoveredEnglishRevision: host.recoveredRevision },
+        ]) {
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+        }
+      }
+    }),
+  );
+
+  it.effect('publishes 100 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1890,12 +1971,14 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
         [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
         [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
+        [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
+        [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(96);
+      expect(writes.size).toBe(100);
       expect([...writes]).toEqual([...expected]);
     }),
   );

@@ -6,8 +6,9 @@ import { expect, it } from 'effect-rstest';
 import { parse } from 'libpg-query';
 
 import {
-  discoveryUnaffectedStatement,
+  discoveryServingStatement,
   startDiscoveryUnaffected,
+  observeDiscoveryRecovered,
 } from '../integration/support/commerce-search-discovery-unaffected.mts';
 import { tenants } from './support/commerce-search-discovery-tenants.spec.mts';
 
@@ -47,7 +48,7 @@ const en = {
 
 it.effect('binds both serving tuples to the second registration and seller in one read', () =>
   Effect.gen(function* statement() {
-    const [sql, params] = discoveryUnaffectedStatement({ admin: offline(() => []), second }).compile();
+    const [sql, params] = discoveryServingStatement({ admin: offline(() => []), kind: 'unchanged', second }).compile();
     const { stmts } = yield* Effect.tryPromise(() => parse(sql));
     expect(stmts).toHaveLength(1);
     expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
@@ -97,5 +98,33 @@ it.effect('reads again only when yielded and rejects missing, competing or chang
     }
     rows = [cs, cs];
     yield* Effect.flip(startDiscoveryUnaffected(input));
+  }),
+);
+
+it.effect('pins both replacement lanes to the authorized recovery and the observed Czech publication', () =>
+  Effect.gen(function* recovered() {
+    const requestId = randomUUID();
+    const { first } = tenants;
+    let rows = [cs, en].map((item) => ({ ...item, recoveryEpoch: '1' }));
+    const input = { admin: offline(() => rows), first, projectionRevision: cs.projectionRevision, requestId };
+    const [sql, params] = discoveryServingStatement({ ...input, kind: 'recovered' }).compile();
+    const { stmts } = yield* Effect.tryPromise(() => parse(sql));
+    expect(stmts).toHaveLength(1);
+    expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
+    expect(params).toEqual([
+      first.storefrontRegistrationId,
+      first.tenantId,
+      first.legalEntityId,
+      first.storefrontAppId,
+      first.marketId,
+      requestId,
+    ]);
+    expect(yield* observeDiscoveryRecovered(input)).toStrictEqual({
+      recoveredEnglishRevision: en.projectionRevision,
+      recoveredRevision: cs.projectionRevision,
+    });
+    yield* Effect.flip(observeDiscoveryRecovered({ ...input, projectionRevision: en.projectionRevision }));
+    rows = [cs, en];
+    yield* Effect.flip(observeDiscoveryRecovered(input));
   }),
 );

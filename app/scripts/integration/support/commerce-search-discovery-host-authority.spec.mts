@@ -346,6 +346,20 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       );
     return {
       authority: {
+        // B must first demonstrate denial. Grant only the two company operations needed for partial recovery.
+        grantRecoveryAccess: grantTestTenantRoleAccess({
+          ...roleTarget,
+          assignmentScope: 'companies',
+          holders: [
+            {
+              capabilityKeys: [
+                'commerce.market-catalog.market.suspend',
+                'commerce.search.search-projection-status.read',
+              ],
+              principalId,
+            },
+          ],
+        }),
         legalEntityId,
         scope,
         // Tenant actions use the operator’s self-key. Only Assortment bindings need the seller’s staff session.

@@ -181,7 +181,11 @@ const runnerFailure = (reason: 'deadline' | 'duplicate' | 'terminal', row?: Deli
     `Discovery runner ${reason}: request=${boundedStatus(row?.request_status)}/${boundedSettlement(row?.request_settlement)}, lease=${boundedStatus(row?.lease_status)}/${boundedSettlement(row?.lease_settlement)}`,
   );
 
-export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery[], E, R>, waitMs: number) =>
+const observeIdle = <D extends Delivery, A extends object, E, R>(
+  read: Effect.Effect<readonly D[], E, R>,
+  waitMs: number,
+  observeLane: (delivery: D, deliveryId: string) => A | null,
+) =>
   Effect.gen(function* observe() {
     let latest: Delivery | undefined;
     return yield* Effect.gen(function* inspectDelivery() {
@@ -193,12 +197,11 @@ export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery
       if (terminalStatus(delivery?.request_status) || terminalStatus(delivery?.lease_status)) {
         return yield* Effect.fail(runnerFailure('terminal', delivery));
       }
-      if (
-        delivery?.idle === true &&
-        delivery.lease_delivery_id !== null &&
-        servingRevision(delivery.projection_revision)
-      ) {
-        return { deliveryId: delivery.lease_delivery_id, projectionRevision: delivery.projection_revision };
+      if (delivery?.idle === true && delivery.lease_delivery_id !== null) {
+        const observation = observeLane(delivery, delivery.lease_delivery_id);
+        if (observation !== null) {
+          return observation;
+        }
       }
       yield* Effect.sleep('100 millis');
       return null;
@@ -211,9 +214,25 @@ export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery
     );
   });
 
+export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery[], E, R>, waitMs: number) =>
+  observeIdle(read, waitMs, ({ projection_revision }, deliveryId) =>
+    servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
+  );
+
+type UnservedDelivery = Delivery & { readonly catalog_basis: { readonly nextBoundary?: StoredCatalogBoundary } | null };
+
+export const observeDiscoveryUnservedIdle = <E, R>(
+  read: Effect.Effect<readonly UnservedDelivery[], E, R>,
+  waitMs: number,
+) =>
+  observeIdle(read, waitMs, ({ catalog_basis, projection_revision }, deliveryId) =>
+    catalog_basis === null && projection_revision === null ? { deliveryId } : null,
+  ).pipe(Effect.asVoid);
+
 /** The host has committed the governed request. Only a fresh, settled continuation proves the runner got idle. */
-export const runDiscoveryRunnerCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle(
+const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, R>(
   input: DiscoveryRunnerInput,
+  observe: (watermark: string, waitMs: number) => Effect.Effect<A, E, R>,
 ) {
   const waitMs = input.runnerWaitMs ?? 90_000;
   if (!Number.isSafeInteger(waitMs) || waitMs <= 0) {
@@ -226,5 +245,13 @@ export const runDiscoveryRunnerCycle = Effect.fn('DiscoveryRunner.runCycle')(fun
     return yield* Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
   }
   const { child, watermark } = yield* startDiscoveryWorker(input);
-  return yield* waitForDiscoveryWorker(child, observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
+  return yield* waitForDiscoveryWorker(child, observe(watermark, waitMs));
 }, Effect.scoped);
+
+export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
+  runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
+
+export const runDiscoveryUnservedCycle = (input: DiscoveryRunnerInput) =>
+  runCycle(input, (watermark, waitMs) =>
+    observeDiscoveryUnservedIdle(discoveryDeliveryStatement(input, watermark), waitMs),
+  );

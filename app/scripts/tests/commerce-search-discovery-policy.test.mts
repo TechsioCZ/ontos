@@ -9,6 +9,7 @@ import { assortmentMeaningFingerprint } from '../../verticals/assortment/shared/
 import {
   AssociateStorefrontPayloadSchema,
   CreateMarketPayloadSchema,
+  SuspendMarketPayloadSchema,
 } from '../../verticals/commerce-market-catalog/shared/action-contracts.ts';
 import {
   discoveryLimitCorpus,
@@ -48,6 +49,7 @@ const ref = (moduleId: string, type: string, resourceId: string, ownerTenant = t
 const market = 'commerce.market-catalog';
 const assortment = 'commerce.assortment';
 const createMarket = '/commerce-market-catalog-api/commerce-market-catalog/actions/create-market';
+const suspend = '/commerce-market-catalog-api/commerce-market-catalog/actions/suspend-market';
 const associate = '/commerce-market-catalog-api/commerce-market-catalog/actions/associate-storefront';
 const createRule = '/assortment-api/assortment/actions/create-rule';
 const createBinding = '/assortment-api/assortment/actions/create-applicability-binding';
@@ -185,6 +187,87 @@ describe('Guest Czech Mug owner policy', () => {
     storefrontRegistrationId: randomUUID(),
     tenantId: randomUUID(),
   };
+
+  const suspension = (
+    change: {
+      readonly changed?: boolean;
+      readonly definitionId?: string;
+      readonly foreign?: boolean;
+      readonly lifecycle?: string;
+      readonly marketId?: string;
+      readonly revision?: number;
+    } = {},
+  ) =>
+    exercise(
+      {
+        path: suspend,
+        respond: (body) => {
+          const { expectedCurrentDefinitionRevisionRef, marketRef } =
+            Schema.decodeUnknownSync(SuspendMarketPayloadSchema)(body);
+          return Response.json({
+            changed: change.changed ?? true,
+            definitionRevisionRef: {
+              ...expectedCurrentDefinitionRevisionRef,
+              resourceId: change.definitionId ?? expectedCurrentDefinitionRevisionRef.resourceId,
+              tenantId: change.foreign === true ? tenantId : expectedCurrentDefinitionRevisionRef.tenantId,
+            },
+            lifecycle: change.lifecycle ?? 'SUSPENDED',
+            marketRef: {
+              ...marketRef,
+              resourceId: change.marketId ?? marketRef.resourceId,
+              tenantId: change.foreign === true ? tenantId : marketRef.tenantId,
+            },
+            revision: change.revision ?? 2,
+          });
+        },
+      },
+      secondInput.tenantId,
+    );
+
+  it.effect('suspends only the second Market once with fresh seller authorization after seeding', () =>
+    Effect.gen(function* suspendSecond() {
+      const { definitionRevisionRef, provideOwner, requests } = suspension();
+      let assertions = 0;
+      const { marketId, suspendMarket } = yield* provideOwner(
+        seedDiscoverySecondPolicy({
+          ...secondInput,
+          signBuyer: (audience, seller) =>
+            Effect.sync(() => {
+              assertions += 1;
+              return Redacted.make(`Bearer ${audience}-${seller ? 'seller' : 'tenant'}-${assertions}`);
+            }),
+        }),
+      );
+      expect(assertions).toBe(6);
+      yield* provideOwner(suspendMarket);
+      yield* provideOwner(suspendMarket);
+      expect(requests.slice(6).map(({ path }) => path)).toEqual([suspend]);
+      expect(requests[6]?.headers.get('authorization')).toBe('Bearer commerce-market-catalog-seller-7');
+      expect(requests[6]?.body).toMatchObject({
+        expectedCurrentDefinitionRevisionRef: definitionRevisionRef,
+        expectedRevision: 1,
+        marketRef: ref(market, 'market', marketId, secondInput.tenantId),
+      });
+    }),
+  );
+
+  it.effect('rejects no-op, stale, misdirected and foreign suspension receipts', () =>
+    Effect.gen(function* rejectSuspension() {
+      for (const change of [
+        { changed: false },
+        { lifecycle: 'ACTIVE' },
+        { revision: 1 },
+        { revision: 3 },
+        { marketId: randomUUID() },
+        { definitionId: randomUUID() },
+        { foreign: true },
+      ]) {
+        const { provideOwner } = suspension(change);
+        const { suspendMarket } = yield* provideOwner(seedDiscoverySecondPolicy(secondInput));
+        expect((yield* Effect.flip(provideOwner(suspendMarket))).message).toContain('unexpected suspension receipt');
+      }
+    }),
+  );
 
   it.effect('uses the same business code but an independent Market and only two shared ALLOWs', () =>
     Effect.gen(function* secondPolicy() {

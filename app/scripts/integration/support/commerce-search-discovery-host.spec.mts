@@ -79,8 +79,10 @@ import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refu
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
-import { startDiscoveryUnaffected } from './commerce-search-discovery-unaffected.mts';
-import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
+import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
+import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
+import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
+import { runDiscoveryRunnerCycle, runDiscoveryUnservedCycle } from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
   nativePorts,
@@ -273,9 +275,9 @@ const runSlice = Effect.fnUntraced(function* runSlice(
   return { expectedCatalogBasis, projectionRevision };
 });
 
-const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
+const requestSlice = Effect.fn('Discovery.requestSlice')(function* requestSlice(
   host: Host,
-  kind: 'ENROLL' | 'RECONCILE',
+  kind: 'ENROLL' | 'RECONCILE' | 'RECOVER',
   slice: Slice,
 ) {
   const { compositionRevision, ownerBaseUrl, tenantId } = host;
@@ -291,6 +293,14 @@ const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
       { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
     ),
   );
+  return { expectedCatalogBasis, requestId };
+});
+const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
+  host: Host,
+  kind: 'ENROLL' | 'RECONCILE',
+  slice: Slice,
+) {
+  const { expectedCatalogBasis, requestId } = yield* requestSlice(host, kind, slice);
   return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
 });
 
@@ -336,7 +346,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
   yield* initializePopulation(host);
   const { productIds, variantIds } = yield* seedDiscoverySecondCatalog(access);
-  const { commercialScope, marketId } = yield* seedDiscoverySecondPolicy({
+  const { commercialScope, marketId, suspendMarket } = yield* seedDiscoverySecondPolicy({
     ...access,
     legalEntityId,
     productIds,
@@ -378,7 +388,16 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
       tenantId,
       variantIds,
     },
-    signDenied: signBuyer(search, true),
+    // Suspend through the owner only after the last Guest read, then fence B without retiring its slices.
+    interrupt: Effect.gen(function* interrupt() {
+      yield* host.grantRecoveryAccess;
+      yield* suspendMarket;
+      const target = { ...slice, languageTag };
+      const request = yield* requestSlice(host, 'RECOVER', target);
+      yield* runDiscoveryUnservedCycle({ ...host.worker, ...request, ...target, admin, legalEntityId, tenantId });
+      return request.requestId;
+    }),
+    signOperator: signBuyer(search, true),
     storefront,
     verify: cs.verify.pipe(Effect.andThen(en.verify)),
   };
@@ -528,7 +547,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     composition: host.composition,
     englishProjectionRevision,
     projectionRevision,
-    signDenied: other.signDenied,
+    signDenied: other.signOperator,
     signOperator: signBuyer(search, true),
     tenants,
   });
@@ -724,7 +743,31 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       projectionRevision,
     }),
   });
+  // RECOVER fences the whole seller. Check both locales and B's unchanged abandoned work, not the enqueue ACK.
+  const recovery = yield* runDiscoveryRecovery({
+    baseUrl: ownerBaseUrl(search),
+    composition: host.composition,
+    englishProjectionRevision,
+    projectionRevision,
+    recoverFirst: Effect.gen(function* recoverFirst() {
+      const { expectedCatalogBasis: basis, requestId } = yield* requestSlice(host, 'RECOVER', slice);
+      const recovered = yield* runSlice(host, slice, basis, requestId);
+      return yield* observeDiscoveryRecovered({
+        admin,
+        first: tenants.first,
+        projectionRevision: recovered.projectionRevision,
+        requestId,
+      });
+    }),
+    signFirst: signBuyer(search, true),
+    signSecond: other.signOperator,
+    startUnverified: other.interrupt.pipe(
+      Effect.flatMap((requestId) => startDiscoveryUnverified({ admin, requestId, second: tenants.second })),
+    ),
+    tenants,
+  });
   return {
+    ...recovery,
     ...inventory,
     axis,
     browseCategory: categories.browseCategory,

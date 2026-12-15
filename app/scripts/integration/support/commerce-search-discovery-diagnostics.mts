@@ -47,7 +47,7 @@ type Status = typeof SearchProjectionStatusResponseSchema.Type;
 const lane = (revision: string) => revision.split(':')[0];
 
 // The read exposes a seller's latest ten runs per slice, not a global recovery history.
-const ready = (status: Status, binding: Binding) => {
+export const discoveryStatusReady = (status: Status, binding: Binding) => {
   const { first, second } = binding.tenants;
   const expected = new Map([
     ['cs-CZ', lane(binding.projectionRevision)],
@@ -115,6 +115,52 @@ const ready = (status: Status, binding: Binding) => {
   );
 };
 
+export const discoveryStatusReader = Effect.fnUntraced(function* statusReader(
+  input: Pick<Input, 'baseUrl' | 'composition'>,
+) {
+  const used = new Set<string>();
+  const body = yield* HttpBody.json({});
+  const request = Effect.fnUntraced(function* request(sign: Input['signOperator'], denied: boolean) {
+    const authorization = Redacted.value(yield* sign);
+    if (!/^Bearer \S+$/u.test(authorization) || used.has(authorization)) {
+      return yield* Effect.fail(invalid());
+    }
+    used.add(authorization);
+    const response = yield* HttpClient.post(`${input.baseUrl}/reads/search-projection-status`, {
+      body,
+      headers: {
+        authorization,
+        'x-correlation-id': randomUUID(),
+        'x-ontos-composition-revision': input.composition.revision,
+      },
+    });
+    if (
+      response.status !== (denied ? 403 : 200) ||
+      response.headers['content-type']?.split(';')[0] !== (denied ? 'application/problem+json' : 'application/json') ||
+      response.headers['www-authenticate'] !== undefined ||
+      response.headers['set-cookie'] !== undefined
+    ) {
+      return yield* Effect.fail(invalid());
+    }
+    return yield* response.json;
+  });
+  return {
+    deny: (sign: Input['signDenied']) =>
+      request(sign, true).pipe(
+        Effect.filterOrFail((raw) => isDeepStrictEqual(raw, forbidden), invalid),
+        Effect.asVoid,
+      ),
+    read: Effect.fnUntraced(function* read(sign: Input['signOperator']) {
+      const raw = yield* request(sign, false);
+      const status = yield* decode(raw);
+      if (!isDeepStrictEqual(raw, yield* encode(status))) {
+        return yield* Effect.fail(invalid());
+      }
+      return status;
+    }),
+  };
+});
+
 export const runDiscoveryDiagnostics = Effect.fnUntraced(
   function* diagnostics(input: Input) {
     const binding: Binding = {
@@ -140,44 +186,13 @@ export const runDiscoveryDiagnostics = Effect.fnUntraced(
     ) {
       return yield* Effect.fail(invalid());
     }
-    const used = new Set<string>();
-    const body = yield* HttpBody.json({});
-    const request = Effect.fnUntraced(function* request(denied: boolean) {
-      const sign = denied ? input.signDenied : input.signOperator;
-      const authorization = Redacted.value(yield* sign);
-      if (!/^Bearer \S+$/u.test(authorization) || used.has(authorization)) {
-        return yield* Effect.fail(invalid());
-      }
-      used.add(authorization);
-      const response = yield* HttpClient.post(`${input.baseUrl}/reads/search-projection-status`, {
-        body,
-        headers: {
-          authorization,
-          'x-correlation-id': randomUUID(),
-          'x-ontos-composition-revision': binding.composition.revision,
-        },
-      });
-      if (
-        response.status !== (denied ? 403 : 200) ||
-        response.headers['content-type']?.split(';')[0] !==
-          (denied ? 'application/problem+json' : 'application/json') ||
-        response.headers['www-authenticate'] !== undefined ||
-        response.headers['set-cookie'] !== undefined
-      ) {
-        return yield* Effect.fail(invalid());
-      }
-      return yield* response.json;
-    });
-    const allowed = Effect.fnUntraced(function* allowed() {
-      const raw = yield* request(false);
-      const status = yield* decode(raw);
-      if (!ready(status, binding) || !isDeepStrictEqual(raw, yield* encode(status))) {
-        return yield* Effect.fail(invalid());
-      }
-      return raw;
-    });
-    const before = yield* allowed();
-    if (!isDeepStrictEqual(yield* request(true), forbidden) || !isDeepStrictEqual(yield* allowed(), before)) {
+    const reader = yield* discoveryStatusReader(input);
+    const allowed = reader
+      .read(input.signOperator)
+      .pipe(Effect.filterOrFail((status) => discoveryStatusReady(status, binding), invalid));
+    const before = yield* allowed;
+    yield* reader.deny(input.signDenied);
+    if (!isDeepStrictEqual(yield* allowed, before)) {
       return yield* Effect.fail(invalid());
     }
     const proof = Proof.make(Object.freeze({}));

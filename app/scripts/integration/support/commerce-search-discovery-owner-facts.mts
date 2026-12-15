@@ -36,6 +36,7 @@ import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortme
 import { CreateRuleRevisionActionApi } from '../../../verticals/assortment/shared/apis/create-rule-revision-action.ts';
 import { ReplaceApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/replace-applicability-binding-action.ts';
 import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
+import { SuspendMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/suspend-market-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import {
@@ -118,6 +119,7 @@ const actionApis = {
   'set-product-type': actionContract(SetProductTypeActionApi),
   'set-product-unit-target-divisibility': actionContract(SetProductUnitTargetDivisibilityActionApi),
   'set-variant-attribute-override': actionContract(SetVariantAttributeOverrideActionApi),
+  'suspend-market': actionContract(SuspendMarketActionApi),
   'update-product': actionContract(UpdateProductActionApi),
   'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
   'withdraw-publication': actionContract(WithdrawPublicationActionApi),

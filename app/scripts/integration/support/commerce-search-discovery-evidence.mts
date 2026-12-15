@@ -54,6 +54,8 @@ import { isDiscoveryReadAuditProof } from './commerce-search-discovery-read-audi
 import type { DiscoveryReadAuditProof } from './commerce-search-discovery-read-audit.mts';
 import { isDiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
 import type { DiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
+import { isDiscoveryRecoveryProof } from './commerce-search-discovery-recovery.mts';
+import type { DiscoveryRecoveryProof } from './commerce-search-discovery-recovery.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import {
@@ -140,6 +142,8 @@ export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
 export const readAuditScenarioKey = 'commerce/#1709/H6-01/native-sinks/NATIVE_COMPOSITION';
 export const diagnosticsScenarioKey = 'commerce/#1709/H6-04/native-sinks/NATIVE_COMPOSITION';
 export const rebuildScenarioKey = 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION';
+export const recoveryAScenarioKey = 'commerce/#1709/H6-06/operator-recovered-scope/NATIVE_COMPOSITION';
+export const recoveryBScenarioKey = 'commerce/#1709/H6-06/operator-unaffected-scope/NATIVE_COMPOSITION';
 const operationsFixture = 'd24-operations';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -184,6 +188,8 @@ const scenarios = {
   ranking: { ...correctness, key: rankingScenarioKey },
   readAudit: { fixtureId: operationsFixture, key: readAuditScenarioKey, subject: 'guest' },
   rebuild: { fixtureId: operationsFixture, key: rebuildScenarioKey, subject: 'operator' },
+  recoveryA: { fixtureId: operationsFixture, key: recoveryAScenarioKey, subject: 'operator' },
+  recoveryB: { fixtureId: operationsFixture, key: recoveryBScenarioKey, subject: 'operator' },
   relevance: { ...correctness, key: relevanceScenarioKey },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
@@ -273,7 +279,14 @@ interface TenantObservation {
   readonly tenantsProof: DiscoveryTenantsProof;
 }
 
+interface RecoveryObservation {
+  readonly recoveredEnglishRevision: string;
+  readonly recoveredRevision: string;
+  readonly recoveryProof: DiscoveryRecoveryProof;
+}
+
 type DiscoveryJourney = TenantObservation &
+  RecoveryObservation &
   Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
   InventoryObservation &
@@ -425,6 +438,13 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly scenario: 'rebuild';
         readonly tenants: DiscoveryTenantPair;
       })
+    | (RecoveryObservation &
+        Pick<ProductsOnlyObservation, 'configurationProof' | 'groupsProof'> & {
+          readonly composition: ApplicationComposition;
+          readonly diagnosticsProof: DiscoveryDiagnosticsProof;
+          readonly englishProjectionRevision: string;
+          readonly tenants: DiscoveryTenantPair;
+        } & ({ readonly scenario: 'recoveryA' } | { readonly scenario: 'recoveryB' }))
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
@@ -432,6 +452,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   );
 type DiscoveryEvidenceInput = DiscoveryBasis & DiscoveryAnswers;
 
+const recoveryLabels = ['recoveredSeller', 'unverifiedSeller', 'czechLane', 'englishLane'];
 const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'blueValue', 'redSku'];
 const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
 const czechLabels = ['setProduct4', 'czechRule'];
@@ -457,6 +478,8 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['readAudit', ['guestTitle', 'guestSku', 'edgeRecords', 'noSearchHistory']],
   ['diagnostics', ['authorizedOperator', 'deniedOperator', 'czechLane', 'englishLane']],
   ['rebuild', ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff']],
+  ['recoveryA', recoveryLabels],
+  ['recoveryB', recoveryLabels],
   ['tenantA', tenantLabels],
   ['tenantB', tenantLabels],
   ['guestA', guestLabels],
@@ -535,8 +558,12 @@ const lexicalCounts = {
   englishSlots: discoveryLexicalCounts.englishLexical,
 };
 
+const isRecoveryAnswer = (input: DiscoveryAnswers) => input.scenario === 'recoveryA' || input.scenario === 'recoveryB';
 const isOperationsAnswer = (input: DiscoveryAnswers) =>
-  input.scenario === 'readAudit' || input.scenario === 'diagnostics' || input.scenario === 'rebuild';
+  input.scenario === 'readAudit' ||
+  input.scenario === 'diagnostics' ||
+  input.scenario === 'rebuild' ||
+  isRecoveryAnswer(input);
 const isGuestTenantAnswer = (input: DiscoveryAnswers) => input.scenario === 'guestA' || input.scenario === 'guestB';
 const isTenantAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'tenantA' || input.scenario === 'tenantB' || isGuestTenantAnswer(input);
@@ -565,6 +592,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   }
   return input.scenario === 'productsOnly' ||
     input.scenario === 'ranking' ||
+    isRecoveryAnswer(input) ||
     isTenantAnswer(input) ||
     isLexicalAnswer(input) ||
     input.scenario === 'unavailable' ||
@@ -582,6 +610,9 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
 };
 
 const projectionPin = (input: DiscoveryEvidenceInput) => {
+  if (isRecoveryAnswer(input)) {
+    return `a:cs-CZ:${input.recoveredRevision}:en-US:${input.recoveredEnglishRevision}:b:unverified`;
+  }
   if (isTenantAnswer(input)) {
     return `a:cs-CZ:${input.projectionRevision}:en-US:${input.englishProjectionRevision}:b:cs-CZ:${input.tenants.second.projectionRevision}:en-US:${input.tenants.second.englishProjectionRevision}`;
   }
@@ -604,6 +635,7 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
 };
 
 const scenarioLocale = (input: DiscoveryAnswers) =>
+  input.scenario === 'recoveryB' ||
   input.scenario === 'tenantB' ||
   input.scenario === 'guestB' ||
   input.scenario === 'englishLexical' ||
@@ -627,7 +659,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     return yield* rejected();
   }
   if (isTenantAnswer(input) || isOperationsAnswer(input)) {
-    const suffix = input.scenario === 'tenantB' || input.scenario === 'guestB' ? 'b' : 'a';
+    const suffix =
+      input.scenario === 'recoveryB' || input.scenario === 'tenantB' || input.scenario === 'guestB' ? 'b' : 'a';
     const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
     if (
       tenant !== `synthetic-tenant-${suffix}` ||
@@ -901,7 +934,10 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
 });
 
 const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
-  input: Exclude<Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>, QuestionAnswers>,
+  input: Exclude<
+    Extract<DiscoveryAnswers, { readonly groupsProof: DiscoveryGroupsProof }>,
+    QuestionAnswers | RecoveryObservation
+  >,
 ) {
   if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
@@ -942,13 +978,29 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
   return yield* verifyConfiguredAnswers(input);
 });
 
-type OperationsAnswer = Extract<DiscoveryAnswers, { readonly scenario: 'rebuild' | 'diagnostics' | 'readAudit' }>;
+type OperationsAnswer = Extract<
+  DiscoveryAnswers,
+  { readonly scenario: 'recoveryA' | 'recoveryB' | 'rebuild' | 'diagnostics' | 'readAudit' }
+>;
 const verifyOperations = Effect.fnUntraced(function* verifyOperations(input: OperationsAnswer) {
   if (input.scenario === 'readAudit') {
     if (!isDiscoveryReadAuditProof(input.readAuditProof, input)) {
       return yield* rejected();
     }
     return { caseCount: 2, observations: {} };
+  }
+  if (isRecoveryAnswer(input)) {
+    if (
+      !servingRevision(input.englishProjectionRevision) ||
+      !servingRevision(input.recoveredRevision) ||
+      !servingRevision(input.recoveredEnglishRevision) ||
+      !isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision) ||
+      !isDiscoveryDiagnosticsProof(input.diagnosticsProof, input) ||
+      !isDiscoveryRecoveryProof(input.recoveryProof, input)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: input.scenario === 'recoveryA' ? 1 : 2, observations: {} };
   }
   if (input.scenario === 'diagnostics') {
     if (
@@ -1138,6 +1190,8 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
     [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
     [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
+    [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
+    [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (
