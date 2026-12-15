@@ -76,6 +76,7 @@ import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refu
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
+import { startDiscoveryUnaffected } from './commerce-search-discovery-unaffected.mts';
 import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
@@ -457,6 +458,21 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const initial = yield* publishSlice(host, 'RECONCILE', slice);
   const inventory = yield* finishInventory(initial);
+  // Enroll the unrelated seller while A is current, before the next stopped-worker window.
+  const other = yield* prepareSecondStorefront(host, storefrontAppId);
+  const tenants = {
+    first: {
+      clientId: host.storefront.principalId,
+      deniedProductId,
+      deniedVariantId,
+      legalEntityId,
+      marketId,
+      storefrontAppId,
+      storefrontRegistrationId,
+      tenantId,
+    },
+    second: other.second,
+  };
   // Independently exercise a reversible grant gap with the now-complete inventory held constant.
   const finishLoss = yield* startDiscoveryLoss({
     ...(yield* mintDiscoveryGuestClient(guest)),
@@ -465,6 +481,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     revokeSkuLookup,
   });
   const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+  yield* other.verify;
+  const verifyUnaffected = yield* startDiscoveryUnaffected({ admin, second: tenants.second });
   const rebuild = yield* requestDiscoveryRebuild({
     admin,
     baseUrl: ownerBaseUrl(search),
@@ -480,26 +498,14 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const reconciled = yield* runSlice(host, slice, expectedCatalogBasis, rebuild.requestId);
   const lossProof = yield* finishLoss(reconciled);
   const { projectionRevision } = reconciled;
+  yield* verifyUnaffected;
+  yield* other.verify;
   const rebuildProof = yield* rebuild.finish({ lossProof, projectionRevision });
   const { projectionRevision: englishProjectionRevision } = yield* publishSlice(host, 'ENROLL', {
     ...slice,
     languageTag: discoveryEnglish.languageTag,
   });
-  const other = yield* prepareSecondStorefront(host, storefrontAppId);
-  const tenants = {
-    first: {
-      clientId: host.storefront.principalId,
-      deniedProductId,
-      deniedVariantId,
-      legalEntityId,
-      marketId,
-      storefrontAppId,
-      storefrontRegistrationId,
-      tenantId,
-    },
-    second: other.second,
-  };
-  // Neither the English enrollment nor the other seller may change the reconciled Czech publication.
+  // The English enrollment must not change the recovered Czech publication.
   yield* verifyDiscoveryCodeAttribution({
     ...slice,
     admin,
