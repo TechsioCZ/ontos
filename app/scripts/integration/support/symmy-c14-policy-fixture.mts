@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { ensureApprovedTestCatalog } from './approved-test-catalog.mts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
@@ -123,6 +124,7 @@ export const makeSymmyC14PolicyFixture = Effect.fn('SymmyC14Policy.makeFixture')
     purpose: 'implementation-1096-registered-workload-gateway',
   });
   const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
+  yield* ensureApprovedTestCatalog(admin, contracts, snapshot);
   const shell = yield* makeApiKeyGatewayNativeFixture({
     ...(owner === 'assortment' && {
       additionalRelaySources: [{ sourceAppId: 'assortment' as const }],

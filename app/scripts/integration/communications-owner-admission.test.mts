@@ -45,13 +45,8 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import { ensureApprovedTestCatalog } from './support/approved-test-catalog.mts';
 import { accessCatalogOwnerPin } from '../../packages/core-runtime/src/access/catalog/approval.ts';
-import { AccessChangesStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
-import {
-  AccessCatalogSnapshotWriter,
-  makeAccessCatalogSnapshotWriterLive,
-} from '../../packages/core-runtime/src/access/intent/catalog-snapshot-writer.ts';
 import { AccessScopeIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import {
   preserveSystemPrincipalContextTrust,
@@ -432,16 +427,7 @@ const world = Effect.gen(function* admissionWorld() {
     purpose: 'implementation-1618-owner-admission',
   });
   const admin = yield* connect(isolated.connections.admin.connectionString);
-  // This schema-only fixture seeds workload bindings without bootstrapping a human
-  // owner. Publish the initial field catalog from the same approved deployments.
-  const modules = yield* readApprovedAccessCatalog(workspaceRoot, approvedCatalogPins(contracts, accessCatalogSha256));
-  const publisher = makeAccessCatalogSnapshotWriterLive(snapshot.composition.revision).pipe(
-    Layer.provide(AccessChangesStoreLive),
-    Layer.provide(Layer.succeed(CoreDatabase, { executor: yield* testCoreDatabase.pipe(Effect.provide(admin)) })),
-  );
-  const catalogWriter = Context.get(yield* Layer.build(publisher), AccessCatalogSnapshotWriter);
-  yield* catalogWriter.ensureInitialRelease({ modules });
-
+  yield* ensureApprovedTestCatalog(Context.get(admin, PgClient.PgClient), contracts, snapshot);
   const executor = yield* testCoreDatabase.pipe(
     Effect.provide(yield* connect(isolated.connections.runtime.connectionString)),
   );
