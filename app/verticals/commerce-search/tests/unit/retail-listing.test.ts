@@ -205,11 +205,11 @@ interface Scenario {
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
   readonly fence?: 'classification' | 'policy' | 'catch-up';
+  readonly filters?: { readonly categories?: readonly (typeof category.categoryRef)[] };
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
   readonly identity?: 'other-subject' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
   readonly renewed?: readonly string[];
-  readonly unfiltered?: boolean;
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -282,11 +282,11 @@ const fixture = Effect.fnUntraced(function* fixture() {
     cursor,
     disclosure,
     fence,
+    filters = listing.filters,
     hiddenProduct,
     identity,
     inventory,
     renewed = approved,
-    unfiltered = false,
   }: Scenario = {}) => {
     const constraint = {
       activeGenerationKey,
@@ -416,7 +416,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return structuredStore.readFacetDictionary(...args);
         }),
     });
-    const query = unfiltered ? { ...listing, filters: {} } : listing;
+    const query = { ...listing, filters };
     const request = cursor === undefined ? query : { ...query, cursor };
     const options = { ...storefrontListingQueryOptions(request), requestedMarketId: context.marketId };
     const result = runProductListing(request, options, {
@@ -453,6 +453,7 @@ const expectUnavailable = Effect.fnUntraced(function* expectUnavailable({ result
   const failure = yield* Effect.flip(result);
   expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
   expect(Object.keys(failure).toSorted()).toEqual(['_tag', 'code', 'retryable']);
+  return failure;
 });
 
 it.effect(
@@ -513,11 +514,27 @@ it.effect('filters before paging, totals and facets even when no indexed Product
       state: 'results',
     });
     expect(page).not.toHaveProperty('products.next');
-    const empty = attempt({ approved: [], hiddenProduct: 'excluded', unfiltered: true });
+    const empty = attempt({ approved: [], filters: {}, hiddenProduct: 'excluded' });
     const result = yield* empty.result;
     expectWholePopulation(empty.events);
     expect(result).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
     expect(result).not.toHaveProperty('products.next');
+  }),
+);
+
+it.effect('makes hidden-only and unknown categories indistinguishable but allows a valid filter with no matches', () =>
+  Effect.gen(function* checkCategoryVisibility() {
+    const attempt = yield* fixture();
+    const hiddenOnly = yield* expectUnavailable(attempt({ approved: [] }));
+    const unknown = yield* expectUnavailable(
+      attempt({ approved: [], filters: { categories: [{ ...category.categoryRef, resourceId: id(31) }] } }),
+    );
+    expect(unknown).toStrictEqual(hiddenOnly);
+
+    // Only the Lamp is approved: its category is visible, but it does not match “table”.
+    const page = yield* attempt({ approved: indexedResourceIds.slice(2) }).result;
+    expect(page).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
+    expect(page).not.toHaveProperty('products.next');
   }),
 );
 
