@@ -23,6 +23,8 @@ import { MarketDetailPage } from '../../src/routes/[lang]/prodej/eshopy/trhy/[ma
 import { assortmentFixtureMarketAssociationRead } from '../../src/api/assortment-fixture-market-association.read.ts';
 import { currentMarketCatalogRead } from '../../src/api/current-market-catalog.read.ts';
 import { eligibleMarketTuplesRead } from '../../src/api/eligible-market-tuples.read.ts';
+import { guestProjectionMarketTupleRead } from '../../src/api/guest-projection-market-tuple.read.ts';
+import { listMarketsRead } from '../../src/api/list-markets.read.ts';
 import { resolveCommerceMarketRead } from '../../src/api/resolve-commerce-market.read.ts';
 import { verifyMarketEligibilityV1Read } from '../../src/api/verify-market-eligibility-v1.read.ts';
 import { pricingCurrentMarketEvidenceRead } from '../../src/api/pricing-current-market-evidence.read.ts';
@@ -53,9 +55,11 @@ describe('Market backend declaration and full publication', () => {
       assortmentFixtureMarketAssociationRead,
       currentMarketCatalogRead,
       eligibleMarketTuplesRead,
+      guestProjectionMarketTupleRead,
+      listMarketsRead,
+      pricingCurrentMarketEvidenceRead,
       resolveCommerceMarketRead,
       verifyMarketEligibilityV1Read,
-      pricingCurrentMarketEvidenceRead,
     ];
     expect(declaration.reads).toHaveLength(reads.length);
     for (const [index, read] of reads.entries()) {
@@ -90,11 +94,18 @@ describe('Market backend declaration and full publication', () => {
         'resourceTypes',
         'search',
         'shellContributions',
+        'staffSearch',
       ]),
     );
     expect(manifest.publicSurface.api).toEqual(runtimeManifest.publicSurface.api);
     expect(manifest.publicSurface.operationContracts).toEqual(runtimeManifest.publicSurface.operationContracts);
     expect(manifest.publicSurface.shellContributions).toEqual(runtimeManifest.publicSurface.shellContributions);
+    expect(manifest.publicSurface.staffSearch?.map(({ unit }) => unit.resourceType)).toEqual([
+      'commerce.market-catalog.market-catalog-root',
+      'commerce.market-catalog.market-definition-revision',
+      'commerce.market-catalog.storefront-association',
+      'commerce.market-catalog.market',
+    ]);
     expect(manifest.requirements).toEqual(runtimeManifest.requirements);
     const entrypoints = getVerticalRuntimeEntrypoints(registration);
     for (const key of Object.keys(manifest.publicSurface.components)) {

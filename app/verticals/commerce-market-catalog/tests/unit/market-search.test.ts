@@ -445,12 +445,13 @@ describe('Market search projection', () => {
         null,
       ]) {
         expect(Schema.is(MarketsProviderResponseSchema)([{ ...wire, relevance }])).toBe(false);
-        const malformed = Object.defineProperty({ ...hit }, 'relevance', { value: relevance });
+        // Core's hit contract carries no relevance: the owner discards injected metadata before constructing its wire.
+        const injected = Object.defineProperty({ ...hit }, 'relevance', { enumerable: true, value: relevance });
         expect(
-          yield* loadMarkets({ search: () => Effect.succeed([hit, malformed]), searchPage: noSearchPage }, scope, {
+          yield* loadMarkets({ search: () => Effect.succeed([hit, injected]), searchPage: noSearchPage }, scope, {
             query: 'AKROS',
-          }).pipe(Effect.flip),
-        ).toBeInstanceOf(ReadHandlerUnavailable);
+          }),
+        ).toEqual([wire, wire]);
       }
     }),
   );
