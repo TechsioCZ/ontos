@@ -48,6 +48,8 @@ import { discoveryLexicalCounts, isDiscoveryLexicalProof } from './commerce-sear
 import type { DiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
 import { isDiscoveryLossProof } from './commerce-search-discovery-loss.mts';
 import type { DiscoveryLossProof } from './commerce-search-discovery-loss.mts';
+import { isDiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
+import type { DiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import {
@@ -131,6 +133,7 @@ export const facetRelevanceScenarioKey = 'commerce/#1708/H5-R06/d24/NATIVE_COMPO
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
+export const rebuildScenarioKey = 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
 const correctness = { fixtureId: 'structured-correctness', subject: 'guest' };
@@ -171,6 +174,7 @@ const scenarios = {
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
   publication: { ...correctness, key: publicationScenarioKey },
   ranking: { ...correctness, key: rankingScenarioKey },
+  rebuild: { fixtureId: 'd24-operations', key: rebuildScenarioKey, subject: 'operator' },
   relevance: { ...correctness, key: relevanceScenarioKey },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
@@ -281,6 +285,7 @@ type DiscoveryJourney = TenantObservation &
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
     readonly publicationProof: DiscoveryPublicationProof;
     readonly questionsProof: DiscoveryQuestionsProof;
+    readonly rebuildProof: DiscoveryRebuildProof;
     readonly retailProof: DiscoveryRetailProof;
     readonly revocationProof: DiscoveryRevocationProof;
     readonly staffRefusalProof: DiscoveryStaffRefusalProof;
@@ -389,6 +394,12 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | (InventoryObservation & { readonly scenario: 'inventory' })
     | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
+    | (LossObservation & {
+        readonly composition: ApplicationComposition;
+        readonly rebuildProof: DiscoveryRebuildProof;
+        readonly scenario: 'rebuild';
+        readonly tenants: DiscoveryTenantPair;
+      })
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
@@ -418,6 +429,7 @@ const tenantLabels = [
   'sharedApp',
 ];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
+  ['rebuild', ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff']],
   ['tenantA', tenantLabels],
   ['tenantB', tenantLabels],
   ['guestA', guestLabels],
@@ -547,7 +559,7 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'inventory') {
     return `before:${input.inventoryStartRevision}:after:${input.initialProjectionRevision}`;
   }
-  if (input.scenario === 'loss') {
+  if (input.scenario === 'loss' || input.scenario === 'rebuild') {
     return `before:${input.initialProjectionRevision}:after:${input.projectionRevision}`;
   }
   if (
@@ -584,8 +596,9 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  if (isTenantAnswer(input)) {
-    const suffix = input.scenario === 'tenantA' || input.scenario === 'guestA' ? 'a' : 'b';
+  if (isTenantAnswer(input) || input.scenario === 'rebuild') {
+    const suffix =
+      input.scenario === 'rebuild' || input.scenario === 'tenantA' || input.scenario === 'guestA' ? 'a' : 'b';
     const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
     if (
       tenant !== `synthetic-tenant-${suffix}` ||
@@ -921,6 +934,20 @@ const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
     // Known and late SKUs: exact/absent before pause, both unavailable, then absent/exact after recovery.
     return { caseCount: 6, observations: { httpStatus: 503 } };
   }
+  if (input.scenario === 'rebuild') {
+    if (
+      !isDiscoveryLossProof(
+        input.lossProof,
+        input.catalog,
+        input.initialProjectionRevision,
+        input.projectionRevision,
+      ) ||
+      !isDiscoveryRebuildProof(input.rebuildProof, input)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: 2, observations: {} };
+  }
   if (input.scenario === 'loss') {
     if (
       !isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision) ||
@@ -953,6 +980,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     input.scenario === 'sku' ||
     input.scenario === 'inventory' ||
     input.scenario === 'loss' ||
+    input.scenario === 'rebuild' ||
     input.scenario === 'packaging' ||
     input.scenario === 'retail'
   ) {
@@ -1064,6 +1092,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+    [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (

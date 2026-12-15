@@ -16,7 +16,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 
 it.live(
-  'H1–H5: Current Guest and Retail discovery, revocation, structured codes and truthful outcomes',
+  'H1–H6: Current Guest and Retail discovery, revocation, structured codes and governed recovery',
   () =>
     Effect.scoped(runDiscoveryHost).pipe(
       Effect.flatMap(verifyDiscoveryJourney),

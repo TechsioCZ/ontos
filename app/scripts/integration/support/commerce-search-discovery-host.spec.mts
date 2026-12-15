@@ -71,6 +71,7 @@ import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-fa
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
 import { verifyDiscoveryRanking } from './commerce-search-discovery-ranking.mts';
+import { requestDiscoveryRebuild } from './commerce-search-discovery-rebuild.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
@@ -242,16 +243,36 @@ const observeCatalog = (
     }),
   );
 
+interface Slice {
+  readonly languageTag: Parameters<typeof discoveryCatalogBasis>[2];
+  readonly marketId: string;
+  readonly storefrontAppId: string;
+}
+const runSlice = Effect.fnUntraced(function* runSlice(
+  host: Host,
+  slice: Slice,
+  expectedCatalogBasis: Effect.Success<ReturnType<typeof discoveryCatalogBasis>>,
+  requestId: string,
+) {
+  const { admin, legalEntityId, tenantId, worker } = host;
+  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
+    ...worker,
+    ...slice,
+    admin,
+    expectedCatalogBasis,
+    legalEntityId,
+    requestId,
+    tenantId,
+  });
+  return { expectedCatalogBasis, projectionRevision };
+});
+
 const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   host: Host,
   kind: 'ENROLL' | 'RECONCILE',
-  slice: {
-    readonly languageTag: Parameters<typeof discoveryCatalogBasis>[2];
-    readonly marketId: string;
-    readonly storefrontAppId: string;
-  },
+  slice: Slice,
 ) {
-  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, tenantId, worker } = host;
+  const { compositionRevision, ownerBaseUrl, tenantId } = host;
   const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), slice.languageTag);
   const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind, ...slice });
   const { requestId } = yield* runDiscoveryOwnerAction(
@@ -264,16 +285,7 @@ const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
       { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
     ),
   );
-  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
-    ...worker,
-    ...slice,
-    admin,
-    expectedCatalogBasis,
-    legalEntityId,
-    requestId,
-    tenantId,
-  });
-  return { expectedCatalogBasis, projectionRevision };
+  return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
 });
 
 const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(host: Host) {
@@ -452,9 +464,23 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ...fenceProbe,
     revokeSkuLookup,
   });
-  const reconciled = yield* publishSlice(host, 'RECONCILE', slice);
+  const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+  const rebuild = yield* requestDiscoveryRebuild({
+    admin,
+    baseUrl: ownerBaseUrl(search),
+    catalog,
+    compositionRevision,
+    initialProjectionRevision: initial.projectionRevision,
+    requesterId: host.requesterId,
+    scope: { legalEntityId, marketId, storefrontAppId, tenantId },
+    signRequester: host.signRequester,
+    signStaff: signBuyer(search, true),
+    staffPrincipalId: host.staffPrincipalId,
+  });
+  const reconciled = yield* runSlice(host, slice, expectedCatalogBasis, rebuild.requestId);
   const lossProof = yield* finishLoss(reconciled);
   const { projectionRevision } = reconciled;
+  const rebuildProof = yield* rebuild.finish({ lossProof, projectionRevision });
   const { projectionRevision: englishProjectionRevision } = yield* publishSlice(host, 'ENROLL', {
     ...slice,
     languageTag: discoveryEnglish.languageTag,
@@ -700,6 +726,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     questionsProof,
     rankingProductIds,
     rankingProof,
+    rebuildProof,
     retailProof,
     revocationProof,
     staffRefusalProof,

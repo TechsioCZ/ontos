@@ -51,6 +51,7 @@ import {
   localeChangedScenarioKey,
   inventoryScenarioKey,
   lossScenarioKey,
+  rebuildScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
@@ -72,6 +73,7 @@ import { runTenants, tenants } from './support/commerce-search-discovery-tenants
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
+import { runRebuild } from './support/commerce-search-discovery-rebuild.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
@@ -210,12 +212,13 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
     rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
+    rebuildProof: yield* runRebuild({ ...host, ...loss, tenants: pair }),
     tenants: pair,
     tenantsProof: yield* runTenants({ ...host, ...groups, ...controls, tenants: pair }),
   };
 });
 
-describe('H1–H5 native D24 scenario evidence', () => {
+describe('H1–H6 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
@@ -1512,6 +1515,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
       const other = yield* input();
       yield* Effect.flip(admit(manifest, JSON.stringify(row), inventoryScenarioKey));
       const replay = yield* lossAfterInventory(other.projectionRevision);
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), rebuildScenarioKey));
       const guestOnA = yield* journey().machineGuest(initialProjectionRevision);
       for (const patch of [
         { lossProof: { ...host.lossProof } },
@@ -1541,7 +1545,88 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 90 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('admits only the operator rebuild bound to scope A and the verified loss transition', () =>
+    Effect.gen(function* rebuild() {
+      const basis = yield* input();
+      const loss = yield* lossAfterInventory(basis.projectionRevision);
+      const request = { ...basis, ...loss, tenants };
+      const host = {
+        ...request,
+        artifactRef: 'h6-05.jsonl',
+        rebuildProof: yield* runRebuild(request),
+        scenario: 'rebuild' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), rebuildScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION',
+      ]);
+      const pin = {
+        configRevision: host.composition.revision,
+        projectionRevision: `before:${host.initialProjectionRevision}:after:${host.projectionRevision}`,
+      };
+      const fixtureRecordRefs = ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff'].map(
+        (label) => `fixture:guest-czech-mug:1:${label}`,
+      );
+      expect(manifest.basis).toMatchObject(pin);
+      expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+      expect(row).toMatchObject({ ...pin, caseCount: 2, fixtureId: 'd24-operations' });
+      expect(row.scopedFixtureRefs).toStrictEqual({
+        legalEntity: 'synthetic-le-a',
+        locale: 'cs-CZ',
+        storefront: 'synthetic-storefront-a',
+        subjectClass: 'operator',
+        tenant: 'synthetic-tenant-a',
+      });
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        ...Object.values(tenants.first),
+        ...Object.values(catalog),
+        facts.exactSku.query,
+        offlinePassword,
+        offlineMachineKey,
+        cookie,
+        token,
+        'rebuildProof',
+        'lossProof',
+        'Bearer ',
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+      for (const key of [lossScenarioKey, inventoryScenarioKey, tenantAScenarioKey]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
+      }
+      for (const patch of [
+        { boundary: 'POSTGRESQL' },
+        { variant: 'd24' },
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: 'synthetic-tenant-b' } },
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, subjectClass: 'guest' } },
+      ]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), rebuildScenarioKey));
+      }
+      for (const field of ['tenantId', 'legalEntityId', 'storefrontAppId', 'marketId'] as const) {
+        const first = { ...tenants.first, [field]: randomUUID() };
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, tenants: { ...tenants, first } }));
+      }
+      const other = yield* input();
+      const replay = yield* lossAfterInventory(other.projectionRevision);
+      const independent = yield* lossAfterInventory(host.projectionRevision);
+      for (const patch of [
+        { rebuildProof: { ...host.rebuildProof } },
+        { lossProof: independent.lossProof },
+        { catalog: { ...catalog, hidden: catalog.permitted, permitted: catalog.hidden } },
+        { composition: other.composition },
+        { initialProjectionRevision: host.projectionRevision, projectionRevision: host.initialProjectionRevision },
+        { ...replay, projectionRevision: other.projectionRevision },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+    }),
+  );
+
+  it.effect('publishes 92 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1634,12 +1719,13 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
         [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+        [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(90);
+      expect(writes.size).toBe(92);
       expect(writes).toEqual(expected);
     }),
   );

@@ -38,7 +38,10 @@ import { ReplaceApplicabilityBindingActionApi } from '../../../verticals/assortm
 import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
-import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
+import {
+  RequestSearchProjectionWorkActionApi,
+  RequestSearchProjectionWorkActionForbiddenProblemSchema,
+} from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
 import {
   ActivateStorefrontSearchConfigurationActionApi,
   ActivateStorefrontSearchConfigurationActionConflictProblemSchema,
@@ -205,6 +208,26 @@ const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unkn
       return yield* Effect.fail(new Error(`Discovery fixture ${action}: transport or contract failure`));
     }
     return { result, wire };
+  });
+
+export const expectDiscoveryRebuildDenial = (invocationEffect: Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* rebuildDenial() {
+    const { result, wire } = yield* captureOwnerAction('request-search-projection-work', invocationEffect);
+    const failure = new Error('Discovery REBUILD: expected staff permission denial');
+    if (!Result.isFailure(result) || wire.status !== 403) {
+      yield* Effect.fail(failure);
+    }
+    const problem = yield* Effect.tryPromise(async () => await wire.text()).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(Schema.fromJsonString(RequestSearchProjectionWorkActionForbiddenProblemSchema), {
+          onExcessProperty: 'error',
+        }),
+      ),
+      Effect.mapError(() => failure),
+    );
+    if (problem.code !== 'action_permission_denied') {
+      yield* Effect.fail(failure);
+    }
   });
 
 export const expectDiscoveryBlockedActivation = (

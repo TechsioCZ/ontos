@@ -1385,6 +1385,7 @@ jobs:
           verify_discovery 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION' default-membership-manifest.json h5-r08-default-groups.jsonl
           verify_discovery 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION' configured-membership-manifest.json h5-r08-products-only.jsonl
           verify_discovery 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION' loss-manifest.json h5-r09.jsonl
+          verify_discovery 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION' rebuild-manifest.json h6-05.jsonl
 
       - name: Upload the verified native discovery and disclosure isolation evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
@@ -1482,6 +1483,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h5-r08-products-only.jsonl
             ${{ runner.temp }}/commerce-search-evidence/loss-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h5-r09.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/rebuild-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-05.jsonl
           if-no-files-found: error
           retention-days: 90
 

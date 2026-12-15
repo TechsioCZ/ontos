@@ -348,6 +348,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         legalEntityId,
         scope,
         // Tenant actions use the operator’s self-key. Only Assortment bindings need the seller’s staff session.
+        requesterId: requester.principalId,
         signBuyer: (audience: string, company: boolean) => {
           if (audience === 'assortment' && company) {
             return sellerGateway(audience).pipe(
