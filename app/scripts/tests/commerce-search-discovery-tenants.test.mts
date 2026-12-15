@@ -62,6 +62,8 @@ describe('D24 tenant isolation across storefront activation', () => {
         { projectionRevision: other.englishProjectionRevision },
         { englishProjectionRevision: other.englishProjectionRevision },
         { tenants: other.tenants },
+        { tenants: { first: { ...first, deniedProductId: randomUUID() }, second } },
+        { tenants: { first: { ...first, deniedVariantId: randomUUID() }, second } },
         ...['clientId', 'marketId', 'tenantId', 'legalEntityId', 'storefrontRegistrationId'].map((key) => ({
           tenants: { first, second: { ...second, [key]: randomUUID() } },
         })),
@@ -101,6 +103,16 @@ describe('D24 tenant isolation across storefront activation', () => {
       const { first } = input.tenants;
       yield* Effect.flip(runTenants(input, unexpected, Redacted.make(firstToken)));
       for (const patch of [
+        { deniedProductId: catalog.hidden },
+        { deniedVariantId: catalog.permittedVariant },
+        { deniedProductId: first.deniedVariantId },
+        { deniedProductId: limitProductIds[0] },
+      ]) {
+        yield* Effect.flip(runTenants({ ...input, tenants: { first: { ...first, ...patch }, second } }, unexpected));
+      }
+      for (const patch of [
+        { productIds: [first.deniedProductId, second.productIds[1]] },
+        { variantIds: [first.deniedVariantId, second.variantIds[1]] },
         { tenantId: first.tenantId },
         { legalEntityId: first.legalEntityId },
         { marketId: first.marketId },
@@ -131,7 +143,7 @@ describe('D24 tenant isolation across storefront activation', () => {
       const leak = {
         ...title,
         matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'SYNONYM' }],
-        name: 'Stoneware set yellow amber',
+        name: 'Stoneware set yellow amber mug',
         productId: second.productIds[0],
       };
       for (const [at, patch] of [
@@ -162,6 +174,69 @@ describe('D24 tenant isolation across storefront activation', () => {
           return index === 30 ? { ...reply, body: { ...reply.body, nextCursor: cursor } } : reply;
         }),
       );
+    }),
+  );
+  it.effect('rejects missing visible mugs, swapped tenant products and every denied hit', () =>
+    Effect.gen(function* guestIsolation() {
+      const input = yield* fixture;
+      for (let at = 36; at < 48; at += 1) {
+        const items =
+          at < 40 ? [] : [{ ...title, productId: at % 4 < 2 ? catalog.hidden : input.tenants.first.deniedProductId }];
+        yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items, total: items.length } }));
+      }
+      for (const [offset, name] of [
+        title.name,
+        'Kameninová sada jantarová - hrnek',
+        'Highland mug - visible',
+        'Stoneware set yellow amber mug',
+      ].entries()) {
+        const productId = offset % 2 === 0 ? second.productIds[0] : catalog.permitted;
+        yield* reject(input, 36 + offset, (reply) => ({
+          ...reply,
+          body: { ...reply.body, items: [{ ...title, name, productId }] },
+        }));
+      }
+    }),
+  );
+  it.effect('requires two valid, distinct and stable Guest policy epochs from the owner', () =>
+    Effect.gen(function* visibility() {
+      const input = yield* fixture;
+      const a = randomUUID();
+      const b = randomUUID();
+      const missing: [string, string] = [a, b];
+      missing.pop();
+      for (const boundary of [0, 1]) {
+        for (const invalid of [
+          Effect.fail(new Error('owner unavailable')),
+          Effect.succeed(missing),
+          Effect.succeed(['', b] as const),
+          Effect.succeed([a, 'invalid'] as const),
+          Effect.succeed([a, a] as const),
+        ]) {
+          let calls = 0;
+          yield* Effect.flip(
+            runTenants(
+              input,
+              (_index, reply) => {
+                calls += 1;
+                return reply;
+              },
+              undefined,
+              (index) => (index === boundary ? invalid : Effect.succeed([a, b] as const)),
+            ),
+          );
+          expect(calls).toBe(boundary === 0 ? 36 : 48);
+        }
+      }
+      for (const after of [
+        [randomUUID(), b],
+        [a, randomUUID()],
+        [b, a],
+      ] as const) {
+        yield* Effect.flip(
+          runTenants(input, undefined, undefined, (index) => Effect.succeed(index === 0 ? ([a, b] as const) : after)),
+        );
+      }
     }),
   );
   it.effect('stops at unsafe headers and redacts both credentials and private data', () =>

@@ -62,9 +62,14 @@ export const discoveryInventory = Object.freeze({
   oldSku: 'QUARTZ-OLD-804',
 });
 
+export const discoveryDeniedProduct = Object.freeze({
+  englishTitle: 'Highland mug - private',
+  title: 'Horní hrnek - soukromý',
+});
+
 export const discoverySecondCorpus = Object.freeze({
-  englishProducts: Object.freeze(['Stoneware set yellow amber', 'Stoneware set copper'] as const),
-  products: Object.freeze(['Kameninová sada jantarová', 'Kameninová sada měděná'] as const),
+  englishProducts: Object.freeze(['Stoneware set yellow amber mug', 'Stoneware set copper'] as const),
+  products: Object.freeze(['Kameninová sada jantarová - hrnek', 'Kameninová sada měděná'] as const),
 });
 
 /** Equal public titles force the final identity tie-break independently of the lexical tier. */

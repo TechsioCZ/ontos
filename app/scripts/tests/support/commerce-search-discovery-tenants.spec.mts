@@ -19,7 +19,7 @@ const scope = () => ({
   tenantId: randomUUID(),
 });
 export const tenants = {
-  first: scope(),
+  first: { ...scope(), deniedProductId: randomUUID(), deniedVariantId: randomUUID() },
   second: {
     ...scope(),
     englishProjectionRevision: `${randomUUID()}:2:4:0`,
@@ -29,10 +29,10 @@ export const tenants = {
   },
 };
 const { productIds, variantIds } = tenants.second;
-const amber = { ...title, name: 'Kameninová sada jantarová', productId: productIds[0] };
+const amber = { ...title, name: 'Kameninová sada jantarová - hrnek', productId: productIds[0] };
 const copper = { ...title, name: 'Kameninová sada měděná', productId: productIds[1] };
 const yellow = { ...title, name: 'Stoneware set yellow - phone', productId: groupFixture.limitProductIds[4] };
-const englishAmber = { ...amber, name: 'Stoneware set yellow amber' };
+const englishAmber = { ...amber, name: 'Stoneware set yellow amber mug' };
 const golden = { ...yellow, matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'SYNONYM' }] };
 const sku = { locale: 'cs-CZ', query: discoveryExpectedFacts['guest-czech-mug'][1].intent.permittedSku };
 const set = { limit: 1, locale: 'cs-CZ', query: 'Kameninová sada', sort: 'TITLE_ASC' };
@@ -71,15 +71,27 @@ const phase = (active: boolean) => {
     { body: page([copper], 2), payload: { ...set, cursor: b } },
   ];
 };
+const guest = [
+  ...pair({ locale: 'cs-CZ', query: 'hrnek' }, result(title), result(amber)),
+  ...en('mug', { ...title, name: 'Highland mug - visible' }, englishAmber),
+  ...pair({ locale: 'cs-CZ', query: 'skrytý' }, result(), result()),
+  ...pair({ locale: 'cs-CZ', query: 'soukromý' }, result(), result()),
+  ...en('hidden'),
+  ...en('private'),
+];
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
-type Input = Omit<Parameters<typeof startDiscoveryTenants>[0], 'bearer' | 'secondBearer' | 'd24BaseUrl'> &
+type Input = Omit<
+  Parameters<typeof startDiscoveryTenants>[0],
+  'bearer' | 'secondBearer' | 'd24BaseUrl' | 'observeGuestVisibility'
+> &
   Parameters<Effect.Success<ReturnType<typeof startDiscoveryTenants>>>[0];
 export const runTenants = Effect.fnUntraced(function* runTenants(
   input: Input,
   change: (index: number, reply: Reply) => Reply = (_index, reply) => reply,
   secondBearer: Redacted.Redacted = Redacted.make('offline-second-bearer'),
+  observe?: (index: number) => Effect.Effect<readonly [string, string], Error>,
 ) {
-  const questions = [...phase(false), ...phase(true)];
+  const questions = [...phase(false), ...phase(true), ...guest];
   const seen = new Set<string>();
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
@@ -122,16 +134,27 @@ export const runTenants = Effect.fnUntraced(function* runTenants(
   );
   const provide = Effect.provideService(HttpClient.HttpClient, client);
   const { configurationProof, productsOnlyProof, ...start } = input;
+  const epochs = [randomUUID(), randomUUID()] as const;
+  let observations = 0;
+  const observeGuestVisibility = Effect.suspend(() => {
+    expect(seen.size).toBe([36, 48][observations]);
+    const index = observations;
+    observations += 1;
+    return observe ? observe(index) : Effect.succeed(epochs);
+  });
   const finish = yield* startDiscoveryTenants({
     ...start,
     bearer: groupFixture.bearer,
     d24BaseUrl: groupFixture.d24BaseUrl,
+    observeGuestVisibility,
     secondBearer,
   }).pipe(provide);
   expect(seen.size).toBe(18);
   const proof = yield* finish({ configurationProof, productsOnlyProof }).pipe(provide);
-  expect(seen.size).toBe(36);
+  expect(seen.size).toBe(48);
+  expect(observations).toBe(2);
   expect(yield* Effect.isFailure(finish({ configurationProof, productsOnlyProof }).pipe(provide))).toBe(true);
-  expect(seen.size).toBe(36);
+  expect(seen.size).toBe(48);
+  expect(observations).toBe(2);
   return proof;
 });

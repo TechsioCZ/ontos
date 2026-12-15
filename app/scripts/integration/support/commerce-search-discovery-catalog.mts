@@ -71,6 +71,7 @@ import {
 } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
 import {
   discoveryAxisSku,
+  discoveryDeniedProduct,
   discoveryDualSku,
   discoveryEnglish,
   discoveryExpectedFacts,
@@ -1010,6 +1011,19 @@ const createDistinctProducts = Effect.fn('Discovery.createDistinctProducts')(fun
     }
   }
   return { identities, products };
+});
+
+export const seedDiscoveryDeniedProduct = Effect.fn('Discovery.seedDeniedProduct')(function* seedDeniedProduct(
+  access: DiscoveryCatalogAccess,
+) {
+  const product = yield* createMug(access, discoveryDeniedProduct.title);
+  const deniedProductId = product.productRef.resourceId;
+  const deniedVariantId = product.variantRef.resourceId;
+  if (!isResourceId(deniedProductId) || deniedProductId === deniedVariantId) {
+    return yield* unexpected(createProductAction);
+  }
+  yield* activateMug(catalogActions(access), product, discoveryDeniedProduct.englishTitle);
+  return { deniedProductId, deniedVariantId };
 });
 
 export const seedDiscoverySecondCatalog = Effect.fn('Discovery.seedSecondCatalog')(function* seedSecondCatalog(

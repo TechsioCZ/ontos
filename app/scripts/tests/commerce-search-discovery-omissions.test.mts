@@ -12,7 +12,10 @@ import {
   installOperationalScopeFromTransactionService,
 } from '../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { ASSORTMENT_CANONICAL_REFERENCES as refs } from '../../verticals/assortment/shared/domain/canonical-references.ts';
-import { checkDiscoveryOmissions } from '../integration/support/commerce-search-discovery-omissions.mts';
+import {
+  checkDiscoveryOmissions,
+  checkDiscoveryGuestVisibility,
+} from '../integration/support/commerce-search-discovery-omissions.mts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -79,7 +82,7 @@ const seller: OperationalScope = {
   trustedStorefrontId: 'native-shop-cz',
 };
 const check = Effect.fnUntraced(function* check(
-  omitted: 0 | 1 | 2,
+  omitted: 0 | 1 | 2 | 'A' | 'B',
   bindings: readonly ReturnType<typeof binding>[],
   generation: string = policyEpoch,
 ) {
@@ -111,6 +114,13 @@ const check = Effect.fnUntraced(function* check(
       verify: Effect.succeed(Option.some({ legal_entity_id: legalEntityId, tenant_id: tenantId })),
     }),
   );
+  if (omitted === 'A' || omitted === 'B') {
+    return yield* checkDiscoveryGuestVisibility(transaction, {
+      ...input,
+      deniedProductIds: omitted === 'A' ? [input.hiddenProductId, input.permittedProductId] : [],
+      eligibleProductIds: omitted === 'A' ? [first] : [first, third],
+    });
+  }
   return yield* checkDiscoveryOmissions(transaction, input, omitted);
 });
 
@@ -138,5 +148,29 @@ it.effect.each([
 it.effect('rejects matching decisions at another policy epoch', () =>
   Effect.gen(function* rejectEpoch() {
     expect(yield* Effect.flip(check(0, base, randomUUID()))).toBeInstanceOf(Error);
+  }),
+);
+
+it.effect('requires current unconflicted owner decisions for both visibility rosters', () =>
+  Effect.gen(function* visibility() {
+    for (const roster of ['A', 'B'] as const) {
+      const observe = check(roster, base);
+      expect(yield* observe).toBe(policyEpoch);
+      expect(yield* observe).toBe(policyEpoch);
+      yield* Effect.flip(check(roster, base, randomUUID()));
+      yield* Effect.flip(check(roster, [...base, ...conflicts]));
+      yield* Effect.flip(check(roster, withoutFirst));
+    }
+    yield* Effect.flip(
+      check(
+        'B',
+        base.filter((row) => row.selectorResourceId !== third),
+      ),
+    );
+    for (const id of [input.hiddenProductId, input.permittedProductId]) {
+      const allow = binding(id, 'ALLOW');
+      yield* Effect.flip(check('A', [...base, allow]));
+      yield* Effect.flip(check('A', [...base.filter((row) => row.selectorResourceId !== id), allow]));
+    }
   }),
 );

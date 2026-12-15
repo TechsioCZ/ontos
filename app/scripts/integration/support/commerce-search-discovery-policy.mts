@@ -58,6 +58,7 @@ interface DiscoveryScopeInput {
 }
 
 interface DiscoveryPolicyInput extends DiscoveryScopeInput {
+  readonly deniedProductId: string;
   readonly hiddenProductId: string;
   readonly limitProductIds: readonly string[];
   readonly permittedProductId: string;
@@ -259,16 +260,22 @@ export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')
   ) {
     return yield* Effect.fail(new Error('Discovery fixture needs 2 distinct Products and a Storefront registration'));
   }
-  const { bindVisibility, marketId } = yield* preparePolicy(input, productIds);
+  const { bindVisibility, commercialScope, marketId } = yield* preparePolicy(input, productIds);
   for (const productId of productIds) {
     yield* bindVisibility(productId, 'ALLOW');
   }
-  return { marketId };
+  return { commercialScope, marketId };
 });
 
 export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
-  const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
-  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds, ...input.rankingProductIds];
+  const { deniedProductId, hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
+  const productIds = [
+    hiddenProductId,
+    permittedProductId,
+    deniedProductId,
+    ...input.limitProductIds,
+    ...input.rankingProductIds,
+  ];
   if (
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
     input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
@@ -277,7 +284,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   ) {
     return yield* Effect.fail(
       new Error(
-        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2} distinct Products and a Storefront registration`,
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 3} distinct Products and a Storefront registration`,
       ),
     );
   }
@@ -299,6 +306,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
   yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
   yield* Effect.all(input.rankingProductIds.map((id) => bindVisibility(id, 'ALLOW')));
+  yield* bindVisibility(deniedProductId, 'DENY');
   const revokeVisibility = yield* Effect.cached(
     Effect.gen(function* revokeVisibility() {
       const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({

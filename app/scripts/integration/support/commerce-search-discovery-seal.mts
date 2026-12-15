@@ -6,10 +6,14 @@ import { Effect, Option, Schema } from 'effect';
 
 import type { DiscoveryCodeSlice } from './commerce-search-discovery-code-evidence.mts';
 
-type Input = DiscoveryCodeSlice & {
-  readonly limitProductIds: readonly string[];
+export interface VisibilityRoster {
+  readonly deniedProductIds: readonly string[];
+  readonly eligibleProductIds: readonly string[];
+}
+type Slice = DiscoveryCodeSlice & {
   readonly storefrontRegistrationId: string;
 };
+type Input = Slice & { readonly limitProductIds: readonly string[] };
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const decodeSeal = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -23,7 +27,7 @@ const decodeSeal = Schema.decodeUnknownOption(
 );
 const failure = () => new Error('Discovery did not prove the paused Guest coverage seal');
 
-export const discoveryOmissionStatement = (input: Input) => input.admin`
+const sealStatement = (input: Slice, eligible: readonly string[], denied: readonly string[]) => input.admin`
     select g.slice_basis_key as "basisKey", f.generation::text as "policyEpoch", g.policy_epoch as "sealedEpoch",
       l.catalog_basis as "laneCatalogBasis", g.catalog_basis as "sealedCatalogBasis"
     from commerce_search.discovery_slices s
@@ -67,20 +71,54 @@ export const discoveryOmissionStatement = (input: Input) => input.admin`
           and m.slice_basis_key = g.slice_basis_key and m.policy_epoch = g.policy_epoch
           and m.classification_basis = g.classification_basis
           and m.valid_from <= g.valid_from and m.valid_until >= g.valid_until
-          and m.product_ref in ${input.admin.in(input.limitProductIds)}) = 6
+          and m.product_ref in ${input.admin.in(eligible)}) = ${eligible.length}
+      ${
+        denied.length === 0
+          ? input.admin``
+          : input.admin`and not exists (
+        select 1 from assortment.guest_coverage_members d
+        where d.tenant_id = g.tenant_id and d.legal_entity_id = g.legal_entity_id
+          and d.build_id = g.build_id and d.product_ref in ${input.admin.in(denied)}
+      )`
+      }
     limit 2
   `;
 
-export const checkDiscoveryOmissionRows = (rows: readonly (typeof Schema.Unknown.Type)[]) => {
+export const discoveryOmissionStatement = (input: Input) => sealStatement(input, input.limitProductIds, []);
+export const discoveryVisibilityStatement = (input: Slice & VisibilityRoster) =>
+  sealStatement(input, input.eligibleProductIds, input.deniedProductIds);
+
+const checkRows = (current: boolean) => (rows: readonly (typeof Schema.Unknown.Type)[]) => {
   const decoded = decodeSeal(rows[0]);
   if (rows.length !== 1 || Option.isNone(decoded)) {
     return Effect.fail(failure());
   }
   const row = decoded.value;
-  return row.policyEpoch !== row.sealedEpoch && row.sealedCatalogBasis === catalogSearchBasisStamp(row.laneCatalogBasis)
+  return (row.policyEpoch === row.sealedEpoch) === current &&
+    row.sealedCatalogBasis === catalogSearchBasisStamp(row.laneCatalogBasis)
     ? Effect.succeed({ basisKey: row.basisKey, policyEpoch: row.policyEpoch })
     : Effect.fail(failure());
 };
+
+export const checkDiscoveryOmissionRows = checkRows(false);
+export const checkDiscoveryVisibilityRows = checkRows(true);
+
+export const readDiscoveryVisibilitySeal = (input: Slice & VisibilityRoster) =>
+  Effect.suspend(() => {
+    const { deniedProductIds: denied, eligibleProductIds: eligible } = input;
+    const ids = [...eligible, ...denied];
+    if (
+      !((eligible.length === 1 && denied.length === 2) || (eligible.length === 2 && denied.length === 0)) ||
+      new Set(ids).size !== ids.length ||
+      !ids.every(Schema.is(uuid))
+    ) {
+      return Effect.fail(failure());
+    }
+    return discoveryVisibilityStatement(input).pipe(
+      Effect.mapError(failure),
+      Effect.flatMap(checkDiscoveryVisibilityRows),
+    );
+  });
 
 export const readDiscoveryOmissionSeal = (
   input: Input,

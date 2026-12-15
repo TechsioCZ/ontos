@@ -46,6 +46,8 @@ import {
   guestScenarioKey,
   tenantAScenarioKey,
   tenantBScenarioKey,
+  guestAScenarioKey,
+  guestBScenarioKey,
   localeChangedScenarioKey,
   inventoryScenarioKey,
   lossScenarioKey,
@@ -791,7 +793,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('binds both tenant rows to the same activation, scopes and four projection lanes', () =>
+  it.effect('binds tenant and guest rows to the same activation, scopes and four projection lanes', () =>
     Effect.gen(function* tenantIsolation() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -804,7 +806,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
       });
       const { configRevision } = lexical.row;
       const projectionRevision = `a:cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}:b:cs-CZ:${second.projectionRevision}:en-US:${second.englishProjectionRevision}`;
-      const fixtureRecordRefs = [
+      const tenantLabels = [
         'permitted',
         'permittedVariant',
         'setProduct1',
@@ -816,22 +818,27 @@ describe('H1–H5 native D24 scenario evidence', () => {
         'secondProduct2',
         'sharedSku',
         'sharedApp',
-      ].map((label) => `fixture:guest-czech-mug:1:${label}`);
-      for (const [scenario, key, opposite, suffix, locale] of [
-        ['tenantA', tenantAScenarioKey, tenantBScenarioKey, 'a', 'cs-CZ'],
-        ['tenantB', tenantBScenarioKey, tenantAScenarioKey, 'b', 'en-US'],
-      ] as const) {
-        const request = { ...host, artifactRef: `h2-01-tenant-${suffix}.jsonl`, scenario };
+      ];
+      const guestLabels = ['permitted', 'hidden', 'denied', 'secondProduct1', 'secondProduct2'];
+      const scenarios = [
+        ['tenantA', tenantAScenarioKey, 'a', 'cs-CZ', 'h2-01', 'tenant', 18, tenantLabels],
+        ['tenantB', tenantBScenarioKey, 'b', 'en-US', 'h2-01', 'tenant', 18, tenantLabels],
+        ['guestA', guestAScenarioKey, 'a', 'cs-CZ', 'h2-02', 'guest', 6, guestLabels],
+        ['guestB', guestBScenarioKey, 'b', 'en-US', 'h2-02', 'guest', 6, guestLabels],
+      ] as const;
+      for (const [scenario, key, suffix, locale, requirement, family, caseCount, labels] of scenarios) {
+        const fixtureRecordRefs = labels.map((label) => `fixture:guest-czech-mug:1:${label}`);
+        const request = { ...host, artifactRef: `${requirement}-${family}-${suffix}.jsonl`, scenario };
         const { manifest, row } = yield* produceDiscoveryEvidence(request);
         const result = yield* admit(manifest, JSON.stringify(row), key);
         expect(result.exitCode).toBe(0);
         expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
-          `commerce/#1705/H2-01/d24-tenant-${suffix}/NATIVE_COMPOSITION`,
+          `commerce/#1705/${requirement.toUpperCase()}/d24-${family}-${suffix}/NATIVE_COMPOSITION`,
         ]);
         expect(manifest.basis).toMatchObject({ configRevision, projectionRevision });
         expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
         expect(row).toMatchObject({
-          caseCount: 18,
+          caseCount,
           configRevision,
           fixtureId: 'disclosure-isolation',
           projectionRevision,
@@ -865,7 +872,11 @@ describe('H1–H5 native D24 scenario evidence', () => {
         ]) {
           expect(serialized).not.toContain(value);
         }
-        yield* Effect.flip(admit(manifest, JSON.stringify(row), opposite));
+        for (const [, otherKey] of scenarios) {
+          if (otherKey !== key) {
+            yield* Effect.flip(admit(manifest, JSON.stringify(row), otherKey));
+          }
+        }
         const mixed = { ...row.scopedFixtureRefs, tenant: `synthetic-tenant-${suffix === 'a' ? 'b' : 'a'}` };
         yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, scopedFixtureRefs: mixed }), key));
         for (const lane of [
@@ -883,6 +894,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
           { tenantsProof: other.tenantsProof },
           { productsOnlyProof: other.productsOnlyProof },
           { tenants: other.tenants },
+          { tenants: { first: { ...first, deniedProductId: randomUUID() }, second } },
+          { tenants: { first: { ...first, deniedVariantId: randomUUID() }, second } },
           { tenants: { first, second: { ...second, legalEntityId: first.legalEntityId } } },
           { configurationProof: other.configurationProof },
           { groupsProof: other.groupsProof },
@@ -1528,7 +1541,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 86 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 90 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1586,6 +1599,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
         [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
         [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
+        [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
+        [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
         [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
         [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
@@ -1624,7 +1639,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(86);
+      expect(writes.size).toBe(90);
       expect(writes).toEqual(expected);
     }),
   );

@@ -12,6 +12,7 @@ const fixture = {
     permitted: randomUUID(),
     permittedVariant: randomUUID(),
   },
+  deniedProductId: randomUUID(),
   inventoryProductId: randomUUID(),
   legalEntityId: randomUUID(),
   limitProductIds: Array.from({ length: 6 }, () => randomUUID()),
@@ -60,12 +61,14 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
     [
       catalog.permitted,
       catalog.hidden,
+      fixture.deniedProductId,
       ...fixture.limitProductIds,
       ...fixture.rankingProductIds,
       fixture.inventoryProductId,
     ].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
-      const outcome = resourceId === catalog.hidden ? 'INELIGIBLE' : 'ELIGIBLE';
+      const outcome =
+        resourceId === catalog.hidden || resourceId === fixture.deniedProductId ? 'INELIGIBLE' : 'ELIGIBLE';
       const request = {
         decisionPurpose: 'VISIBILITY',
         principalRef: { principalId, tenantId },
@@ -86,8 +89,8 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all fifteen products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(60);
+it('requires all sixteen products at matching and release for each identified search', () => {
+  expect(rows).toHaveLength(64);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -107,18 +110,21 @@ it('requires all fifteen products at matching and release for each identified se
   ).toBe(false);
 });
 
-it('rejects the original fourteen-product roster and an aliased or substituted inventory Product', () => {
-  const original = rows.filter((row) => row.request.productRef.resourceId !== fixture.inventoryProductId);
-  expect(original).toHaveLength(56);
-  expect(hasDiscoveryRetailDisclosure(fixture, original)).toBe(false);
-  for (const inventoryProductId of [
-    catalog.hidden,
-    catalog.permitted,
-    ...fixture.limitProductIds,
-    ...fixture.rankingProductIds,
-    randomUUID(),
-  ]) {
-    expect(hasDiscoveryRetailDisclosure({ ...fixture, inventoryProductId }, rows)).toBe(false);
+it('rejects fifteen-product rosters and aliases or substitutions for either added Product', () => {
+  for (const key of ['deniedProductId', 'inventoryProductId'] as const) {
+    const shorter = rows.filter((row) => row.request.productRef.resourceId !== fixture[key]);
+    expect(shorter).toHaveLength(60);
+    expect(hasDiscoveryRetailDisclosure(fixture, shorter)).toBe(false);
+    for (const alias of [
+      catalog.hidden,
+      catalog.permitted,
+      ...fixture.limitProductIds,
+      ...fixture.rankingProductIds,
+      key === 'deniedProductId' ? fixture.inventoryProductId : fixture.deniedProductId,
+      randomUUID(),
+    ]) {
+      expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: alias }, rows)).toBe(false);
+    }
   }
 });
 
@@ -149,19 +155,18 @@ it('requires six distinct limit controls and six separate ranking products', () 
   ).toBe(false);
 });
 
-it('rejects missing, duplicated, substituted or denied eligible products in any observation', () => {
+it('rejects missing, duplicated, substituted or incorrectly decided products in any observation', () => {
   for (const row of rows) {
-    if (
-      row.request.productRef.resourceId === catalog.hidden ||
-      row.request.productRef.resourceId === catalog.permitted
-    ) {
-      continue;
-    }
     const rest = rows.filter((other) => other !== row);
     expect(hasDiscoveryRetailDisclosure(fixture, rest)).toBe(false);
     expect(hasDiscoveryRetailDisclosure(fixture, [...rows, row])).toBe(false);
     const { decision, request } = row;
-    for (const resourceId of [catalog.permitted, randomUUID()]) {
+    const [primary, alternate] =
+      row.outcome === 'INELIGIBLE'
+        ? ([catalog.hidden, fixture.deniedProductId] as const)
+        : ([catalog.permitted, fixture.inventoryProductId] as const);
+    const alias = request.productRef.resourceId === primary ? alternate : primary;
+    for (const resourceId of [alias, randomUUID()]) {
       const productRef = { ...request.productRef, resourceId };
       const evidence = { ...decision.evidence, target: { kind: 'PRODUCT', productRef } };
       expect(
@@ -171,7 +176,7 @@ it('rejects missing, duplicated, substituted or denied eligible products in any 
         ]),
       ).toBe(false);
     }
-    const outcome = 'INELIGIBLE';
+    const outcome = row.outcome === 'INELIGIBLE' ? 'ELIGIBLE' : 'INELIGIBLE';
     expect(
       hasDiscoveryRetailDisclosure(fixture, [...rest, { ...row, decision: { ...decision, outcome }, outcome }]),
     ).toBe(false);

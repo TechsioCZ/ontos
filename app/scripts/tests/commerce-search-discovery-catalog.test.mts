@@ -9,6 +9,7 @@ import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../verticals/c
 import {
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
+  seedDiscoveryDeniedProduct,
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   seedDiscoveryPrivateDefinition,
@@ -484,8 +485,45 @@ describe('Guest Czech mug Catalog setup', () => {
 
 const fixtureId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
+describe('Denied discovery Product', () => {
+  const name = 'Horní hrnek - soukromý';
+  const deniedProductId = fixtureId(90);
+  const deniedVariantId = fixtureId(91);
+  const item = mug(name, deniedProductId, deniedVariantId);
+  const replies = [[createProductAction, item.created], ...activation(item)] as const;
+
+  it.effect('activates a bilingual mug without assigning a SKU or granting discovery rights', () =>
+    Effect.gen(function* seedDenied() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryDeniedProduct, replies);
+      expect(yield* seed).toStrictEqual({ deniedProductId, deniedVariantId });
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toStrictEqual(replies.map(([action]) => action));
+      expect(calls[0]?.body).toStrictEqual({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name, reason });
+      const { productRef, variantRef } = item;
+      expect(calls[1]?.body).toMatchObject({ axes: [], productRef });
+      expect(calls[2]?.body).toMatchObject({ productRef, variantRef });
+      expect(calls[3]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
+      expect(calls[4]?.body).toMatchObject({ facts: { name: 'Highland mug - private' }, locale: 'en-US', productRef });
+      expect(calls[5]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
+    }),
+  );
+  for (const [label, at, body] of [
+    ['shared identity', 0, mug(name, deniedProductId, deniedProductId).created],
+    ['invalid Product', 0, mug(name, 'invalid', deniedVariantId).created],
+    ['invalid Variant', 0, mug(name, deniedProductId, 'invalid').created],
+    ['unrelated activation', 5, permitted.active],
+  ] as const) {
+    it.effect(`rejects ${label}`, () =>
+      Effect.gen(function* rejectDenied() {
+        const { calls, seed } = exerciseSeed(seedDiscoveryDeniedProduct, replies, { at, reply: Response.json(body) });
+        expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
+        expect(calls).toHaveLength(at + 1);
+      }),
+    );
+  }
+});
+
 describe('Second Tenant discovery Catalog', () => {
-  const first = mug('Kameninová sada jantarová', fixtureId(0), fixtureId(1));
+  const first = mug('Kameninová sada jantarová - hrnek', fixtureId(0), fixtureId(1));
   const second = mug('Kameninová sada měděná', fixtureId(2), fixtureId(3));
   const replies = [
     [createAction, category],
@@ -506,7 +544,7 @@ describe('Second Tenant discovery Catalog', () => {
       expect(calls.map(({ url }) => url.split('/').at(-1))).toStrictEqual(replies.map(([action]) => action));
       expect(calls[0]?.body).toStrictEqual({ name: 'Hrnky', reason });
       for (const [index, item, english] of [
-        [0, first, 'Stoneware set yellow amber'],
+        [0, first, 'Stoneware set yellow amber mug'],
         [1, second, 'Stoneware set copper'],
       ] as const) {
         const { name, productRef, variantRef } = item;

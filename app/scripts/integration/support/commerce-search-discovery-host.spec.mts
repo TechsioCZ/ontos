@@ -29,6 +29,7 @@ import {
   discoveryPackageGtin,
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
+  seedDiscoveryDeniedProduct,
   seedDiscoveryInventoryProduct,
   seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
@@ -64,7 +65,7 @@ import { startDiscoveryInventory } from './commerce-search-discovery-inventory.m
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
-import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
+import { observeDiscoveryGuestVisibility, observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
 import { seedDiscoveryPolicy, seedDiscoverySecondPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
@@ -317,7 +318,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
   yield* initializePopulation(host);
   const { productIds, variantIds } = yield* seedDiscoverySecondCatalog(access);
-  const { marketId } = yield* seedDiscoverySecondPolicy({
+  const { commercialScope, marketId } = yield* seedDiscoverySecondPolicy({
     ...access,
     legalEntityId,
     productIds,
@@ -346,6 +347,8 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   const cs = yield* publish(languageTag);
   const en = yield* publish(discoveryEnglish.languageTag);
   return {
+    commercialScope,
+    principalId: host.staffPrincipalId,
     second: {
       ...slice,
       clientId: storefront.principalId,
@@ -369,6 +372,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host, randomUUID());
   const population = yield* initializePopulation(host);
   const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
+  const { deniedProductId, deniedVariantId } = yield* seedDiscoveryDeniedProduct(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
   const { axis, dualVariantId, gtinVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
     access,
@@ -380,6 +384,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
   const policy = {
+    deniedProductId,
     hiddenProductId: catalog.hidden,
     legalEntityId,
     limitProductIds,
@@ -458,6 +463,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const tenants = {
     first: {
       clientId: host.storefront.principalId,
+      deniedProductId,
+      deniedVariantId,
       legalEntityId,
       marketId,
       storefrontAppId,
@@ -550,6 +557,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       authBindingId,
       bindingId,
       catalog,
+      deniedProductId,
       inventoryProductId: inventory.inventoryProductId,
       legalEntityId,
       limitProductIds,
@@ -568,10 +576,36 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefront: other.storefront,
   });
   yield* other.verify;
+  const observeGuestVisibility = Effect.gen(function* observeVisibility() {
+    const first = yield* observeDiscoveryGuestVisibility({
+      ...tenants.first,
+      admin,
+      commercialScope,
+      deniedProductIds: [catalog.hidden, deniedProductId],
+      eligibleProductIds: [catalog.permitted],
+      executor: host.executor,
+      languageTag,
+      principalId: host.staffPrincipalId,
+      projectionRevision,
+    });
+    const second = yield* observeDiscoveryGuestVisibility({
+      ...tenants.second,
+      admin,
+      commercialScope: other.commercialScope,
+      deniedProductIds: [],
+      eligibleProductIds: tenants.second.productIds,
+      executor: host.executor,
+      languageTag: discoveryEnglish.languageTag,
+      principalId: other.principalId,
+      projectionRevision: tenants.second.englishProjectionRevision,
+    });
+    return [first, second] as const;
+  });
   const finishTenants = yield* startDiscoveryTenants({
     ...groups,
     englishProjectionRevision,
     groupsProof,
+    observeGuestVisibility,
     secondBearer,
     tenants,
   });

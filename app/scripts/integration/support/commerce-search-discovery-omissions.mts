@@ -17,14 +17,17 @@ import {
 } from '../../../verticals/assortment/shared/domain/ordinary-resolution.ts';
 import type { DecisionSetReadTransaction } from '../../../verticals/assortment/src/services/decision-set-reader.ts';
 import { readGuestDecisionSetSnapshot } from '../../../verticals/assortment/src/services/discovery-build-decisions.ts';
-import { readDiscoveryOmissionSeal } from './commerce-search-discovery-seal.mts';
+import { readDiscoveryOmissionSeal, readDiscoveryVisibilitySeal } from './commerce-search-discovery-seal.mts';
+import type { VisibilityRoster } from './commerce-search-discovery-seal.mts';
 
-interface Products {
+interface Context {
   readonly commercialScope: Required<typeof AssortmentCommercialScopeSchema.Encoded>;
+  readonly tenantId: string;
+}
+interface Products extends Context {
   readonly hiddenProductId: string;
   readonly limitProductIds: readonly string[];
   readonly permittedProductId: string;
-  readonly tenantId: string;
 }
 type Stage = 0 | 1 | 2;
 const customerContext = 'commerce.customer-context';
@@ -44,15 +47,16 @@ const decodeResolution = Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdi
 const decodeProduct = Schema.decodeUnknownEffect(CatalogProductRefSchema);
 const failure = () => new Error('D24 Guest: unverified Assortment omission decisions');
 
-/** An omitted hit is not itself proof of a conflict. Resolve the whole fixture on one current owner snapshot. */
-export const checkDiscoveryOmissions = Effect.fnUntraced(function* checkDiscoveryOmissions(
+type Evidence = Context & { readonly basisKey: string; readonly policyEpoch: string };
+const checkDecisions = Effect.fnUntraced(function* checkDecisions(
   transaction: DecisionSetReadTransaction,
-  input: Products & { readonly basisKey: string; readonly policyEpoch: string },
+  input: Evidence,
+  { deniedProductIds, eligibleProductIds }: VisibilityRoster,
   omitted: Stage,
 ) {
-  const { commercialScope, hiddenProductId, limitProductIds, permittedProductId, tenantId } = input;
-  const ids = [...limitProductIds, hiddenProductId, permittedProductId];
-  if (limitProductIds.length !== 6 || new Set(ids).size !== ids.length) {
+  const { commercialScope, tenantId } = input;
+  const ids = [...eligibleProductIds, ...deniedProductIds];
+  if (new Set(ids).size !== ids.length) {
     return yield* Effect.fail(failure());
   }
   const context = yield* decodeContext({
@@ -90,7 +94,7 @@ export const checkDiscoveryOmissions = Effect.fnUntraced(function* checkDiscover
       }),
     );
     const expectedConflict = (index === 0 && omitted >= 1) || (index === 2 && omitted === 2);
-    const expectedOutcome = index < limitProductIds.length ? 'ELIGIBLE' : 'INELIGIBLE';
+    const expectedOutcome = index < eligibleProductIds.length ? 'ELIGIBLE' : 'INELIGIBLE';
     if (
       expectedConflict
         ? resolution.kind !== 'CONFIGURATION_CONFLICT'
@@ -102,21 +106,57 @@ export const checkDiscoveryOmissions = Effect.fnUntraced(function* checkDiscover
   return snapshot.policyEpoch;
 }, Effect.mapError(failure));
 
-/** Only the disposable fixture's observer can read Assortment's routine. The actual responses still come from D24. */
-export const observeDiscoveryOmissions = (
-  input: Products &
-    Parameters<typeof readDiscoveryOmissionSeal>[0] & {
-      readonly executor: CoreDatabaseExecutor;
-      readonly principalId: string;
-    },
+export const checkDiscoveryOmissions = (
+  transaction: DecisionSetReadTransaction,
+  input: Products & Evidence,
+  omitted: Stage,
 ) =>
-  Effect.fnUntraced(function* observe(omitted: Stage) {
-    const { legalEntityId, principalId, tenantId } = input;
-    const scope = yield* stageScopeOf({ legalEntityId, principalId, tenantId });
-    const seal = yield* readDiscoveryOmissionSeal(input);
-    return yield* input.executor.transaction((transaction) =>
-      installOperationalScope(transaction, scope).pipe(
-        Effect.flatMap((scoped) => checkDiscoveryOmissions(scoped, { ...input, ...seal }, omitted)),
-      ),
+  input.limitProductIds.length === 6
+    ? checkDecisions(
+        transaction,
+        input,
+        {
+          deniedProductIds: [input.hiddenProductId, input.permittedProductId],
+          eligibleProductIds: input.limitProductIds,
+        },
+        omitted,
+      )
+    : Effect.fail(failure());
+
+export const checkDiscoveryGuestVisibility = (
+  transaction: DecisionSetReadTransaction,
+  input: Evidence & VisibilityRoster,
+) => checkDecisions(transaction, input, input, 0);
+
+type Observer = Context & {
+  readonly executor: CoreDatabaseExecutor;
+  readonly legalEntityId: string;
+  readonly principalId: string;
+};
+
+/** Only the disposable fixture's observer can read Assortment's routine. */
+const observe = Effect.fnUntraced(function* observe(
+  input: Observer,
+  readSeal: Effect.Effect<{ basisKey: string; policyEpoch: string }, Error>,
+  verify: (transaction: DecisionSetReadTransaction, seal: Evidence) => ReturnType<typeof checkDecisions>,
+) {
+  const { legalEntityId, principalId, tenantId } = input;
+  const scope = yield* stageScopeOf({ legalEntityId, principalId, tenantId });
+  const seal = yield* readSeal;
+  return yield* input.executor.transaction((transaction) =>
+    installOperationalScope(transaction, scope).pipe(Effect.flatMap((scoped) => verify(scoped, { ...input, ...seal }))),
+  );
+}, Effect.mapError(failure));
+
+export const observeDiscoveryOmissions =
+  (input: Observer & Products & Parameters<typeof readDiscoveryOmissionSeal>[0]) => (omitted: Stage) =>
+    observe(
+      input,
+      Effect.suspend(() => readDiscoveryOmissionSeal(input)),
+      (transaction, evidence) => checkDiscoveryOmissions(transaction, { ...input, ...evidence }, omitted),
     );
-  }, Effect.mapError(failure));
+
+export const observeDiscoveryGuestVisibility = (input: Observer & Parameters<typeof readDiscoveryVisibilitySeal>[0]) =>
+  observe(input, readDiscoveryVisibilitySeal(input), (transaction, evidence) =>
+    checkDiscoveryGuestVisibility(transaction, { ...input, ...evidence }),
+  );

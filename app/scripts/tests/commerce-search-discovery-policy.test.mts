@@ -20,13 +20,15 @@ import {
   seedDiscoverySecondPolicy,
 } from '../integration/support/commerce-search-discovery-policy.mts';
 
+const unexpectedAuthorization = () => Effect.die('unexpected authorization');
 const unexpectedReplacement = 'unexpected replacement';
 const duplicateReceipts = 'duplicate policy receipts';
 const catalogModule = 'commerce.catalog';
 const tenantId = randomUUID();
-const seedRequestCount = 2 + 2 * (2 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
+const seedRequestCount = 2 + 2 * (3 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
 const fixture = {
   compositionRevision: 'a'.repeat(64),
+  deniedProductId: randomUUID(),
   hiddenProductId: randomUUID(),
   legalEntityId: randomUUID(),
   limitProductIds: discoveryLimitCorpus.products.map(() => randomUUID()),
@@ -75,6 +77,7 @@ const exercise = (
   ownerTenant = tenantId,
 ) => {
   const requests: { body: Schema.Json; headers: Headers; path: string }[] = [];
+  const denied = policyReceipt(ownerTenant);
   const hidden = policyReceipt(ownerTenant);
   const permitted = policyReceipt(ownerTenant);
   const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
@@ -132,7 +135,7 @@ const exercise = (
     if (path !== createRule && path !== createBinding) {
       return new Response(null, { status: 404 });
     }
-    const receipt = [hidden, permitted, ...limits, ...rankings, first, second][
+    const receipt = [hidden, permitted, ...limits, ...rankings, denied, first, second][
       requests.filter((call) => call.path === path).length - 1
     ];
     if (!receipt) {
@@ -154,6 +157,7 @@ const exercise = (
   return {
     assertionCount: () => assertions,
     definitionRevisionRef,
+    denied,
     first,
     hidden,
     lastLimit,
@@ -188,7 +192,17 @@ describe('Guest Czech Mug owner policy', () => {
       const original = yield* primary.seed;
       const { hidden, permitted, provideOwner, requests } = exercise(undefined, secondInput.tenantId);
       const result = yield* provideOwner(seedDiscoverySecondPolicy(secondInput));
-      expect(Object.keys(result)).toEqual(['marketId']);
+      expect(result.commercialScope).toEqual({
+        channelRef: ref('commerce.channel', 'channel', 'B2C', secondInput.tenantId),
+        commerceMarketRef: ref(market, 'market', result.marketId, secondInput.tenantId),
+        sellingLegalEntityRef: ref('core.identity', 'legal-entity', secondInput.legalEntityId, secondInput.tenantId),
+        storefrontRef: ref(
+          'commerce.storefront-registry',
+          'storefront-application',
+          secondInput.storefrontRegistrationId,
+          secondInput.tenantId,
+        ),
+      });
       expect(result.marketId).not.toBe(original.marketId);
       const { marketCode } = Schema.decodeUnknownSync(CreateMarketPayloadSchema)(primary.requests[0]?.body);
       expect(requests.map(({ path }) => path)).toEqual([
@@ -241,7 +255,7 @@ describe('Guest Czech Mug owner policy', () => {
         const input = {
           ...secondInput,
           productIds,
-          signBuyer: () => Effect.die('unexpected authorization'),
+          signBuyer: unexpectedAuthorization,
           storefrontRegistrationId: changes.storefrontRegistrationId ?? secondInput.storefrontRegistrationId,
         };
         const failure = yield* Effect.flip(
@@ -270,7 +284,7 @@ describe('Guest Czech Mug owner policy', () => {
 
   it.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
     Effect.gen(function* installPolicy() {
-      const { definitionRevisionRef, hidden, limits, permitted, rankings, requests, seed } = exercise();
+      const { definitionRevisionRef, denied, hidden, limits, permitted, rankings, requests, seed } = exercise();
       expect(limits).toHaveLength(6);
       expect(rankings).toHaveLength(6);
       const receipts = yield* seed;
@@ -281,6 +295,7 @@ describe('Guest Czech Mug owner policy', () => {
         { effect: 'DENY', productId: fixture.hiddenProductId, ...hidden },
         { effect: 'ALLOW', productId: fixture.permittedProductId, ...permitted },
         ...[...limits, ...rankings].map((control) => ({ ...control, effect: 'ALLOW' })),
+        { effect: 'DENY', productId: fixture.deniedProductId, ...denied },
       ];
       expect(requests.map(({ path }) => path)).toEqual([
         createMarket,
@@ -350,6 +365,7 @@ describe('Guest Czech Mug owner policy', () => {
       const allow = allowInventoryProduct(id);
       for (const alias of [
         'invalid',
+        fixture.deniedProductId,
         fixture.hiddenProductId,
         fixture.permittedProductId,
         ...fixture.limitProductIds,
@@ -525,12 +541,23 @@ describe('Guest Czech Mug owner policy', () => {
 
   it.effect('rejects missing, extra, aliased or malformed Products before asking for any authorization', () =>
     Effect.gen(function* rejectAliases() {
+      for (const deniedProductId of [fixture.hiddenProductId, fixture.permittedProductId, 'invalid']) {
+        const failure = yield* Effect.flip(
+          seedDiscoveryPolicy({
+            ...fixture,
+            deniedProductId,
+            signBuyer: unexpectedAuthorization,
+          }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+        );
+        expect(failure.message).toContain('15 distinct Products');
+      }
       const duplicate = randomUUID();
       for (const key of ['limitProductIds', 'rankingProductIds'] as const) {
         const shorter = fixture[key].slice(0, -1);
         for (const ids of [
           shorter,
           [...fixture[key], randomUUID()],
+          [...shorter, fixture.deniedProductId],
           [...shorter, fixture.hiddenProductId],
           [...shorter, fixture.permittedProductId],
           [duplicate, ...shorter.slice(1), duplicate],
@@ -541,10 +568,10 @@ describe('Guest Czech Mug owner policy', () => {
             seedDiscoveryPolicy({
               ...fixture,
               [key]: ids,
-              signBuyer: () => Effect.die('unexpected authorization'),
+              signBuyer: unexpectedAuthorization,
             }).pipe(Effect.provide(discoveryOwnerActionLayer)),
           );
-          expect(failure.message).toContain('14 distinct Products');
+          expect(failure.message).toContain('15 distinct Products');
         }
       }
     }),

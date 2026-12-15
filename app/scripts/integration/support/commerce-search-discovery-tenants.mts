@@ -6,6 +6,7 @@ import { storefrontProblemCatalogue } from '../../../packages/commerce-storefron
 import { StorefrontApplicationIdSchema } from '../../../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
 import { isDiscoveryStorefrontActivation } from './commerce-search-discovery-configuration.mts';
 import {
+  discoveryDeniedProduct,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
@@ -24,7 +25,10 @@ export interface DiscoveryTenantScope {
   readonly tenantId: string;
 }
 export interface DiscoveryTenantPair {
-  readonly first: DiscoveryTenantScope;
+  readonly first: DiscoveryTenantScope & {
+    readonly deniedProductId: string;
+    readonly deniedVariantId: string;
+  };
   readonly second: DiscoveryTenantScope & {
     readonly englishProjectionRevision: string;
     readonly productIds: readonly string[];
@@ -40,6 +44,7 @@ type Controls = Pick<Receipt, 'configurationProof' | 'productsOnlyProof'>;
 interface Input extends Omit<Receipt, keyof Controls> {
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
+  readonly observeGuestVisibility: Effect.Effect<readonly [string, string], Error>;
   readonly secondBearer: Redacted.Redacted;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryTenantsProof'));
@@ -239,6 +244,38 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     yield* ask('second', { ...ordered, cursor: a }, 'restart');
     yield* ask('first', { ...ordered, cursor: a }, firstPage(2), true);
     yield* ask('second', { ...ordered, cursor: b }, secondPage(1));
+    if (!active) {
+      return yield* Effect.void;
+    }
+    // Both stores have matching public mugs. A also has two matching, explicitly denied Products.
+    const visibility = input.observeGuestVisibility.pipe(Effect.mapError(failure));
+    const before = yield* visibility;
+    if (before.length !== 2 || !validId(before[0]) || !validId(before[1]) || before[0] === before[1]) {
+      return yield* Effect.fail(failure());
+    }
+    const expectedEpochs = [...before];
+    for (const epoch of expectedEpochs) {
+      secrets.add(epoch);
+    }
+    const czech = (query: string) => ({ locale: intent.languageTag, query });
+    for (const [request, own, other] of [
+      [
+        czech('hrnek'),
+        listing(title(intent.permittedTitle, catalog.permitted)),
+        listing(title(discoverySecondCorpus.products[0], second.productIds[0])),
+      ],
+      [english('mug'), listing(title(discoveryEnglish.permittedTitle, catalog.permitted)), amber],
+      [czech('skrytý'), empty, empty],
+      [czech('soukromý'), empty, empty],
+      [english('hidden'), empty, empty],
+      [english('private'), empty, empty],
+    ] as const) {
+      yield* ask('first', request, own);
+      yield* ask('second', request, other);
+    }
+    if (!isDeepStrictEqual(expectedEpochs, yield* visibility)) {
+      return yield* Effect.fail(failure());
+    }
     return yield* Effect.void;
   });
 };
@@ -271,6 +308,8 @@ export const startDiscoveryTenants = Effect.fn('Discovery.startTenants')(functio
   }
   const ids = [
     ...scopeIds(first),
+    first.deniedProductId,
+    first.deniedVariantId,
     ...scopeIds(second),
     snapshot.hidden,
     snapshot.hiddenVariant,
@@ -285,21 +324,33 @@ export const startDiscoveryTenants = Effect.fn('Discovery.startTenants')(functio
     return yield* Effect.fail(failure());
   }
   const publication = { catalog, englishProjectionRevision, groupsProof, limitProductIds, projectionRevision, tenants };
-  const observe = observeWith({ ...publication, bearer, catalog: snapshot, d24BaseUrl, secondBearer }, [
-    ...ids,
-    ...tokens,
-    first.storefrontAppId,
-    intent.hiddenTitle,
-    intent.permittedTitle,
-    intent.permittedSku,
-    discoveryEnglish.hiddenTitle,
-    discoveryEnglish.permittedTitle,
-    ...discoveryEnglish.products,
-    ...discoveryLimitCorpus.products,
-    ...discoverySecondCorpus.products,
-    ...discoverySecondCorpus.englishProducts,
-    ...Object.values(discoveryPrivateFacts),
-  ]);
+  const observe = observeWith(
+    {
+      ...publication,
+      bearer,
+      catalog: snapshot,
+      d24BaseUrl,
+      observeGuestVisibility: input.observeGuestVisibility,
+      secondBearer,
+    },
+    [
+      ...ids,
+      ...tokens,
+      first.storefrontAppId,
+      discoveryDeniedProduct.title,
+      discoveryDeniedProduct.englishTitle,
+      intent.hiddenTitle,
+      intent.permittedTitle,
+      intent.permittedSku,
+      discoveryEnglish.hiddenTitle,
+      discoveryEnglish.permittedTitle,
+      ...discoveryEnglish.products,
+      ...discoveryLimitCorpus.products,
+      ...discoverySecondCorpus.products,
+      ...discoverySecondCorpus.englishProducts,
+      ...Object.values(discoveryPrivateFacts),
+    ],
+  );
   yield* observe(false);
   let used = false;
   return Effect.fn('Discovery.finishTenants')(function* finish({ configurationProof, productsOnlyProof }: Controls) {

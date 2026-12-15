@@ -6,6 +6,9 @@ import { parse } from 'libpg-query';
 
 import {
   checkDiscoveryOmissionRows,
+  checkDiscoveryVisibilityRows,
+  discoveryVisibilityStatement,
+  readDiscoveryVisibilitySeal,
   discoveryOmissionStatement,
   readDiscoveryOmissionSeal,
 } from '../integration/support/commerce-search-discovery-seal.mts';
@@ -38,6 +41,7 @@ it.effect('pins the paused serving seal and six original positives in one read',
       'cs-CZ',
       'lane:7:8:9',
       ...limitProductIds,
+      6,
     ]);
     expect(sql).toContain('l.lane_id = s.serving_lane_id');
     expect(sql).toContain("(l.successor->>'sealRevision')::bigint <= l.seal_revision");
@@ -75,6 +79,11 @@ it.effect('only returns an unchanged basis and a new canonical fence epoch', () 
       sealedEpoch: 'bbbbbbbb-0000-4000-8000-000000000011',
     };
     expect(yield* checkDiscoveryOmissionRows([row])).toEqual(current);
+    const live = { ...row, sealedEpoch: current.policyEpoch };
+    expect(yield* checkDiscoveryVisibilityRows([live])).toEqual(current);
+    for (const invalid of [[row], [live, live], [{ ...live, sealedCatalogBasis: 'changed' }]]) {
+      yield* Effect.flip(checkDiscoveryVisibilityRows(invalid));
+    }
     for (const invalid of [
       [],
       [row, row],
@@ -89,6 +98,40 @@ it.effect('only returns an unchanged basis and a new canonical fence epoch', () 
     ]) {
       const error = yield* Effect.flip(checkDiscoveryOmissionRows(invalid));
       expect(error.message).toBe('Discovery did not prove the paused Guest coverage seal');
+    }
+  }),
+);
+
+it.effect('pins all eligible members and excludes denied members of the same sealed build', () =>
+  Effect.gen(function* visibility() {
+    const one = limitProductIds.slice(0, 1);
+    const two = limitProductIds.slice(1, 3);
+    for (const [eligibleProductIds, deniedProductIds] of [
+      [one, two],
+      [two, []],
+    ] as const) {
+      const [sql, parameters] = discoveryVisibilityStatement({
+        ...input,
+        deniedProductIds,
+        eligibleProductIds,
+      }).compile();
+      expect((yield* Effect.tryPromise(() => parse(sql))).stmts).toHaveLength(1);
+      expect(parameters.slice(7)).toEqual([...eligibleProductIds, eligibleProductIds.length, ...deniedProductIds]);
+      expect(sql.includes('from assortment.guest_coverage_members d')).toBe(deniedProductIds.length > 0);
+      if (deniedProductIds.length) {
+        expect(sql).toContain('d.tenant_id = g.tenant_id and d.legal_entity_id = g.legal_entity_id');
+        expect(sql).toContain('d.build_id = g.build_id and d.product_ref in');
+      }
+    }
+    for (const [eligibleProductIds, deniedProductIds] of [
+      [one, []],
+      [two, one],
+      [one, [...one, ...one]],
+      [one, [...one, ...two.slice(0, 1)]],
+      [two.map((id) => id.toUpperCase()), []],
+      [one, [...one.map(() => 'invalid'), ...two.slice(0, 1)]],
+    ] as const) {
+      yield* Effect.flip(readDiscoveryVisibilitySeal({ ...input, deniedProductIds, eligibleProductIds }));
     }
   }),
 );
