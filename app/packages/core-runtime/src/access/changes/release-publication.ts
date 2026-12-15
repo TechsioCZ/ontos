@@ -275,11 +275,12 @@ const publicationScope = (tenantId: string) =>
     Effect.mapError((issue) => releaseRefusal('access_catalog_release_declarations_refused', issue.message)),
   );
 
-/** Why the compiler would refuse the tenant once the successor is the newest declaration, if it would. */
+/** Check the follow on every run and the newest declaration only when publishing a successor. */
 const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freezeOfEffect(
   successor: CatalogSnapshot,
   tenantId: string,
   tenant: AccessReleaseTenant,
+  publishing: boolean,
 ) {
   const loader = yield* TenantIntentLoader;
   const scope = yield* publicationScope(tenantId);
@@ -298,7 +299,7 @@ const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freeze
     ...edit,
     catalogSnapshotId,
   }));
-  return releaseProjectionIssueOf({ catalog: successor, edits, intent });
+  return releaseProjectionIssueOf({ catalog: successor, edits, intent, publishing });
 });
 
 export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.publish')(
@@ -317,13 +318,13 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       };
       return empty;
     }
-    const tenantIds = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
+    const targets = yield* publication.loadTenants().pipe(Effect.mapError(storeRefusal));
     const tenants = yield* Effect.forEach(
-      tenantIds,
-      (tenantId) =>
+      targets,
+      ({ follows, tenantId }) =>
         publication.loadTenant(tenantId).pipe(
           Effect.mapError(storeRefusal),
-          Effect.map((tenant) => ({ tenant, tenantId })),
+          Effect.map((tenant) => ({ follows, tenant, tenantId })),
         ),
       { concurrency: 1 },
     );
@@ -334,10 +335,11 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       new Set(tenants.flatMap(({ tenant }) => [...tenant.installedModuleKeys])),
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
+    // A new release must be safe to adopt for every tenant. A retry only repairs active follows.
     const frozen = (yield* Effect.forEach(
-      tenants,
+      tenants.filter(({ follows }) => successor !== undefined || follows),
       ({ tenant, tenantId }) =>
-        freezeOf(successor ?? current, tenantId, tenant).pipe(
+        freezeOf(successor ?? current, tenantId, tenant, successor !== undefined).pipe(
           Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
         ),
       { concurrency: 1 },

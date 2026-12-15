@@ -339,7 +339,11 @@ it.effect('preflights template growth on kept retries and accepts only a confirm
             revisions: [revision],
             roles: [{ revision, role: makeRole({ id: ROLE, tenantId: delegatedTenantId }) }],
           }),
-        loadTenantIds: () => Effect.succeed([delegatedTenantId]),
+        loadTenants: () =>
+          Effect.succeed([
+            { follows: true, tenantId: delegatedTenantId },
+            { follows: false, tenantId: fixedId(987) },
+          ]),
         recordItems: () => Effect.succeed(0),
       }),
     );
@@ -350,6 +354,7 @@ it.effect('preflights template growth on kept retries and accepts only a confirm
     expect((yield* retry([fixedId(987)]).pipe(Effect.flip)).code).toBe('access_catalog_release_tenants_would_freeze');
     const report = yield* retry([delegatedTenantId, fixedId(987)]);
     expect(report.outcome).toBe('kept_current');
+    expect(report.tenants).toBe(2);
     expect(report.frozen.map(({ tenantId }) => tenantId)).toEqual([delegatedTenantId]);
     expect(report.frozen[0]?.issue).toContain('access_projection_delegation_containment');
   }),

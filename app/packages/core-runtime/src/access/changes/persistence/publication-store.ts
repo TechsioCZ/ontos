@@ -28,7 +28,10 @@ export interface AccessReleaseTenant extends Pick<AccessChangesState, 'items' | 
 
 export interface AccessReleasePublicationStoreService {
   readonly loadTenant: (tenantId: string) => Effect.Effect<AccessReleaseTenant, AccessChangesStoreError>;
-  readonly loadTenantIds: () => Effect.Effect<readonly string[], AccessChangesStoreError>;
+  readonly loadTenants: () => Effect.Effect<
+    readonly { readonly follows: boolean; readonly tenantId: string }[],
+    AccessChangesStoreError
+  >;
   /** Records pending items; one already recorded stays as it was, decided or not. Returns how many are new. */
   readonly recordItems: (
     tenantId: string,
@@ -87,13 +90,25 @@ export const makeAccessReleasePublicationStore = (
         .pipe(Effect.andThen(() => body(transaction))),
     );
 
-  const loadTenantIds: AccessReleasePublicationStoreService['loadTenantIds'] = Effect.fn(
-    'AccessReleasePublicationStore.loadTenantIds',
-  )(function* loadTenantIdsEffect() {
+  const loadTenants: AccessReleasePublicationStoreService['loadTenants'] = Effect.fn(
+    'AccessReleasePublicationStore.loadTenants',
+  )(function* loadTenantsEffect() {
     const rows = yield* durable(
-      database.executor.select({ tenantId: tenants.tenantId }).from(tenants).orderBy(tenants.tenantId),
+      database.executor
+        .selectDistinct({
+          moduleTenantId: tenantModuleStates.tenantId,
+          status: tenants.status,
+          tenantId: tenants.tenantId,
+        })
+        .from(tenants)
+        .leftJoin(tenantModuleStates, eq(tenantModuleStates.tenantId, tenants.tenantId))
+        .orderBy(tenants.tenantId),
     );
-    return rows.map(({ tenantId }) => tenantId);
+    // All tenants retain their release history. Only active ones with module state run the follow step.
+    return rows.map(({ moduleTenantId, status, tenantId }) => ({
+      follows: status === 'active' && moduleTenantId !== null,
+      tenantId,
+    }));
   });
 
   const loadTenant: AccessReleasePublicationStoreService['loadTenant'] = Effect.fn(
@@ -120,7 +135,7 @@ export const makeAccessReleasePublicationStore = (
     return inserted.filter(Boolean).length;
   });
 
-  return Object.freeze({ loadTenant, loadTenantIds, recordItems });
+  return Object.freeze({ loadTenant, loadTenants, recordItems });
 };
 
 export const AccessReleasePublicationStoreLive = Layer.effect(
