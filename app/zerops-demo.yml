@@ -1,0 +1,103 @@
+zerops:
+  - setup: 'spicedb'
+    build:
+      base: 'alpine@3.23'
+      buildCommands:
+        - chmod 0644 app/packages/core-runtime/spicedb/stage-bootstrap.yaml
+      deployFiles:
+        - 'app/packages/core-runtime/spicedb/stage-bootstrap.yaml'
+        - 'app/scripts/run-zerops-spicedb.sh'
+        - 'app/scripts/spicedb-datastore-uri.sh'
+    deploy:
+      temporaryShutdown: true
+      # Both listeners serve TLS, so the checks probe gRPC inside the named SpiceDB container.
+      readinessCheck:
+        exec:
+          command: docker exec spicedb /usr/local/bin/grpc_health_probe -addr=localhost:50051 -tls -tls-ca-cert=/tls/grpc-cert.pem
+        failureTimeout: 5m
+        retryPeriod: 10s
+    run:
+      base: 'alpine/docker@26.1'
+      prepareCommands:
+        - docker image pull authzed/spicedb:v1.57.0@sha256:a170d372c9f6b921bb6849064df6ca3566dd5b174882c1a2c4300c2ae1d60efd
+        - docker image pull postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+      ports:
+        - port: 50051
+          protocol: tcp
+          httpSupport: false
+        - port: 8443
+          protocol: tcp
+          httpSupport: false
+      envVariables:
+        SPICEDB_DATABASE_HOST: ${db18_hostname}
+        SPICEDB_DATABASE_PORT: ${db18_port}
+        # SPICEDB_DATABASE_PASSWORD is this service's secret; the datastore URI is built from these parts.
+        SPICEDB_DATASTORE_ENGINE: postgres
+      healthCheck:
+        exec:
+          command: docker exec spicedb /usr/local/bin/grpc_health_probe -addr=localhost:50051 -tls -tls-ca-cert=/tls/grpc-cert.pem
+      start: sh app/scripts/run-zerops-spicedb.sh
+
+  - setup: 'app'
+    build:
+      base: 'ubuntu@24.04'
+      prepareCommands:
+        - sudo apt-get update && sudo apt-get install -y curl zstd libatomic1
+        - mkdir -p "$HOME/.local/node-26.13.1"
+        - curl -fsSLo /tmp/node.tar.gz https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz
+        - echo '518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778  /tmp/node.tar.gz' | sha256sum -c -
+        - tar -xzf /tmp/node.tar.gz -C "$HOME/.local/node-26.13.1" --strip-components=1
+        - PATH="$HOME/.local/node-26.13.1/bin:$PATH" npm install --global --prefix "$HOME/.local/node-26.13.1" pnpm@12.21.0
+      buildCommands:
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm install --frozen-lockfile
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" node scripts/verify-zerops-workspace-install.mts
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" ONTOS_PUBLIC_ORIGIN="$(cat ../.origin)" ONTOS_CI_TYPECHECK_SEPARATE=1 NODE_OPTIONS=--max-old-space-size=4096 node scripts/build-demo.mts
+        - mkdir -p app/.zerops/node && cp -a "$HOME/.local/node-26.13.1/bin" "$HOME/.local/node-26.13.1/lib" app/.zerops/node/
+        # Preserve pnpm links and migration sources without shipping duplicate build trees.
+        - >-
+          cd app && tar -I 'zstd -1' -cf demo.tar.zst --no-wildcards-match-slash
+          --exclude='apps/*/dist' --exclude='apps/*/.output' --exclude='verticals/*/dist' --exclude='verticals/*/.output'
+          --exclude='.cache' --exclude='.modern-js-*' --exclude='.env' --exclude='.env.*'
+          .zerops/node .zerops/runtime .mise.toml apps module-federation.shared.ts node_modules package.json
+          packages patches pnpm-lock.yaml pnpm-workspace.yaml scripts topology tsconfig*.json verticals
+      deployFiles:
+        - 'app/demo.tar.zst'
+    deploy:
+      temporaryShutdown: true
+      readinessCheck:
+        httpGet:
+          port: 3000
+          path: '/_host/ready'
+        failureTimeout: 15m
+        retryPeriod: 10s
+    run:
+      base: 'ubuntu@24.04'
+      prepareCommands:
+        - sudo apt-get update && sudo apt-get install -y libatomic1 zstd
+      initCommands:
+        - cd app && tar --zstd -xf demo.tar.zst
+      ports:
+        - port: 3000
+          protocol: tcp
+          httpSupport: true
+      envVariables:
+        NODE_ENV: production
+        DATABASE_ADMIN_URL: postgresql://${db18_superUser}:${db18_superUserPassword}@${db18_hostname}:${db18_port}/${db18_dbName}
+        DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
+        ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:${ASSORTMENT_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:${PARTY_REGISTRY_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:${PARTY_REGISTRY_WORKER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:${SHELL_GATEWAY_ISSUER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
+        SPICEDB_ENDPOINT: 'spicedb:50051'
+        SPICEDB_DATABASE_PASSWORD: ${spicedb_SPICEDB_DATABASE_PASSWORD}
+        SPICEDB_PRESHARED_KEY: ${spicedb_SPICEDB_GRPC_PRESHARED_KEY}
+        COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL: postgresql://${db18_superUser}:${db18_superUserPassword}@${db18_hostname}:${db18_port}/${db18_dbName}
+        COMMERCE_PORTAL_AUTH_DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
+        ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY: /tmp/ontos-demo-completion
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
+      healthCheck:
+        httpGet:
+          port: 3000
+          path: '/_host/ready'
+      start: sh -c 'cd app && PATH="$PWD/.zerops/node/bin:$PATH" exec node scripts/demo-host.mts'
