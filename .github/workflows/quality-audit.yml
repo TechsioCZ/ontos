@@ -176,7 +176,7 @@ jobs:
               3: (5, 5842, '1145ce59a8a7b57c40caf8140ac34879929c6ccefd41ffbec985119b777cf207'),
           }[shard]
           paths = [p for cmd in commands for p in cmd[len(prefix):]]
-          actual = hashlib.sha256(b'\0'.join(sorted(map(os.fsencode, paths)))).hexdigest()
+          actual = hashlib.sha256(b'\0'.join(sorted(os.fsencode(p.removeprefix('./')) for p in paths))).hexdigest()
           print(f'shard={shard} batches={[len(cmd)-len(prefix) for cmd in commands]} '
                 f'files={len(paths)} unique={len(set(paths))} sha256={actual}', flush=True)
           if (len(commands), len(paths), actual) != (count, size, digest) or len(set(paths)) != size:
