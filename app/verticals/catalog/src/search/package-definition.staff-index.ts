@@ -253,7 +253,11 @@ export const upsertPackageDefinitionStaffIndexEntry = Effect.fn('PackageDefiniti
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstonePackageDefinitionStaffIndexEntry = Effect.fn('PackageDefinitionStaffIndex.tombstone')(
   function* tombstonePackageDefinitionStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -264,7 +268,11 @@ export const tombstonePackageDefinitionStaffIndexEntry = Effect.fn('PackageDefin
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginPackageDefinitionStaffIndexRebuild = Effect.fn('PackageDefinitionStaffIndex.beginRebuild')(
   function* beginPackageDefinitionStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -285,7 +293,11 @@ export const backfillPackageDefinitionStaffIndexEntry = Effect.fn('PackageDefini
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipPackageDefinitionStaffIndexRebuild = Effect.fn('PackageDefinitionStaffIndex.flipRebuild')(
   function* flipPackageDefinitionStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;

@@ -210,7 +210,11 @@ export const upsertPrivacyNoticeVersionStaffIndexEntry = Effect.fn('PrivacyNotic
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstonePrivacyNoticeVersionStaffIndexEntry = Effect.fn('PrivacyNoticeVersionStaffIndex.tombstone')(
   function* tombstonePrivacyNoticeVersionStaffIndexEntry(
     resourceId: string,
@@ -226,7 +230,11 @@ export const tombstonePrivacyNoticeVersionStaffIndexEntry = Effect.fn('PrivacyNo
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginPrivacyNoticeVersionStaffIndexRebuild = Effect.fn('PrivacyNoticeVersionStaffIndex.beginRebuild')(
   function* beginPrivacyNoticeVersionStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -247,7 +255,11 @@ export const backfillPrivacyNoticeVersionStaffIndexEntry = Effect.fn('PrivacyNot
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipPrivacyNoticeVersionStaffIndexRebuild = Effect.fn('PrivacyNoticeVersionStaffIndex.flipRebuild')(
   function* flipPrivacyNoticeVersionStaffIndexRebuild(
     expectedEpoch: string,

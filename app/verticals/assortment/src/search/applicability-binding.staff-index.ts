@@ -217,7 +217,11 @@ export const upsertApplicabilityBindingStaffIndexEntry = Effect.fn('Applicabilit
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneApplicabilityBindingStaffIndexEntry = Effect.fn('ApplicabilityBindingStaffIndex.tombstone')(
   function* tombstoneApplicabilityBindingStaffIndexEntry(
     resourceId: string,
@@ -233,7 +237,11 @@ export const tombstoneApplicabilityBindingStaffIndexEntry = Effect.fn('Applicabi
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginApplicabilityBindingStaffIndexRebuild = Effect.fn('ApplicabilityBindingStaffIndex.beginRebuild')(
   function* beginApplicabilityBindingStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -254,7 +262,11 @@ export const backfillApplicabilityBindingStaffIndexEntry = Effect.fn('Applicabil
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipApplicabilityBindingStaffIndexRebuild = Effect.fn('ApplicabilityBindingStaffIndex.flipRebuild')(
   function* flipApplicabilityBindingStaffIndexRebuild(
     expectedEpoch: string,

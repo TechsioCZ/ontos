@@ -135,7 +135,11 @@ export const upsertStableRuleStaffIndexEntry = Effect.fn('StableRuleStaffIndex.u
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneStableRuleStaffIndexEntry = Effect.fn('StableRuleStaffIndex.tombstone')(
   function* tombstoneStableRuleStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -143,7 +147,11 @@ export const tombstoneStableRuleStaffIndexEntry = Effect.fn('StableRuleStaffInde
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginStableRuleStaffIndexRebuild = Effect.fn('StableRuleStaffIndex.beginRebuild')(
   function* beginStableRuleStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -164,7 +172,11 @@ export const backfillStableRuleStaffIndexEntry = Effect.fn('StableRuleStaffIndex
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipStableRuleStaffIndexRebuild = Effect.fn('StableRuleStaffIndex.flipRebuild')(
   function* flipStableRuleStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
