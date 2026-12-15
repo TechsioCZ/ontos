@@ -229,11 +229,11 @@ const listing = Effect.fnUntraced(function* listing(
   question: Parameters<typeof verifyDiscoveryListing>[1],
   selection?: Selection,
 ) {
-  const { body, headers, status } = yield* ask(storefront, question, selection);
+  const { body, correlationId, headers, status } = yield* ask(storefront, question, selection);
   if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json') {
     return yield* Effect.fail(new Error(`D24 ${question}: expected a JSON listing, HTTP ${status}`));
   }
-  return { body, status };
+  return { body, correlationId, status };
 });
 
 export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* readGuest(storefront: Storefront) {

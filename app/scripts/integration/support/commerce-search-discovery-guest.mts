@@ -17,7 +17,15 @@ interface GuestInput {
 
 const GuestProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryGuestProof'));
 export type DiscoveryGuestProof = typeof GuestProof.Type;
-const verified = new WeakMap<object, { readonly catalog: WeakRef<Catalog>; readonly revision: string }>();
+const verified = new WeakMap<
+  object,
+  {
+    readonly catalog: WeakRef<Catalog>;
+    readonly correlations: readonly [string, string];
+    readonly revision: string;
+  }
+>();
+export const discoveryGuestCorrelations = (proof: DiscoveryGuestProof) => verified.get(proof)?.correlations;
 
 export const isDiscoveryGuestProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) => {
   const receipt = Schema.is(GuestProof)(proof) ? verified.get(proof) : undefined;
@@ -64,7 +72,11 @@ export const startDiscoveryGuest = Effect.fn('Discovery.startGuest')(function* s
       yield* verifyDiscoveryListing(catalog, question, answers[question].body);
     }
     const guestProof = GuestProof.make(Object.freeze({}));
-    verified.set(guestProof, { catalog: new WeakRef(catalog), revision: projectionRevision });
+    verified.set(guestProof, {
+      catalog: new WeakRef(catalog),
+      correlations: Object.freeze([answers.exactSku.correlationId, answers.title.correlationId]),
+      revision: projectionRevision,
+    });
     return { client, guestProof };
   });
 });

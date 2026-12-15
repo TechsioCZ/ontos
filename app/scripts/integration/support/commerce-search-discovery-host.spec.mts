@@ -72,6 +72,8 @@ import { runDiscoveryPrivateFacts } from './commerce-search-discovery-private-fa
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
 import { verifyDiscoveryRanking } from './commerce-search-discovery-ranking.mts';
+import { startDiscoveryNoHistory } from './commerce-search-discovery-no-history.mts';
+import { verifyDiscoveryReadAudit } from './commerce-search-discovery-read-audit.mts';
 import { requestDiscoveryRebuild } from './commerce-search-discovery-rebuild.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
@@ -151,7 +153,7 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;
-    yield* startProductOwner({
+    const { transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
       environment,
@@ -159,15 +161,17 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
     });
-    return { buildMarker: contract.deployment.buildMarker, environment };
+    return { buildMarker: contract.deployment.buildMarker, environment, transcript };
   });
-  const worker = yield* start(search);
+  const { buildMarker, environment } = yield* start(search);
+  const worker = { buildMarker, environment };
   for (const owner of owners) {
-    if (owner !== search) {
+    if (owner !== search && owner !== edge) {
       yield* start(owner);
     }
   }
-  return { ...authority, composition: snapshot.composition, ownerBaseUrl, worker };
+  const { transcript: edgeTranscript } = yield* start(edge);
+  return { ...authority, composition: snapshot.composition, edgeTranscript, ownerBaseUrl, worker };
 });
 type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
 
@@ -528,7 +532,18 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     signOperator: signBuyer(search, true),
     tenants,
   });
+  const verifyNoHistory = yield* startDiscoveryNoHistory({ admin, clientId: tenants.first.clientId, tenantId });
+  const offset = (yield* host.edgeTranscript).length;
   const { client, guestProof } = yield* finishGuest(projectionRevision);
+  const readAuditProof = yield* verifyDiscoveryReadAudit({
+    catalog,
+    composition: host.composition,
+    guestProof,
+    projectionRevision,
+    tenants,
+    transcript: host.edgeTranscript.pipe(Effect.map((text) => text.slice(offset))),
+    verifyNoHistory,
+  });
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
   const privateFactsProof = yield* runDiscoveryPrivateFacts({
@@ -744,6 +759,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     questionsProof,
     rankingProductIds,
     rankingProof,
+    readAuditProof,
     rebuildProof,
     retailProof,
     revocationProof,

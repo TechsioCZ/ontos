@@ -39,6 +39,7 @@ import {
   policyIsolationScenarioKey,
   privateFactsScenarioKey,
   staffRefusalScenarioKey,
+  readAuditScenarioKey,
   diagnosticsScenarioKey,
   detailScenarioKey,
   discoveryScenarioKey,
@@ -74,6 +75,7 @@ import { runTenants, tenants } from './support/commerce-search-discovery-tenants
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
+import { runReadAudit } from './support/commerce-search-discovery-read-audit.spec.mts';
 import { runDiagnostics } from './support/commerce-search-discovery-diagnostics.spec.mts';
 import { runRebuild } from './support/commerce-search-discovery-rebuild.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
@@ -109,6 +111,11 @@ import {
 const guestTitle = 'guest:title';
 const compatibilityArtifactRef = 'h3-08.jsonl';
 const cursorArtifactRef = 'h2-10.jsonl';
+const operationsFixture = 'd24-operations';
+const operatorCompany = 'synthetic-le-a';
+const operatorStorefront = 'synthetic-storefront-a';
+const firstTenant = 'synthetic-tenant-a';
+const secondTenant = 'synthetic-tenant-b';
 const structuredCorrectness = 'structured-correctness';
 const truthfulOutcomes = 'truthful-outcomes';
 const offlineMachineKey = 'offline-machine-key';
@@ -215,6 +222,7 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
     rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
+    readAuditProof: yield* runReadAudit({ ...host, tenants: pair }),
     rebuildProof: yield* runRebuild({ ...host, ...loss, tenants: pair }),
     tenants: pair,
     tenantsProof: yield* runTenants({ ...host, ...groups, ...controls, tenants: pair }),
@@ -1548,6 +1556,81 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('admits only the two audited guest reads for scope A without exposing queries or sink data', () =>
+    Effect.gen(function* readAudit() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        artifactRef: 'h6-01.jsonl',
+        readAuditProof: yield* runReadAudit({ ...basis, tenants }),
+        scenario: 'readAudit' as const,
+        tenants,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), readAuditScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1709/H6-01/native-sinks/NATIVE_COMPOSITION',
+      ]);
+      const pin = { configRevision: host.composition.revision, projectionRevision: host.projectionRevision };
+      const fixtureRecordRefs = ['guestTitle', 'guestSku', 'edgeRecords', 'noSearchHistory'].map(
+        (label) => `fixture:guest-czech-mug:1:${label}`,
+      );
+      expect(manifest.basis).toMatchObject(pin);
+      expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+      expect(row).toMatchObject({ ...pin, caseCount: 2, fixtureId: operationsFixture });
+      expect(row.scopedFixtureRefs).toStrictEqual({
+        legalEntity: operatorCompany,
+        locale: 'cs-CZ',
+        storefront: operatorStorefront,
+        subjectClass: 'guest',
+        tenant: firstTenant,
+      });
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        ...Object.values(tenants.first),
+        ...Object.values(tenants.second).flat(),
+        ...Object.values(catalog),
+        facts.exactSku.query,
+        facts.title.query,
+        offlinePassword,
+        offlineMachineKey,
+        cookie,
+        token,
+        'guestProof',
+        'readAuditProof',
+        'Bearer ',
+        'contractDocument',
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+      for (const key of [guestScenarioKey, guestAScenarioKey, diagnosticsScenarioKey, rebuildScenarioKey]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
+      }
+      for (const patch of [
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: secondTenant } },
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, subjectClass: 'operator' } },
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, locale: 'en-US' } },
+        { projectionRevision: tenants.second.projectionRevision },
+      ]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), readAuditScenarioKey));
+      }
+      for (const field of ['tenantId', 'legalEntityId', 'storefrontAppId', 'marketId'] as const) {
+        const first = { ...tenants.first, [field]: randomUUID() };
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, tenants: { ...tenants, first } }));
+      }
+      for (const patch of [
+        { readAuditProof: { ...host.readAuditProof } },
+        { guestProof: yield* journey().machineGuest(host.projectionRevision) },
+        { composition: (yield* input()).composition },
+        { projectionRevision: tenants.second.projectionRevision },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+    }),
+  );
+
   it.effect(
     'admits only scoped operator diagnostics for the two verified locale lanes without exposing sink data',
     () =>
@@ -1574,13 +1657,13 @@ describe('H1–H6 native D24 scenario evidence', () => {
         );
         expect(manifest.basis).toMatchObject(pin);
         expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
-        expect(row).toMatchObject({ ...pin, caseCount: 3, fixtureId: 'd24-operations' });
+        expect(row).toMatchObject({ ...pin, caseCount: 3, fixtureId: operationsFixture });
         expect(row.scopedFixtureRefs).toStrictEqual({
-          legalEntity: 'synthetic-le-a',
+          legalEntity: operatorCompany,
           locale: 'cs-CZ',
-          storefront: 'synthetic-storefront-a',
+          storefront: operatorStorefront,
           subjectClass: 'operator',
-          tenant: 'synthetic-tenant-a',
+          tenant: firstTenant,
         });
         expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
         const serialized = JSON.stringify({ manifest, row });
@@ -1600,12 +1683,12 @@ describe('H1–H6 native D24 scenario evidence', () => {
         ]) {
           expect(serialized).not.toContain(value);
         }
-        for (const key of [rebuildScenarioKey, tenantAScenarioKey, englishLexicalScenarioKey]) {
+        for (const key of [readAuditScenarioKey, rebuildScenarioKey, tenantAScenarioKey, englishLexicalScenarioKey]) {
           yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
         }
         for (const patch of [
           { projectionRevision: `cs-CZ:${host.englishProjectionRevision}:en-US:${host.projectionRevision}` },
-          { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: 'synthetic-tenant-b' } },
+          { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: secondTenant } },
           { scopedFixtureRefs: { ...row.scopedFixtureRefs, subjectClass: 'guest' } },
           { scopedFixtureRefs: { ...row.scopedFixtureRefs, locale: 'en-US' } },
         ]) {
@@ -1656,13 +1739,13 @@ describe('H1–H6 native D24 scenario evidence', () => {
       );
       expect(manifest.basis).toMatchObject(pin);
       expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
-      expect(row).toMatchObject({ ...pin, caseCount: 2, fixtureId: 'd24-operations' });
+      expect(row).toMatchObject({ ...pin, caseCount: 2, fixtureId: operationsFixture });
       expect(row.scopedFixtureRefs).toStrictEqual({
-        legalEntity: 'synthetic-le-a',
+        legalEntity: operatorCompany,
         locale: 'cs-CZ',
-        storefront: 'synthetic-storefront-a',
+        storefront: operatorStorefront,
         subjectClass: 'operator',
-        tenant: 'synthetic-tenant-a',
+        tenant: firstTenant,
       });
       expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs });
       const serialized = JSON.stringify({ manifest, row });
@@ -1686,7 +1769,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       for (const patch of [
         { boundary: 'POSTGRESQL' },
         { variant: 'd24' },
-        { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: 'synthetic-tenant-b' } },
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, tenant: secondTenant } },
         { scopedFixtureRefs: { ...row.scopedFixtureRefs, subjectClass: 'guest' } },
       ]) {
         yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), rebuildScenarioKey));
@@ -1711,7 +1794,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 94 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 96 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1771,8 +1854,8 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
         [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
         [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
-        [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
+        [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
         [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
         [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
@@ -1804,6 +1887,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
         [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+        [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
         [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
         [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
       ] as const) {
@@ -1811,8 +1895,8 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(94);
-      expect(writes).toEqual(expected);
+      expect(writes.size).toBe(96);
+      expect([...writes]).toEqual([...expected]);
     }),
   );
 
