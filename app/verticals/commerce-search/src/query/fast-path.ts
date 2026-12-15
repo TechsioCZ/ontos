@@ -36,7 +36,8 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
  * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
  * snapshot and ONE governed Search transaction with ONE fence statement (beside the Category and Content routine
  * reads of Full Search and suggestions); the verdict is decided here. Where Assortment's policy moved past the seal,
- * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Where the fence cannot decide
+ * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Only that path takes a second
+ * fence after the call to check for changes during the owner round trip. Where the fence cannot decide
  * (Catalog stale without a keyed suffix, an owner function unavailable, no live decision at the observed generation)
  * the read takes the full path of today's release check instead.
  */
@@ -118,7 +119,7 @@ export interface StorefrontFastHandle {
   readonly discovery: DiscoveryContext;
   /** The page of the memoized lane was read at other Core revisions: the lane moved. */
   readonly laneMoved: Effect.Effect<never, Unavailable>;
-  /** Decide the release of a page from the one fence statement. */
+  /** Decide the release of a page, rechecking after any live Assortment call. */
   readonly release: <R>(
     evidence: DiscoveryReleaseEvidence,
     groupReads: DiscoveryReleaseContext['groupReads'],
@@ -169,6 +170,7 @@ type OwnerDecision =
       /** Set when Assortment's policy moved past the seal: the generation the fence observed, to decide live. */
       readonly livePolicyEpoch: string | undefined;
       readonly rejected: VerifiedDiscoveryRelease['rejectedProductRefs'];
+      readonly sourceEpoch: string;
     };
 
 const undecidedOwners: OwnerDecision = { kind: 'undecided' };
@@ -207,11 +209,11 @@ const decideStorefrontFence = (
   if (policyEpoch === undefined) {
     return undecidedOwners;
   }
-  const verdict = Option.getOrUndefined(
-    decodeGuestSearchFenceRow(fence.catalog).pipe(
-      Option.flatMap((row) => guestSearchFenceVerdict(row, catalogBasis, now)),
-    ),
-  );
+  const row = Option.getOrUndefined(decodeGuestSearchFenceRow(fence.catalog));
+  if (row === undefined) {
+    return undecidedOwners;
+  }
+  const verdict = Option.getOrUndefined(guestSearchFenceVerdict(row, catalogBasis, now));
   const current = verdict?.searchBasis === 'CURRENT' && verdict.classificationBasis === seal.classificationBasis;
   const catchUp = verdict?.searchBasis === 'STALE' ? verdict.catchUp : undefined;
   if (!current && catchUp === undefined) {
@@ -236,6 +238,7 @@ const decideStorefrontFence = (
     kind: 'release',
     livePolicyEpoch: policyEpoch === seal.policyEpoch ? undefined : policyEpoch,
     rejected: current ? undefined : productRefs.filter(({ resourceId }) => dropped.has(resourceId)),
+    sourceEpoch: row.sourceEpoch,
   };
 };
 
@@ -354,9 +357,12 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
     return cached;
   }
   // A renewal ahead of the admission's end that the owner could not answer keeps the admission it was renewing, which
-  // still stands; a refusal is answered, and a moved generation is caught by the fence statement.
+  // still stands. A definitive refusal retires it, including for a subsequent renewal outage.
   return yield* makeAlone(slot, {
-    make: make.pipe(Effect.catchIf(Schema.is(QueryUnavailable), () => Effect.succeed(cached))),
+    make: make.pipe(
+      Effect.catchIf(Schema.is(QueryUnavailable), () => Effect.succeed(cached)),
+      Effect.tapError(() => forget(slot, 'admission')),
+    ),
     part: 'admission',
     reread: kept,
     whileMade: cached,
@@ -418,7 +424,7 @@ const prepare = Effect.fnUntraced(function* prepare(slot: MemoSlot, context: Fas
     : Option.some<Prepared>({ admission, lane });
 });
 
-/** The ONE fence statement, in its own governed Search transaction. */
+/** The combined fence statement, in a governed Search transaction. */
 const observeStorefrontFence = Effect.fnUntraced(function* observeStorefrontFence(
   services: FastServices,
   { catalogBasis, guest, identity, productRefs }: DiscoveryReleaseEvidence,
@@ -473,18 +479,23 @@ const makeHandle = ({
       Effect.andThen(fenceUnavailable(scope, part === 'lane' ? 'FastLaneMoved' : 'FastAdmissionMoved')),
     );
   const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope, 'FastUndecided')));
-  const release = Effect.fnUntraced(function* releaseFromFence<RR>(
+  const checkFence = Effect.fnUntraced(function* checkFence<RR>(
     evidence: DiscoveryReleaseEvidence,
-    groupReads: DiscoveryReleaseContext['groupReads'],
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
-    call: DiscoveryReleaseContext['call'],
-  ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
-    // The same request's Category and Content routine reads run in this one transaction, before the fence statement.
+    groupReads: DiscoveryReleaseContext['groupReads'],
+    expectedPolicyEpoch: string,
+  ) {
+    // Read groups only after the final fence. A title withdrawn while the Product page awaits
+    // a live Assortment decision must not be served from an earlier, request-local result.
     const observed = yield* Effect.exit(
       context.transaction((services) =>
-        groupReads === undefined
-          ? observeStorefrontFence(services, evidence)
-          : groupReads(services).pipe(Effect.andThen(observeStorefrontFence(services, evidence))),
+        observeStorefrontFence(services, evidence).pipe(
+          Effect.tap(({ policyEpoch }) =>
+            groupReads !== undefined && Option.getOrUndefined(policyEpoch) === expectedPolicyEpoch
+              ? groupReads(services)
+              : Effect.void,
+          ),
+        ),
       ),
     );
     if (Exit.isFailure(observed)) {
@@ -506,6 +517,15 @@ const makeHandle = ({
     if (decision.kind === 'undecided') {
       return yield* undecided;
     }
+    return decision;
+  });
+  const release = Effect.fnUntraced(function* releaseFromFence<RR>(
+    evidence: DiscoveryReleaseEvidence,
+    groupReads: DiscoveryReleaseContext['groupReads'],
+    recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
+    call: DiscoveryReleaseContext['call'],
+  ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
+    const decision = yield* checkFence(evidence, recheck, groupReads, evidence.seal.policyEpoch);
     if (decision.livePolicyEpoch === undefined) {
       return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
     }
@@ -521,11 +541,17 @@ const makeHandle = ({
     if (Option.isNone(live)) {
       return yield* undecided;
     }
+    // The live decision covers only the Products submitted under the original policy and Catalog snapshot.
+    // Restart the whole read (including the groups) on a move; never mix the two snapshots' answers.
+    const latest = yield* checkFence(evidence, recheck, groupReads, decision.livePolicyEpoch);
+    if (latest.livePolicyEpoch !== decision.livePolicyEpoch || latest.sourceEpoch !== decision.sourceEpoch) {
+      return yield* moved('lane');
+    }
     const { eligibleProductIds, validUntil } = live.value;
     return yield* releaseProof(
       evidence,
       scope,
-      earliest(decision.coverageEnd, validUntil),
+      earliest(decision.coverageEnd, latest.coverageEnd, validUntil),
       evidence.productRefs.filter(({ resourceId }) => rejected.has(resourceId) || !eligibleProductIds.has(resourceId)),
     );
   });

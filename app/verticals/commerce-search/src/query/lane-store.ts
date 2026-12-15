@@ -43,6 +43,7 @@ export const DiscoveryReadStoresLive = Layer.effect(
             const leaving: CoreSearchStructuredStoreService = {
               ...store,
               queryPage: (input, scope) => outside(store.queryPage(input, scope)),
+              readFacetDictionary: (input, scope) => outside(store.readFacetDictionary(input, scope)),
             };
             return leaving;
           }),

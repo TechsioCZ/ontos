@@ -402,6 +402,18 @@ export type CoreSearchStructuredProfileInput = typeof CoreSearchStructuredProfil
 export const coreSearchStructuredProfileFingerprint = (profile: CoreSearchStructuredProfileInput): string =>
   coreSearchStableDigest(profile);
 
+/** Private owner data for a term, never part of a hit. The owner decodes and authenticates its payload. */
+export const CoreSearchFacetDictionaryEntrySchema = Schema.Struct({
+  facet: facetKey,
+  payload: Schema.String.check(representable, Schema.isMinLength(1)),
+  term: termValue,
+});
+export const CoreSearchFacetDictionarySchema = Schema.Struct({
+  /** Owner's indexing policy. Every live document, even one without terms, must attest the same binding. */
+  binding: CoreSearchDigestSchema,
+  entries: Schema.Array(CoreSearchFacetDictionaryEntrySchema),
+});
+
 export const CoreSearchStructuredFacetValueSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal(TERM), value: termValue }),
   Schema.Struct({ kind: Schema.Literal('number'), unit: unitKey, value: CoreSearchDecimalSchema }),
@@ -486,6 +498,7 @@ export const CoreSearchStructuredDocumentSchema = Schema.Struct({
       value: codeValue,
     }),
   ).check(Schema.isMaxLength(STRUCTURED_MAX_CODES)),
+  facetDictionary: Schema.optionalKey(CoreSearchFacetDictionarySchema),
   facets: structuredFacets,
   fields: structuredFields,
   members: Schema.Array(
@@ -513,6 +526,26 @@ const facetValueIdentity = (value: CoreSearchStructuredFacetValue): string =>
 const facetsViolate = (facets: StructuredFacets): boolean =>
   !hasUniqueTexts(facets.map(({ facet }) => facet)) ||
   facets.some(({ values }) => !hasUniqueTexts(values.map(facetValueIdentity)));
+/** A dictionary names every distinct term of this document exactly once, including member-only terms. */
+const dictionaryViolated = ({ facetDictionary, facets, members }: CoreSearchStructuredDocument): boolean => {
+  if (facetDictionary === undefined) {
+    return false;
+  }
+  const terms = new Set<string>();
+  for (const level of [facets, ...members.map((member) => member.facets)]) {
+    for (const { facet, values } of level) {
+      for (const value of values) {
+        if (value.kind === TERM) {
+          terms.add(`${facet}${KEY_SEPARATOR}${value.value}`);
+        }
+      }
+    }
+  }
+  return (
+    facetDictionary.entries.length !== terms.size ||
+    facetDictionary.entries.some(({ facet, term }) => !terms.delete(`${facet}${KEY_SEPARATOR}${term}`))
+  );
+};
 const fieldsViolate = (fields: StructuredFields, roles: ReadonlySet<string>): boolean =>
   fields.some(({ role }) => !roles.has(role));
 const metricsViolate = (metrics: StructuredMetrics, declared: ReadonlySet<string>): boolean =>
@@ -556,6 +589,9 @@ export const coreSearchStructuredDocumentViolation = (
   }
   if (facetsViolate(document.facets) || document.members.some(({ facets }) => facetsViolate(facets))) {
     return 'Core Search structured document repeats a facet or a facet value';
+  }
+  if (dictionaryViolated(document)) {
+    return 'Core Search structured facet dictionary differs from the indexed terms';
   }
   if (document.codes.some(({ member }) => member !== undefined && !members.has(member))) {
     return 'Core Search structured document binds a code to an unknown member';
@@ -620,6 +656,9 @@ const isStrictlyAscending = (boundaries: readonly string[]): boolean =>
 const countBuckets = Schema.optionalKey(
   Schema.Array(CoreSearchDecimalSchema).check(Schema.isMaxLength(32), Schema.makeFilter(isStrictlyAscending)),
 );
+export const CORE_SEARCH_MAX_COUNT_TARGETS = 20;
+export const CORE_SEARCH_MAX_TERM_BUCKETS = 500;
+
 /**
  * Prospective counts: the count of a value is the size of the real result with that value added
  * to its own facet. `terms` without `values` returns the top `limit` values by count descending,
@@ -635,7 +674,7 @@ export const CoreSearchStructuredCountRequestSchema = Schema.Union([
   Schema.Struct({
     facet: facetKey,
     kind: Schema.Literal(TERMS),
-    limit: Schema.Int.check(Schema.isBetween({ maximum: 500, minimum: 1 })),
+    limit: Schema.Int.check(Schema.isBetween({ maximum: CORE_SEARCH_MAX_TERM_BUCKETS, minimum: 1 })),
     values: Schema.optionalKey(
       Schema.NonEmptyArray(termValue).check(Schema.isMaxLength(200), Schema.makeFilter(hasUniqueTexts)),
     ),
@@ -829,7 +868,7 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
     }),
   ),
   counts: Schema.Array(CoreSearchStructuredCountRequestSchema).check(
-    Schema.isMaxLength(20),
+    Schema.isMaxLength(CORE_SEARCH_MAX_COUNT_TARGETS),
     Schema.makeFilter(hasDistinctTargets),
   ),
   filters: Schema.Array(CoreSearchStructuredFilterSchema).check(
@@ -1038,6 +1077,12 @@ export interface CoreSearchStructuredRetireResult {
   readonly done: boolean;
 }
 
+export const CoreSearchFacetDictionaryRequestSchema = Schema.Struct({
+  binding: CoreSearchDigestSchema,
+  profileFingerprint: CoreSearchDigestSchema,
+  unit: CoreSearchProjectionUnitSchema,
+});
+
 export interface CoreSearchStructuredStoreService {
   /**
    * Reads one page of the active generation. A closed fence, a profile or analyzer mismatch is
@@ -1049,6 +1094,17 @@ export interface CoreSearchStructuredStoreService {
   ) => Effect.Effect<
     CoreSearchStructuredPage,
     CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError | LexicalFailure
+  >;
+  /** Distinct private terms of active public entries only. Null means missing or mixed policy, never an empty set. */
+  readonly readFacetDictionary: (
+    request: typeof CoreSearchFacetDictionaryRequestSchema.Encoded,
+    scope: OperationalScope,
+  ) => Effect.Effect<
+    {
+      readonly basis: Omit<CoreSearchStructuredPageBasis, 'fingerprint'>;
+      readonly entries: (typeof CoreSearchFacetDictionarySchema.Type)['entries'] | null;
+    },
+    CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError
   >;
   /** Deletes one bounded batch of generations that are neither active nor staging. */
   readonly retireGenerations: (

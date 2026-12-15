@@ -1,8 +1,12 @@
+import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
+import { resolveLaneListing } from '../../src/query/listing-facets.ts';
 import { FacetDecimalInvalid, toCoreDecimal } from '../../src/facets/decimal.ts';
-import { mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
+import { facetMappingBinding, mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
 import { DiscoveryFacetInvalid, compileDiscoveryFilters, facetTermOf } from '../../src/facets/model.ts';
 
 type FixtureInput = typeof Schema.Unknown.Type;
@@ -490,3 +494,95 @@ describe('typed filter compilation and exact decimals', () => {
     }),
   );
 });
+
+const listingPolicy = {
+  options: {
+    ...discoveryDefaultsV1.options,
+    facetSelections: [
+      ...discoveryDefaultsV1.options.facetSelections,
+      { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' as const }, order: 5 },
+    ],
+  },
+  scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+    languageTag: 'cs-CZ',
+    storefrontAppId: 'shop-test',
+    tenantId,
+  }),
+};
+const readDictionary = (mapped: Mapped) => (binding: string) => {
+  expect(binding).toBe(facetMappingBinding(options));
+  return Effect.succeed({
+    basis: { activeRevision: '3', invalidationRevision: '2', scopeId: '4' },
+    entries: mapped.values.map(({ facet, term, value }) => ({ facet, payload: coreSearchStableJson(value), term })),
+  });
+};
+const listingRequest = { facets: 'include', languageTag: 'cs-CZ', query: 'table' } as const;
+
+it.effect('resolves descriptive controlled and special filters only from the authorized lane dictionary', () =>
+  Effect.gen(function* descriptiveTerms() {
+    const valueRef = ref('controlled-attribute-value', 'd');
+    const values = [
+      { kind: 'controlled', valueRef },
+      { kind: 'special', state: 'UNKNOWN' },
+    ] as const;
+    const controlled = yield* mapAuthorizedFacetValues(
+      {
+        ...memberless,
+        productValues: [valueFact({ kind: 'CONTROLLED', revision: 1, valueRef }), valueFact(red, 'PRODUCT', ['MATCH'])],
+      },
+      options,
+    );
+    const special = yield* mapAuthorizedFacetValues(
+      {
+        ...memberless,
+        productRef: ref('product', 'e'),
+        productValues: [valueFact({ kind: 'SPECIAL', state: 'UNKNOWN' })],
+      },
+      options,
+    );
+    const mapped = { ...controlled, values: [...controlled.values, ...special.values] };
+    const filters = { attributes: [{ definitionRef, values }] };
+    const result = yield* resolveLaneListing({ ...listingRequest, filters }, listingPolicy, readDictionary(mapped));
+    expect(result.listingTerms.filters).toEqual([{ key: colorKey, kind: 'terms', values }]);
+    expect(result.listingTerms.counts).toMatchObject([
+      { facet: 'category' },
+      { facet: expect.stringMatching(/^attribute[.]/u) },
+    ]);
+    const unknown = { attributes: [{ definitionRef, values: [{ kind: 'text', text: 'UNKNOWN' }] }] } as const;
+    expect(
+      yield* Effect.flip(
+        resolveLaneListing({ ...listingRequest, filters: unknown }, listingPolicy, readDictionary(mapped)),
+      ),
+    ).toMatchObject({ code: 'commerce_search_unavailable' });
+  }),
+);
+
+it.effect('withholds conflicting unit revisions and mismatched terms and refuses ambiguous filter roles', () =>
+  Effect.gen(function* invalidDictionary() {
+    const measured = yield* mapAuthorizedFacetValues(
+      { ...memberless, productValues: [valueFact(measurement)] },
+      options,
+    );
+    const mixed = yield* mapAuthorizedFacetValues(
+      {
+        ...memberless,
+        productValues: [valueFact(measurement), valueFact({ ...measurement, unit: { revision: 4, unitRef } })],
+      },
+      options,
+    );
+    const damaged = { ...measured, values: measured.values.map((entry) => ({ ...entry, term: 'a'.repeat(64) })) };
+    const filters = { attributes: [{ definitionRef, range: { min: '1', unitRef } }] };
+    for (const invalid of [mixed, damaged]) {
+      const read = readDictionary(invalid);
+      expect((yield* resolveLaneListing(listingRequest, listingPolicy, read)).listingTerms.counts).toBe('unavailable');
+      expect(yield* Effect.flip(resolveLaneListing({ ...listingRequest, filters }, listingPolicy, read))).toMatchObject(
+        { code: 'commerce_search_unavailable' },
+      );
+    }
+    const axis = yield* mapAuthorizedFacetValues(candidate, options);
+    const ambiguous = { ...measured, values: [...measured.values, ...axis.values] };
+    expect(
+      yield* Effect.flip(resolveLaneListing({ ...listingRequest, filters }, listingPolicy, readDictionary(ambiguous))),
+    ).toMatchObject({ code: 'commerce_search_unavailable' });
+  }),
+);

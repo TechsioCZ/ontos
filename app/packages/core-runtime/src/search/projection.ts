@@ -433,6 +433,8 @@ export interface CoreSearchGenerationState {
   readonly activeRevision: string;
   readonly coverageVerified: boolean;
   readonly coveredInvalidationRevision: string;
+  /** Worker-visible document layout of the current generation, not a source of values or grants. */
+  readonly facetDictionaryBinding?: string;
   readonly invalidationRevision: string;
   readonly latestProjectionVersion: string;
   readonly rebuildVersion: string;
@@ -482,6 +484,8 @@ export interface CoreSearchProjectionRegistration {
    * (`resolveCoreSearchStructuredProfile`).
    */
   readonly structured?: {
+    /** Pinned to a fresh generation, separate from the lexical profile. */
+    readonly facetDictionaryBinding?: string;
     /** Owner-issued lexical scope of the slice; `undefined` means not configured. */
     readonly lexicalScope: (unit: CoreSearchProjectionUnit) => LexicalScope | undefined;
     readonly profile: (unit: CoreSearchProjectionUnit) => CoreSearchStructuredProfile | undefined;
@@ -657,6 +661,7 @@ type StructuredRegistration = Pick<CoreSearchProjectionRegistration, 'requiresTi
 
 /** The trusted profile of one projection unit and the fingerprint its generations are pinned to. */
 export interface CoreSearchStructuredBinding {
+  readonly facetDictionaryBinding?: string;
   /** Profile fingerprint stored on the scope row. */
   readonly fingerprint: string;
   /** Strictly decoded with LexicalScopeSchema. */
@@ -728,12 +733,17 @@ export const resolveCoreSearchStructuredProfile = (
   if (decodedScope.success.actualLanguage !== decodedProfile.success.language) {
     return Result.fail(invalid('Core Search structured lexical scope language differs from the profile language'));
   }
-  return Result.succeed({
+  const { facetDictionaryBinding } = declaration;
+  if (facetDictionaryBinding !== undefined && !Schema.is(CoreSearchDigestSchema)(facetDictionaryBinding)) {
+    return Result.fail(invalid('Invalid structured facet dictionary binding'));
+  }
+  const binding = {
     fingerprint: coreSearchStructuredProfileFingerprint(decodedProfile.success),
     lexicalScope: decodedScope.success,
     profile: decodedProfile.success,
     slicePin: coreSearchStableJson(decodedScope.success),
-  });
+  };
+  return Result.succeed(facetDictionaryBinding === undefined ? binding : { ...binding, facetDictionaryBinding });
 };
 
 /** Checks the tenant and any storefront or legal-entity restriction of the reader. */
@@ -826,6 +836,12 @@ export const validateCoreSearchStructuredDocument = (
     return Result.fail(
       invalid('Core Search structured document carries a row-visibility fact the structured read cannot enforce'),
     );
+  }
+  if (
+    binding.facetDictionaryBinding !== undefined &&
+    document.structured.facetDictionary?.binding !== binding.facetDictionaryBinding
+  ) {
+    return Result.fail(invalid('The document does not attest the registered facet dictionary binding'));
   }
   const violation = coreSearchStructuredDocumentViolation(document.structured, binding.profile);
   return violation === undefined ? Result.succeed(true) : Result.fail(invalid(violation));

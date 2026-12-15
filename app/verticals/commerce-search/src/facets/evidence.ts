@@ -2,7 +2,11 @@ import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/c
 import type { CatalogSearchCandidate } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchValue } from '@app/catalog-selection-contracts/catalog-search-member';
-import { CoreSearchStructuredDocumentSchema } from '@app/core-runtime/search/structured/contracts';
+import {
+  CoreSearchStructuredDocumentSchema,
+  coreSearchStableDigest,
+  compareCoreSearchText,
+} from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
 import { FacetAttributeDefinitionRefSchema } from '@app/commerce-search-contracts/domain/facets';
@@ -40,6 +44,16 @@ export const FacetMappingOptionsSchema = Schema.Struct({
 });
 const invalid = () => new DiscoveryFacetInvalid({ code: 'invalid_facet_owner_facts' });
 type MappingPolicy = typeof FacetMappingOptionsSchema.Type;
+/** Facet selection is independent of the lexical profile. Do not mix documents indexed under different grants. */
+export const facetMappingBinding = (policy: MappingPolicy) =>
+  coreSearchStableDigest({
+    ...policy,
+    attributes: policy.attributes.map(facetKeyOf).toSorted(compareCoreSearchText),
+    axes: policy.axes
+      .map(({ definitionRef, enabled }) => [catalogSearchRefKey(definitionRef), enabled] as const)
+      .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+    documentFormat: 1,
+  });
 type CandidateInput = typeof Schema.Unknown.Type;
 type Facets = typeof CoreSearchStructuredDocumentSchema.Type.facets;
 type Value = Facets[number]['values'][number];

@@ -3,9 +3,11 @@ import { DateTime, Effect, Option } from 'effect';
 import { searchProjectionInvalidations, searchProjectionRebuilds } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
-import { freezePersistenceCoverageEvidence, projectionUnitOf } from '../persistence.ts';
+import { activeFacetUpdate, freezePersistenceCoverageEvidence, projectionUnitOf } from '../persistence.ts';
 import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
 import { findCoreSearchProjectionRegistration } from '../projection.ts';
+import type { CoreSearchProjectionDocument } from '../projection.ts';
+import type { searchIndexEntries } from '../../db/schema.ts';
 import { coreSearchStableDigest } from '../structured/contracts.ts';
 import type { CoreSearchCoveredChange } from './contracts.ts';
 
@@ -108,6 +110,8 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
     }
     const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
     const location = persistence.projectionLocation(projection, active.activeGenerationKey);
+    const removed: (typeof searchIndexEntries.$inferSelect)[] = [];
+    const added: CoreSearchProjectionDocument[] = [];
     const progress = yield* Effect.reduce(
       mutations,
       () => ({ advanced: false, latestProjectionVersion: active.latestProjectionVersion }),
@@ -139,6 +143,12 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
         const advanced = Option.isSome(unchanged)
           ? yield* verifyUnchangedUpsert(persistence, unchanged.value, Option.isSome(pinned))
           : yield* persistence.persistMutation(transaction, scoped, updatedAt, location, pinned);
+        if (advanced) {
+          removed.push(...Option.toArray(current));
+          if (scoped.kind === 'upsert') {
+            added.push(scoped.document);
+          }
+        }
         return {
           advanced: prior.advanced || advanced,
           latestProjectionVersion:
@@ -186,6 +196,7 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
       context,
     );
     const next = {
+      ...(yield* activeFacetUpdate(active, removed, added)),
       activeRevision,
       coverageVerified: true,
       coveredInvalidationRevision: invalidationRevision,

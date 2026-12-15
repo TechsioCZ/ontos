@@ -1,0 +1,205 @@
+import {
+  CORE_SEARCH_MAX_COUNT_TARGETS,
+  CORE_SEARCH_MAX_TERM_BUCKETS,
+  CoreSearchDecimalSchema,
+  canonicalCoreSearchDecimal,
+  compareCoreSearchText,
+} from '@app/core-runtime/search/structured/contracts';
+import type { CoreSearchStructuredStoreService } from '@app/core-runtime/search/structured/contracts';
+import { Effect, Option, Schema } from 'effect';
+
+import { facetValueKey } from '@app/commerce-search-contracts/domain/facets';
+import type { StorefrontListingRequest } from '@app/commerce-search-contracts/domain/storefront-search';
+import type { EffectivePolicy } from '../configuration/policy/effective.ts';
+import { facetMappingBinding } from '../facets/evidence.ts';
+import {
+  DiscoveryFacetValueSchema,
+  FACET_PARSE_OPTIONS,
+  facetTermOf,
+  facetUnitOf,
+  valuesFitKey,
+} from '../facets/model.ts';
+import type { DiscoveryFacetKey, DiscoveryFacetValue, DiscoveryFilter } from '../facets/model.ts';
+import { facetOptionsOf } from '../projection/lane-build/descriptor.ts';
+import { countFacetKey, facetSelection, inTenant, selectionKey, unavailableCounts } from './core-query.ts';
+import type { DiscoveryListingTerms } from './core-query.ts';
+import { invalidCoreQuery, unavailableCoreQuery } from './order.ts';
+
+type Dictionary = Effect.Success<ReturnType<CoreSearchStructuredStoreService['readFacetDictionary']>>;
+export type ReadLaneFacets = (binding: string) => Effect.Effect<Dictionary, ReturnType<typeof unavailableCoreQuery>>;
+type Policy = Pick<EffectivePolicy, 'options' | 'scope'>;
+type Measurement = Extract<DiscoveryFacetValue, { readonly kind: 'measurement' }>;
+interface LaneFacet {
+  readonly key: DiscoveryFacetKey;
+  readonly order: number;
+  readonly units: Map<string, Measurement>;
+  readonly values: Map<string, DiscoveryFacetValue>;
+}
+const decodeValue = Schema.decodeUnknownOption(Schema.fromJsonString(DiscoveryFacetValueSchema), FACET_PARSE_OPTIONS);
+const isDecimal = Schema.is(CoreSearchDecimalSchema);
+
+/** Never take a role, a value or a measurement revision from request text. Authenticate the owner payload
+ * against the indexed term and the active policy, including explicit overrides of the axes wildcard. */
+const indexDictionary = (
+  entries: Dictionary['entries'],
+  { options, scope }: Policy,
+): ReadonlyMap<string, LaneFacet> | undefined => {
+  if (entries === null) {
+    return undefined;
+  }
+  const facets = new Map<string, LaneFacet>();
+  for (const { facet, payload, term } of entries) {
+    let target = facets.get(facet);
+    if (target === undefined) {
+      const key = countFacetKey(facet, scope.tenantId);
+      if (key === undefined) {
+        return undefined;
+      }
+      const selection = facetSelection(options.facetSelections, selectionKey(key));
+      if (selection?.enabled !== true) {
+        return undefined;
+      }
+      target = { key, order: selection.order, units: new Map(), values: new Map() };
+      facets.set(facet, target);
+    }
+    const value = Option.getOrUndefined(decodeValue(payload));
+    if (
+      value === undefined ||
+      !valuesFitKey(target.key, [value]) ||
+      !inTenant(value, scope.tenantId) ||
+      facetTermOf(value) !== term
+    ) {
+      return undefined;
+    }
+    if (value.kind === 'measurement') {
+      const prior = target.units.get(value.unitRef.resourceId);
+      if (
+        !isDecimal(value.amount) ||
+        canonicalCoreSearchDecimal(value.amount) !== value.amount ||
+        (prior !== undefined && facetUnitOf(prior) !== facetUnitOf(value))
+      ) {
+        return undefined;
+      }
+      target.units.set(value.unitRef.resourceId, value);
+    }
+    target.values.set(facetValueKey(value), value);
+  }
+  return facets;
+};
+
+const filtersOf = Effect.fnUntraced(function* filtersOf(
+  { attributes = [], brands = [], categories = [] }: NonNullable<StorefrontListingRequest['filters']>,
+  facets: ReadonlyMap<string, LaneFacet>,
+  tenantId: string,
+) {
+  const filters: DiscoveryFilter[] = [];
+  // A submitted ref does not attest a FACET grant. In particular a MATCH-only Brand must not
+  // turn into an apparently exact empty listing when the caller guesses its ref.
+  const relations = [
+    { kind: 'brand', values: brands.map((brandRef) => ({ brandRef, kind: 'brand' as const })) },
+    { kind: 'category', values: categories.map((categoryRef) => ({ categoryRef, kind: 'category' as const })) },
+  ] as const;
+  for (const { kind, values } of relations) {
+    if (values.length === 0) {
+      continue;
+    }
+    if (values.some((value) => !inTenant(value, tenantId))) {
+      return yield* invalidCoreQuery();
+    }
+    const relation = facets.get(kind);
+    if (relation === undefined || values.some((value) => !relation.values.has(facetValueKey(value)))) {
+      return yield* unavailableCoreQuery();
+    }
+    filters.push({ key: relation.key, kind: 'terms', values });
+  }
+  for (const { definitionRef, range, values } of attributes) {
+    if (definitionRef.tenantId !== tenantId) {
+      return yield* invalidCoreQuery();
+    }
+    const [target, other] = [...facets.values()].filter(
+      ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === definitionRef.resourceId,
+    );
+    // The public attribute key does not distinguish an axis from a descriptive attribute.
+    if (target === undefined || other !== undefined || !('definitionRef' in target.key)) {
+      return yield* unavailableCoreQuery();
+    }
+    if (range !== undefined) {
+      const { unitRef, ...bounds } = range;
+      const measured = target.units.get(unitRef.resourceId);
+      if (unitRef.tenantId !== tenantId || measured === undefined) {
+        return yield* unavailableCoreQuery();
+      }
+      const { dimension, revision } = measured;
+      filters.push({
+        ...bounds,
+        key: target.key,
+        kind: 'range',
+        unit: { dimension, revision, unitRef: measured.unitRef },
+      });
+    } else if (values !== undefined) {
+      const resolved = values.flatMap((value) => target.values.get(facetValueKey(value)) ?? []);
+      if (resolved.length !== values.length) {
+        return yield* unavailableCoreQuery();
+      }
+      filters.push({ key: target.key, kind: 'terms', values: resolved });
+    }
+  }
+  return filters;
+});
+
+/** No explicit term list: only positive buckets from Core's lifted, coherent paths are eligible. The
+ * count order must not depend on database row order: it also enters the continuation fingerprint. */
+const countsOf = (facets: ReadonlyMap<string, LaneFacet>): DiscoveryListingTerms['counts'] => {
+  const ordered = [...facets].toSorted(
+    ([a, left], [b, right]) => left.order - right.order || compareCoreSearchText(a, b),
+  );
+  const counts = ordered.flatMap(([facet, { units }]) => [
+    { facet, kind: 'terms' as const, limit: CORE_SEARCH_MAX_TERM_BUCKETS },
+    ...[...units.values()]
+      .map(facetUnitOf)
+      .toSorted(compareCoreSearchText)
+      .map((unit) => ({ facet, kind: 'range' as const, unit })),
+  ]);
+  // Core accepts at most twenty count targets in the one snapshot. Never issue partial counts.
+  return counts.length > CORE_SEARCH_MAX_COUNT_TARGETS ? unavailableCounts : counts;
+};
+
+const hasFilters = ({
+  attributes = [],
+  brands = [],
+  categories = [],
+}: NonNullable<StorefrontListingRequest['filters']>) => attributes.length + brands.length + categories.length > 0;
+
+export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing(
+  request: StorefrontListingRequest,
+  policy: Policy,
+  read: ReadLaneFacets,
+) {
+  const enabled = policy.options.facetSelections.filter(({ enabled: selected }) => selected);
+  const count = request.facets === 'include' && enabled.length > 0;
+  const filters = request.filters ?? {};
+  const filtered = hasFilters(filters);
+  const metrics = enabled.some(({ key }) => key.kind === 'PRICE' || key.kind === 'AVAILABILITY');
+  const empty: DiscoveryListingTerms = { counts: count ? unavailableCounts : [], filters: [], metricFilters: [] };
+  if (!filtered && (!count || metrics)) {
+    return { facetValues: [], listingTerms: empty, scopeId: null };
+  }
+  const mapping = yield* facetOptionsOf(policy.options).pipe(Effect.mapError(unavailableCoreQuery));
+  const { basis, entries } = yield* read(facetMappingBinding(mapping));
+  const facets = indexDictionary(entries, policy);
+  if (facets === undefined) {
+    if (filtered) {
+      return yield* unavailableCoreQuery();
+    }
+    return { facetValues: [], listingTerms: empty, scopeId: basis.scopeId };
+  }
+  const listingTerms: DiscoveryListingTerms = {
+    counts: count && !metrics ? countsOf(facets) : empty.counts,
+    filters: yield* filtersOf(filters, facets, policy.scope.tenantId),
+    metricFilters: [],
+  };
+  const facetValues = count
+    ? [...facets.values()].flatMap(({ key, values }) => [...values.values()].map((value) => ({ key, value })))
+    : [];
+  return { facetValues, listingTerms, scopeId: basis.scopeId };
+});

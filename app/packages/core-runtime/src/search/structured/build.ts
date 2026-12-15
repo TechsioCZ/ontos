@@ -535,6 +535,7 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
   const memberWeights = memberLexemeWeights(built);
   return {
     codes: buildCodes(structured),
+    facetDictionary: structured.facetDictionary,
     fingerprint: coreSearchStableDigest({ hit, profile: binding.fingerprint, structured }),
     full: fullVector(text, memberWeights, markers),
     hasMemberText: built.some(({ member }) => member.lexemes !== null),
