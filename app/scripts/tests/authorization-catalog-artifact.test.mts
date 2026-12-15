@@ -23,6 +23,7 @@ import {
   sortAccessCatalogModules,
   writeAccessCatalogArtifact,
 } from '../authorization-catalog-artifact.mts';
+import { scopeVersionIssue } from '../authorization/legacy-scope.mts';
 import { decodeTopologyCallerAppIds } from '../authorization-catalog.mts';
 import { loadStageAccessModules, stageAccessModulesFromSources } from '../stage-access-catalog.mts';
 
@@ -42,11 +43,13 @@ export const ${slug}Action = defineAction(
     accessDeclaration: {
       key: '${key}',
       kind: 'action',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'tooling', level: 'basic' },
       risk: 'routine',
       selectors: [],
     },
+    legalEntityScope: 'required',
     actionKey: ACTION_KEY,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
@@ -91,11 +94,13 @@ export const actorAction = defineAction(
     accessDeclaration: {
       key: 'alpha.core.thing.do',
       kind: 'action',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'tooling', level: 'basic' },
       risk: 'routine',
       selectors: [],
     },
+    legalEntityScope: 'required',
     actionKey: ACTION_KEY,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
@@ -121,6 +126,59 @@ const withTempRoot = <A, E, R>(use: (root: string) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(Effect.promise(makeTempRoot), use, (root) =>
     Effect.promise(() => rm(root, { force: true, recursive: true })),
   );
+
+const forbiddenMarker = 'scope.forbidden';
+
+it.effect('binds a previously required Action to the scope in its owner meaningVersion', () =>
+  Effect.gen(function* verifiesScopeChange() {
+    const source = actionSource('party.registry', 'party.registry.organization-engagement.attach', 'attach');
+    const scan = (scope: string, version: string) =>
+      stageAccessModulesFromSources(
+        [
+          {
+            file: 'verticals/party-registry/src/actions/attach-organization-engagement.action.ts',
+            source: source
+              .replace("legalEntityScope: 'required'", `legalEntityScope: ${scope}`)
+              .replace("meaningVersion: 'scope.required',", version),
+          },
+        ],
+        TOPOLOGY_CALLERS,
+      );
+    expect(JSON.stringify(yield* scan("'required'", ''))).not.toContain('meaningVersion');
+    for (const version of ['', "meaningVersion: 'scope.required',", "meaningVersion: 'v2',"]) {
+      expect((yield* Effect.flip(scan("'forbidden'", version))).reason).toContain(forbiddenMarker);
+    }
+    const changed = yield* scan("'forbidden'", "meaningVersion: 'scope.forbidden.v2',");
+    expect(JSON.stringify(changed)).toContain('scope.forbidden.v2');
+    expect((yield* Effect.flip(scan("'required'", "meaningVersion: 'scope.forbidden.v2',"))).reason).toContain(
+      'scope.required',
+    );
+    for (const expression of ['resolveScope()', "'required', ...overrides", "'required', [name]: actual"]) {
+      expect((yield* Effect.flip(scan(expression, ''))).reason).toContain('legalEntityScope');
+    }
+  }),
+);
+
+it('retains reviewed legacy rename scope after lineage expires and refuses forged scope evidence', () => {
+  const prior = 'party.registry.organization-engagement.attach';
+  const next = 'party.registry.organization-engagement.link';
+  const opposite = 'core.modules.tenant-module.change-state';
+  const rename = { key: next, renamedFrom: [prior], scope: 'required' } as const;
+  const entry = { key: next, lineage: { renamedFrom: [prior] } };
+  expect(scopeVersionIssue('required', [entry])).toContain('scope.required');
+  expect(scopeVersionIssue('required', [entry], [rename])).toBeUndefined();
+  expect(scopeVersionIssue('required', [{ key: next }], [rename])).toBeUndefined();
+  expect(scopeVersionIssue('forbidden', [{ key: next }], [rename])).toContain(forbiddenMarker);
+  expect(scopeVersionIssue('forbidden', [{ key: prior, lineage: { renamedFrom: [opposite] } }])).toContain(
+    'scope.forbidden',
+  );
+  for (const predecessor of [opposite, 'party.registry.unknown.attach']) {
+    const renamedFrom = [prior, predecessor];
+    expect(scopeVersionIssue('required', [{ key: next, lineage: { renamedFrom } }], [rename])).toBeDefined();
+    expect(scopeVersionIssue('required', [entry], [{ ...rename, renamedFrom }])).toBeDefined();
+  }
+  expect(scopeVersionIssue('required', [entry], [{ ...rename, key: opposite }])).toBeDefined();
+});
 
 it.effect('orders modules and descriptors canonically regardless of scan order', () =>
   Effect.gen(function* ordersCanonically() {
@@ -293,7 +351,7 @@ it.effect('retains mutation-only owner files as imported declaration custody evi
         await writeFile(
           path.join(supportDirectory, 'access.ts'),
           `export const ACCESS = {
-        key:'zeta.core.thing.do', kind:'action', modes:['run'],
+        key:'zeta.core.thing.do', kind:'action', meaningVersion:'scope.required', modes:['run'],
         placement:{group:'tooling',level:'basic'},risk:'routine',selectors:[],
       } as const;`,
         );

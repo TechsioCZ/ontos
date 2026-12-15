@@ -39,8 +39,14 @@ const keyEcho = createInstance();
 void keyEcho
   .use({
     name: 'keyWithValue',
-    process: (value: string, _key: string | string[], options: { readonly effect?: string; readonly item?: string }) =>
-      `${value}${options.effect ?? options.item ?? ''}`,
+    process: (
+      value: string,
+      _key: string | string[],
+      options: { readonly effect?: string; readonly item?: string; readonly revision?: string; readonly role?: string },
+    ) =>
+      options.revision === undefined
+        ? `${value}${options.effect ?? options.item ?? ''}`
+        : `${value}${options.role} ${options.revision}`,
     type: 'postProcessor',
   })
   .init({ initAsync: false, lng: 'en', postProcess: ['keyWithValue'], resources: {} });
