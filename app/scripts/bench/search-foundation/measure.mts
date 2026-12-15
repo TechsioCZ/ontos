@@ -1,7 +1,7 @@
 import { capacityClasses, capacityCohorts } from './manifest.mts';
 import type { CapacityClass, CapacityCohort } from './manifest.mts';
 import { CAPACITY_WINDOWS, capacityPhases } from './schedule.mts';
-import type { CapacityPhase } from './schedule.mts';
+import type { CapacityPhase, ScheduleSegment } from './schedule.mts';
 
 /*
  * What one attempt ended as and how the job judges a class. Only a correct answer is a success. A class passes only
@@ -31,6 +31,19 @@ export interface AttemptRecord {
   readonly questionId: string;
   /** The public route the attempt asked (the last one, for an operator read behind a gateway mint). */
   readonly route: string;
+  readonly sequence: number;
+  readonly window: number;
+}
+
+/** Only full-load attempts carry a sample. Diagnostics and setup are never concurrency evidence. */
+export interface MeasuredAttempt extends AttemptRecord {
+  readonly inFlightAtStart: number;
+}
+
+export interface CapacityStop {
+  readonly failureCount: number;
+  readonly label: ScheduleSegment['label'];
+  readonly outcome: Exclude<AttemptOutcome['kind'], 'answered'>;
   readonly sequence: number;
   readonly window: number;
 }

@@ -5,9 +5,8 @@ import type { CapacityClass, CapacityCohort, CapacityQuestion } from './manifest
 
 /*
  * The fixed schedule of the capacity job. Every attempt is decided before the first request leaves: how many per class,
- * which cohort and question each one asks, and in which order the 50 workers take them. Nothing a response says
- * changes the schedule, so a slow or refused answer cannot make the job ask fewer or easier questions, and nothing is
- * retried: an attempt is asked exactly once.
+ * which cohort and question each one asks, and in which order the 50 workers take them. A safety stop leaves the
+ * remaining schedule explicitly unmeasured and cannot pass. No attempt is retried or replaced.
  *
  * Each window runs two phases, one after the other:
  * - `mixed`: every class interleaved over the 50 workers, as the deployment meets them together;
@@ -17,8 +16,10 @@ import type { CapacityClass, CapacityCohort, CapacityQuestion } from './manifest
 
 /** The owner's three measurement windows; every window runs the whole schedule. */
 export const CAPACITY_WINDOWS = 3;
-/** Requests in flight at every moment of a window (P-8: 50 in flight). */
+/** Required observed peak of simultaneous timed sends in each segment (P-8). */
 export const CAPACITY_IN_FLIGHT = 50;
+/** One bad answer already fails the run. Stop dispatch on the third to avoid driving a failing deployment. */
+export const CAPACITY_FAILURE_STOP = 3;
 
 export const capacityPhases = ['mixed', 'sustained'] as const;
 export type CapacityPhase = (typeof capacityPhases)[number];
@@ -43,7 +44,7 @@ export interface ScheduleSegment {
 
 export interface CapacitySchedule {
   readonly attemptsPerClass: Readonly<Record<CapacityClass, number>>;
-  /** SHA-256 over every attempt of every segment in order: two runs with equal digests asked the same questions. */
+  /** SHA-256 over the plan, including any attempts omitted after a safety stop. */
   readonly digest: string;
   readonly interleaveSeed: number;
   readonly sustainedAttemptsPerClass: number;

@@ -5,7 +5,7 @@ import { AccessPersonSchema } from '../../apps/shell-super-app/shared/access-adm
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
-import type { AttemptRecord } from '../bench/search-foundation/measure.mts';
+import type { MeasuredAttempt } from '../bench/search-foundation/measure.mts';
 import { buildCapacityManifest } from '../bench/search-foundation/fixture.mts';
 import type { CapacitySeedFacts, SeededRecord } from '../bench/search-foundation/fixture.mts';
 import { capacityCohorts, decodeCapacityFixtureManifest } from '../bench/search-foundation/manifest.mts';
@@ -216,10 +216,11 @@ it.effect('requires a complete population, measured opens and sustained windows 
       sustainedAttemptsPerClass: 50,
     });
     const records = schedule.windows.flat().flatMap(({ attempts }) =>
-      attempts.map(({ cohort, phase, question, sequence, window }): AttemptRecord => ({
+      attempts.map(({ cohort, phase, question, sequence, window }): MeasuredAttempt => ({
         capacityClass: question.class,
         cohort,
         elapsedMs: 20,
+        inFlightAtStart: (sequence % 50) + 1,
         outcome: { kind: 'answered' },
         phase,
         questionId: question.id,
@@ -228,25 +229,47 @@ it.effect('requires a complete population, measured opens and sustained windows 
         window,
       })),
     );
-    expect(judgeCapacity(complete, records).outcome).toBe('PASS');
-    expect(judgeCapacity({ ...complete, population: fixture.population }, records).outcome).toBe('BLOCKED');
-    expect(judgeCapacity({ ...complete, unmeasured: fixture.unmeasured }, records).outcome).toBe('BLOCKED');
+    const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null);
+    expect(judge(records).outcome).toBe('PASS');
+    expect(judge(records.map((sample) => ({ ...sample, inFlightAtStart: 1 }))).outcome).toBe('BLOCKED');
+    for (const phase of ['mixed', 'sustained'] as const) {
+      const short = judge(
+        records.map((sample) =>
+          sample.window === 1 && sample.phase === phase && (phase === 'mixed' || sample.capacityClass === 'staff.full')
+            ? { ...sample, inFlightAtStart: Math.min(49, sample.inFlightAtStart) }
+            : sample,
+        ),
+      );
+      expect(short.outcome).toBe('BLOCKED');
+      expect(short.windows.map(({ complete: measured }) => measured)).toEqual([true, false, true]);
+      expect(
+        short.windows[1]?.segments.find(({ label }) => label === (phase === 'mixed' ? 'mixed' : 'staff.full'))
+          ?.peakInFlight,
+      ).toBe(49);
+    }
+    // Losing just one mixed attempt leaves >50 samples and the full peak, but not the agreed schedule.
+    const truncated = judge(records.slice(1));
+    expect(truncated.outcome).toBe('BLOCKED');
+    expect(truncated.windows[0]).toMatchObject({ complete: false, omitted: 1 });
+    expect(judgeCapacity({ ...complete, population: fixture.population }, schedule, records, null).outcome).toBe(
+      'BLOCKED',
+    );
+    expect(judgeCapacity({ ...complete, unmeasured: fixture.unmeasured }, schedule, records, null).outcome).toBe(
+      'BLOCKED',
+    );
     const noOpens = records.map((attempt) =>
       attempt.questionId.startsWith('operator.open-hit.')
         ? { ...attempt, questionId: 'operator.projection-status' }
         : attempt,
     );
-    expect(judgeCapacity(complete, noOpens).outcome).toBe('BLOCKED');
-    expect(
-      judgeCapacity(
-        complete,
-        records.filter(({ phase }) => phase === 'mixed'),
-      ).outcome,
-    ).toBe('BLOCKED');
+    expect(judge(noOpens).outcome).toBe('BLOCKED');
+    expect(judge(records.filter(({ phase }) => phase === 'mixed')).outcome).toBe('BLOCKED');
     expect(
       judgeCapacity(
         fixture,
+        schedule,
         records.map((attempt) => ({ ...attempt, elapsedMs: 2000 })),
+        null,
       ).outcome,
     ).toBe('FAIL');
   }),
