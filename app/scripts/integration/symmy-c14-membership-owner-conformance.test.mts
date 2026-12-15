@@ -88,7 +88,6 @@ const symmyAppId = 'symmy-integration';
 const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
   admin: PgClient.PgClient,
   lock: Effect.Effect<unknown, E>,
-  stage: 'in-flight receipt writer' | 'original receipt writer' | 'reclaimed effect settlement',
 ) {
   const acquired = yield* Deferred.make<number>();
   const release = yield* Deferred.make<boolean>();
@@ -110,13 +109,6 @@ const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
   return {
     pid,
     release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(held))),
-    waitForPeer: observeCustomerFixtureUntil(
-      admin<{
-        waiting: boolean;
-      }>`select exists(select from pg_stat_activity where ${pid}=any(pg_blocking_pids(pid))) as waiting`,
-      ([row]) => row?.waiting === true,
-      stage,
-    ),
   };
 });
 
@@ -1192,30 +1184,53 @@ it.live(
         );
         const [inFlight] = yield* pinnedMemberships(inFlightJob.jobId);
         assert.isDefined(inFlight);
-        const beforeReceipt = yield* holdLock(
-          admin,
-          admin`lock table commerce_customer_context.customer_group_membership_source_receipts in share mode`,
-          'in-flight receipt writer',
-        );
-        const inFlightWorker = yield* recoveryWorker('ERP_FENCE_SUCCESS');
-        yield* beforeReceipt.waitForPeer;
+        // A table lock also stops unrelated attempts. Pause only the exact receipt INSERT, after the
+        // real Commerce receiver has acquired the admission and gate; never change the receipt itself.
+        yield* admin`create function public.erp_fixture_hold_receipt() returns trigger language plpgsql as $$
+          begin perform pg_advisory_xact_lock(1599,hashtext(new.effect_id)); return new; end $$`;
+        yield* admin`create trigger erp_fixture_hold_receipt before insert on commerce_customer_context.customer_group_membership_source_receipts
+          for each row execute function public.erp_fixture_hold_receipt()`;
+        const pauseReceipt = Effect.fn('SymmyC14Membership.pauseReceipt')(function* pauseReceipt(
+          effectId: string,
+          jobId: string,
+          label: 'ERP_FENCE_SUCCESS' | 'ERP_ORIGINAL',
+        ) {
+          const barrier = yield* holdLock(admin, admin`select pg_advisory_xact_lock(1599,hashtext(${effectId}))`);
+          const receiptWorker = yield* recoveryWorker(label);
+          const claimPrefix = `${label}:`;
+          const [writer] = yield* observeCustomerFixtureUntil(
+            admin<{ pid: number }>`select l.pid from pg_locks l
+              where l.locktype='advisory' and not l.granted and l.mode='ExclusiveLock'
+                and l.classid=1599 and l.objsubid=2 and l.objid=hashtext(${effectId})::oid
+                and ${barrier.pid}=any(pg_blocking_pids(l.pid))
+                and exists (select from core.outbox_deliveries d join core.outbox_messages m using(outbox_message_id)
+                  where m.tenant_id=${tenantId} and m.topic=${outboxTopic} and m.payload_json->>'jobId'=${jobId}
+                    and d.worker_key=${customerWorkerKey} and d.status='processing' and starts_with(d.claimed_by,${claimPrefix}))`,
+            (rows) => rows.length === 1,
+            `${label} receipt insertion`,
+          );
+          assert.isDefined(writer);
+          return { ...barrier, worker: receiptWorker, writer: writer.pid };
+        });
+        // An unrelated principal owns a separate Core key. Its invocation is not evidence of an owner write.
+        yield* admin`insert into core.action_invocations(tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash) values(${tenantId},${legalEntityId},${integration.principalId},${membershipActionKey},${inFlight.effectId},'received',repeat('0',64))`;
+        const beforeReceipt = yield* pauseReceipt(inFlight.effectId, inFlightJob.jobId, 'ERP_FENCE_SUCCESS');
         // The original claim can no longer acknowledge; only the audited operator can consume this commit.
         expect(
           yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where effect_id=${inFlight.effectId} and state='attempting' and owner_request_hash is not null returning effect_id`,
         ).toHaveLength(1);
-        // An unrelated principal owns a separate Core key. Its invocation is not evidence of an owner write.
-        yield* admin`insert into core.action_invocations(tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash) values(${tenantId},${legalEntityId},${integration.principalId},${membershipActionKey},${inFlight.effectId},'received',repeat('0',64))`;
+        // Only the operator starts after this cut in the isolated database. Its first conflict with
+        // this writer can be before job_routes. Observe both blocking edges, not SQL text or a table name.
+        const blockedByWriter = admin<{ waiting: boolean }>`select exists(
+          select from pg_stat_activity closer where closer.datname=current_database()
+            and ${beforeReceipt.writer}=any(pg_blocking_pids(closer.pid))
+            and ${beforeReceipt.pid}=any(pg_blocking_pids(${beforeReceipt.writer}))
+        ) as waiting`;
+        expect(yield* blockedByWriter).toEqual([{ waiting: false }]);
         const closing = yield* Effect.forkScoped(deactivate);
-        // A live route update must wait for the Commerce transaction, which must still be held at receipt insertion.
-        // Observe the relation lock, not pg_stat_activity.query (subject to truncation and visibility rules).
         yield* Effect.raceFirst(
           observeCustomerFixtureUntil(
-            admin<{ waiting: boolean }>`select exists(
-              select from pg_locks closer
-              join pg_stat_activity commerce on commerce.pid=any(pg_blocking_pids(closer.pid))
-              where closer.relation='symmy_integration.job_routes'::regclass and closer.granted
-                and closer.mode in ('RowShareLock','RowExclusiveLock') and ${beforeReceipt.pid}=any(pg_blocking_pids(commerce.pid))
-            ) as waiting`,
+            blockedByWriter,
             ([row]) => row?.waiting === true,
             'route deactivation behind the in-flight Commerce receipt',
           ),
@@ -1228,8 +1243,8 @@ it.live(
         expect(yield* settledStatus(inFlight.effectId)).toEqual([{ status: 'accepted_no_change' }]);
         expect((yield* originalInvocation(inFlight.effectId)).principalId).toBe(systemId);
         expect(yield* receiptsFor(inFlight.effectId)).toHaveLength(1);
-        yield* inFlightWorker.child.kill();
-        yield* inFlightWorker.child.exitCode;
+        yield* beforeReceipt.worker.child.kill();
+        yield* beforeReceipt.worker.child.exitCode;
         yield* replaceRoute;
         const probe = yield* submit(selectedCode, 'INTERNAL_VERIFIED_CUSTOMER_BEFORE_RETIREMENT');
         expect(probe.status).toBe(202);
@@ -1256,13 +1271,8 @@ it.live(
         yield* admin`grant select on public.erp_fixture_ack_gate to ontos_runtime`;
         yield* admin`grant usage on sequence public.erp_fixture_lost_ack to ontos_runtime`;
         yield* admin`create trigger erp_fixture_lose_settlement before update of state on symmy_integration.job_effects for each row execute function public.erp_fixture_lose_settlement()`;
-        const receiptLock = yield* holdLock(
-          admin,
-          admin`lock table commerce_customer_context.customer_group_membership_source_receipts in share mode`,
-          'original receipt writer',
-        );
-        const first = yield* recoveryWorker('ERP_ORIGINAL');
-        yield* receiptLock.waitForPeer;
+        const receiptLock = yield* pauseReceipt(pinnedCommand.effectId, prepared.jobId, 'ERP_ORIGINAL');
+        const { worker: first } = receiptLock;
         const ownerState = admin<{
           kind: string | null;
           status: string;
@@ -1279,7 +1289,6 @@ it.live(
         const settlementBarrier = yield* holdLock(
           admin,
           admin`select effect_id from symmy_integration.job_effects where tenant_id=${tenantId} and job_id in (${prepared.jobId},${next.jobId},${successor.jobId}) for update`,
-          'reclaimed effect settlement',
         );
         const retry = yield* recoveryWorker('ERP_RECLAIMED');
         yield* observeCustomerFixtureUntil(
@@ -1290,7 +1299,13 @@ it.live(
         yield* receiptLock.release;
         yield* observeCustomerFixtureUntil(ownerState, (rows) => rows[0]?.kind === 'result', 'original owner commit');
         expect(yield* receiptsFor(pinnedCommand.effectId)).toHaveLength(1);
-        yield* settlementBarrier.waitForPeer;
+        yield* observeCustomerFixtureUntil(
+          admin<{
+            waiting: boolean;
+          }>`select exists(select from pg_stat_activity where ${settlementBarrier.pid}=any(pg_blocking_pids(pid))) as waiting`,
+          ([row]) => row?.waiting === true,
+          'reclaimed effect settlement',
+        );
         const retired = yield* retireSourceProcessingNativePurpose({
           connections: isolated.connections,
           governancePrincipalId: fixture.governancePrincipalId,
