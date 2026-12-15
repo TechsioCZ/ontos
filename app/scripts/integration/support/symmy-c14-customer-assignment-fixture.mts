@@ -94,6 +94,7 @@ const SETTLE_POLL_ATTEMPTS = 2400;
 export const observeCustomerFixtureUntil = <Value, Failure, Requirements>(
   observe: Effect.Effect<Value, Failure, Requirements>,
   ready: (value: Value) => boolean,
+  stage = 'customer owner dependency graph',
 ) =>
   Effect.gen(function* observeCustomerJob() {
     for (let attempt = 0; attempt < SETTLE_POLL_ATTEMPTS; attempt += 1) {
@@ -103,7 +104,7 @@ export const observeCustomerFixtureUntil = <Value, Failure, Requirements>(
       }
       yield* Effect.sleep(Duration.millis(50));
     }
-    return yield* unavailable('The actual customer owner dependency graph did not settle');
+    return yield* unavailable(`The actual ${stage} did not settle`);
   });
 
 const assignmentAction = 'commerce.customer-context.assign-customer-price-group';

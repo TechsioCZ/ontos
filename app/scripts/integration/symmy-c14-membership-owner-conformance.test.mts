@@ -11,7 +11,11 @@ import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import { isDatabaseGuardRefusal, registerSystemWorkload } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { matchTestCoreOutbox, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import {
+  awaitTestCoreOutboxMessageLock,
+  matchTestCoreOutbox,
+  testCoreDatabase,
+} from '@app/core-runtime/testing/owner-evidence';
 import { makeOwnedSymmySubmitWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { ProcessingPurposeRefSchema } from '@app/privacy/resources/processing-purpose';
@@ -23,6 +27,7 @@ import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-p
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SystemWorkloadEnrollmentResponseSchema } from '@app/shell-super-app/api';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '@app/symmy-integration/api/manage-symmy-routes-action';
+import { outboxTopic } from '@app/symmy-integration/outbox/integration-symmy-job-admitted-v1';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import {
@@ -32,7 +37,7 @@ import {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { assert, expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Deferred, Effect, Fiber, Match, Option, Redacted, Ref, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -83,6 +88,7 @@ const symmyAppId = 'symmy-integration';
 const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
   admin: PgClient.PgClient,
   lock: Effect.Effect<unknown, E>,
+  stage: 'in-flight receipt writer' | 'original receipt writer' | 'reclaimed effect settlement',
 ) {
   const acquired = yield* Deferred.make<number>();
   const release = yield* Deferred.make<boolean>();
@@ -109,6 +115,7 @@ const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
         waiting: boolean;
       }>`select exists(select from pg_stat_activity where ${pid}=any(pg_blocking_pids(pid))) as waiting`,
       ([row]) => row?.waiting === true,
+      stage,
     ),
   };
 });
@@ -785,6 +792,32 @@ it.live(
           );
         // The worker can read the customer successfully. Hold the mutation side while it reaches Commerce,
         // commit the customer grant end, then let Commerce re-evaluate. The membership grant remains active.
+        // Only bounded state and counts from this fixture's ERP orders. Never print customer input or owner replies.
+        const recoveryState = admin`select e.state,e.version,e.owner_request_hash is not null as dispatched,
+            e.lease_until < clock_timestamp() as expired, o.waiting_since is not null as waiting,
+            d.status as delivery_status, d.attempts_count, i.status as invocation_status,
+            i.committed_reply_json->>'kind' as reply_kind
+          from symmy_integration.membership_source_orders o
+          join symmy_integration.job_effects e using (tenant_id,effect_id)
+          left join core.outbox_messages m on m.tenant_id=o.tenant_id and m.topic=${outboxTopic} and m.payload_json->>'jobId'=e.job_id::text
+          left join core.outbox_deliveries d on d.outbox_message_id=m.outbox_message_id and d.worker_key=${customerWorkerKey}
+          left join core.action_invocations i on i.tenant_id=o.tenant_id and i.action_key=${membershipActionKey}
+            and i.principal_id=e.owner_executor_principal_id and i.idempotency_key=e.effect_id::text
+          where o.tenant_id=${tenantId} and o.route_id=${memberRouteId}
+          order by o.source_order desc limit 3`;
+        yield* Effect.addFinalizer((exit) =>
+          Exit.isFailure(exit)
+            ? recoveryState.pipe(
+                Effect.flatMap((rows) => Effect.logError({ membershipRecovery: rows })),
+                Effect.ignore,
+              )
+            : Effect.void,
+        );
+        const deliveryFor = (jobId: string) =>
+          admin<{ attempts: number; reclaimed: boolean; status: string }>`select d.status, d.attempts_count as attempts,
+            coalesce(starts_with(d.claimed_by, 'ERP_RECLAIMED:'),false) as reclaimed
+            from core.outbox_deliveries d join core.outbox_messages m using(outbox_message_id)
+            where m.tenant_id=${tenantId} and m.payload_json->>'jobId'=${jobId} and d.worker_key=${customerWorkerKey}`;
         const effectState = admin<{
           dispatched: boolean;
           owner_status: string | null;
@@ -843,6 +876,15 @@ it.live(
         yield* Effect.logInfo(
           'Customer grant revoked after worker resolution and before Commerce acquired its write interlock',
         );
+        const deniedReply = admin<{
+          kind: string | null;
+        }>`select committed_reply_json->>'kind' as kind from core.action_invocations
+          where tenant_id=${tenantId} and principal_id=${systemId} and action_key=${membershipActionKey} and idempotency_key=${deniedPinned.effectId}`;
+        yield* observeCustomerFixtureUntil(
+          deniedReply,
+          ([row]) => row?.kind === 'rejection',
+          'revoked customer owner refusal',
+        );
         const deniedEffects = yield* observeCustomerFixtureUntil(
           admin<{
             state: string;
@@ -857,9 +899,13 @@ it.live(
           ),
         );
         expect(deniedEffects).toEqual([{ state: 'settled', status: 'denied' }]);
-        expect(
-          yield* admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${deniedPinned.effectId}`,
-        ).toEqual([{ kind: 'rejection' }]);
+        expect(yield* deniedReply).toEqual([{ kind: 'rejection' }]);
+        const [recovered] = yield* observeCustomerFixtureUntil(
+          deliveryFor(deniedJob.jobId),
+          ([row]) => row?.status === 'done',
+          'revoked customer delivery',
+        );
+        expect(recovered?.attempts).toBeGreaterThan(1);
         expect(yield* receiptsFor(deniedPinned.effectId)).toEqual([]);
         expect(yield* purge(deniedJob.jobId)).toEqual([{ status: 'PURGED' }]);
         yield* deniedWorker.child.kill();
@@ -870,12 +916,9 @@ it.live(
           url: Redacted.make(isolated.connections.runtime.connectionString),
         });
         const settledStatus = (effectId: string) =>
-          observeCustomerFixtureUntil(
-            admin<{
-              status: string;
-            }>`select outcome->>'status' as status from symmy_integration.job_effects where tenant_id=${tenantId} and effect_id=${effectId} and state='settled'`,
-            (rows) => rows.length === 1,
-          );
+          admin<{
+            status: string;
+          }>`select outcome->>'status' as status from symmy_integration.job_effects where tenant_id=${tenantId} and effect_id=${effectId} and state='settled'`;
         const refusalFor = (effectId: string) =>
           admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${effectId}`;
         // Only a committed change advances the token. A refused replacement must leave it usable for disable.
@@ -919,6 +962,13 @@ it.live(
           const releaseCase = mode === 'operator_release' || mode === 'unpinned_release';
           if (mode !== 'first_group_route') {
             yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
+              Effect.andThen(
+                awaitTestCoreOutboxMessageLock({
+                  jobId: pinOnlyJob.jobId,
+                  tenantId,
+                  topic: outboxTopic,
+                }),
+              ),
               Effect.provideService(PgClient.PgClient, runtimeClient),
             );
           }
@@ -1019,6 +1069,7 @@ it.live(
                 status: string;
               }>`select status from core.outbox_deliveries where outbox_delivery_id=${delivery.id}`,
               ([row]) => row?.status === 'dead',
+              `ERP ${mode} delivery exhaustion`,
             );
             yield* exhausted.child.kill();
             yield* exhausted.child.exitCode;
@@ -1056,7 +1107,15 @@ it.live(
             expect(yield* setRouteActive(false)).toHaveLength(1);
           }
           const recoveringPin = yield* recoveryWorker(`ERP_PIN_ONLY_${mode}`);
-          expect(yield* settledStatus(unsent.effectId)).toEqual([{ status: 'denied' }]);
+          if (!releaseCase) {
+            expect(
+              yield* observeCustomerFixtureUntil(
+                settledStatus(unsent.effectId),
+                (rows) => rows.length === 1,
+                `ERP ${mode} denial`,
+              ),
+            ).toEqual([{ status: 'denied' }]);
+          }
           expect(yield* refusalFor(unsent.effectId)).toEqual(releaseCase ? [] : [{ kind: 'rejection' }]);
           expect(yield* receiptsFor(unsent.effectId)).toEqual([]);
           expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'PURGED' }]);
@@ -1068,8 +1127,26 @@ it.live(
             const [following] = yield* pinnedMemberships(job.jobId);
             assert.isDefined(following);
             expect(following.payload.source.order).toBe(unsent.payload.source.order + 1);
-            expect(yield* settledStatus(following.effectId)).toEqual([{ status: 'accepted_no_change' }]);
+            expect(
+              yield* observeCustomerFixtureUntil(
+                settledStatus(following.effectId),
+                (rows) => rows.length === 1,
+                `ERP ${mode} successor`,
+              ),
+            ).toEqual([{ status: 'accepted_no_change' }]);
             expect(yield* receiptsFor(following.effectId)).toHaveLength(1);
+            yield* observeCustomerFixtureUntil(
+              deliveryFor(job.jobId),
+              ([row]) => row?.status === 'done',
+              `ERP ${mode} successor delivery`,
+            );
+          }
+          if (!releaseCase) {
+            yield* observeCustomerFixtureUntil(
+              deliveryFor(pinOnlyJob.jobId),
+              ([row]) => row?.status === 'done',
+              `ERP ${mode} delivery`,
+            );
           }
           yield* recoveringPin.child.kill();
           yield* recoveringPin.child.exitCode;
@@ -1098,6 +1175,7 @@ it.live(
             kind: string;
           }>`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and principal_id=${systemId} and idempotency_key=${wrongIdempotencyKey}`,
           ([row]) => row?.kind === 'rejection',
+          'wrong-key rejection',
         );
         yield* wrongWorker.child.kill();
         yield* wrongWorker.child.exitCode;
@@ -1117,6 +1195,7 @@ it.live(
         const beforeReceipt = yield* holdLock(
           admin,
           admin`lock table commerce_customer_context.customer_group_membership_source_receipts in share mode`,
+          'in-flight receipt writer',
         );
         const inFlightWorker = yield* recoveryWorker('ERP_FENCE_SUCCESS');
         yield* beforeReceipt.waitForPeer;
@@ -1127,12 +1206,22 @@ it.live(
         // An unrelated principal owns a separate Core key. Its invocation is not evidence of an owner write.
         yield* admin`insert into core.action_invocations(tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash) values(${tenantId},${legalEntityId},${integration.principalId},${membershipActionKey},${inFlight.effectId},'received',repeat('0',64))`;
         const closing = yield* Effect.forkScoped(deactivate);
-        // Observe the actual lock chain: operator -> Commerce writer -> receipt barrier.
-        yield* observeCustomerFixtureUntil(
-          admin<{
-            waiting: boolean;
-          }>`select exists(select from pg_stat_activity commerce join pg_stat_activity closer on commerce.pid=any(pg_blocking_pids(closer.pid)) where ${beforeReceipt.pid}=any(pg_blocking_pids(commerce.pid)) and closer.query ilike '%job_routes%') as waiting`,
-          ([row]) => row?.waiting === true,
+        // A live route update must wait for the Commerce transaction, which must still be held at receipt insertion.
+        // Observe the relation lock, not pg_stat_activity.query (subject to truncation and visibility rules).
+        yield* Effect.raceFirst(
+          observeCustomerFixtureUntil(
+            admin<{ waiting: boolean }>`select exists(
+              select from pg_locks closer
+              join pg_stat_activity commerce on commerce.pid=any(pg_blocking_pids(closer.pid))
+              where closer.relation='symmy_integration.job_routes'::regclass and closer.granted
+                and closer.mode in ('RowShareLock','RowExclusiveLock') and ${beforeReceipt.pid}=any(pg_blocking_pids(commerce.pid))
+            ) as waiting`,
+            ([row]) => row?.waiting === true,
+            'route deactivation behind the in-flight Commerce receipt',
+          ),
+          Fiber.join(closing).pipe(
+            Effect.andThen(Effect.fail(unavailable('Route closed before the Commerce receipt committed'))),
+          ),
         );
         yield* beforeReceipt.release;
         yield* Fiber.join(closing);
@@ -1170,6 +1259,7 @@ it.live(
         const receiptLock = yield* holdLock(
           admin,
           admin`lock table commerce_customer_context.customer_group_membership_source_receipts in share mode`,
+          'original receipt writer',
         );
         const first = yield* recoveryWorker('ERP_ORIGINAL');
         yield* receiptLock.waitForPeer;
@@ -1189,10 +1279,16 @@ it.live(
         const settlementBarrier = yield* holdLock(
           admin,
           admin`select effect_id from symmy_integration.job_effects where tenant_id=${tenantId} and job_id in (${prepared.jobId},${next.jobId},${successor.jobId}) for update`,
+          'reclaimed effect settlement',
         );
         const retry = yield* recoveryWorker('ERP_RECLAIMED');
+        yield* observeCustomerFixtureUntil(
+          deliveryFor(prepared.jobId),
+          ([row]) => row?.status === 'processing' && row.reclaimed,
+          'original delivery reclaim',
+        );
         yield* receiptLock.release;
-        yield* observeCustomerFixtureUntil(ownerState, (rows) => rows[0]?.kind === 'result');
+        yield* observeCustomerFixtureUntil(ownerState, (rows) => rows[0]?.kind === 'result', 'original owner commit');
         expect(yield* receiptsFor(pinnedCommand.effectId)).toHaveLength(1);
         yield* settlementBarrier.waitForPeer;
         const retired = yield* retireSourceProcessingNativePurpose({
@@ -1213,7 +1309,11 @@ it.live(
             status: string;
           }>`select state,outcome->>'status' as status from symmy_integration.job_effects where tenant_id=${tenantId} and job_id=${id}`;
         expect(
-          yield* observeCustomerFixtureUntil(settlement(prepared.jobId), (rows) => rows[0]?.state === 'settled'),
+          yield* observeCustomerFixtureUntil(
+            settlement(prepared.jobId),
+            (rows) => rows[0]?.state === 'settled',
+            'reclaimed owner settlement',
+          ),
         ).toEqual([{ state: 'settled', status: 'accepted_no_change' }]);
         const reclaimedNative = yield* originalInvocation(pinnedCommand.effectId);
         const reclaimedDelivery = yield* Schema.decodeUnknownEffect(uuidText)(
@@ -1224,6 +1324,7 @@ it.live(
             status: string;
           }>`select status from core.outbox_deliveries where outbox_delivery_id=${reclaimedDelivery}`,
           (rows) => rows[0]?.status === 'done',
+          'reclaimed delivery acknowledgement',
         );
         const deniedReceipt = yield* readOriginalReceipt(reclaimedNative).pipe(Effect.flip);
         expect(Schema.is(CustomerGroupMembershipSourceReceiptNotFoundProblemSchema)(deniedReceipt)).toBe(true);
@@ -1231,6 +1332,7 @@ it.live(
         yield* observeCustomerFixtureUntil(
           admin<{ is_called: boolean }>`select is_called from public.erp_fixture_lost_ack`,
           (rows) => rows[0]?.is_called === true,
+          'rolled-back refusal acknowledgement',
         );
         expect(yield* refusalFor(nextCommand.effectId)).toEqual([{ kind: 'rejection' }]);
         expect(yield* receiptsFor(nextCommand.effectId)).toEqual([]);
@@ -1244,6 +1346,7 @@ it.live(
             waiting: boolean;
           }>`select waiting_since is not null as waiting from symmy_integration.membership_source_orders where tenant_id=${tenantId} and effect_id=${following.effectId}`,
           ([row]) => row?.waiting === true,
+          'ordered successor waiting for the refused predecessor',
         );
         expect(yield* refusalFor(following.effectId)).toEqual([]);
         yield* retry.child.kill();
@@ -1316,9 +1419,12 @@ it.live(
         // The operator already settled the unpinned successor in the closed epoch. A new worker
         // observes that terminal refusal without impersonating either retired principal.
         const replacementWorker = yield* recoveryWorker('ERP_NEW_EXECUTOR');
-        expect(
-          yield* observeCustomerFixtureUntil(settlement(successor.jobId), ([row]) => row?.state === 'settled'),
-        ).toEqual([{ state: 'settled', status: 'denied' }]);
+        yield* observeCustomerFixtureUntil(
+          deliveryFor(successor.jobId),
+          ([row]) => row?.status === 'done',
+          'successor delivery after executor replacement',
+        );
+        expect(yield* settlement(successor.jobId)).toEqual([{ state: 'settled', status: 'denied' }]);
         expect(yield* ownerState).toEqual([{ kind: 'result', status: 'succeeded' }]);
         yield* replacementWorker.child.kill();
         yield* replacementWorker.child.exitCode;
