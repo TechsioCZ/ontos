@@ -11793,6 +11793,62 @@ const synchronousScopedReadFactoryRecord = (
   return valid ? record : undefined;
 };
 
+/** A zero-argument method closes over only the native factory's original scoped transaction. */
+const hasTransactionOnlyReadMethod = (
+  owner: ReadPhaseOwner,
+  source: string,
+  method: string,
+  transaction: string,
+): boolean => {
+  const returned = callbackReturnedExpressionStaged(method);
+  const invocation = returned === undefined ? undefined : originalReadInvocation(owner, source, returned);
+  const parameters = invocation === undefined ? undefined : readCallableParameters(invocation.target.initializer);
+  return (
+    method.trimStart().startsWith('(') &&
+    readCallableParameters(method)?.length === 0 &&
+    returned !== undefined &&
+    hasDirectReadCallbackExpression(method, returned) &&
+    invocation !== undefined &&
+    invocation.pipeline === undefined &&
+    invocation.args.length === 1 &&
+    invocation.args[0] === transaction &&
+    parameters?.length === 1 &&
+    hasOriginalScopedLoader(readCallableOwner(owner, source, invocation.binding), invocation.target) &&
+    hasScopedReadFactoryTransaction(
+      readCallableOwner(owner, source, invocation.binding),
+      invocation.target,
+      parameters[0] ?? '',
+    )
+  );
+};
+
+/** ReadServiceFactory may omit its unused scope parameter: the original transaction already carries verified scope. */
+const hasTransactionOnlyReadFactory = (owner: ReadPhaseOwner, source: string, initializer: string): boolean => {
+  const supported = /^\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*(?:,\s*)?\)\s*=>\s*Effect\.succeed\(/u.test(initializer);
+  const names = supported ? readCallableParameterNames(initializer) : undefined;
+  const returned = supported ? callbackReturnedExpressionStaged(initializer) : undefined;
+  const record = returned === undefined ? undefined : nativeReadSucceedRecord(returned);
+  const entries = record === undefined ? undefined : topLevelObjectEntries(record);
+  return (
+    initializer.trimStart().startsWith('(') &&
+    names?.length === 1 &&
+    returned !== undefined &&
+    isWholeCallExpression(returned, /^Effect\.succeed\(/u) &&
+    hasDirectReadCallbackExpression(initializer, returned) &&
+    record !== undefined &&
+    entries !== undefined &&
+    entries.length > 0 &&
+    hasClosedUniqueObjectKeys(record) &&
+    hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect') &&
+    hasStableReadFactoryBindingsStaged(source, new Map([['Effect', 0]]), '') &&
+    entries.every((entry) => {
+      const key = objectEntryKey(entry);
+      const method = key === undefined ? undefined : objectPropertyValue(record, key);
+      return method !== undefined && hasTransactionOnlyReadMethod(owner, source, method, names[0] ?? '');
+    })
+  );
+};
+
 const scopedReadFactories = {
   accepts: (
     owner: ReadPhaseOwner,
@@ -11814,6 +11870,7 @@ const scopedReadFactories = {
       return (
         hasStableReadFactoryBindingsStaged(target.source, new Map([['ReadServiceFactory', 0]]), '') &&
         (hasScopedServiceClosure(targetOwner, target.source, target.initializer) ||
+          hasTransactionOnlyReadFactory(targetOwner, target.source, target.initializer) ||
           synchronousScopedReadFactoryRecord(targetOwner, target.source, target.initializer) !== undefined ||
           hasProjectedNativeFactoryResult(targetOwner, target) ||
           scopedReadFactories.mapped(targetOwner, target, new Set([...ancestors, key])))
@@ -25174,6 +25231,7 @@ const destructuredLoadParameters = (parameters: readonly string[]): Destructured
 };
 
 interface DestructuredReadCall extends DestructuredReadLoadParameters {
+  readonly arity: number;
   readonly method: string;
   readonly pipeline: OutputPipeExpression;
 }
@@ -25187,13 +25245,14 @@ const destructuredReadCallBody = (
   const match = /^services\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\(/u;
   const method = match.exec(pipeline?.base ?? '')?.groups?.['method'];
   const args = pipeline === undefined ? undefined : wholeCallArguments(pipeline.base, match, true);
+  const originalInput = args?.length === 0 || (args?.length === 1 && args[0] === names.input);
   return returned !== undefined &&
     pipeline !== undefined &&
     method !== undefined &&
-    args?.length === 1 &&
-    args[0] === names.input &&
+    args !== undefined &&
+    originalInput &&
     hasDirectReadCallbackExpression(phaseSource, returned)
-    ? { ...names, method, pipeline }
+    ? { ...names, arity: args.length, method, pipeline }
     : undefined;
 };
 
@@ -25260,7 +25319,7 @@ const hasDestructuredScopedReadLoad = (
       readLoadContextServicesType(parameters[1] ?? '') !== undefined &&
       contextImport?.modulePath === CORE_RUNTIME_MODULE &&
       contextImport.imported === 'ReadLoadContext',
-    contract: hasScopedEvidenceReadContract(owner, source, parameters, method, 1),
+    contract: hasScopedEvidenceReadContract(owner, source, parameters, method, call.arity),
     evidence: evidence !== undefined && hasNativeReadEvidenceMap(evidence),
     method: scopedReadMethods.accepts(owner, source, method),
     references: hasDestructuredReadReferences(owner, source, call),
