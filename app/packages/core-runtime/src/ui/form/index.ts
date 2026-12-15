@@ -11,7 +11,7 @@ export { Field, FormBuilder, FormReact } from '@lucas-barake/effect-form-react';
 export { makeActionAttempt } from './action-attempt.ts';
 export { fromPayload } from './payload-form.ts';
 export type { PayloadFormFields } from './payload-form.ts';
-export { FormRoot, FormRootError, SubmitButton, useFormPending } from './form-root.ts';
+export { FormRegistry, FormRoot, FormRootError, SubmitButton, useFormPending } from './form-root.ts';
 export {
   CheckboxField,
   ChoiceField,
