@@ -37,13 +37,11 @@ import { AttributeDefinitionRefSchema } from '../../shared/configuration/policy.
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
-import type { GuestPreviewServices } from '../../src/query/preview.ts';
+import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
-import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -308,10 +306,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.draftCondition === undefined ? pin : { ...pin, condition: settings.draftCondition },
   );
   const draftSort = settings.draft === 'scheduled' ? 'RELEVANCE' : 'TITLE_DESC';
-  const standIn = makeExecutionStandIn<
-    { readonly configuration: QueryConfigurationReads; readonly directory: SliceDirectory },
-    typeof calls
-  >(calls, {
+  const standIn = makeExecutionStandIn<PreviewReads, typeof calls>(calls, {
     answers: {
       // The combined verifier: Assortment's admission, then Catalog's nested fence observation.
       coverage: ({ productRefs }) =>
@@ -413,6 +408,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             });
           }),
       },
+      readPreviewProfile: () =>
+        Effect.sync(() => {
+          steps.push('profile');
+          return {
+            candidates: [
+              asPreviewLane({ ...candidate, attributeRoleBindings: bindingsFor(firstDefinition), laneId: id('0') }),
+              ...(settings.candidate === 'absent' ? [] : [asPreviewLane(candidate)]),
+            ],
+            metrics: [],
+          };
+        }),
     }),
   });
   const core = CoreSearchStructuredStore.of({
@@ -490,17 +496,6 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           scope: settings.authorizedScope ?? guestScope,
           transaction: standIn.transaction,
         });
-      }),
-    readSliceProfile: () =>
-      Effect.sync(() => {
-        steps.push('profile');
-        return {
-          candidates: [
-            asPreviewLane({ ...candidate, attributeRoleBindings: bindingsFor(firstDefinition), laneId: id('0') }),
-            ...(settings.candidate === 'absent' ? [] : [asPreviewLane(candidate)]),
-          ],
-          metrics: [],
-        };
       }),
     resolveTerms: (_discovery, configuration) =>
       Effect.sync(() => {

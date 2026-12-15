@@ -3,6 +3,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { TransactionAborted } from '@app/core-runtime/sdk';
+import type { TransactionCapability } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { normalizeMerchandisingConditionText } from '../../shared/configuration/merchandising.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
@@ -11,9 +12,9 @@ import { validateLexiconRules } from '../configuration/lexicon/validate.ts';
 import { effectivePolicyProblems } from '../configuration/lifecycle/assessment.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
-import type { EffectiveSearchConfiguration } from './configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
 import { admitDiscoveryGuest, readDiscoveryContext } from './context.ts';
-import type { DiscoveryContext } from './context.ts';
+import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import { readVerifiedDiscoveryPage, runBoundDiscoveryQuery } from './discovery-pipeline.ts';
 import type { DiscoveryQueryBinding, DiscoveryQueryInput } from './discovery-pipeline.ts';
 import { assembleProducts } from './listing.ts';
@@ -22,7 +23,7 @@ import { QueryInvalid, QueryUnavailable } from './outcome.ts';
 import { sameIdentity } from './release.ts';
 import type { FullSearchIntent } from './request.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
-import type { ServingLane } from './slice-directory.ts';
+import type { ServingLane, readPreviewProfile } from './slice-directory.ts';
 
 export interface PreviewRequest {
   readonly intent: Omit<FullSearchIntent, 'cursor'>;
@@ -30,19 +31,15 @@ export interface PreviewRequest {
   readonly storefrontAppId: string;
 }
 
-type QueryContext = Parameters<typeof runBoundDiscoveryQuery>[2];
-type PreviewLane = Pick<
-  ServingLane,
-  | 'attributeRoleBindings'
-  | 'laneId'
-  | 'profileFingerprint'
-  | 'releaseDeadline'
-  | 'sliceId'
-  | 'state'
-  | 'tenantId'
-  | 'validFrom'
-  | 'validUntil'
->;
+type BoundContext = Parameters<typeof runBoundDiscoveryQuery>[2];
+export interface PreviewReads extends DiscoveryContextServices {
+  readonly configuration: QueryConfigurationReads;
+  readonly readPreviewProfile: (discovery: DiscoveryContext) => ReturnType<typeof readPreviewProfile>;
+}
+type QueryContext = Omit<BoundContext, 'transaction'> & {
+  readonly transaction: TransactionCapability<PreviewReads>;
+};
+type PreviewLane = Effect.Success<ReturnType<typeof readPreviewProfile>>['candidates'][number];
 
 /** Internal composition ports. The independently authorized Guest owns both reads and all verifier calls. */
 export interface GuestPreviewServices<E, R> {
@@ -50,9 +47,6 @@ export interface GuestPreviewServices<E, R> {
     tenantId: OperationalScope['tenantId'],
     storefrontAppId: string,
   ) => Effect.Effect<Option.Option<QueryContext>, E, R>;
-  readonly readSliceProfile: (
-    discovery: DiscoveryContext,
-  ) => Effect.Effect<{ readonly candidates: readonly PreviewLane[]; readonly metrics: readonly string[] }, E, R>;
   readonly resolveTerms: DiscoveryQueryInput<E, R>['resolveTerms'];
 }
 
@@ -202,7 +196,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   const bindings = yield* context
     .transaction(
       Effect.fnUntraced(function* resolveBindings(
-        reads: Parameters<Parameters<QueryContext['transaction']>[0]>[0],
+        reads: PreviewReads,
         { operationAt }: Parameters<Parameters<QueryContext['transaction']>[0]>[1],
       ) {
         const discovery = yield* readDiscoveryContext(guest, reads.directory, scope, operationAt);
@@ -216,7 +210,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         if (proposed.revisionId !== revisionId) {
           return yield* unavailable();
         }
-        const { candidates, metrics } = yield* services.readSliceProfile(discovery).pipe(Effect.mapError(ownerFailure));
+        const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
         const [matchesLive, matchesProposed] = yield* Effect.all(
           [
             profileMatcher(configuration, metrics, scope, capabilities),

@@ -860,7 +860,11 @@ describe('guest configuration preview admission', () => {
       const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
         answers: { guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guestAt(now), outcome: 'ADMITTED' } }) },
         operationAt: now,
-        services: () => ({ configuration: unexpectedConfiguration, directory: { lookup: unexpectedLookup } }),
+        services: () => ({
+          configuration: unexpectedConfiguration,
+          directory: { lookup: unexpectedLookup },
+          readPreviewProfile: () => Effect.die('Blank preview must not read a slice profile'),
+        }),
       });
       const services: GuestPreviewServices<never, never> = {
         authorizeGuestTest: (tenant, storefront) =>
@@ -868,7 +872,6 @@ describe('guest configuration preview admission', () => {
             authorizations.push([tenant, storefront]);
             return Option.some({ call: standIn.call, scope: authorizedScope, transaction: standIn.transaction });
           }),
-        readSliceProfile: () => Effect.die('Blank preview must not read a slice profile'),
         resolveTerms: () => Effect.die('Blank preview must not plan a query'),
       };
       const intent = yield* decodeFullSearch({ languageTag: 'cs', query: ' ' });
