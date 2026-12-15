@@ -29,5 +29,4 @@ export const dsrCaseResourceDescriptor = {
   key: 'privacy.core.dsr-case',
   label: 'Data Subject Request Case',
   owningModuleId: 'privacy.core',
-  recordPage: { none: 'Privacy has no Shell record page for a DSR case yet.' },
 } as const satisfies OntosResourceType;
