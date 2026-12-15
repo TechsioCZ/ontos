@@ -3,6 +3,7 @@ import { Deferred, Effect, Fiber, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { Parser } from 'htmlparser2';
 
 import { REPRESENTATION_FORMATS, representationCapability } from '../../src/search/representations/capabilities.ts';
 import {
@@ -34,6 +35,7 @@ import type {
 } from '../../src/search/representations/source.ts';
 import {
   RepresentationByteReadFailure,
+  RepresentationHtmlTokenizer,
   RepresentationExtractionLimitsSchema,
   extractDeterministicText,
   representationFragmentLocus,
@@ -43,6 +45,7 @@ import type {
   GovernedRepresentationByteReader,
 } from '@app/core-runtime/search/representations/text-extraction';
 
+const withHtml = Effect.provideService(RepresentationHtmlTokenizer, { open: (events) => new Parser(events) });
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const mediaAssetId = '00000000-0000-4000-8000-000000000002';
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -141,7 +144,7 @@ const extractBytes = (identity: RepresentationIdentity, bytes: Uint8Array) =>
     observation: eligible(identity),
     reader: readerFor(identity, Stream.make(bytes)),
     source: currentSource(identity),
-  });
+  }).pipe(withHtml);
 
 it.effect('assembles multiple verified byte chunks without converting typed arrays to number arrays', () =>
   Effect.gen(function* verifyMultipleChunks() {
@@ -712,7 +715,7 @@ it.effect('joins entities and text across parser slices without spending extra f
         observation: eligible(identity),
         reader: readerFor(identity, Stream.make(bytes.slice(0, 2), bytes.slice(2))),
         source: currentSource(identity),
-      }),
+      }).pipe(withHtml),
     );
     expect(result.content.fragments).toMatchObject([
       {
@@ -764,6 +767,7 @@ it.effect('requires fresh authority and a compatible HTML generation before open
       kind: 'unready',
       reason: 'authority_unready',
     });
+    expect(yield* extractDeterministicText(input)).toEqual({ kind: 'unready', reason: 'adapter_missing' });
     const stale = { ...identity, generation: { ...identity.generation, extractorVersion: '0' } };
     expect(yield* extractDeterministicText({ ...input, identity: stale })).toEqual({
       kind: 'unready',

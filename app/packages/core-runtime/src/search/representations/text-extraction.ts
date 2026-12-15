@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Effect, Match, Schema, Stream } from 'effect';
+import { Effect, Match, Option, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { MediaAssetRef } from '../../resources/media-asset.ts';
@@ -17,10 +17,11 @@ import type {
 } from './contracts.ts';
 import { MalformedCsvCell, malformedCsvCellLocus, representationFragmentLocus } from './fragment-locus.ts';
 import type { MalformedCsvCellLocus } from './fragment-locus.ts';
-import { extractHtml } from './html-extraction.ts';
+import { extractHtml, RepresentationHtmlTokenizer } from './html-extraction.ts';
 import { representationUseBarrier, snapshotRepresentationIdentity } from './source.ts';
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 
+export { RepresentationHtmlTokenizer } from './html-extraction.ts';
 export { representationFragmentLocus } from './fragment-locus.ts';
 
 const utf8Signature = '\uFEFF';
@@ -258,11 +259,21 @@ const extractCsv = Effect.fn('Representations.extractCsv')(function* extractCsv(
   return fragments;
 });
 
-const extractWithAdapter = (adapter: RepresentationTextAdapter, text: string, limits: RepresentationExtractionLimits) =>
+const resolveAdapter = (adapter: RepresentationTextAdapter) =>
   Match.value(adapter).pipe(
-    Match.when('txt', () => extractTxt(text, limits)),
-    Match.when('csv', () => extractCsv(text, limits)),
-    Match.when('html', () => extractHtml(text, limits.maxFragments)),
+    Match.when('txt', () => Effect.succeed(extractTxt)),
+    Match.when('csv', () => Effect.succeed(extractCsv)),
+    Match.when('html', () =>
+      Effect.serviceOption(RepresentationHtmlTokenizer).pipe(
+        Effect.map(
+          Option.match({
+            onNone: () => null,
+            onSome: (tokenizer) => (text: string, limits: RepresentationExtractionLimits) =>
+              extractHtml(text, limits.maxFragments, tokenizer),
+          }),
+        ),
+      ),
+    ),
     Match.exhaustive,
   );
 
@@ -294,6 +305,10 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
     ) {
       return { kind: 'unready', reason: 'incompatible_extractor' } as const;
     }
+    const extract = yield* resolveAdapter(capability.adapter);
+    if (extract === null) {
+      return { kind: 'unready', reason: 'adapter_missing' } as const;
+    }
     if (reader === null) {
       return { kind: 'unready', reason: 'governed_byte_read_unavailable' } as const;
     }
@@ -319,7 +334,7 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
       if (text.length > limits.maxCharacters) {
         return yield* fail('character_limit');
       }
-      const fragments = yield* extractWithAdapter(capability.adapter, text, limits);
+      const fragments = yield* extract(text, limits);
       return {
         content: { fragments, kind: 'text_extraction', provenance: 'machine_extraction' },
         identityKey: representationIdentityKey(identity),

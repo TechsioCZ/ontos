@@ -3,6 +3,7 @@ import { Clock, DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Sc
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { Parser } from 'htmlparser2';
 
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 
@@ -41,11 +42,13 @@ import type {
 import {
   extractDeterministicText,
   RepresentationByteReadFailure,
+  RepresentationHtmlTokenizer,
 } from '../../src/search/representations/text-extraction.ts';
 import { coreSearchStableJson } from '../../src/search/structured/contracts.ts';
 import type { GovernedRepresentationByteReader } from '../../src/search/representations/text-extraction.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
+const withHtml = Effect.provideService(RepresentationHtmlTokenizer, { open: (events) => new Parser(events) });
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const resource = {
   moduleId: 'core.media',
@@ -164,7 +167,9 @@ const checkTextFixture = Effect.fnUntraced(function* check({
   const bytes = encode(text);
   const identity = identityFor(bytes, format);
   const store = processingStore();
-  expect(yield* processRepresentation(inputFor(identity, store, readerFor(identity, Stream.make(bytes))))).toEqual({
+  expect(
+    yield* processRepresentation(inputFor(identity, store, readerFor(identity, Stream.make(bytes)))).pipe(withHtml),
+  ).toEqual({
     kind: 'published',
   });
   const result = yield* read(store, identity);
@@ -297,7 +302,7 @@ it.effect('never publishes a partial HTML result when a later text node exceeds 
     const identity = identityFor(bytes, 'html');
     const store = processingStore();
     const input = inputFor(identity, store, readerFor(identity, Stream.make(bytes)));
-    expect(yield* processRepresentation({ ...input, limits: { ...limits, maxFragments: 1 } })).toEqual({
+    expect(yield* processRepresentation({ ...input, limits: { ...limits, maxFragments: 1 } }).pipe(withHtml)).toEqual({
       kind: 'settled',
       reason: 'fragment_limit',
     });

@@ -1038,9 +1038,6 @@ importers:
       effect:
         specifier: 4.1.4
         version: 4.1.4
-      htmlparser2:
-        specifier: 12.0.0
-        version: 12.0.0
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -1078,6 +1075,9 @@ importers:
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4
+      htmlparser2:
+        specifier: 12.0.0
+        version: 12.0.0
       pg:
         specifier: 8.22.0
         version: 8.22.0

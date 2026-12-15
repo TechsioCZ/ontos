@@ -211,7 +211,6 @@
     "@techsio/ui-kit": "0.67.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
     "effect": "4.1.4",
-    "htmlparser2": "12.0.0",
     "react": "19.3.1"
   },
   "devDependencies": {
@@ -226,6 +225,7 @@
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "happy-dom": "21.0.4",
+    "htmlparser2": "12.0.0",
     "pg": "8.22.0",
     "react-dom": "19.3.1",
     "yaml": "2.9.1"

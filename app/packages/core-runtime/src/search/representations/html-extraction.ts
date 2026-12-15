@@ -1,9 +1,30 @@
-import { Effect } from 'effect';
-import { Parser } from 'htmlparser2';
+import { Context, Effect } from 'effect';
 
 import type { ExtractedTextFragment } from './contracts.ts';
 import { extractionFailure } from './extraction-error.ts';
 import { representationFragmentLocus } from './fragment-locus.ts';
+
+/** The host supplies HTML tokenization. Core owns visibility, budgets and source attribution. */
+interface HtmlEvents {
+  readonly onclosetag: (name: string, implied: boolean) => void;
+  readonly onerror: () => void;
+  readonly onopentag: (name: string, attributes: Readonly<Record<string, string>>) => void;
+  readonly ontext: (data: string) => void;
+}
+
+interface HtmlTokenStream {
+  readonly end: () => void;
+  /** Inclusive UTF-16 offsets into the original input, not into decoded text. */
+  readonly endIndex: number;
+  readonly pause: () => void;
+  readonly startIndex: number;
+  readonly write: (chunk: string) => void;
+}
+
+export class RepresentationHtmlTokenizer extends Context.Service<
+  RepresentationHtmlTokenizer,
+  { readonly open: (events: HtmlEvents) => HtmlTokenStream }
+>()('@app/core-runtime/search/representations/html-extraction/RepresentationHtmlTokenizer') {}
 
 // Bound the parser's ancestor scans independently of the source size. Yield between slices for the host deadline.
 const maxDepth = 128;
@@ -38,7 +59,7 @@ interface HtmlRun {
   text: string;
 }
 
-const htmlParser = (source: string, maxFragments: number) => {
+const htmlParser = (source: string, maxFragments: number, tokenizer: typeof RepresentationHtmlTokenizer.Service) => {
   const fragments: ExtractedTextFragment[] = [];
   const stack: { readonly elementRef: string | undefined; readonly openingEnd: number }[] = [];
   let run: HtmlRun | undefined;
@@ -60,7 +81,7 @@ const htmlParser = (source: string, maxFragments: number) => {
       });
     }
   };
-  const parser: Parser = new Parser({
+  const parser: HtmlTokenStream = tokenizer.open({
     onclosetag(name, implied) {
       if (failure !== undefined) {
         return;
@@ -82,7 +103,7 @@ const htmlParser = (source: string, maxFragments: number) => {
         // A double-escaped script can contain an apparent closing tag that is still script data in HTML.
         failure = extractionFailure('malformed_html');
       } else if (!implied && source[parser.endIndex] !== '>') {
-        // htmlparser2 reports a close at the end of the name, before optional whitespace and '>'.
+        // A tokenizer can report a close at the end of the name, before optional whitespace and '>'.
         const delimiter = source.indexOf('>', parser.endIndex);
         if (delimiter === -1 || source.slice(parser.endIndex, delimiter).trim() !== '') {
           failure = extractionFailure('malformed_html');
@@ -168,11 +189,15 @@ const htmlParser = (source: string, maxFragments: number) => {
 export const extractHtml = Effect.fn('Representations.extractHtml')(function* extractHtml(
   source: string,
   maxFragments: number,
+  tokenizer: typeof RepresentationHtmlTokenizer.Service,
 ) {
   if (source.includes('\0')) {
     return yield* extractionFailure('malformed_html');
   }
-  const parser = htmlParser(source, maxFragments);
+  const parser = yield* Effect.try({
+    catch: (cause) => extractionFailure('malformed_html', cause),
+    try: () => htmlParser(source, maxFragments, tokenizer),
+  });
   const writeSlice = Effect.fnUntraced(function* writeSlice(start: number) {
     const end = start + sliceSize;
     const failure = yield* Effect.try({
