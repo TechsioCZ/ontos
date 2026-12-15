@@ -72,11 +72,13 @@ const run = Effect.fn('Demo.run')(function* run(
 
 // Rspack folds import.meta.url into a build-machine path in ESM API bundles.
 // Keep the generated JSON lookup relative to the deployed unit, never the CI filesystem.
-export const portableDemoApi = (source: string, directory: string) =>
-  source.replaceAll(
-    `__rspack_createRequire("${pathToFileURL(`${directory}/dist/shared/ultramodern-build.js`).href}")`,
+export const portableDemoApi = (source: string, directory: string) => {
+  const metadata = pathToFileURL(`${directory}/dist/shared/ultramodern-build.js`);
+  return source.replaceAll(
+    `__rspack_createRequire("${metadata.href}")`,
     '__rspack_createRequire(new URL("../shared/ultramodern-build.js", import.meta.url))',
   );
+};
 
 const buildDemo = Effect.gen(function* buildDemo() {
   const fs = yield* FileSystem.FileSystem;
@@ -97,30 +99,30 @@ const buildDemo = Effect.gen(function* buildDemo() {
         // Preserve the framework's relative package links when relocating the output.
         yield* fs.remove(runtime, { force: true, recursive: true });
         yield* run('cp', ['-a', `${unit.path}/.output`, runtime]);
-        // Browser entries reference the build machine's renderer.
-        if (unit.moduleFederation !== undefined) {
-          yield* normalizeAndSealNodeRuntime({
-            packageDir: unit.path,
-            packageName: unit.package,
-            workspaceRoot: process.cwd(),
-            runtimeDir: runtime,
-            sourceRevision: revision,
-          });
-        } else {
+        if (unit.moduleFederation === undefined) {
           const entry = `${runtime}/api/index.js`;
           const source = yield* fs.readFileString(entry);
           const relocated = portableDemoApi(source, unit.path);
           if (source !== relocated) {
             yield* fs.writeFileString(entry, relocated);
             const staged = yield* Effect.tryPromise({
-              try: () =>
-                emitNodeStagedReleaseEnvelope({ distDirectory: `${unit.path}/dist`, outputDirectory: runtime }),
               catch: () => new DemoBuildError({ message: `Failed to seal ${unit.id}` }),
+              try: async () =>
+                await emitNodeStagedReleaseEnvelope({ distDirectory: `${unit.path}/dist`, outputDirectory: runtime }),
             });
             if (staged?.identity.sourceRevision !== revision) {
               yield* new DemoBuildError({ message: `Wrong build identity for ${unit.id}` });
             }
           }
+        } else {
+          // Browser entries reference the build machine's renderer.
+          yield* normalizeAndSealNodeRuntime({
+            packageDir: unit.path,
+            packageName: unit.package,
+            runtimeDir: runtime,
+            sourceRevision: revision,
+            workspaceRoot: process.cwd(),
+          });
         }
         yield* fs.copyFile('topology/reference-topology.json', `${runtime}/topology.json`);
         yield* fs.copyFile('topology/local-overlays/development.json', `${runtime}/local-overlay.json`);
