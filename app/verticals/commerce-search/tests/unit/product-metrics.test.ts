@@ -160,7 +160,7 @@ const blueAvailability = {
   ...redAvailability,
   ...blueTarget,
   evidenceRef: 'availability-blue',
-  outcome: 'NOT_AVAILABLE',
+  outcome: 'UNAVAILABLE',
 } as const;
 const expectedPredicateRef = 'owner-granted-targets';
 const completeness = {
@@ -556,9 +556,13 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
       expect(matchingVariantKeys).toEqual([catalogSearchRefKey(blue)]);
       const filtered = { ...input, matchingVariantKeys };
       expect(yield* resolveProductMetrics(filtered)).toMatchObject({
-        availability: { kind: 'not_available' },
+        availability: unknown,
         matches: true,
         price: { value: '500' },
+      });
+      expect(yield* resolveProductMetrics({ ...filtered, requireAvailable: true })).toMatchObject({
+        availability: unknown,
+        matches: false,
       });
       const onePrice = { ...filtered, evidence: { ...evidence, prices: [bluePrice] } };
       expect((yield* resolveProductMetrics(onePrice)).price).toMatchObject({ value: '500' });
@@ -589,7 +593,7 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
         const changed = {
           ...evidence,
           availability: [
-            { ...redAvailability, outcome: 'NOT_AVAILABLE' },
+            { ...redAvailability, outcome: 'UNAVAILABLE' },
             { ...blueAvailability, outcome: 'AVAILABLE' },
           ],
         } as const;

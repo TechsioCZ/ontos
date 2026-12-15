@@ -110,9 +110,8 @@ const availabilityOf = (decisions: readonly (Availability | undefined)[]) => {
   if (witness !== undefined) {
     return { ...witnessOf(witness), kind: 'available' } as const;
   }
-  return decisions.length > 0 && decisions.every((decision) => decision?.outcome === 'NOT_AVAILABLE')
-    ? ({ kind: 'not_available' } as const)
-    : unknown;
+  // An informational shortage cannot establish unavailability for an exact purchase.
+  return unknown;
 };
 
 const isCoreDecimal = Schema.is(CoreSearchDecimalSchema);

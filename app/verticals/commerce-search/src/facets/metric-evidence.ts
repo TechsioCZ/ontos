@@ -62,7 +62,7 @@ const CompleteEvidenceSchema = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         ...decisionFields,
-        outcome: Schema.Literals(['AVAILABLE', 'NOT_AVAILABLE', 'INDETERMINATE']),
+        outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']),
         purpose: Schema.Literal('INFORMATIONAL'),
       }),
     ),
