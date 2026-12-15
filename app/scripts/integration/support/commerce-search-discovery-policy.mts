@@ -43,6 +43,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryMaximumCorpus,
   discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
 import { expectDiscoveryLateAllowDenial, runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
@@ -63,6 +64,7 @@ interface DiscoveryPolicyInput extends DiscoveryScopeInput {
   readonly deniedProductId: string;
   readonly hiddenProductId: string;
   readonly limitProductIds: readonly string[];
+  readonly maximumProductIds: readonly string[];
   readonly permittedProductId: string;
   readonly rankingProductIds: readonly string[];
   readonly retailProfileId: string;
@@ -322,16 +324,18 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     deniedProductId,
     ...input.limitProductIds,
     ...input.rankingProductIds,
+    ...input.maximumProductIds,
   ];
   if (
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    input.maximumProductIds.length !== discoveryMaximumCorpus.products.length ||
     input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
     new Set(productIds).size !== productIds.length ||
     ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
     return yield* Effect.fail(
       new Error(
-        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 3} distinct Products and a Storefront registration`,
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + discoveryMaximumCorpus.products.length + 3} distinct Products and a Storefront registration`,
       ),
     );
   }
@@ -359,8 +363,9 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
-  yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
-  yield* Effect.all(input.rankingProductIds.map((id) => bindVisibility(id, 'ALLOW')));
+  for (const productId of [...input.limitProductIds, ...input.rankingProductIds, ...input.maximumProductIds]) {
+    yield* bindVisibility(productId, 'ALLOW');
+  }
   yield* bindVisibility(deniedProductId, 'DENY');
   yield* bindVisibility(retailProductId, 'DENY', `d26-retail-${marketId}-${retailProductId}`, input.retailProfileId);
   const revokeVisibility = yield* Effect.cached(

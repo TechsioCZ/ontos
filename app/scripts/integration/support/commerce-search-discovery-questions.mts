@@ -15,6 +15,9 @@ import {
   discoveryLimitCorpus,
   discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
+import type { DiscoveryMaximumActivation } from './commerce-search-discovery-configuration.mts';
+import { isDiscoveryPrivateFactsProof, runDiscoveryPrivateFacts } from './commerce-search-discovery-private-facts.mts';
+import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
@@ -23,7 +26,9 @@ interface Input extends Omit<DiscoveryCodeSlice, 'languageTag'> {
   readonly browseCategory: string;
   readonly browseChild: string;
   readonly catalog: Catalog;
+  readonly compositionRevision: string;
   readonly d24BaseUrl: string;
+  readonly draftRevisionId: string;
   readonly dualVariantId: string;
   readonly gtinVariantId: string;
   readonly limitProductIds: readonly string[];
@@ -35,14 +40,44 @@ interface QuestionFixture extends Pick<Input, 'gtinVariantId' | 'limitProductIds
   readonly dualProductId: string;
   readonly dualVariantId: string;
 }
+type Scope = Pick<
+  Input,
+  'compositionRevision' | 'draftRevisionId' | 'legalEntityId' | 'marketId' | 'storefrontAppId' | 'tenantId'
+>;
+const questionScope = ({
+  compositionRevision,
+  draftRevisionId,
+  legalEntityId,
+  marketId,
+  storefrontAppId,
+  tenantId,
+}: Scope) => ({ compositionRevision, draftRevisionId, legalEntityId, marketId, storefrontAppId, tenantId });
 const verified = new WeakMap<
   object,
-  QuestionFixture &
-    Pick<Input, 'browseCategory' | 'browseChild'> & { readonly catalog: WeakRef<Catalog>; readonly revision: string }
+  QuestionFixture & {
+    readonly maximumProof: DiscoveryMaximumActivation | undefined;
+    readonly privateFactsProof: DiscoveryPrivateFactsProof;
+    readonly scope: Scope;
+  } & Pick<Input, 'browseCategory' | 'browseChild'> & { readonly catalog: WeakRef<Catalog>; readonly revision: string }
 >();
 export const isDiscoveryQuestionsProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) => {
   const receipt = Schema.is(Proof)(proof) ? verified.get(proof) : undefined;
   return receipt?.catalog.deref() === catalog && receipt.revision === revision;
+};
+export const isDiscoveryQuestionScope = (
+  proof: DiscoveryQuestionsProof,
+  scope: Scope,
+  maximumProof?: DiscoveryMaximumActivation,
+) => {
+  const receipt = verified.get(proof);
+  const catalog = receipt?.catalog.deref();
+  return (
+    receipt !== undefined &&
+    catalog !== undefined &&
+    receipt.maximumProof === maximumProof &&
+    isDeepStrictEqual(receipt.scope, questionScope(scope)) &&
+    isDiscoveryPrivateFactsProof(receipt.privateFactsProof, catalog, receipt.revision)
+  );
 };
 export const isDiscoverySubtreeProof = (
   proof: DiscoveryQuestionsProof,
@@ -272,9 +307,14 @@ const questionFixture = ({
   }
   return { dualProductId, dualVariantId, gtinVariantId, limitProductIds: [...limitProductIds], redVariantId };
 };
-export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input: Input) {
+export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(
+  input: Input,
+  maximumProof?: DiscoveryMaximumActivation,
+) {
+  const scope = questionScope(input);
   const { browseCategory, browseChild, catalog, d24BaseUrl, projectionRevision } = input;
-  const bearer = Redacted.value(input.bearer);
+  const credential = input.bearer;
+  const bearer = Redacted.value(credential);
   const seen = new Set<string>();
   const fixture = questionFixture(input);
   if (fixture === undefined) {
@@ -333,13 +373,23 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input
     seen.add(id.toLowerCase());
   }
   yield* history;
+  const privateFactsProof = yield* runDiscoveryPrivateFacts({
+    bearer: credential,
+    catalog,
+    d24BaseUrl,
+    draftRevisionId: scope.draftRevisionId,
+    projectionRevision,
+  });
   const proof = Proof.make(Object.freeze({}));
   verified.set(proof, {
     ...fixture,
     browseCategory,
     browseChild,
     catalog: new WeakRef(catalog),
+    maximumProof,
+    privateFactsProof,
     revision: projectionRevision,
+    scope,
   });
-  return proof;
+  return { privateFactsProof, questionsProof: proof };
 }, Effect.withTracerEnabled(false));

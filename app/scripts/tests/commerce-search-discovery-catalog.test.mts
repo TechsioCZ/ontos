@@ -639,7 +639,7 @@ describe('Guest Czech ranking', () => {
           expect(calls[start + offset]?.body).toStrictEqual({
             evidenceRefs,
             expectedRevision: 0,
-            facts: { name },
+            facts: locale === 'cs-CZ' ? { description: 'Zinkovník', name } : { name },
             locale,
             productRef,
             reason,
@@ -729,6 +729,15 @@ describe('Guest Czech ranking', () => {
     }),
   );
 });
+
+const expectedLimitFacts = (name: string, index: number) => {
+  if (index === 5) {
+    return { name };
+  }
+  const description =
+    index === 3 ? 'GLAZE-RED-671 5901234123457 stěna židle lampa dětský stůl televizorů Yellow Zinkovník' : 'Zinkovník';
+  return { description, name };
+};
 
 describe('Guest Czech result limit', () => {
   const products = discoveryLimitCorpus.products.map((name, index) =>
@@ -1114,10 +1123,7 @@ describe('Guest Czech result limit', () => {
         expect(calls[updateAt - 2]?.body).toStrictEqual({
           evidenceRefs,
           expectedRevision: 0,
-          facts:
-            index === 3
-              ? { description: 'GLAZE-RED-671 5901234123457 stěna židle lampa dětský stůl televizorů Yellow', name }
-              : { name },
+          facts: expectedLimitFacts(name, index),
           locale: 'cs-CZ',
           productRef: currentRef,
           reason,

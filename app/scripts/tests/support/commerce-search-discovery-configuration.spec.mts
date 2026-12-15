@@ -182,7 +182,14 @@ export const exerciseRefusal = (deployment?: string, projectionRevision?: string
       productsOnlyProof,
       refusedPolicyProof,
     }).pipe(Effect.provideService(HttpClient.HttpClient, groupClient(true)));
-    return { configurationProof, groupsProof, policyIsolationProof, productsOnlyProof, refusedPolicyProof };
+    return {
+      configurationProof,
+      groupsProof,
+      policyIsolationProof,
+      productsOnlyProof,
+      rankingConfiguration: access,
+      refusedPolicyProof,
+    };
   });
   return { calls, definitionRef, run };
 };

@@ -5,7 +5,11 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
-import { runDiscoveryQuestions } from '../../integration/support/commerce-search-discovery-questions.mts';
+import type { DiscoveryMaximumActivation } from '../../integration/support/commerce-search-discovery-configuration.mts';
+import {
+  isDiscoveryQuestionScope,
+  runDiscoveryQuestions,
+} from '../../integration/support/commerce-search-discovery-questions.mts';
 import { axis, red } from './commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import { attributionReader, catalog, exactSku, title } from './commerce-search-discovery-retail.spec.mts';
@@ -63,6 +67,9 @@ const matrix = (child: string): { category?: string; query?: string; route: stri
   { category: browseCategory, query: syntheticQuery, route: routes[0] },
   ...['MODRÁ', 'MODRA'].flatMap((query) => routes.map((route) => ({ query, route }))),
   ...rankings.flatMap(({ query }) => routes.map((route) => ({ query, route }))),
+  ...['Redakčníkartotéka', 'ARCHIVEX92741', 'zirkonelka'].flatMap((query) =>
+    routes.slice(1).map((route) => ({ query, route })),
+  ),
 ];
 const attributed = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
 const ready = { items: [], state: 'ready' };
@@ -110,6 +117,15 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
   return productReply(route, items, items.length);
 };
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+interface QuestionHost {
+  readonly composition: { readonly revision: string };
+  readonly tenants: {
+    readonly first: Pick<
+      Parameters<typeof runDiscoveryQuestions>[0],
+      'tenantId' | 'marketId' | 'legalEntityId' | 'storefrontAppId'
+    >;
+  };
+}
 export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
   projectionRevision: string,
   change: (
@@ -121,6 +137,8 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
   ) => Reply,
   child: string = browseChild,
   refused?: 'before' | 'after',
+  host?: QuestionHost,
+  maximumProof?: DiscoveryMaximumActivation,
 ) {
   const remaining = matrix(child);
   const seen = new Set<string>();
@@ -178,7 +196,7 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       );
     }),
   );
-  const tenantId = randomUUID();
+  const tenantId = host?.tenants.first.tenantId ?? randomUUID();
   const checks: number[] = [];
   const admin = attributionReader((params) => {
     checks.push(seen.size);
@@ -198,20 +216,42 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
     admin,
     browseCategory,
     browseChild: child,
+    compositionRevision: host?.composition.revision ?? randomUUID(),
+    draftRevisionId: groupFixture.content.draftRevisionId,
     dualVariantId,
     gtinVariantId,
-    legalEntityId: randomUUID(),
-    marketId: randomUUID(),
+    legalEntityId: host?.tenants.first.legalEntityId ?? randomUUID(),
+    marketId: host?.tenants.first.marketId ?? randomUUID(),
     projectionRevision,
     redVariantId: axis.redVariantId,
-    storefrontAppId: randomUUID(),
+    storefrontAppId: host?.tenants.first.storefrontAppId ?? randomUUID(),
     tenantId,
   };
-  const proof = yield* runDiscoveryQuestions(input).pipe(Effect.provideService(HttpClient.HttpClient, client));
+  const { questionsProof: proof } = yield* runDiscoveryQuestions(input, maximumProof).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+  );
   expect(remaining).toStrictEqual([]);
   expect(checks).toStrictEqual([0, 48]);
+  expect(isDiscoveryQuestionScope(proof, input, maximumProof)).toBe(true);
+  for (const field of [
+    'tenantId',
+    'legalEntityId',
+    'marketId',
+    'storefrontAppId',
+    'compositionRevision',
+    'draftRevisionId',
+  ]) {
+    expect(isDiscoveryQuestionScope(proof, { ...input, [field]: randomUUID() }, maximumProof)).toBe(false);
+  }
+  if (maximumProof !== undefined) {
+    expect(isDiscoveryQuestionScope(proof, input)).toBe(false);
+    expect(isDiscoveryQuestionScope(proof, input, { ...maximumProof })).toBe(false);
+  }
   return proof;
 });
 
-export const questionObservations = (projectionRevision: string) =>
-  observeQuestions(projectionRevision, (_route, _query, reply) => reply);
+export const questionObservations = (
+  projectionRevision: string,
+  host?: QuestionHost,
+  maximumProof?: DiscoveryMaximumActivation,
+) => observeQuestions(projectionRevision, (_route, _query, reply) => reply, browseChild, undefined, host, maximumProof);

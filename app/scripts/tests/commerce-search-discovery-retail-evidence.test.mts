@@ -17,6 +17,7 @@ const fixture = {
   legalEntityId: randomUUID(),
   limitProductIds: Array.from({ length: 6 }, () => randomUUID()),
   marketId: randomUUID(),
+  maximumProductIds: Array.from({ length: 14 }, () => randomUUID()),
   partyId: randomUUID(),
   principalId: randomUUID(),
   profileId: randomUUID(),
@@ -86,6 +87,7 @@ const rows = [randomUUID(), randomUUID(), randomUUID()].flatMap((issuance) =>
       fixture.deniedProductId,
       ...fixture.limitProductIds,
       ...fixture.rankingProductIds,
+      ...fixture.maximumProductIds,
       fixture.inventoryProductId,
     ].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
@@ -116,8 +118,8 @@ const rows = [randomUUID(), randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all sixteen products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(96);
+it('requires all thirty products at matching and release for each identified search', () => {
+  expect(rows).toHaveLength(180);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -137,16 +139,17 @@ it('requires all sixteen products at matching and release for each identified se
   ).toBe(false);
 });
 
-it('rejects fifteen-product rosters and aliases or substitutions for either added Product', () => {
+it('rejects twenty-nine-product rosters and aliases or substitutions for either added Product', () => {
   for (const key of ['deniedProductId', 'inventoryProductId'] as const) {
     const shorter = rows.filter((row) => row.request.productRef.resourceId !== fixture[key]);
-    expect(shorter).toHaveLength(90);
+    expect(shorter).toHaveLength(174);
     expect(hasDiscoveryRetailDisclosure(fixture, shorter)).toBe(false);
     for (const alias of [
       catalog.hidden,
       catalog.permitted,
       ...fixture.limitProductIds,
       ...fixture.rankingProductIds,
+      ...fixture.maximumProductIds,
       key === 'deniedProductId' ? fixture.inventoryProductId : fixture.deniedProductId,
       randomUUID(),
     ]) {
@@ -155,13 +158,14 @@ it('rejects fifteen-product rosters and aliases or substitutions for either adde
   }
 });
 
-it('requires six distinct limit controls and six separate ranking products', () => {
-  for (const key of ['limitProductIds', 'rankingProductIds'] as const) {
+it('requires six limit, six ranking and fourteen maximum products without aliases', () => {
+  for (const key of ['limitProductIds', 'rankingProductIds', 'maximumProductIds'] as const) {
     const products = fixture[key];
     const shorter = products.slice(0, -1);
     for (const ids of [
       shorter,
       [...shorter, catalog.permitted],
+      [...shorter, ...fixture.rankingProductIds.slice(0, 1)],
       [...shorter, ...products.slice(0, 1)],
       [...products, randomUUID()],
     ]) {

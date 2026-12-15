@@ -5,6 +5,7 @@ import {
   StorefrontRegistryTenantIdSchema,
 } from '../../../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
 import { Effect, Redacted, Schema } from 'effect';
+import type { HttpClient } from 'effect/http';
 
 import { AttributeDefinitionRefSchema } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
 import type { AttributeDefinitionRef } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
@@ -117,8 +118,18 @@ const policies = {
     variantPolicy: 'BROAD_PRODUCT',
   },
   productsOnly,
+  relevanceOrder: { ...productsOnly, defaultSort: 'RELEVANCE' },
+  titleOrder: { ...productsOnly, defaultSort: 'TITLE_ASC' },
 } as const;
-const generations = { contentField: 0, defaults: 1, maximum: 0, private: 3, productsOnly: 2 } as const;
+const generations = {
+  contentField: 0,
+  defaults: 1,
+  maximum: 0,
+  private: 3,
+  productsOnly: 2,
+  relevanceOrder: 4,
+  titleOrder: 3,
+} as const;
 interface Prior {
   readonly activationId: string;
   readonly optionsRevisionId: string;
@@ -127,7 +138,7 @@ interface Prior {
 }
 type ReadyDraft =
   | { readonly policy: 'contentField' | 'maximum'; readonly prior?: never }
-  | { readonly policy: 'defaults' | 'productsOnly'; readonly prior: Prior };
+  | { readonly policy: 'defaults' | 'productsOnly' | 'titleOrder' | 'relevanceOrder'; readonly prior: Prior };
 const publish = 'activate-storefront-search-configuration';
 const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   input: ActivationAccess,
@@ -151,7 +162,8 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       { baseUrl, compositionRevision, idempotencyKey: randomUUID() },
     ] as const;
   });
-  const expectedDraftVersion = draft.policy === 'private' ? 4 : generation;
+  // The lexicon edit and the refused private draft advance the draft without advancing the generation.
+  const expectedDraftVersion = { ...generations, private: 4, relevanceOrder: 6, titleOrder: 5 }[draft.policy];
   const save = 'save-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
@@ -453,4 +465,26 @@ export const rejectDiscoveryPrivatePolicy = Effect.fn('Discovery.rejectPrivatePo
   const proof = RefusedPolicyProof.make(Object.freeze({}));
   refusals.set(proof, configurationProof);
   return proof;
+});
+
+export const observeDiscoveryTitleOrder = Effect.fn('Discovery.observeTitleOrder')(function* observeTitleOrder(
+  input: DiscoveryConfigurationAccess & {
+    readonly configurationProof: DiscoveryConfigurationProof;
+    readonly refusedPolicyProof: DiscoveryRefusedPolicyProof;
+  },
+  observe: Effect.Effect<void, Error, HttpClient.HttpClient>,
+) {
+  const prior = receipts.get(input.configurationProof);
+  if (
+    !prior ||
+    !matches(prior, input.groupsProof, input) ||
+    !isDiscoveryRefusedPolicyProof(input.refusedPolicyProof, input.configurationProof)
+  ) {
+    return yield* unexpected('ranking policy prerequisites');
+  }
+  const title = yield* activateReady(input, { policy: 'titleOrder', prior });
+  const result = yield* Effect.result(observe);
+  const restored = yield* activateReady(input, { policy: 'relevanceOrder', prior: title });
+  yield* Effect.fromResult(result);
+  return () => createHash('sha256').update(title.revision).update(restored.revision).digest('hex');
 });

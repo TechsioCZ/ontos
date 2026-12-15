@@ -17,7 +17,11 @@ import {
   AssortmentVisibilityRequestSchema,
   CatalogProductRefSchema,
 } from '../../../verticals/assortment/shared/domain/decision-contracts.ts';
-import { discoveryLimitCorpus, discoveryRankingCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryLimitCorpus,
+  discoveryMaximumCorpus,
+  discoveryRankingCorpus,
+} from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface RetailDisclosureInput {
@@ -30,6 +34,7 @@ interface RetailDisclosureInput {
   readonly legalEntityId: string;
   readonly limitProductIds: readonly string[];
   readonly marketId: string;
+  readonly maximumProductIds: readonly string[];
   readonly partyId: string;
   readonly principalId: string;
   readonly profileId: string;
@@ -47,7 +52,11 @@ const Disclosure = Schema.Struct({
   registration: uuid,
   request: AssortmentVisibilityRequestSchema,
 });
-const productCount = discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 4;
+const productCount =
+  discoveryLimitCorpus.products.length +
+  discoveryRankingCorpus.products.length +
+  discoveryMaximumCorpus.products.length +
+  4;
 const searchCount = 3;
 const rowCount = searchCount * 2 * productCount;
 const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
@@ -185,6 +194,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
     [input.inventoryProductId, 'ELIGIBLE'],
     ...input.limitProductIds.map((id, index) => [id, index === 1 ? 'INELIGIBLE' : 'ELIGIBLE'] as const),
     ...input.rankingProductIds.map((id) => [id, 'ELIGIBLE'] as const),
+    ...input.maximumProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     [input.catalog.hidden, 'INELIGIBLE'],
     [input.deniedProductId, 'INELIGIBLE'],
   ]);
@@ -192,6 +202,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
     decisions === undefined ||
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
     input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
+    input.maximumProductIds.length !== discoveryMaximumCorpus.products.length ||
     expected.size !== productCount
   ) {
     return false;

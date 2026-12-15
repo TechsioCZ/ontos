@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { isDiscoveryRankingProof } from '../integration/support/commerce-search-discovery-ranking.mts';
+import {
+  discoveryRankingRevision,
+  isDiscoveryRankingProof,
+} from '../integration/support/commerce-search-discovery-ranking.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import { rankingProductIds, relevance, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
@@ -13,8 +16,8 @@ const token = 'offline-category-bearer';
 const { catalog, limitProductIds } = groupFixture;
 const projectionRevision = `${randomUUID()}:2:4:0`;
 const fixture = Effect.gen(function* fixture() {
-  const { configurationProof, groupsProof, productsOnlyProof } = yield* exerciseRefusal(undefined, projectionRevision)
-    .run;
+  const { configurationProof, groupsProof, productsOnlyProof, rankingConfiguration, refusedPolicyProof } =
+    yield* exerciseRefusal(undefined, projectionRevision).run;
   return {
     catalog,
     configurationProof,
@@ -22,7 +25,9 @@ const fixture = Effect.gen(function* fixture() {
     limitProductIds,
     productsOnlyProof,
     projectionRevision,
+    rankingConfiguration,
     rankingProductIds,
+    refusedPolicyProof,
   };
 });
 const reject = (input: Parameters<typeof runRanking>[0], at: number, change: (reply: Reply) => Reply) =>
@@ -46,6 +51,8 @@ describe('D24 ranking discovery across storefront routes', () => {
       const proof = yield* runRanking(input);
       expect(Reflect.ownKeys(proof)).toStrictEqual([]);
       expect(isDiscoveryRankingProof(proof, input)).toBe(true);
+      expect(discoveryRankingRevision(proof, input)).toMatch(/^[a-f0-9]{64}$/u);
+      expect(discoveryRankingRevision({ ...proof }, input)).toBeNull();
       expect(isDiscoveryRankingProof({ ...proof }, input)).toBe(false);
       for (const patch of [
         { catalog: { ...catalog } },
@@ -57,9 +64,14 @@ describe('D24 ranking discovery across storefront routes', () => {
         { productsOnlyProof: other.productsOnlyProof },
       ]) {
         expect(isDiscoveryRankingProof(proof, { ...input, ...patch })).toBe(false);
+        expect(discoveryRankingRevision(proof, { ...input, ...patch })).toBeNull();
       }
       for (const patch of [
         { groupsProof: { ...input.groupsProof } },
+        { rankingConfiguration: other.rankingConfiguration },
+        { rankingConfiguration: { ...input.rankingConfiguration, tenantId: randomUUID() } },
+        { refusedPolicyProof: other.refusedPolicyProof },
+        { refusedPolicyProof: { ...input.refusedPolicyProof } },
         { rankingProductIds: rankingProductIds.slice(1) },
         { rankingProductIds: [rankingProductIds[1], ...rankingProductIds.slice(1)] },
         { rankingProductIds: [limitProductIds[0], ...rankingProductIds.slice(1)] },
@@ -80,6 +92,12 @@ describe('D24 ranking discovery across storefront routes', () => {
         [3, [...relevance]],
         [4, [second, first, exact, typo, morphology, synonym]],
         [5, swapped],
+        [6, [...relevance]],
+        [6, [synonym, morphology, typo, exact, second, first]],
+        [7, [synonym, morphology, typo, exact, first, second]],
+        [8, [second, first, exact, typo, morphology, synonym]],
+        [9, [...relevance]],
+        [10, [synonym, morphology, typo, exact, first, second]],
         [0, [exact, first, first, morphology, synonym, typo]],
         [5, [exact, first, { ...second, productId: randomUUID() }, morphology, synonym, typo]],
         [0, [{ ...exact, matches: first.matches }, first, second, morphology, synonym, typo]],
@@ -98,6 +116,15 @@ describe('D24 ranking discovery across storefront routes', () => {
         ],
       ] as const) {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items: [...items] } }));
+      }
+      for (const [at, sort] of [
+        [6, 'RELEVANCE'],
+        [7, 'TITLE_ASC'],
+        [8, 'TITLE_ASC'],
+        [9, 'TITLE_DESC'],
+        [10, 'TITLE_ASC'],
+      ] as const) {
+        yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, sort } }));
       }
       yield* reject(input, 0, (reply) => ({ ...reply, body: { ...reply.body, total: 5 } }));
       yield* reject(input, 1, (reply) => ({

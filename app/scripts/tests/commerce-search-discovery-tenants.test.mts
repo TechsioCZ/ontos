@@ -198,6 +198,34 @@ describe('D24 tenant isolation across storefront activation', () => {
       }
     }),
   );
+  it.effect('rejects disabled groups, incorrect totals and truncated or reordered tenant B suggestions', () =>
+    Effect.gen(function* groups() {
+      const input = yield* fixture;
+      const amber = { ...title, name: 'Kameninová sada jantarová - hrnek', productId: second.productIds[0] };
+      const copper = { ...title, name: 'Kameninová sada měděná', productId: second.productIds[1] };
+      for (const patch of [
+        { categories: { state: 'disabled' } },
+        { content: { state: 'disabled' } },
+        { products: { items: [copper, amber], total: 1 } },
+        { products: { items: [copper, copper], total: 2 } },
+        { products: { items: [copper, title], total: 2 } },
+      ] as const) {
+        yield* reject(input, 48, (reply) => ({ ...reply, body: { ...reply.body, ...patch } }));
+      }
+      const categories = { group: 'CATEGORIES', items: [] };
+      const content = { group: 'CONTENT', items: [] };
+      const products = { group: 'PRODUCTS', items: [copper, amber] };
+      for (const changedGroups of [
+        [products],
+        [products, content, categories],
+        [products, categories, content, content],
+        [{ ...products, items: [copper] }, categories, content],
+        [{ ...products, items: [amber, copper] }, categories, content],
+      ]) {
+        yield* reject(input, 49, (reply) => ({ ...reply, body: { ...reply.body, groups: changedGroups } }));
+      }
+    }),
+  );
   it.effect('requires two valid, distinct and stable Guest policy epochs from the owner', () =>
     Effect.gen(function* visibility() {
       const input = yield* fixture;
@@ -225,7 +253,7 @@ describe('D24 tenant isolation across storefront activation', () => {
               (index) => (index === boundary ? invalid : Effect.succeed([a, b] as const)),
             ),
           );
-          expect(calls).toBe(boundary === 0 ? 36 : 48);
+          expect(calls).toBe(boundary === 0 ? 36 : 50);
         }
       }
       for (const after of [

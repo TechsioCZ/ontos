@@ -51,7 +51,6 @@ const requests = [
   { ...continuation, query: 'Horní hrnek' },
   continuation,
   question,
-  { ...question, cursor: `${cursor.slice(0, -1)}5` },
   { locale: 'cs-CZ', query: 'Horní hrnek' },
   { locale: 'cs-CZ', query: 'NATIVE-MUG-CS-001' },
 ];
@@ -69,7 +68,6 @@ const localizedRequests = [
   { ...fresh, locale: 'en-US' },
   { ...question, locale: 'en-US' },
   { locale: 'en-US', query: 'NATIVE-MUG-CS-001' },
-  ...requests.slice(6),
 ];
 const localeResponses: readonly (Schema.JsonObject | undefined)[] = [
   { ...page(6), items: page(1).items },
@@ -86,8 +84,9 @@ const orderedRequests = [
   orderedQuestion,
   orderedContinuation,
   { ...orderedQuestion, cursor: secondToken },
-  ...requests.slice(6),
   orderedContinuation,
+  ...requests.slice(6),
+  { ...orderedQuestion, cursor: secondToken },
   orderedQuestion,
   ...Array.from({ length: 3 }, () => ({ ...question, sort: 'TITLE_ASC' })),
 ];
@@ -151,7 +150,7 @@ const journey = (
   const ordered = localized === 'order';
   const ordinaryRequests = localized === true ? localizedRequests : requests;
   const expectedRequests = ordered ? orderedRequests : ordinaryRequests;
-  const ordinaryRefusals = localized === true ? [7, 10] : [6];
+  const ordinaryRefusals = localized === true ? [7] : [];
   const refusals = ordered ? [9, 12] : ordinaryRefusals;
   let calls = 0;
   const client = HttpClient.make((request, url) =>
@@ -361,7 +360,8 @@ describe('Guest discovery cursor', () => {
       const finish = yield* startDiscoveryOrder(proof).pipe(provide);
       expect(count()).toBe(9);
       const detail = yield* detailJourney(input.projectionRevision).run;
-      const other = yield* journey();
+      const other = yield* journey(undefined, undefined, 'order');
+      yield* startDiscoveryOrder(other.proof).pipe(other.provide);
       const unrelated = yield* other.revoke(detail);
       yield* Effect.flip(finish(unrelated).pipe(provide));
       expect(count()).toBe(9);
@@ -466,8 +466,8 @@ describe('Guest discovery cursor', () => {
       expect(isDiscoveryLocaleProof({ ...receipt }, proof, englishRevision)).toBe(false);
       expect(isDiscoveryLocaleProof(receipt, other.proof, englishRevision)).toBe(false);
       expect(isDiscoveryLocaleProof(receipt, proof, randomUUID())).toBe(false);
-      yield* revoke(yield* detailJourney(input.projectionRevision).run);
-      expect(count()).toBe(13);
+      yield* Effect.flip(revoke(yield* detailJourney(input.projectionRevision).run));
+      expect(count()).toBe(10);
     }),
   );
   it.effect('rejects forged cursors and identical lane identities before sending requests', () =>
@@ -571,16 +571,17 @@ describe('Guest discovery cursor', () => {
       expect(isDiscoveryCursorProof(proof, catalog, projectionRevision, { ...configurationProof })).toBe(false);
     }),
   );
-  it.effect('replays the activated cursor and binds both empty searches to the exact detail journey', () =>
+  it.effect('replays the first ordered cursor and binds both empty searches to the exact detail journey', () =>
     Effect.gen(function* verify() {
-      const { count, proof, revoke } = yield* journey();
+      const { count, proof, provide, revoke } = yield* journey(undefined, undefined, 'order');
+      yield* startDiscoveryOrder(proof).pipe(provide);
       const detail = yield* detailJourney(input.projectionRevision).run;
       const other = yield* detailJourney('other').run;
       yield* Effect.flip(revoke(other));
       yield* Effect.flip(revoke({ ...detail }));
-      expect(count()).toBe(6);
-      const receipt = yield* revoke(detail);
       expect(count()).toBe(9);
+      const receipt = yield* revoke(detail);
+      expect(count()).toBe(12);
       expect(Reflect.ownKeys(receipt)).toStrictEqual([]);
       expect(isDiscoveryRevocationProof(receipt, proof, detail)).toBe(true);
       expect(isDiscoveryRevocationProof({ ...receipt }, proof, detail)).toBe(false);
@@ -588,24 +589,30 @@ describe('Guest discovery cursor', () => {
       expect(isDiscoveryRevocationProof(receipt, proof, other)).toBe(false);
     }),
   );
-  it.effect.each([6, 7, 8])('rejects 503 even with the expected body at step %i', (step) =>
+  it.effect.each([9, 10, 11])('rejects 503 even with the expected body at step %i', (step) =>
     Effect.gen(function* verify() {
-      const { revoke } = yield* journey(undefined, step);
+      const { proof, provide, revoke } = yield* journey(undefined, step, 'order');
+      yield* startDiscoveryOrder(proof).pipe(provide);
       const error = yield* Effect.flip(revoke(yield* detailJourney(input.projectionRevision).run));
       expect(error.message).toBe(invalid);
     }),
   );
-  it.effect.each([6, 7, 8])('rejects generic conflicts and nonempty response metadata at step %i', (step) =>
+  it.effect.each([9, 10, 11])('rejects generic conflicts and nonempty response metadata at step %i', (step) =>
     Effect.gen(function* verify() {
-      const { revoke } = yield* journey((index, _, body) => {
-        if (index !== step) {
-          return body;
-        }
-        if (step === 6) {
-          return { ...body, code: 'CONFLICT' };
-        }
-        return step === 7 ? { ...body, total: 0 } : { ...body, nextCursor: cursor };
-      });
+      const { proof, provide, revoke } = yield* journey(
+        (index, _, body) => {
+          if (index !== step) {
+            return body;
+          }
+          if (step === 9) {
+            return { ...body, code: 'CONFLICT' };
+          }
+          return step === 10 ? { ...body, total: 0 } : { ...body, nextCursor: cursor };
+        },
+        undefined,
+        'order',
+      );
+      yield* startDiscoveryOrder(proof).pipe(provide);
       const error = yield* Effect.flip(revoke(yield* detailJourney(input.projectionRevision).run));
       expect(error.message).toBe(invalid);
     }),

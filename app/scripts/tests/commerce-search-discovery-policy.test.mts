@@ -13,6 +13,7 @@ import {
 } from '../../verticals/commerce-market-catalog/shared/action-contracts.ts';
 import {
   discoveryLimitCorpus,
+  discoveryMaximumCorpus,
   discoveryRankingCorpus,
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
@@ -26,13 +27,20 @@ const unexpectedReplacement = 'unexpected replacement';
 const duplicateReceipts = 'duplicate policy receipts';
 const catalogModule = 'commerce.catalog';
 const tenantId = randomUUID();
-const seedRequestCount = 2 + 2 * (4 + discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length);
+const seedRequestCount =
+  2 +
+  2 *
+    (4 +
+      discoveryLimitCorpus.products.length +
+      discoveryRankingCorpus.products.length +
+      discoveryMaximumCorpus.products.length);
 const fixture = {
   compositionRevision: 'a'.repeat(64),
   deniedProductId: randomUUID(),
   hiddenProductId: randomUUID(),
   legalEntityId: randomUUID(),
   limitProductIds: discoveryLimitCorpus.products.map(() => randomUUID()),
+  maximumProductIds: discoveryMaximumCorpus.products.map(() => randomUUID()),
   ownerBaseUrl: (appId: string) => `https://fixture.invalid/${appId}-api`,
   permittedProductId: randomUUID(),
   rankingProductIds: discoveryRankingCorpus.products.map(() => randomUUID()),
@@ -86,6 +94,7 @@ const exercise = (
   const permitted = policyReceipt(ownerTenant);
   const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
   const rankings = fixture.rankingProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
+  const maximum = fixture.maximumProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
   const retail = policyReceipt(ownerTenant);
   const first = policyReceipt(ownerTenant);
   const second = policyReceipt(ownerTenant);
@@ -143,7 +152,7 @@ const exercise = (
     if (path !== createRule && path !== createBinding) {
       return new Response(null, { status: 404 });
     }
-    const receipt = [hidden, permitted, ...limits, ...rankings, denied, retail, first, second][
+    const receipt = [hidden, permitted, ...limits, ...rankings, ...maximum, denied, retail, first, second][
       requests.filter((call) => call.path === path).length - 1
     ];
     if (!receipt) {
@@ -171,6 +180,7 @@ const exercise = (
     lastLimit,
     lastRanking,
     limits,
+    maximum,
     permitted,
     provideOwner,
     rankings,
@@ -374,9 +384,11 @@ describe('Guest Czech Mug owner policy', () => {
 
   it.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
     Effect.gen(function* installPolicy() {
-      const { definitionRevisionRef, denied, hidden, limits, permitted, rankings, requests, retail, seed } = exercise();
+      const { definitionRevisionRef, denied, hidden, limits, maximum, permitted, rankings, requests, retail, seed } =
+        exercise();
       expect(limits).toHaveLength(6);
       expect(rankings).toHaveLength(6);
+      expect(maximum).toHaveLength(14);
       const receipts = yield* seed;
       expect(receipts).toMatchObject({ hidden, permitted });
       const marketRef = ref(market, 'market', receipts.marketId);
@@ -388,7 +400,7 @@ describe('Guest Czech Mug owner policy', () => {
       const policies = [
         { effect: 'DENY', productId: fixture.hiddenProductId, ...hidden },
         { effect: 'ALLOW', productId: fixture.permittedProductId, ...permitted },
-        ...[...limits, ...rankings].map((control) => ({ ...control, effect: 'ALLOW' })),
+        ...[...limits, ...rankings, ...maximum].map((control) => ({ ...control, effect: 'ALLOW' })),
         { effect: 'DENY', productId: fixture.deniedProductId, ...denied },
         { effect: 'DENY', productId: retailProductId, ...retail },
       ];
@@ -475,6 +487,7 @@ describe('Guest Czech Mug owner policy', () => {
         fixture.permittedProductId,
         ...fixture.limitProductIds,
         ...fixture.rankingProductIds,
+        ...fixture.maximumProductIds,
         fixture.retailProfileId,
         marketId,
         lastRanking.rule.stableRuleRef.resourceId,
@@ -717,6 +730,7 @@ describe('Guest Czech Mug owner policy', () => {
         fixture.storefrontRegistrationId,
         ...fixture.limitProductIds,
         ...fixture.rankingProductIds,
+        ...fixture.maximumProductIds,
         fixture.permittedProductId,
         fixture.hiddenProductId,
         fixture.deniedProductId,
@@ -736,10 +750,10 @@ describe('Guest Czech Mug owner policy', () => {
             signBuyer: unexpectedAuthorization,
           }).pipe(Effect.provide(discoveryOwnerActionLayer)),
         );
-        expect(failure.message).toContain('15 distinct Products');
+        expect(failure.message).toContain('29 distinct Products');
       }
       const duplicate = randomUUID();
-      for (const key of ['limitProductIds', 'rankingProductIds'] as const) {
+      for (const key of ['limitProductIds', 'rankingProductIds', 'maximumProductIds'] as const) {
         const shorter = fixture[key].slice(0, -1);
         for (const ids of [
           shorter,
@@ -758,7 +772,7 @@ describe('Guest Czech Mug owner policy', () => {
               signBuyer: unexpectedAuthorization,
             }).pipe(Effect.provide(discoveryOwnerActionLayer)),
           );
-          expect(failure.message).toContain('15 distinct Products');
+          expect(failure.message).toContain('29 distinct Products');
         }
       }
     }),

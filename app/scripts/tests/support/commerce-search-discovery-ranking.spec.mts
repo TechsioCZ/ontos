@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { Effect, Match, Schema } from 'effect';
-import { HttpClient, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOwnerActionLayer } from '../../integration/support/commerce-search-discovery-owner-facts.mts';
 import { verifyDiscoveryRanking } from '../../integration/support/commerce-search-discovery-ranking.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
@@ -34,6 +35,9 @@ const products = (items: readonly (typeof exact)[], sort?: string) => ({
   payload: sort === undefined ? query : { ...query, sort },
   route: 'product-searches',
 });
+const ascending = [synonym, morphology, typo, exact, first, second];
+const descending = [first, second, exact, typo, morphology, synonym];
+const configured = { ...products(ascending, 'TITLE_ASC'), payload: query };
 const questions: { body: Reply['body']; payload: Schema.JsonObject; route: string }[] = [
   products(relevance),
   {
@@ -51,8 +55,13 @@ const questions: { body: Reply['body']; payload: Schema.JsonObject; route: strin
     payload: query,
     route: 'search-suggestions',
   },
-  products([synonym, morphology, typo, exact, first, second], 'TITLE_ASC'),
-  products([first, second, exact, typo, morphology, synonym], 'TITLE_DESC'),
+  products(ascending, 'TITLE_ASC'),
+  products(descending, 'TITLE_DESC'),
+  products(relevance),
+  configured,
+  products(relevance, 'RELEVANCE'),
+  products(descending, 'TITLE_DESC'),
+  configured,
   products(relevance),
 ];
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
@@ -62,9 +71,59 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
   change: (index: number, reply: Reply) => Reply = (_index, reply) => reply,
 ) {
   const seen = new Set<string>();
+  const { storefrontAppId } = input.rankingConfiguration;
+  const target = { kind: 'STOREFRONT', storefrontAppId };
+  const actions = (['TITLE_ASC', 'RELEVANCE'] as const).flatMap((defaultSort, index) => {
+    const revisionId = randomUUID();
+    const validationId = randomUUID();
+    const expectedGeneration = 3 + index;
+    const options = {
+      autocompleteLimits: { categories: 0, content: 0, products: 1 },
+      defaultSort,
+      fullSearch: { categories: false, content: false },
+      priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+      variantPolicy: 'BROAD_PRODUCT',
+    };
+    return [
+      {
+        action: 'save-search-configuration-draft',
+        body: { expectedDraftVersion: 5 + index, options: [{ ...target, options }], target },
+        reply: { draftVersion: 6 + index, revisionId },
+      },
+      {
+        action: 'validate-search-configuration',
+        body: { expectedGeneration, revisionId, target },
+        reply: {
+          observedGeneration: expectedGeneration,
+          outcome: 'READY',
+          problems: [],
+          revisionId,
+          validationId,
+          warnings: [],
+        },
+      },
+      {
+        action: 'activate-storefront-search-configuration',
+        body: { expectedGeneration, operation: { kind: 'ACTIVATE', revisionId, validationId }, storefrontAppId },
+        reply: { activationId: randomUUID(), generation: expectedGeneration + 1, revisionId },
+      },
+    ];
+  });
+  const provideFetch = Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+    const request = new Request(url, init);
+    const next = actions.shift();
+    if (!next) {
+      throw new Error('Unexpected ranking policy request');
+    }
+    expect(request.url).toBe(`https://fixture.invalid/commerce-search-api/commerce-search/actions/${next.action}`);
+    expect(decode(await request.text())).toStrictEqual(next.body);
+    return Response.json(next.reply);
+  });
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const index = seen.size;
+      const expectedBeforeRestore = index < 10 ? 3 : 0;
+      expect(actions.length).toBe(index < 6 ? 6 : expectedBeforeRestore);
       const question = questions[index];
       if (!question) {
         return yield* Effect.die('Repeated ranking question');
@@ -102,7 +161,7 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
     ...input,
     bearer: groupFixture.bearer,
     d24BaseUrl: groupFixture.d24BaseUrl,
-  }).pipe(provide);
+  }).pipe(provide, Effect.provide(discoveryOwnerActionLayer), provideFetch);
   expect(seen.size).toBe(questions.length);
   return proof;
 });

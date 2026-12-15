@@ -78,6 +78,7 @@ import {
   discoveryFormerSku,
   discoveryInventory,
   discoveryLimitCorpus,
+  discoveryMaximumCorpus,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoverySecondCorpus,
@@ -1050,13 +1051,24 @@ export const seedDiscoverySecondCatalog = Effect.fn('Discovery.seedSecondCatalog
   } as const;
 });
 
+export const seedDiscoveryMaximumProducts = Effect.fn('Discovery.seedMaximumProducts')(function* seedMaximumProducts(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  const { products } = yield* createDistinctProducts(access, discoveryMaximumCorpus.products);
+  for (const [index, product] of products.entries()) {
+    yield* activateMug(act, product, `Zincware ${index + 101}`);
+  }
+  return { maximumProductIds: Object.freeze(products.map(({ productRef }) => productRef.resourceId)) };
+});
+
 export const seedDiscoveryRankingProducts = Effect.fn('Discovery.seedRankingProducts')(function* seedRankingProducts(
   access: DiscoveryCatalogAccess,
 ) {
   const act = catalogActions(access);
   const { products } = yield* createDistinctProducts(access, discoveryRankingCorpus.products);
   for (const [index, product] of products.entries()) {
-    yield* activateMug(act, product, `Table cover ${index + 1}`);
+    yield* activateMug(act, product, `Table cover ${index + 1}`, discoveryMaximumCorpus.query);
   }
   const [known] = products;
   if (!known) {
@@ -1122,8 +1134,8 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     }
     const description =
       index === 3
-        ? `${discoveryAxisSku} ${discoveryVariantGtin} stěna židle lampa dětský stůl televizorů Yellow`
-        : undefined;
+        ? `${discoveryAxisSku} ${discoveryVariantGtin} stěna židle lampa dětský stůl televizorů Yellow ${discoveryMaximumCorpus.query}`
+        : discoveryMaximumCorpus.query;
     yield* activateMug(act, draft, englishTitle, description);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);

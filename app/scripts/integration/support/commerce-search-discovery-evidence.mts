@@ -98,7 +98,7 @@ import {
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import { isDiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
 import type { DiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
-import { isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
+import { discoveryRankingRevision, isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import { isDiscoveryRetailProof, isDiscoverySubjectProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
@@ -335,6 +335,7 @@ type DiscoveryJourney = TenantObservation &
     readonly hiddenProof: DiscoveryHiddenProof;
     readonly lexicalProof: DiscoveryLexicalProof;
     readonly maximumPolicyProof: DiscoveryMaximumPolicyProof;
+    readonly maximumProductIds: readonly string[];
     readonly omissionProof: DiscoveryOmissionProof;
     readonly orderProof: DiscoveryOrderProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
@@ -474,7 +475,16 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (RelevanceObservation &
         BrowseObservation &
         DualMatchObservation &
-        Pick<DiscoveryJourney, 'composition' | 'groupsProof' | 'tenants' | 'questionsProof' | 'maximumPolicyProof'> & {
+        Pick<
+          DiscoveryJourney,
+          | 'composition'
+          | 'groupsProof'
+          | 'tenants'
+          | 'questionsProof'
+          | 'maximumPolicyProof'
+          | 'maximumProductIds'
+          | 'rankingProductIds'
+        > & {
           readonly scenario: 'maximum';
         })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
@@ -717,8 +727,22 @@ const usesCompatibilityProof = (input: DiscoveryAnswers) =>
 const usesCursorProof = (input: DiscoveryAnswers) =>
   input.scenario === 'cursor' || input.scenario === 'revoked' || input.scenario === 'order';
 
+const rankingConfiguration = (
+  input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' | 'ranking' }>,
+) => {
+  const initial = discoveryConfigurationRevision(
+    input.configurationProof,
+    input.groupsProof,
+    input.composition.revision,
+  );
+  const changes = discoveryRankingRevision(input.rankingProof, input);
+  return initial === null || changes === null
+    ? null
+    : createHash('sha256').update(initial).update(changes).digest('hex');
+};
+
 const fieldsetConfiguration = (input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' }>) => {
-  const first = discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision);
+  const first = rankingConfiguration(input);
   const second = discoveryFieldsetRevision(input.fieldsetProof, input);
   return first === null || second === null ? null : createHash('sha256').update(`a:${first}:b:${second}`).digest('hex');
 };
@@ -729,6 +753,9 @@ const isMembershipAnswer = (input: DiscoveryAnswers) =>
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'maximum') {
     return discoveryMaximumPolicyRevision(input.maximumPolicyProof, input);
+  }
+  if (input.scenario === 'ranking') {
+    return rankingConfiguration(input);
   }
   if (input.scenario === 'fieldset') {
     return fieldsetConfiguration(input);
@@ -743,7 +770,6 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     return activated !== null && input.scenario === 'defaultMembership' ? input.composition.revision : activated;
   }
   return input.scenario === 'productsOnly' ||
-    input.scenario === 'ranking' ||
     isRecoveryAnswer(input) ||
     isTenantAnswer(input) ||
     isLexicalAnswer(input) ||
@@ -994,7 +1020,7 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
     if (!isDiscoveryRankingProof(input.rankingProof, input)) {
       return yield* rejected();
     }
-    return { caseCount: 6, observations: { httpStatus: 200, total: 6 } };
+    return { caseCount: 11, observations: { httpStatus: 200, total: 6 } };
   }
   if (isMembershipAnswer(input)) {
     if (!isDiscoveryMembershipProof(input)) {
@@ -1062,10 +1088,10 @@ const verifySafeRelevance = Effect.fnUntraced(function* verifySafeRelevance(
   ) {
     return yield* rejected();
   }
-  // Tenant and denied-title probes (48), Guest/Retail/Guest rankings (3), private facts (6),
+  // Tenant and denied-title probes (50), Guest/Retail/Guest rankings (3), private facts (6),
   // Content lifecycle (12), impossible red + large under both policies (2), and code controls.
   const caseCount =
-    48 + 3 + 6 + 12 + 2 + discoveryQuestionCounts.normalizedSku + discoveryQuestionCounts.attributedGtin;
+    50 + 3 + 6 + 12 + 2 + discoveryQuestionCounts.normalizedSku + discoveryQuestionCounts.attributedGtin;
   return { caseCount, observations: {} };
 });
 
@@ -1094,9 +1120,9 @@ const verifyTenantAnswers = Effect.fnUntraced(function* verifyTenantAnswers(
       if (!isDiscoveryMembershipProof(input) || !isDiscoveryRankingProof(input.rankingProof, input)) {
         return yield* rejected();
       }
-      // Tenant probes (36), B field and publication controls (10), both sets of facets (20),
-      // explicit ordering and ties (6), and paired Full/Suggest bounds before and after A (12).
-      return { caseCount: 84, observations: {} };
+      // Tenant probes (36), B field, publication and reverse group controls (12), both sets of facets (20),
+      // activated ordering and ties (11), and paired Full/Suggest bounds before and after A (12).
+      return { caseCount: 91, observations: {} };
     }
     // Both tenants before and after the same activation: 36 isolation and cursor probes,
     // plus browse, compatible SKU and conflicting SKU under each matching policy.

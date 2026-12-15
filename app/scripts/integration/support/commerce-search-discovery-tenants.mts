@@ -146,11 +146,11 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
       ),
     ),
   );
-  const ask = Effect.fnUntraced(function* ask(
+  const exchange = Effect.fnUntraced(function* exchange(
+    route: 'product-searches' | 'searches' | 'search-suggestions',
     side: 'first' | 'second',
     request: { readonly cursor?: string; readonly locale: string; readonly query: string },
-    expected: ReturnType<typeof listing> | 'restart',
-    more = false,
+    expectedStatus: 200 | 409,
   ) {
     const sent = randomUUID();
     correlations.add(sent);
@@ -158,7 +158,7 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     const bearer = Redacted.value(side === 'first' ? input.bearer : input.secondBearer);
     const response = yield* HttpBody.json(request).pipe(
       Effect.flatMap((body) =>
-        HttpClient.post(`${input.d24BaseUrl}/storefront/v1/product-searches`, {
+        HttpClient.post(`${input.d24BaseUrl}/storefront/v1/${route}`, {
           body,
           headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
         }),
@@ -168,12 +168,12 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     );
     const { headers, status } = response;
     const received = headers['x-correlation-id'];
-    const restart = expected === 'restart';
     const fields = Object.values(headers).map(normalize);
     if (
-      status !== (restart ? 409 : 200) ||
+      status !== expectedStatus ||
       headers['cache-control'] !== 'no-store' ||
-      headers['content-type']?.split(';')[0] !== (restart ? 'application/problem+json' : 'application/json') ||
+      headers['content-type']?.split(';')[0] !==
+        (expectedStatus === 409 ? 'application/problem+json' : 'application/json') ||
       Object.keys(headers).some((key) => !allowed.has(key)) ||
       !isCorrelation(received) ||
       correlations.has(normalize(received)) ||
@@ -198,6 +198,16 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     if ([...secrets].some((secret) => wire.split(secret).length > decoded.split(secret).length)) {
       return yield* Effect.fail(failure());
     }
+    return { answer, received };
+  });
+  const ask = Effect.fnUntraced(function* ask(
+    side: 'first' | 'second',
+    request: { readonly cursor?: string; readonly locale: string; readonly query: string },
+    expected: ReturnType<typeof listing> | 'restart',
+    more = false,
+  ) {
+    const restart = expected === 'restart';
+    const { answer, received } = yield* exchange('product-searches', side, request, restart ? 409 : 200);
     const next = answer['nextCursor'];
     const target = restart ? conflict(received) : expected;
     if (!isDeepStrictEqual(answer, more === true ? { ...target, nextCursor: next } : target)) {
@@ -272,6 +282,34 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     ] as const) {
       yield* ask('first', request, own);
       yield* ask('second', request, other);
+    }
+    const request = czech(discoveryLimitCorpus.query);
+    const { answer: full } = yield* exchange('searches', 'second', request, 200);
+    const products = discoverySecondCorpus.products.map((name, index) => title(name, second.productIds[index]));
+    // Full determines relevance order; Suggest must preserve that exact two-hit prefix.
+    const items = [products, products.toReversed()].find((hits) =>
+      isDeepStrictEqual(full, {
+        categories: { items: [], state: 'ready' },
+        content: { items: [], state: 'ready' },
+        products: { items: hits, total: 2 },
+        state: 'results',
+      }),
+    );
+    if (items === undefined) {
+      return yield* Effect.fail(failure());
+    }
+    const { answer: suggest } = yield* exchange('search-suggestions', 'second', request, 200);
+    if (
+      !isDeepStrictEqual(suggest, {
+        groups: [
+          { group: 'PRODUCTS', items },
+          { group: 'CATEGORIES', items: [] },
+          { group: 'CONTENT', items: [] },
+        ],
+        state: 'suggestions',
+      })
+    ) {
+      return yield* Effect.fail(failure());
     }
     if (!isDeepStrictEqual(expectedEpochs, yield* visibility)) {
       return yield* Effect.fail(failure());

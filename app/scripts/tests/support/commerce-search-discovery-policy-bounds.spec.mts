@@ -1,11 +1,21 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { axis, broad } from './commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
+import { rankingProductIds } from './commerce-search-discovery-ranking.spec.mts';
 
+const listingRoute = 'product-searches';
+const maximumQuery = { locale: 'cs-CZ', query: 'Zinkovník' };
+export const maximumProductIds = Array.from({ length: 14 }, () => randomUUID());
+const titles = maximumProductIds.map((productId, index) => ({
+  matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+  name: `Zinkovník ${101 + index}`,
+  productId,
+}));
 const query = { locale: 'cs-CZ', query: 'Kameninová sada' };
 const { categories, content, products } = limitHits;
 const ranked = products.toSorted((left, right) => {
@@ -14,14 +24,31 @@ const ranked = products.toSorted((left, right) => {
   }
   return left.name < right.name ? -1 : 1;
 });
+const description = (name: string, productId: string) => ({
+  matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
+  name,
+  productId,
+});
+const descriptions = [
+  ...ranked
+    .filter(({ productId }) => productId !== groupFixture.limitProductIds[5])
+    .map(({ name, productId }) => description(name, productId)),
+  description('Potah desky', rankingProductIds[4]),
+  description('Potah na stůl', rankingProductIds[3]),
+  description('Potah stoku', rankingProductIds[5]),
+  description('Potah stolu', rankingProductIds[0]),
+  description('Potah stolu bílý', rankingProductIds[2]),
+  description('Potah stolu bílý', rankingProductIds[1]),
+];
 const listing = (sort: 'TITLE_ASC' | 'TITLE_DESC', order: readonly number[]) => ({
   items: order.map((index) => products[index]),
   sort,
   state: 'results',
   total: 6,
 });
-export const boundsReplies = (mode: 'default' | 'maximum') =>
-  [
+export const boundsReplies = (mode: 'default' | 'maximum') => {
+  const eligible = mode === 'default' ? [...titles, ...descriptions] : [...descriptions, ...titles];
+  return [
     listing('TITLE_ASC', [0, 2, 5, 1, 3, 4]),
     listing('TITLE_DESC', [4, 3, 1, 5, 2, 0]),
     {
@@ -38,20 +65,58 @@ export const boundsReplies = (mode: 'default' | 'maximum') =>
       ],
       state: 'suggestions',
     },
+    {
+      items: eligible.slice(0, 24),
+      nextCursor: `v1.test.${randomBytes(12).toString('base64url')}.${randomBytes(32).toString('base64url')}`,
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 25,
+    },
+    { items: eligible.slice(24), sort: 'RELEVANCE', state: 'results', total: 25 },
+    {
+      groups: [
+        { group: 'PRODUCTS', items: eligible.slice(0, mode === 'default' ? 5 : 24) },
+        { group: 'CATEGORIES', items: [] },
+        { group: 'CONTENT', items: [] },
+      ],
+      state: 'suggestions',
+    },
+    {
+      items: mode === 'default' ? [] : [broad],
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: mode === 'default' ? 0 : 1,
+    },
   ] as const;
+};
 
-const requests = [
-  ['product-searches', { ...query, sort: 'TITLE_ASC' }],
-  ['product-searches', { ...query, sort: 'TITLE_DESC' }],
-  ['searches', query],
-  ['search-suggestions', query],
-] as const;
+const requestsFor = (cursor: string) =>
+  [
+    [listingRoute, { ...query, sort: 'TITLE_ASC' }],
+    [listingRoute, { ...query, sort: 'TITLE_DESC' }],
+    ['searches', query],
+    ['search-suggestions', query],
+    [listingRoute, { ...maximumQuery, limit: 24 }],
+    [listingRoute, { ...maximumQuery, cursor, limit: 24 }],
+    ['search-suggestions', maximumQuery],
+    [
+      listingRoute,
+      {
+        filters: {
+          attributes: [{ attributeId: axis.attributeId, values: [{ kind: 'controlled', valueId: axis.blueId }] }],
+        },
+        locale: 'cs-CZ',
+        query: 'GLAZE-RED-671',
+      },
+    ],
+  ] as const;
 export const policyBoundsClient = (
   mode: 'default' | 'maximum',
   override?: { at: number; body: object },
   calls: string[] = [],
+  replies = boundsReplies(mode),
 ) => {
-  const replies = boundsReplies(mode);
+  const requests = requestsFor(replies[4].nextCursor);
   return HttpClient.make((request, url) => {
     const index = calls.length;
     const expected = requests[index];

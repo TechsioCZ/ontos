@@ -79,6 +79,30 @@ const guest = [
   ...en('hidden'),
   ...en('private'),
 ];
+const payload = { locale: set.locale, query: set.query };
+const items = [copper, amber];
+const groups = [
+  {
+    body: {
+      categories: { items: [], state: 'ready' },
+      content: { items: [], state: 'ready' },
+      products: { items, total: 2 },
+      state: 'results',
+    },
+    payload,
+  },
+  {
+    body: {
+      groups: [
+        { group: 'PRODUCTS', items },
+        { group: 'CATEGORIES', items: [] },
+        { group: 'CONTENT', items: [] },
+      ],
+      state: 'suggestions',
+    },
+    payload,
+  },
+] as const;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 type Input = Omit<
   Parameters<typeof startDiscoveryTenants>[0],
@@ -91,7 +115,7 @@ export const runTenants = Effect.fnUntraced(function* runTenants(
   secondBearer: Redacted.Redacted = Redacted.make('offline-second-bearer'),
   observe?: (index: number) => Effect.Effect<readonly [string, string], Error>,
 ) {
-  const questions = [...phase(false), ...phase(true), ...guest];
+  const questions = [...phase(false), ...phase(true), ...guest, ...groups];
   const seen = new Set<string>();
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
@@ -100,10 +124,11 @@ export const runTenants = Effect.fnUntraced(function* runTenants(
       if (question === undefined) {
         return yield* Effect.die('Unexpected tenant question');
       }
-      expect(url.href).toBe('https://storefront.invalid/storefront/v1/product-searches');
+      const route = ['searches', 'search-suggestions'][index - 48] ?? 'product-searches';
+      expect(url.href).toBe(`https://storefront.invalid/storefront/v1/${route}`);
       expect(request.method).toBe('POST');
       expect(request.headers['authorization']).toBe(
-        index % 2 === 0 ? 'Bearer offline-category-bearer' : 'Bearer offline-second-bearer',
+        index < 48 && index % 2 === 0 ? 'Bearer offline-category-bearer' : 'Bearer offline-second-bearer',
       );
       expect(request.headers['ontos-channel']).toBe('B2C');
       expect(request.headers['ontos-customer-session']).toBeUndefined();
@@ -137,7 +162,7 @@ export const runTenants = Effect.fnUntraced(function* runTenants(
   const epochs = [randomUUID(), randomUUID()] as const;
   let observations = 0;
   const observeGuestVisibility = Effect.suspend(() => {
-    expect(seen.size).toBe([36, 48][observations]);
+    expect(seen.size).toBe([36, 50][observations]);
     const index = observations;
     observations += 1;
     return observe ? observe(index) : Effect.succeed(epochs);
@@ -151,10 +176,10 @@ export const runTenants = Effect.fnUntraced(function* runTenants(
   }).pipe(provide);
   expect(seen.size).toBe(18);
   const proof = yield* finish({ configurationProof, productsOnlyProof }).pipe(provide);
-  expect(seen.size).toBe(48);
+  expect(seen.size).toBe(50);
   expect(observations).toBe(2);
   expect(yield* Effect.isFailure(finish({ configurationProof, productsOnlyProof }).pipe(provide))).toBe(true);
-  expect(seen.size).toBe(48);
+  expect(seen.size).toBe(50);
   expect(observations).toBe(2);
   return proof;
 });

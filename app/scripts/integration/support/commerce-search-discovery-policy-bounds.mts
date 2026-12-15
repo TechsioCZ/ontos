@@ -1,31 +1,54 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect, Option, Redacted, Schema } from 'effect';
-import { HttpBody, HttpClient } from 'effect/http';
+import { Array as Arr, Effect, Equivalence, Option, Order, Schema } from 'effect';
+import { normalize, policyExchange } from './commerce-search-discovery-policy-exchange.mts';
 
 import {
+  STOREFRONT_SEARCH_PAGE_MAXIMUM,
+  StorefrontProductSearchResponseSchema,
+} from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import {
+  discoveryAxisSku,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryMaximumCorpus,
   discoveryPrivateFacts,
+  discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
+import { attributeFilter, validAxisIds } from './commerce-search-discovery-axis.mts';
+import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import type { runDiscoveryGroups } from './commerce-search-discovery-groups.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 
 type Input = Pick<
   Parameters<typeof runDiscoveryGroups>[0],
   'bearer' | 'catalog' | 'content' | 'd24BaseUrl' | 'limitCategoryIds' | 'limitProductIds' | 'projectionRevision'
->;
+> & {
+  readonly axis: DiscoveryAxis;
+  readonly maximumProductIds: readonly string[];
+  readonly rankingProductIds: readonly string[];
+};
 const ModeSchema = Schema.Literals(['default', 'maximum']);
 type Mode = typeof ModeSchema.Type;
 const distinct = (ids: readonly string[], size: number) =>
   ids.length === size && new Set(ids).size === size && ids.every((id) => id.length > 0);
 const {
-  1: { intent },
+  1: { exactSku, intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
 const { categories, content, products, query } = discoveryLimitCorpus;
 const locale = intent.languageTag;
+export const policyBoundsExchangeCount = 8;
+const limit = STOREFRONT_SEARCH_PAGE_MAXIMUM;
+const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' });
+const opaqueCursor = /^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u;
+const issued = new WeakMap<Input, Set<string>>();
+const listingRoute = 'product-searches';
+const description = (name: string, productId: string) => ({
+  matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
+  name,
+  productId,
+});
 const questions = (input: Input, mode: Mode) => {
   const product = (index: 0 | 1 | 2 | 3 | 4 | 5) => ({
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
@@ -47,8 +70,30 @@ const questions = (input: Input, mode: Mode) => {
   const listing = (sort: 'TITLE_ASC' | 'TITLE_DESC') => ({
     answer: { items: sort === 'TITLE_ASC' ? ascending : ascending.toReversed(), sort, state: 'results', total },
     body: { ...body, sort },
-    route: 'product-searches',
+    route: listingRoute,
   });
+  const maximumBody = { locale, query: discoveryMaximumCorpus.query };
+  const titles = discoveryMaximumCorpus.products.map((name, index) => ({
+    matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+    name,
+    productId: input.maximumProductIds[index],
+  }));
+  const descriptions = [
+    ...Arr.zipWith(products.slice(0, 5), input.limitProductIds, description),
+    ...Arr.zipWith(discoveryRankingCorpus.products, input.rankingProductIds, description),
+  ].toSorted(Order.Struct({ name: Order.String, productId: Order.String }));
+  // One direct slot: A beats D by default. At equal weights K and P precede Z in C order.
+  const eligible = mode === 'default' ? [...titles, ...descriptions] : [...descriptions, ...titles];
+  const conflicting =
+    mode === 'default'
+      ? []
+      : [
+          {
+            matches: exactSku.codeMatches,
+            name: products[5],
+            productId: input.axis.productId,
+          },
+        ];
   return [
     listing('TITLE_ASC'),
     listing('TITLE_DESC'),
@@ -65,7 +110,7 @@ const questions = (input: Input, mode: Mode) => {
     {
       answer: {
         groups: [
-          { group: 'PRODUCTS', items: items.slice(0, mode === 'default' ? 5 : 24) },
+          { group: 'PRODUCTS', items: items.slice(0, mode === 'default' ? 5 : 6) },
           { group: 'CATEGORIES', items: categoryHits.slice(0, 2) },
           { group: 'CONTENT', items: contentHits.slice(0, 2) },
         ],
@@ -74,23 +119,70 @@ const questions = (input: Input, mode: Mode) => {
       body,
       route: 'search-suggestions',
     },
-  ];
+    {
+      answer: { items: eligible.slice(0, limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      body: { ...maximumBody, limit },
+      page: 'first',
+      route: listingRoute,
+    },
+    {
+      answer: { items: eligible.slice(limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      body: { ...maximumBody, limit },
+      page: 'last',
+      route: listingRoute,
+    },
+    {
+      answer: {
+        groups: [
+          { group: 'PRODUCTS', items: eligible.slice(0, mode === 'default' ? 5 : 24) },
+          { group: 'CATEGORIES', items: [] },
+          { group: 'CONTENT', items: [] },
+        ],
+        state: 'suggestions',
+      },
+      body: maximumBody,
+      route: 'search-suggestions',
+    },
+    {
+      answer: { items: conflicting, sort: 'RELEVANCE', state: 'results', total: conflicting.length },
+      body: {
+        filters: { attributes: [attributeFilter(input.axis.attributeId, [input.axis.blueId])] },
+        locale,
+        query: discoveryAxisSku,
+      },
+      route: listingRoute,
+    },
+  ] as const satisfies { readonly length: typeof policyBoundsExchangeCount } & readonly unknown[];
 };
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
-const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
-const normalize = (value: string) => value.normalize('NFC').toLowerCase();
-const allowed = new Set([
-  'cache-control',
-  'content-type',
-  'content-length',
-  'content-encoding',
-  'connection',
-  'date',
-  'keep-alive',
-  'transfer-encoding',
-  'vary',
-  'x-correlation-id',
-]);
+const validCorpus = (input: Input, mode: Mode) => {
+  const { catalog, limitCategoryIds, limitProductIds, projectionRevision } = input;
+  const publications = input.content.limits;
+  const owners = [
+    ...limitProductIds,
+    ...input.rankingProductIds,
+    ...input.maximumProductIds,
+    catalog.permitted,
+    catalog.hidden,
+  ];
+  return (
+    Schema.is(ModeSchema)(mode) &&
+    servingRevision(projectionRevision) &&
+    validAxisIds(input.axis, limitProductIds) &&
+    distinct(input.maximumProductIds, discoveryMaximumCorpus.products.length) &&
+    distinct(input.rankingProductIds, discoveryRankingCorpus.products.length) &&
+    new Set(owners).size === owners.length &&
+    distinct(limitProductIds, products.length) &&
+    distinct(limitCategoryIds, categories.length) &&
+    distinct(
+      publications.map(({ contentId }) => contentId),
+      content.length,
+    ) &&
+    Arr.makeEquivalence(Equivalence.String)(
+      publications.map(({ useKey }) => useKey),
+      content.map(({ useKey }) => useKey),
+    )
+  );
+};
 export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBounds')(function* observePolicyBounds(
   input: Input,
   mode: Mode,
@@ -98,23 +190,13 @@ export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBo
   const { catalog, d24BaseUrl, limitCategoryIds, limitProductIds, projectionRevision } = input;
   const lane = projectionRevision.split(':')[0] ?? projectionRevision;
   const publications = input.content.limits;
-  if (
-    !Schema.is(ModeSchema)(mode) ||
-    !servingRevision(projectionRevision) ||
-    !distinct(limitProductIds, products.length) ||
-    !distinct(limitCategoryIds, categories.length) ||
-    !distinct(
-      publications.map(({ contentId }) => contentId),
-      content.length,
-    ) ||
-    publications.some(({ useKey }, index) => useKey !== content[index]?.useKey)
-  ) {
+  if (!validCorpus(input, mode)) {
     return yield* Effect.fail(new Error('D24 policy bounds: invalid publication or corpus'));
   }
-  const bearer = Redacted.value(input.bearer);
   const secrets = [
-    bearer,
     catalog.hidden,
+    input.axis.redVariantId,
+    input.axis.blueVariantId,
     catalog.hiddenVariant,
     catalog.permitted,
     catalog.permittedVariant,
@@ -129,6 +211,10 @@ export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBo
   ].map(normalize);
   const headerSecrets = [
     ...secrets,
+    ...input.maximumProductIds,
+    ...discoveryMaximumCorpus.products,
+    ...input.rankingProductIds,
+    ...discoveryRankingCorpus.products,
     ...limitProductIds,
     ...limitCategoryIds,
     ...products,
@@ -136,45 +222,33 @@ export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBo
     ...content.flatMap(({ title, useKey }) => [title, useKey]),
     ...publications.map(({ contentId }) => contentId),
   ].map(normalize);
-  const correlations = new Set<string>();
-  for (const [index, { answer, body: request, route }] of questions(input, mode).entries()) {
-    const sent = randomUUID();
-    correlations.add(sent);
+  const exchange = policyExchange(d24BaseUrl, input.bearer, secrets, headerSecrets);
+  const seen = issued.get(input) ?? new Set<string>();
+  issued.set(input, seen);
+  let cursor: string | undefined;
+  for (const [index, question] of questions(input, mode).entries()) {
+    const { answer, body: payload, route } = question;
+    const page = 'page' in question ? question.page : undefined;
+    const request = page === 'last' && cursor !== undefined ? { ...payload, cursor } : payload;
+    const actual = yield* exchange(route, request, `D24 policy bounds ${mode} ${index} ${route}`);
     const failure = (reason: string) => new Error(`D24 policy bounds ${mode} ${index} ${route}: ${reason}`);
-    const response = yield* HttpBody.json(request).pipe(
-      Effect.flatMap((body) =>
-        HttpClient.post(`${d24BaseUrl}/storefront/v1/${route}`, {
-          body,
-          headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
-        }),
-      ),
-      Effect.withTracerEnabled(false),
-      Effect.mapError(() => failure('transport failure')),
-    );
-    const { headers, status } = response;
-    const received = headers['x-correlation-id'];
-    const fields = Object.values(headers).map(normalize);
-    if (
-      status !== 200 ||
-      headers['cache-control'] !== 'no-store' ||
-      headers['content-type']?.split(';')[0] !== 'application/json' ||
-      Object.keys(headers).some((key) => !allowed.has(key)) ||
-      !isCorrelation(received) ||
-      correlations.has(received.toLowerCase()) ||
-      headerSecrets.some((secret) => fields.some((field) => field.includes(secret)))
-    ) {
-      return yield* Effect.fail(failure('invalid headers or status'));
+    if (page === 'first') {
+      const listing = Option.getOrUndefined(decodeListing(actual));
+      const next = listing?.state === 'results' ? listing.nextCursor : undefined;
+      if (
+        next === undefined ||
+        !opaqueCursor.test(next) ||
+        seen.has(next) ||
+        secrets.some((secret) => normalize(next).includes(secret))
+      ) {
+        return yield* Effect.fail(failure('invalid continuation'));
+      }
+      cursor = next;
+      seen.add(next);
+      headerSecrets.push(normalize(next));
     }
-    correlations.add(received.toLowerCase());
-    const text = yield* response.text.pipe(
-      Effect.withTracerEnabled(false),
-      Effect.mapError(() => failure('unreadable answer')),
-    );
-    const normalized = normalize(text);
-    if (
-      secrets.some((secret) => normalized.includes(secret)) ||
-      !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer)
-    ) {
+    const expected = page === 'first' ? { ...answer, nextCursor: cursor } : answer;
+    if (!isDeepStrictEqual(actual, expected)) {
       return yield* Effect.fail(failure('unexpected public answer'));
     }
   }

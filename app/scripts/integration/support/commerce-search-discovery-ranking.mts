@@ -1,9 +1,14 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect, Option, Redacted, Schema } from 'effect';
-import { HttpBody, HttpClient } from 'effect/http';
+import type { Redacted } from 'effect';
+import { Effect, Schema } from 'effect';
+import { normalize, policyExchange } from './commerce-search-discovery-policy-exchange.mts';
 
+import { observeDiscoveryTitleOrder } from './commerce-search-discovery-configuration.mts';
+import type {
+  DiscoveryConfigurationAccess,
+  DiscoveryRefusedPolicyProof,
+} from './commerce-search-discovery-configuration.mts';
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
@@ -17,14 +22,15 @@ type Receipt = Parameters<typeof isDiscoveryMembershipProof>[0] & { readonly ran
 interface Input extends Receipt {
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
+  readonly rankingConfiguration: DiscoveryConfigurationAccess;
+  readonly refusedPolicyProof: DiscoveryRefusedPolicyProof;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRankingProof'));
 export type DiscoveryRankingProof = typeof Proof.Type;
-const receipts = new WeakMap<object, Receipt>();
-export const isDiscoveryRankingProof = (proof: typeof Schema.Unknown.Type, input: Receipt) => {
+const receipts = new WeakMap<object, Receipt & { readonly activationRevision: () => string }>();
+export const discoveryRankingRevision = (proof: typeof Schema.Unknown.Type, input: Receipt): string | null => {
   const saved = Schema.is(Proof)(proof) ? receipts.get(proof) : undefined;
-  return (
-    saved !== undefined &&
+  return saved !== undefined &&
     saved.catalog === input.catalog &&
     saved.groupsProof === input.groupsProof &&
     saved.configurationProof === input.configurationProof &&
@@ -32,8 +38,11 @@ export const isDiscoveryRankingProof = (proof: typeof Schema.Unknown.Type, input
     saved.projectionRevision === input.projectionRevision &&
     isDeepStrictEqual(saved.limitProductIds, input.limitProductIds) &&
     isDeepStrictEqual(saved.rankingProductIds, input.rankingProductIds)
-  );
+    ? saved.activationRevision()
+    : null;
 };
+export const isDiscoveryRankingProof = (proof: typeof Schema.Unknown.Type, input: Receipt) =>
+  discoveryRankingRevision(proof, input) !== null;
 const {
   1: { intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
@@ -57,44 +66,44 @@ const questions = (ids: typeof RankingIds.Type) => {
   const items = [exact, ...tied, morphology, synonym, typo];
   const total = products.length;
   const body = { locale: intent.languageTag, query };
-  const listing = (ordered: typeof items, sort?: 'TITLE_ASC' | 'TITLE_DESC') => ({
-    answer: { items: ordered, sort: sort ?? 'RELEVANCE', state: 'results', total },
+  const listing = (
+    ordered: typeof items,
+    sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'RELEVANCE',
+    applied = sort ?? 'RELEVANCE',
+  ) => ({
+    answer: { items: ordered, sort: applied, state: 'results', total },
     body: sort === undefined ? body : { ...body, sort },
     route: 'product-searches',
   });
   const disabled = { state: 'disabled' };
-  return [
-    listing(items),
-    {
-      answer: { categories: disabled, content: disabled, products: { items, total }, state: 'results' },
-      body,
-      route: 'searches',
-    },
-    {
-      answer: { groups: [{ group: 'PRODUCTS', items: [exact] }], state: 'suggestions' },
-      body,
-      route: 'search-suggestions',
-    },
-    listing([synonym, morphology, typo, exact, ...tied], 'TITLE_ASC'),
-    listing([...tied, exact, typo, morphology, synonym], 'TITLE_DESC'),
-    listing(items),
-  ];
+  const ascending = [synonym, morphology, typo, exact, ...tied];
+  const descending = [...tied, exact, typo, morphology, synonym];
+  return {
+    before: [
+      listing(items),
+      {
+        answer: { categories: disabled, content: disabled, products: { items, total }, state: 'results' },
+        body,
+        route: 'searches',
+      },
+      {
+        answer: { groups: [{ group: 'PRODUCTS', items: [exact] }], state: 'suggestions' },
+        body,
+        route: 'search-suggestions',
+      },
+      listing(ascending, 'TITLE_ASC'),
+      listing(descending, 'TITLE_DESC'),
+      listing(items),
+    ],
+    configured: [
+      listing(ascending, undefined, 'TITLE_ASC'),
+      listing(items, 'RELEVANCE'),
+      listing(descending, 'TITLE_DESC'),
+      listing(ascending, undefined, 'TITLE_ASC'),
+    ],
+    restored: [listing(items)],
+  };
 };
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
-const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
-const normalize = (value: string) => value.normalize('NFC').toLowerCase();
-const allowed = new Set([
-  'cache-control',
-  'content-type',
-  'content-length',
-  'content-encoding',
-  'connection',
-  'date',
-  'keep-alive',
-  'transfer-encoding',
-  'vary',
-  'x-correlation-id',
-]);
 export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(function* verifyRanking(input: Input) {
   const { catalog, configurationProof, d24BaseUrl, groupsProof, productsOnlyProof, projectionRevision } = input;
   const limitProductIds = [...input.limitProductIds];
@@ -118,6 +127,7 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
     lane,
   ]);
   if (
+    input.rankingConfiguration.groupsProof !== groupsProof ||
     !servingRevision(projectionRevision) ||
     !isDiscoveryMembershipProof(receipt) ||
     !Schema.is(RankingIds)(rankingProductIds) ||
@@ -126,9 +136,7 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
   ) {
     return yield* Effect.fail(new Error('D24 ranking: invalid publication or activation'));
   }
-  const bearer = Redacted.value(input.bearer);
   const secrets = [
-    bearer,
     catalog.hidden,
     catalog.hiddenVariant,
     catalog.permittedVariant,
@@ -140,49 +148,24 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
     lane,
   ].map(normalize);
   const headerSecrets = [...secrets, ...rankingProductIds];
-  const correlations = new Set<string>();
-  for (const [index, { answer, body: request, route }] of questions(rankingProductIds).entries()) {
-    const sent = randomUUID();
-    correlations.add(sent);
-    const failure = (reason: string) => new Error(`D24 ranking ${index} ${route}: ${reason}`);
-    const response = yield* HttpBody.json(request).pipe(
-      Effect.flatMap((body) =>
-        HttpClient.post(`${d24BaseUrl}/storefront/v1/${route}`, {
-          body,
-          headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', 'x-correlation-id': sent },
-        }),
-      ),
-      Effect.withTracerEnabled(false),
-      Effect.mapError(() => failure('transport failure')),
-    );
-    const { headers, status } = response;
-    const received = headers['x-correlation-id'];
-    const fields = Object.values(headers).map(normalize);
-    if (
-      status !== 200 ||
-      headers['cache-control'] !== 'no-store' ||
-      headers['content-type']?.split(';')[0] !== 'application/json' ||
-      Object.keys(headers).some((key) => !allowed.has(key)) ||
-      !isCorrelation(received) ||
-      correlations.has(received.toLowerCase()) ||
-      headerSecrets.some((secret) => fields.some((field) => field.includes(secret)))
-    ) {
-      return yield* Effect.fail(failure('invalid headers or status'));
+  const exchange = policyExchange(d24BaseUrl, input.bearer, secrets, headerSecrets);
+  const { before, configured, restored } = questions(rankingProductIds);
+  const ask = Effect.fnUntraced(function* ask(batch: typeof before) {
+    for (const [index, { answer, body: request, route }] of batch.entries()) {
+      const actual = yield* exchange(route, request, `D24 ranking ${index} ${route}`);
+      if (!isDeepStrictEqual(actual, answer)) {
+        return yield* Effect.fail(new Error(`D24 ranking ${index} ${route}: unexpected public answer`));
+      }
     }
-    correlations.add(received.toLowerCase());
-    const text = yield* response.text.pipe(
-      Effect.withTracerEnabled(false),
-      Effect.mapError(() => failure('unreadable answer')),
-    );
-    const normalized = normalize(text);
-    if (
-      secrets.some((secret) => normalized.includes(secret)) ||
-      !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer)
-    ) {
-      return yield* Effect.fail(failure('unexpected public answer'));
-    }
-  }
+    return yield* Effect.void;
+  });
+  yield* ask(before);
+  const activationRevision = yield* observeDiscoveryTitleOrder(
+    { ...input.rankingConfiguration, configurationProof, refusedPolicyProof: input.refusedPolicyProof },
+    ask(configured),
+  );
+  yield* ask(restored);
   const proof = Proof.make(Object.freeze({}));
-  receipts.set(proof, receipt);
+  receipts.set(proof, { ...receipt, activationRevision });
   return proof;
 });

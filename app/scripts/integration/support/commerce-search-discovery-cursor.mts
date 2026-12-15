@@ -339,6 +339,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     const expected = { ...listing(offset), facets, total: products.length };
     return matchesAxisListing(body, nextCursor === undefined ? expected : { ...expected, nextCursor });
   };
+  let revocationCursor: string | undefined;
   const startOrder = Effect.gen(function* startOrder() {
     const advance = Effect.fnUntraced(function* advance(offset: number, cursor?: string) {
       const body = yield* ask(query, 200, cursor, ordered);
@@ -349,13 +350,18 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       privateValues.add(next);
       return next;
     });
+    if (revocationCursor !== undefined) {
+      return yield* Effect.fail(failure());
+    }
     const first = yield* advance(0);
     const second = yield* advance(2, first);
     if (!ready(yield* ask(query, 200, second, ordered), 4)) {
       return yield* Effect.fail(failure());
     }
+    // Both tokens continued successfully after ranking restoration. Replay each only once.
+    revocationCursor = first;
     return Effect.gen(function* replayOrder() {
-      yield* ask(query, 409, first, ordered);
+      yield* ask(query, 409, second, ordered);
       const fresh = yield* ask(query, 200, undefined, ordered);
       if (!isDeepStrictEqual(fresh, { ...listing(0), facets: { state: 'unavailable' } })) {
         yield* Effect.fail(failure());
@@ -430,15 +436,19 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       }
     });
     const checkRevocation = Effect.gen(function* checkRevocation() {
+      if (revocationCursor === undefined) {
+        return yield* Effect.fail(failure());
+      }
       privateValues.add(facts.title.query);
       privateValues.add(facts.exactSku.query);
-      yield* ask(query, 409, fresh.cursor);
+      yield* ask(query, 409, revocationCursor, ordered);
       for (const text of [facts.title.query, facts.exactSku.query]) {
         const body = yield* ask(text, 200, undefined, {});
         if (!isDeepStrictEqual(body, { items: [], sort: 'RELEVANCE', state: 'results' })) {
           yield* Effect.fail(failure());
         }
       }
+      return yield* Effect.void;
     });
     const proof = CursorProof.make(Object.freeze({}));
     verified.set(proof, {

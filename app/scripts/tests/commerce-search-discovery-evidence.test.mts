@@ -6,7 +6,7 @@ import {
   makeModuleContractFixture,
   makePublishedApplicationCompositionSnapshotFixture,
 } from '@app/core-runtime/testing/module-contract';
-import { ConfigProvider, Effect, FileSystem, Path, Redacted } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Path, Redacted, Ref } from 'effect';
 import { HttpClient } from 'effect/http';
 import { ChildProcessSpawner } from 'effect/process';
 import { TestConsole } from 'effect/testing';
@@ -82,7 +82,8 @@ import { runFieldset } from './commerce-search-discovery-fieldset.spec.mts';
 import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { verifyDiscoveryMaximum } from '../integration/support/commerce-search-discovery-maximum.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
-import { policyBoundsClient } from './support/commerce-search-discovery-policy-bounds.spec.mts';
+import { policyBoundsExchangeCount } from '../integration/support/commerce-search-discovery-policy-bounds.mts';
+import { maximumProductIds, policyBoundsClient } from './support/commerce-search-discovery-policy-bounds.spec.mts';
 import { exerciseRefusal, maximumFetch } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
 import { runTenants, tenants } from './support/commerce-search-discovery-tenants.spec.mts';
@@ -246,6 +247,7 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     fieldsetProof: yield* runFieldset({ ...host, ...groups, ...controls, tenants: pair }),
     hiddenProof: yield* runHidden({ ...host, ...groups, axis, tenants: pair }),
     lexicalProof,
+    maximumProductIds,
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
     rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
@@ -256,18 +258,21 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   };
 });
 
-const maximumObservation = (
+const maximumObservation = Effect.fnUntraced(function* maximumObservation(
   host: Effect.Success<ReturnType<typeof input>> & Effect.Success<ReturnType<typeof observations>>,
   questionsProof: Effect.Success<ReturnType<typeof questionObservations>>,
-  reuse = false,
-) => {
+  stale?: Effect.Success<ReturnType<typeof questionObservations>>,
+) {
   const phases = [policyBoundsClient('default'), policyBoundsClient('maximum'), policyBoundsClient('default')];
-  let requests = 0;
-  const client = HttpClient.make((request) => {
-    const phase = phases[Math.floor(requests / 4)];
-    requests += 1;
-    return phase === undefined ? Effect.die('Unexpected extra policy exchange') : phase.execute(request);
-  });
+  const requests = yield* Ref.make(0);
+  const client = HttpClient.make((request) =>
+    Ref.getAndUpdate(requests, (n) => n + 1).pipe(
+      Effect.flatMap((index) => {
+        const phase = phases[Math.floor(index / policyBoundsExchangeCount)];
+        return phase === undefined ? Effect.die('Unexpected extra policy exchange') : phase.execute(request);
+      }),
+    ),
+  );
   const configuration = {
     ...host.tenants.first,
     compositionRevision: host.composition.revision,
@@ -275,19 +280,20 @@ const maximumObservation = (
     ownerBaseUrl: () => 'https://fixture.invalid/commerce-search-api',
     signBuyer: () => Effect.succeed(Redacted.make('Bearer offline-maximum')),
   };
-  return verifyDiscoveryMaximum({
+  return yield* verifyDiscoveryMaximum({
     ...groupFixture,
     ...host,
     configuration,
     questionsProof,
-    repeatQuestions: reuse ? Effect.succeed(questionsProof) : questionObservations(host.projectionRevision),
+    repeatQuestions: (activation) =>
+      stale === undefined ? questionObservations(host.projectionRevision, host, activation) : Effect.succeed(stale),
   }).pipe(
     Effect.provide(discoveryOwnerActionLayer),
     maximumFetch(),
     Effect.provideService(HttpClient.HttpClient, client),
     Effect.map(({ maximumPolicyProof }) => maximumPolicyProof),
   );
-};
+});
 
 describe('H1–H6 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
@@ -889,7 +895,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       expect(row.configRevision).not.toBe(aOnly.configRevision);
       expect(manifest.basis).toMatchObject({ configRevision: row.configRevision, projectionRevision });
       expect(row).toMatchObject({
-        caseCount: 84,
+        caseCount: 91,
         fixtureId: structuredCorrectness,
         projectionRevision,
         scopedFixtureRefs: {
@@ -1512,7 +1518,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       });
       const projectionRevision = `a:cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}:b:cs-CZ:${second.projectionRevision}:en-US:${second.englishProjectionRevision}`;
       expect(row).toMatchObject({
-        caseCount: 92,
+        caseCount: 94,
         configRevision: tenant.configRevision,
         fixtureId: structuredCorrectness,
         projectionRevision,
@@ -1582,9 +1588,10 @@ describe('H1–H6 native D24 scenario evidence', () => {
       const host = { ...basis, ...(yield* observations(basis)) };
       const request = { ...host, artifactRef: 'h5-r02.jsonl', scenario: 'ranking' as const };
       const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: cursorArtifactRef, scenario: 'cursor' });
-      const { configRevision } = cursor.row;
-      expect(configRevision).not.toBe(host.composition.revision);
       const { manifest, row } = yield* produceDiscoveryEvidence(request);
+      const { configRevision } = row;
+      expect(configRevision).not.toBe(host.composition.revision);
+      expect(configRevision).not.toBe(cursor.row.configRevision);
       const result = yield* admit(manifest, JSON.stringify(row), rankingScenarioKey);
       expect(result.exitCode).toBe(0);
       expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
@@ -1602,7 +1609,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
       expect(manifest.basis).toMatchObject({ configRevision, projectionRevision: host.projectionRevision });
       expect(row).toMatchObject({
-        caseCount: 6,
+        caseCount: 11,
         configRevision,
         fixtureId: structuredCorrectness,
         projectionRevision: host.projectionRevision,
@@ -2296,8 +2303,12 @@ describe('H1–H6 native D24 scenario evidence', () => {
     Effect.gen(function* maximum() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
-      const questionsProof = yield* questionObservations(host.projectionRevision);
-      yield* Effect.flip(maximumObservation(host, questionsProof, true));
+      const questionsProof = yield* questionObservations(host.projectionRevision, host);
+      const preactivation = yield* questionObservations(host.projectionRevision, host);
+      const wrongScope = yield* questionObservations(host.projectionRevision);
+      yield* Effect.flip(maximumObservation(host, questionsProof, questionsProof));
+      yield* Effect.flip(maximumObservation(host, questionsProof, preactivation));
+      yield* Effect.flip(maximumObservation(host, wrongScope));
       const maximumPolicyProof = yield* maximumObservation(host, questionsProof);
       const request = {
         ...host,
@@ -2312,7 +2323,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
         'commerce/#1708/H5-F05/d24/NATIVE_COMPOSITION',
       ]);
-      expect(row.caseCount).toBe(108);
+      expect(row.caseCount).toBe(132);
       expect(row.configRevision).not.toBe(host.composition.revision);
       expect(row.projectionRevision).toBe(host.projectionRevision);
       yield* Effect.flip(admit(manifest, JSON.stringify(row), rankingScenarioKey));
@@ -2321,6 +2332,8 @@ describe('H1–H6 native D24 scenario evidence', () => {
       );
       for (const patch of [
         { maximumPolicyProof: { ...maximumPolicyProof } },
+        { maximumProductIds: host.maximumProductIds.toReversed() },
+        { rankingProductIds: host.rankingProductIds.toReversed() },
         { questionsProof: yield* questionObservations(host.projectionRevision) },
         { groupsProof: { ...host.groupsProof } },
         { gtinVariantId: randomUUID() },
@@ -2351,7 +2364,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     Effect.gen(function* published() {
       const basis = yield* input();
       const observed = { ...basis, ...(yield* observations(basis)) };
-      const questionsProof = yield* questionObservations(basis.projectionRevision);
+      const questionsProof = yield* questionObservations(basis.projectionRevision, observed);
       const host = {
         ...observed,
         gtinProof: yield* journey().packaging(basis.projectionRevision),
@@ -2467,10 +2480,10 @@ describe('H1–H6 native D24 scenario evidence', () => {
   it.effect('without an artifact destination still checks the real answers and writes nothing', () =>
     Effect.gen(function* localRun() {
       const host = yield* input();
-      const questionsProof = yield* questionObservations(host.projectionRevision);
       const proof = yield* journey().run(host.projectionRevision);
       const gtinProof = yield* journey().packaging(host.projectionRevision);
       const groups = yield* observations(host);
+      const questionsProof = yield* questionObservations(host.projectionRevision, { ...host, ...groups });
       const maximumPolicyProof = yield* maximumObservation({ ...host, ...groups }, questionsProof);
       const check = (
         guestProof = host.guestProof,

@@ -85,6 +85,13 @@ export const discoveryRankingCorpus = Object.freeze({
   query: 'Potah stolu',
 });
 
+/** Fourteen titles plus eleven description matches fill 25 places without growing Retail beyond 30. */
+const maximumQuery = 'Zinkovník';
+export const discoveryMaximumCorpus = Object.freeze({
+  products: Object.freeze(Array.from({ length: 14 }, (_, index) => `${maximumQuery} ${index + 101}`)),
+  query: maximumQuery,
+});
+
 /** Each enabled group has one more eligible title than its default suggestion limit. */
 export const discoveryLimitCorpus = Object.freeze({
   categories: Object.freeze(['Kameninová sada misek', 'Kameninová sada talířů', 'Kameninová sada šálků'] as const),

@@ -1,15 +1,52 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Effect, Redacted } from 'effect';
 import { HttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
-import { observeDiscoveryPolicyBounds } from '../integration/support/commerce-search-discovery-policy-bounds.mts';
+import {
+  observeDiscoveryPolicyBounds,
+  policyBoundsExchangeCount,
+} from '../integration/support/commerce-search-discovery-policy-bounds.mts';
+import { axis, red } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
-import { boundsReplies, policyBoundsClient } from './support/commerce-search-discovery-policy-bounds.spec.mts';
+import {
+  boundsReplies,
+  maximumProductIds,
+  policyBoundsClient,
+} from './support/commerce-search-discovery-policy-bounds.spec.mts';
+import { rankingProductIds } from './support/commerce-search-discovery-ranking.spec.mts';
 
-const input = { ...groupFixture, projectionRevision: `${randomUUID()}:2:4:0` };
+const listingRoute = 'product-searches';
+const input = {
+  ...groupFixture,
+  axis,
+  maximumProductIds,
+  projectionRevision: `${randomUUID()}:2:4:0`,
+  rankingProductIds,
+};
 const indirect = { matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }] };
+it.effect('rejects missing or overlapping description owners before reading', () =>
+  Effect.gen(function* owners() {
+    for (const ids of [rankingProductIds.slice(1), [input.limitProductIds[0], ...rankingProductIds.slice(1)]]) {
+      const calls: string[] = [];
+      yield* observeDiscoveryPolicyBounds({ ...input, rankingProductIds: ids }, 'default').pipe(
+        Effect.provideService(HttpClient.HttpClient, policyBoundsClient('default', undefined, calls)),
+        Effect.flip,
+      );
+      expect(calls).toHaveLength(0);
+    }
+  }),
+);
+it.effect('restores title priority after equal weights on the same corpus', () =>
+  Effect.gen(function* restore() {
+    for (const mode of ['default', 'maximum', 'default'] as const) {
+      yield* observeDiscoveryPolicyBounds(input, mode).pipe(
+        Effect.provideService(HttpClient.HttpClient, policyBoundsClient(mode)),
+      );
+    }
+  }),
+);
 for (const mode of ['default', 'maximum'] as const) {
   const replies = boundsReplies(mode);
   const { 2: full, 3: suggestions } = replies;
@@ -22,7 +59,106 @@ for (const mode of ['default', 'maximum'] as const) {
       Effect.gen(function* sequence() {
         const calls: string[] = [];
         yield* observe(undefined, calls);
-        expect(calls).toStrictEqual(['product-searches', 'product-searches', 'searches', 'search-suggestions']);
+        expect(calls).toHaveLength(policyBoundsExchangeCount);
+        expect(calls).toStrictEqual([
+          listingRoute,
+          listingRoute,
+          'searches',
+          'search-suggestions',
+          listingRoute,
+          listingRoute,
+          'search-suggestions',
+          listingRoute,
+        ]);
+      }),
+    );
+    it.effect('checks the conflicting SKU policy without preselecting a mismatched Variant', () =>
+      Effect.gen(function* conflict() {
+        const other = boundsReplies(mode === 'default' ? 'maximum' : 'default');
+        yield* Effect.flip(observe({ at: 7, body: other[7] }));
+        yield* Effect.flip(observe({ at: 7, body: { ...replies[7], items: [red], total: 1 } }));
+      }),
+    );
+    it.effect('rejects a cursor reused across phases before sending it again', () =>
+      Effect.gen(function* replay() {
+        const calls: string[] = [];
+        yield* observeDiscoveryPolicyBounds(input, mode).pipe(
+          Effect.provideService(HttpClient.HttpClient, policyBoundsClient(mode, undefined, [], replies)),
+        );
+        yield* Effect.flip(observe({ at: 4, body: replies[4] }, calls));
+        expect(calls).toHaveLength(5);
+      }),
+    );
+    it.effect('rejects stale weights, wrong direct fields and swapped equal-title owners', () =>
+      Effect.gen(function* weights() {
+        const other = boundsReplies(mode === 'default' ? 'maximum' : 'default');
+        const { 4: listing, 6: suggestion } = replies;
+        const duplicate = mode === 'default' ? 23 : 9;
+        const wrongField = mode === 'default' ? 'PRODUCT_DESCRIPTION' : 'PRODUCT_TITLE';
+        for (const items of [
+          other[4].items,
+          listing.items.map((hit, index) =>
+            index === 0 ? { ...hit, matches: [{ field: wrongField, kind: 'text', mechanism: 'DIRECT' }] } : hit,
+          ),
+          listing.items.map((hit, index) => (index === duplicate ? { ...hit, productId: rankingProductIds[1] } : hit)),
+        ]) {
+          yield* Effect.flip(
+            observe({ at: 4, body: { ...listing, items, nextCursor: boundsReplies(mode)[4].nextCursor } }),
+          );
+        }
+        const items = [...other[4].items].slice(0, mode === 'default' ? 5 : 24);
+        yield* Effect.flip(
+          observe({
+            at: 6,
+            body: { ...suggestion, groups: [{ group: 'PRODUCTS', items }, ...suggestion.groups.slice(1)] },
+          }),
+        );
+      }),
+    );
+    it.effect('proves all 25 eligible and admits only the ordered first five or 24 owners', () =>
+      Effect.gen(function* boundary() {
+        const { 4: listing, 5: last, 6: answer } = replies;
+        const all = [...listing.items, ...last.items];
+        const count = mode === 'maximum' ? 24 : 5;
+        for (const patch of [
+          { total: 24 },
+          { items: all },
+          { items: listing.items.slice(1) },
+          { items: listing.items.toReversed() },
+          { items: all.slice(1) },
+          ...[
+            undefined,
+            null,
+            '',
+            'plaintext',
+            listing.nextCursor + Redacted.value(input.bearer),
+            `v1.test.abcdefghijklmnop.${'x'.repeat(1024)}`,
+          ].map((nextCursor) => ({ nextCursor })),
+        ]) {
+          yield* Effect.flip(observe({ at: 4, body: { ...listing, ...patch } }));
+        }
+        for (const patch of [
+          { items: [] },
+          { items: all.slice(-2) },
+          { items: all.slice(0, 1) },
+          { total: 1 },
+          { sort: 'TITLE_ASC' },
+          { nextCursor: listing.nextCursor },
+        ]) {
+          yield* Effect.flip(observe({ at: 5, body: { ...last, ...patch } }));
+        }
+        for (const items of [
+          all.slice(0, count - 1),
+          all.slice(0, count + 1),
+          [...all.slice(0, count - 1), all[count]],
+          all.slice(0, count).toReversed(),
+          all
+            .slice(0, count)
+            .map((hit, index) => (index === count - 1 ? { ...hit, productId: all[count]?.productId } : hit)),
+        ]) {
+          const groups = [{ group: 'PRODUCTS', items }, ...answer.groups.slice(1)];
+          yield* Effect.flip(observe({ at: 6, body: { ...answer, groups } }));
+        }
       }),
     );
     it.effect('requires exact sorted owners, direct titles, sort echoes and totals in both directions', () =>
