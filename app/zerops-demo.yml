@@ -50,8 +50,11 @@ zerops:
         - PATH="$HOME/.local/node-26.13.1/bin:$PATH" npm install --global --prefix "$HOME/.local/node-26.13.1" pnpm@12.21.0
       buildCommands:
         - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm install --frozen-lockfile
+        # Workspace postinstall initializes an empty repository even in an exported source tree.
+        # Let the framework use the source archive's SHA, not an unborn HEAD.
+        - if test -d app/.git; then mv app/.git /tmp/demo-postinstall-git; fi
         - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" node scripts/verify-zerops-workspace-install.mts
-        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" ONTOS_PUBLIC_ORIGIN="$(cat ../.origin)" ONTOS_CI_TYPECHECK_SEPARATE=1 NODE_OPTIONS=--max-old-space-size=4096 node scripts/build-demo.mts
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" ONTOS_PUBLIC_ORIGIN="$(cat ../.origin)" ULTRAMODERN_SOURCE_REVISION="$(cat ../.revision)" ONTOS_CI_TYPECHECK_SEPARATE=1 NODE_OPTIONS=--max-old-space-size=4096 node scripts/build-demo.mts
         - mkdir -p app/.zerops/node && cp -a "$HOME/.local/node-26.13.1/bin" "$HOME/.local/node-26.13.1/lib" app/.zerops/node/
         # Preserve pnpm links and migration sources without shipping duplicate build trees.
         - >-
