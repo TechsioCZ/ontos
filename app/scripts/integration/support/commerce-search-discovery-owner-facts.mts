@@ -225,7 +225,11 @@ export const expectDiscoveryRebuildDenial = (invocationEffect: Effect.Effect<unk
       ),
       Effect.mapError(() => failure),
     );
-    if (problem.code !== 'action_permission_denied') {
+    if (
+      problem.code !== 'action_permission_denied' ||
+      problem.reasons?.length !== 1 ||
+      problem.reasons[0] !== 'deny.workload_only'
+    ) {
       yield* Effect.fail(failure);
     }
   });

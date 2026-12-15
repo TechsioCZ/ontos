@@ -90,18 +90,40 @@ describe('D26 governed discovery REBUILD', () => {
     }),
   );
 
-  it.effect.each(['history', 'status', 'code', 'allowed', 'changed', 'denied', 'receipt', 'audit'] as const)(
-    'fails closed on %s',
-    (fault) =>
-      Effect.gen(function* reject() {
-        const { calls, events, start } = exerciseRebuild(
-          { catalog, composition, initialProjectionRevision: `${randomUUID()}:1:2:0`, tenants },
-          fault,
-        );
-        yield* start.pipe(Effect.flip);
-        const expected = { allowed: 1, audit: 2, changed: 1, code: 1, denied: 2, history: 0, receipt: 2, status: 1 };
-        expect(calls).toHaveLength(expected[fault]);
-        expect(events.includes('audit')).toBe(fault === 'audit');
-      }),
+  it.effect.each([
+    'history',
+    'status',
+    'code',
+    'reason',
+    'extra',
+    'missing',
+    'allowed',
+    'changed',
+    'denied',
+    'receipt',
+    'audit',
+  ] as const)('fails closed on %s', (fault) =>
+    Effect.gen(function* reject() {
+      const { calls, events, start } = exerciseRebuild(
+        { catalog, composition, initialProjectionRevision: `${randomUUID()}:1:2:0`, tenants },
+        fault,
+      );
+      yield* start.pipe(Effect.flip);
+      const expected = {
+        allowed: 1,
+        audit: 2,
+        changed: 1,
+        code: 1,
+        denied: 2,
+        extra: 1,
+        history: 0,
+        missing: 1,
+        reason: 1,
+        receipt: 2,
+        status: 1,
+      };
+      expect(calls).toHaveLength(expected[fault]);
+      expect(events.includes('audit')).toBe(fault === 'audit');
+    }),
   );
 });

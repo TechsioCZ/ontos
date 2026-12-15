@@ -21,7 +21,18 @@ type Input = Pick<Parameters<typeof requestDiscoveryRebuild>[0], 'catalog' | 'in
 const unexpected = () => Effect.die('Unexpected statement');
 export const exerciseRebuild = (
   input: Omit<Input, 'lossProof' | 'projectionRevision'>,
-  fault?: 'history' | 'changed' | 'status' | 'code' | 'allowed' | 'receipt' | 'audit' | 'denied',
+  fault?:
+    | 'history'
+    | 'changed'
+    | 'status'
+    | 'code'
+    | 'reason'
+    | 'extra'
+    | 'missing'
+    | 'allowed'
+    | 'receipt'
+    | 'audit'
+    | 'denied',
 ) => {
   const requestId = randomUUID();
   const requesterId = randomUUID();
@@ -73,14 +84,21 @@ export const exerciseRebuild = (
     const authorization = headers.get('authorization');
     events.push(authorization ?? 'unsigned');
     if ((authorization === 'Bearer staff' && fault !== 'allowed') || fault === 'denied') {
-      const problem = Schema.decodeUnknownSync(RequestSearchProjectionWorkActionForbiddenProblemSchema)({
+      const refusal = {
         _tag: 'RequestSearchProjectionWorkActionForbiddenProblem',
         code: fault === 'code' ? 'module_state_denied' : 'action_permission_denied',
-        detail: 'private refusal',
+        detail: 'The principal is not permitted to perform this Action.',
         status: 403,
-        title: 'Forbidden',
-        type: 'about:blank',
-      });
+        title: 'Action forbidden',
+        type: 'https://ontos.dev/problems/action-forbidden',
+      };
+      const reasons = [fault === 'reason' ? 'deny.agent_forbidden' : 'deny.workload_only'];
+      if (fault === 'extra') {
+        reasons.push('deny.agent_forbidden');
+      }
+      const problem = Schema.decodeUnknownSync(RequestSearchProjectionWorkActionForbiddenProblemSchema)(
+        fault === 'missing' ? refusal : { ...refusal, reasons },
+      );
       return Response.json(problem, {
         headers: { 'content-type': 'application/problem+json' },
         status: fault === 'status' ? 401 : 403,
