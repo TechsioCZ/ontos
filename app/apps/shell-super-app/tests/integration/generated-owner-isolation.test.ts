@@ -1198,6 +1198,8 @@ it.live(
     expect(directSearchB.results.map(({ ref, title }) => ({ ref, title }))).toEqual([
       { ref: { ...resourceRef, tenantId: tenantB }, title: 'B1 searchable' },
     ]);
+    // The explicit gateway probe and both tenant-specific Shell probes each dispatch a search.
+    expect(providerAttempts).toEqual(['owner-search', 'search', 'search', 'search']);
     const searchFactoryLayer = OntosSearchFactoryLive.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1338,7 +1340,14 @@ it.live(
       );
     };
     // Only the explicit gateway and direct Shell probes search the generated owner.
-    expect(providerAttempts).toEqual(['owner-search', 'search', 'search', ...resourceAttempts, ...resourceAttempts]);
+    expect(providerAttempts).toEqual([
+      'owner-search',
+      'search',
+      'search',
+      'search',
+      ...resourceAttempts,
+      ...resourceAttempts,
+    ]);
     expectFreshProviderAttempts();
     capturedLogs.length = 0;
     const beforeForgedAttempts = providerAttempts.length;

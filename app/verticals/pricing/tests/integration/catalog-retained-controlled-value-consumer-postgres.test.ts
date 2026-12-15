@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { currentCatalogBuildIdentity } from '../support/public-pricing-read-harness.ts';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
@@ -79,6 +80,8 @@ it.layer(services, { excludeTestServices: true })((suite) =>
         const fs = yield* FileSystem.FileSystem;
         yield* fs.makeDirectory(directory, { recursive: true });
         yield* Effect.addFinalizer(() => fs.remove(artifact, { force: true }).pipe(Effect.orDie));
+        // The native receiver must advertise the same SDK release as the source composition.
+        const catalogIdentity = yield* currentCatalogBuildIdentity();
         // This is a Catalog-owned process entry, never a private import into Pricing.
         const bundle = yield* ChildProcess.make(
           'mise',
@@ -93,6 +96,8 @@ it.layer(services, { excludeTestServices: true })((suite) =>
             '--platform=node',
             '--format=esm',
             '--packages=external',
+            `--define:ULTRAMODERN_BUILD_MARKER=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(catalogIdentity.buildMarker)}`,
+            `--define:ULTRAMODERN_SOURCE_REVISION=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(catalogIdentity.sourceRevision)}`,
             `--outfile=${artifact}`,
           ],
           { cwd: appRoot, stderr: 'pipe', stdout: 'pipe' },
@@ -154,6 +159,7 @@ it.layer(services, { excludeTestServices: true })((suite) =>
           return yield* new CatalogRetainedReceiverUnavailable({ reason: 'Catalog receiver readiness was absent' });
         }
         const ready = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReceiverReadySchema))(line.value);
+        expect(ready.buildMarker).toBe(catalogIdentity.buildMarker);
         const baseUrl = new URL(`http://127.0.0.1:${ready.port}`);
         const signingCrypto = yield* SecureRandom.SecureRandom;
         const authorization = Effect.fn('CatalogRetainedConsumer.authorization')(function* authorization() {

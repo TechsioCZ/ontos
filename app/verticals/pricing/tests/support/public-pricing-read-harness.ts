@@ -516,7 +516,7 @@ const declaredMarketPrerequisite1225 = (payload: PricingCurrentMarketEvidenceReq
 /** Node runs an inline TypeScript ES module program with the workspace's source imports. */
 const NODE_TYPESCRIPT_MODULE = ['--experimental-strip-types', '--input-type=module'];
 const catalogBuildIdentitySchema = Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String });
-const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuildIdentity')(
+export const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuildIdentity')(
   function* currentIdentity() {
     // Resolve independently from the actual workspace and generation metadata, never from the description being checked.
     const program = `import { Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
