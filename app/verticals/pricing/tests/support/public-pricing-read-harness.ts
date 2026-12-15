@@ -571,7 +571,7 @@ const observeShellSourceFederation = Effect.fn('PublicPricingReadHarness.shellSo
   const program = `import { createRequire } from 'node:module';
     import { readFileSync } from 'node:fs';
     import { Schema } from 'effect';
-    import { createSharedRuntimeConfig } from './module-federation.shared.ts';
+    import { createSharedRuntimeConfig, resolveUiKitShare } from './module-federation.shared.ts';
     const require = createRequire(process.cwd() + '/apps/shell-super-app/package.json');
     const version = (name) => Schema.decodeUnknownSync(Schema.Struct({ version: Schema.NonEmptyString }))(
       require(name + '/package.json')).version;
@@ -586,7 +586,7 @@ const observeShellSourceFederation = Effect.fn('PublicPricingReadHarness.shellSo
       '@modern-js/runtime': version('@modern-js/runtime'),
       '@tanstack/react-router': dependencies['@tanstack/react-router'],
       react: version('react'), 'react-dom': version('react-dom')
-    });
+    }, { role: 'host', uiKit: resolveUiKitShare(new URL('./apps/shell-super-app/module-federation.config.ts', import.meta.url).href) });
     process.stdout.write(JSON.stringify({ name: shell.moduleFederation.name, exposes: [],
       shared: Object.entries(sharing).map(([name, { requiredVersion, singleton }]) => ({ name, requiredVersion, singleton }))
     }));`;
