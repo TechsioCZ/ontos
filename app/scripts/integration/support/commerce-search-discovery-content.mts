@@ -17,6 +17,7 @@ import {
   PublishRevisionResultSchema,
   ChangeSelectionResultSchema,
 } from '../../../verticals/content/shared/action-contracts.ts';
+import { discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryContentAccess {
@@ -122,10 +123,14 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
   const page = yield* select('PAGE', 'Horní hrnek průvodce', 'discovery-mug-guide');
   const article = yield* select('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
   const hidden = yield* publish('PAGE', 'Horní hrnek tajný');
+  const limits = yield* Effect.all(
+    discoveryLimitCorpus.content.map(({ title, useKey }) => select('PAGE', title, useKey)),
+  );
+  const units = [page, article, hidden, ...limits];
   for (const field of ['contentId', 'variantId', 'revisionId'] as const) {
-    if (new Set([page[field], article[field], hidden[field]]).size !== 3) {
+    if (new Set(units.map((unit) => unit[field])).size !== units.length) {
       return yield* unexpected('duplicate content identity');
     }
   }
-  return { article, hidden, page };
+  return { article, hidden, limits: Object.freeze(limits), page };
 });

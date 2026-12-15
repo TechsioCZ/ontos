@@ -12,6 +12,7 @@ import { TestConsole } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  defaultGroupsScenarioKey,
   detailScenarioKey,
   discoveryScenarioKey,
   groupsScenarioKey,
@@ -322,9 +323,11 @@ describe('H1-01–07 native D24 scenario evidence', () => {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
       const enabled = { ...host, artifactRef: 'h1-05.jsonl', scenario: 'groups' as const };
+      const defaults = { ...host, artifactRef: 'h1-06-default-groups.jsonl', scenario: 'defaultGroups' as const };
       const configured = { ...host, artifactRef: 'h1-06-products-only.jsonl', scenario: 'productsOnly' as const };
       for (const [request, key, count] of [
         [enabled, groupsScenarioKey, 7],
+        [defaults, defaultGroupsScenarioKey, 6],
         [configured, productsOnlyScenarioKey, 12],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence(request);
@@ -332,7 +335,7 @@ describe('H1-01–07 native D24 scenario evidence', () => {
         expect(result.exitCode).toBe(0);
         expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toStrictEqual([key]);
         expect(row.caseCount).toBe(count);
-        expect(row.configRevision === host.composition.revision).toBe(request.scenario === 'groups');
+        expect(row.configRevision === host.composition.revision).toBe(request.scenario !== 'productsOnly');
         expect(row.observedSafeFields.total).toBeUndefined();
         for (const value of [
           groupFixture.permittedCategory,
@@ -340,6 +343,8 @@ describe('H1-01–07 native D24 scenario evidence', () => {
           groupFixture.content.page.revisionId,
           groupFixture.content.article.contentId,
           ...groupFixture.limitProductIds,
+          ...groupFixture.limitCategoryIds,
+          ...groupFixture.content.limits.flatMap(({ contentId, useKey }) => [contentId, useKey]),
           'Kameninová',
           'Porcelánové',
         ]) {
@@ -385,7 +390,7 @@ describe('H1-01–07 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes the fourteen proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes the sixteen proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -456,6 +461,12 @@ describe('H1-01–07 native D24 scenario evidence', () => {
         runId: '99:2',
         scenario: 'groups',
       });
+      const defaults = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h1-06-default-groups.jsonl',
+        runId: '99:2',
+        scenario: 'defaultGroups',
+      });
       const productsOnly = yield* produceDiscoveryEvidence({
         ...host,
         artifactRef: 'h1-06-products-only.jsonl',
@@ -478,6 +489,8 @@ describe('H1-01–07 native D24 scenario evidence', () => {
           [`${directory}/h1-02-retail.jsonl`, `${JSON.stringify(signed.row)}\n`],
           [`${directory}/groups-manifest.json`, `${JSON.stringify(groups.manifest)}\n`],
           [`${directory}/h1-05.jsonl`, `${JSON.stringify(groups.row)}\n`],
+          [`${directory}/default-groups-manifest.json`, `${JSON.stringify(defaults.manifest)}\n`],
+          [`${directory}/h1-06-default-groups.jsonl`, `${JSON.stringify(defaults.row)}\n`],
           [`${directory}/products-only-manifest.json`, `${JSON.stringify(productsOnly.manifest)}\n`],
           [`${directory}/h1-06-products-only.jsonl`, `${JSON.stringify(productsOnly.row)}\n`],
           [`${directory}/detail-manifest.json`, `${JSON.stringify(detail.manifest)}\n`],

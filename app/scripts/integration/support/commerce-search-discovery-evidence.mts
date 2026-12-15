@@ -19,7 +19,7 @@ import { isDiscoveryGroupsProof, isDiscoveryProductsOnlyProof } from './commerce
 import type { DiscoveryGroupsProof, DiscoveryProductsOnlyProof } from './commerce-search-discovery-groups.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
@@ -33,9 +33,11 @@ export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION
 export const retailScenarioKey = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
 export const gtinScenarioKey = 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION';
 export const groupsScenarioKey = 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION';
+export const defaultGroupsScenarioKey = 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION';
 export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION';
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
 const scenarios = {
+  defaultGroups: { key: defaultGroupsScenarioKey, subject: 'guest' },
   detail: { key: detailScenarioKey, subject: 'guest' },
   groups: { key: groupsScenarioKey, subject: 'guest' },
   guest: { key: guestScenarioKey, subject: 'guest' },
@@ -99,8 +101,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
     | (ProductsOnlyObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
+    | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
-    | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' | 'sku' }
+    | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
+    | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
     | { readonly retailProof: DiscoveryRetailProof; readonly scenario: 'retail' }
   );
@@ -142,8 +146,15 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (input.scenario === 'packaging') {
     labels.push('permittedPackage');
   }
-  if (input.scenario === 'productsOnly' || input.scenario === 'groups') {
-    labels.push('permittedCategory', 'selectedPage', 'selectedArticle', 'whiteSet', 'blueSet');
+  if (input.scenario === 'productsOnly' || input.scenario === 'defaultGroups' || input.scenario === 'groups') {
+    labels.push('permittedCategory', 'selectedPage', 'selectedArticle');
+  }
+  if (input.scenario === 'productsOnly' || input.scenario === 'defaultGroups') {
+    labels.push(
+      ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
+      ...discoveryLimitCorpus.categories.map((_, index) => `setCategory${index + 1}`),
+      ...discoveryLimitCorpus.content.map((_, index) => `setPublication${index + 1}`),
+    );
   }
   const configRevision =
     input.scenario === 'productsOnly' || input.scenario === 'detail'
@@ -171,29 +182,12 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
     return yield* rejected();
   }
-  if (input.scenario === 'groups' || input.scenario === 'productsOnly' || input.scenario === 'detail') {
-    if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
-      return yield* rejected();
-    }
-    if (input.scenario === 'groups') {
-      // Each of the Category and mug questions on both surfaces, two Current opens and one refused substitution.
-      return { caseCount: 7, observations: {} };
-    }
-    if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
-      return yield* rejected();
-    }
-    if (input.scenario === 'productsOnly') {
-      // Three questions on two surfaces, before and after the activation.
-      return { caseCount: 12, observations: {} };
-    }
-  }
   const total = facts.exactSku.visibleProducts.length;
-  if (input.scenario === 'detail') {
-    if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+  if (input.scenario === 'guest' || input.scenario === 'sku') {
+    if (!isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
     }
-    // The same Product opens once, then refuses after Assortment replaces its allow decision.
-    return { caseCount: 2, observations: { total } };
+    return { caseCount: questions.length, observations: { httpStatus: 200, total } };
   }
   if (input.scenario === 'packaging') {
     if (!isDiscoveryGtinProof(input.gtinProof, input.catalog, input.projectionRevision)) {
@@ -208,10 +202,25 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     // Both questions with no session, signed in, after revocation, and as unaffected Guest.
     return { caseCount: questions.length * 4, observations: { total } };
   }
-  if (!isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision)) {
+  if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
-  return { caseCount: questions.length, observations: { httpStatus: 200, total } };
+  if (input.scenario === 'defaultGroups' || input.scenario === 'groups') {
+    // Defaults: all three queries on both routes. Current opens: two queries on both, two GETs and one refusal.
+    return { caseCount: input.scenario === 'defaultGroups' ? 6 : 7, observations: {} };
+  }
+  if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  if (input.scenario === 'productsOnly') {
+    // Three questions on two surfaces, before and after the activation.
+    return { caseCount: 12, observations: {} };
+  }
+  if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
+    return yield* rejected();
+  }
+  // The same Product opens once, then refuses after Assortment replaces its allow decision.
+  return { caseCount: 2, observations: { total } };
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
@@ -264,6 +273,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['sku', 'manifest.json', 'h1-03.jsonl'],
     ['packaging', 'gtin-manifest.json', 'h1-04.jsonl'],
     ['groups', 'groups-manifest.json', 'h1-05.jsonl'],
+    ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
     ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
     ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
   ] as const;

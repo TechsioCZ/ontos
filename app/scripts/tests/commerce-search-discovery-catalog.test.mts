@@ -9,7 +9,10 @@ import {
   seedDiscoveryPackage,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
-import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+} from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
 const createProductAction = 'create-product';
@@ -295,48 +298,49 @@ describe('Guest Czech mug Catalog setup', () => {
   );
 });
 
+const fixtureId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
 describe('Guest Czech result limit', () => {
-  const white = mug(
-    'Kameninová sada bílá',
-    '12121212-1212-4212-8212-121212121212',
-    '13131313-1313-4313-8313-131313131313',
-  );
-  const blue = mug(
-    'Kameninová sada modrá',
-    '14141414-1414-4414-8414-141414141414',
-    '15151515-1515-4515-8515-151515151515',
+  const products = discoveryLimitCorpus.products.map((name, index) =>
+    mug(name, fixtureId(index * 2), fixtureId(index * 2 + 1)),
   );
   const replies = [
-    [createProductAction, white.created],
-    [createProductAction, blue.created],
-    ...activation(white),
-    ...activation(blue),
-  ] as const;
+    ...products.map(({ created }) => [createProductAction, created] as const),
+    ...products.flatMap(activation),
+  ];
 
-  it.effect('returns only the ordered Product IDs after localizing and activating both without codes', () =>
+  it.effect('returns six ordered Product IDs after localizing and activating each without codes', () =>
     Effect.gen(function* seedLimit() {
       const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies);
-      expect(yield* seed).toStrictEqual([white.productRef.resourceId, blue.productRef.resourceId]);
+      expect(products).toHaveLength(6);
+      expect(yield* seed).toStrictEqual(products.map(({ productRef }) => productRef.resourceId));
       expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
-      for (const [index, { name, productRef }] of [white, blue].entries()) {
+      for (const [index, { name, productRef }] of products.entries()) {
         expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-        expect(calls[4 + index * 4]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
-        expect(calls[5 + index * 4]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
+        const start = products.length + index * 4;
+        expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
+        expect(calls[start + 3]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
       }
     }),
   );
 
-  it.effect('rejects a repeated Product ID before activating either candidate', () =>
-    Effect.gen(function* rejectDuplicate() {
-      const duplicate = mug(blue.name, white.productRef.resourceId, blue.variantRef.resourceId);
-      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
-        at: 1,
-        reply: Response.json(duplicate.created),
-      });
-      expect((yield* Effect.flip(seed)).message).toContain('distinct Catalog identities');
-      expect(calls).toHaveLength(2);
-    }),
-  );
+  for (const [label, productId, variantId] of [
+    ['repeated Product', fixtureId(0), fixtureId(11)],
+    ['repeated Variant', fixtureId(10), fixtureId(1)],
+    ['Product reused as Variant', fixtureId(10), fixtureId(0)],
+  ] as const) {
+    it.effect(`rejects a ${label} on the last receipt before activation`, () =>
+      Effect.gen(function* rejectDuplicate() {
+        const duplicate = mug(discoveryLimitCorpus.products[5], productId, variantId);
+        const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
+          at: 5,
+          reply: Response.json(duplicate.created),
+        });
+        expect((yield* Effect.flip(seed)).message).toContain('distinct Catalog identities');
+        expect(calls).toHaveLength(6);
+      }),
+    );
+  }
 });
 
 const createDefinition = 'create-package-definition';
@@ -474,32 +478,37 @@ const permittedCategory = '66666666-6666-4666-8666-666666666666';
 const hiddenCategory = '77777777-7777-4777-8777-777777777777';
 const guestRoot = categoryReceipt(guestName, permittedCategory, 2);
 const hiddenRoot = categoryReceipt(hiddenName, hiddenCategory, 3);
-const authority = [
-  ...['88888888-8888-4888-8888-888888888888', '99999999-9999-4999-8999-999999999999'].map((id) => ({
-    id,
-    kind: 'LOCALIZED_LABEL',
-    revision: 1,
-  })),
-  ...changes.slice(0, 3),
-];
+const limitRoots = discoveryLimitCorpus.categories.map((name, index) =>
+  categoryReceipt(name, fixtureId(20 + index), 4 + index),
+);
+const limitCategoryIds = limitRoots.map(({ category: root }) => root.categoryRef.resourceId);
+const authority = Array.from({ length: 17 }, (_, index) => ({
+  id: fixtureId(30 + index),
+  kind: index < 5 ? 'LOCALIZED_LABEL' : 'FIELD_GRANT',
+  revision: 1,
+}));
 const exerciseCategories = (override?: Override) =>
   exerciseSeed(
     seedDiscoveryCategories,
     [
       [createAction, guestRoot],
       [createAction, hiddenRoot],
+      ...limitRoots.map((root) => [createAction, root] as const),
       [authorityAction, { changes: authority }],
     ],
     override,
   );
 
 describe('Guest Czech categories', () => {
-  it.effect('approves both matching roots but discloses only the permitted identity and Czech label', () =>
+  it.effect('approves all five roots and discloses every identity and Czech label except the hidden control', () =>
     Effect.gen(function* seedRoots() {
       const { calls, seed } = exerciseCategories();
       const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
-      expect(yield* seed).toStrictEqual({ hiddenCategory, permittedCategory });
-      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual([createAction, createAction, authorityAction]);
+      expect(yield* seed).toStrictEqual({ hiddenCategory, limitCategoryIds, permittedCategory });
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual([
+        ...Array.from({ length: 5 }, () => createAction),
+        authorityAction,
+      ]);
       const reason = 'D24 Guest Czech Mug discovery';
       const resourceType = 'commerce.catalog.product-category';
       const locale = 'cs-CZ';
@@ -508,12 +517,12 @@ describe('Guest Czech categories', () => {
         expectedRevision: 0,
         kind: 'LOCALIZED_LABEL',
       });
-      const grant = (target: { field: string; language?: string }, use: string) => ({
+      const grant = (resourceId: string, target: { field: string; language?: string }, use: string) => ({
         decision: {
           effectiveFrom,
           revision: 1,
           state: 'GRANTED',
-          target: { ...target, resourceId: permittedCategory, resourceType, scope: 'B2C_GUEST_DISCOVERY', tenantId },
+          target: { ...target, resourceId, resourceType, scope: 'B2C_GUEST_DISCOVERY', tenantId },
           use,
         },
         evidenceRefs: ['fixture:guest-czech-mug:1'],
@@ -523,13 +532,17 @@ describe('Guest Czech categories', () => {
       expect(calls.map(({ body }) => body)).toStrictEqual([
         { name: guestName, reason },
         { name: hiddenName, reason },
+        ...discoveryLimitCorpus.categories.map((name) => ({ name, reason })),
         {
           changes: [
             approve(permittedCategory, guestName),
             approve(hiddenCategory, hiddenName),
-            grant({ field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
-            grant({ field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
-            grant({ field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+            ...limitRoots.map(({ category: root }) => approve(root.categoryRef.resourceId, root.name)),
+            ...[permittedCategory, ...limitCategoryIds].flatMap((id) => [
+              grant(id, { field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
+              grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
+              grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+            ]),
           ],
           reason,
         },
@@ -547,8 +560,14 @@ describe('Guest Czech categories', () => {
         category: { ...guestRoot.category, categoryRef: ref(categoryType, permittedCategory, hiddenCategory) },
       },
     ],
-    ['missing grant', 2, { changes: authority.slice(0, 4) }],
-    ['misordered decisions', 2, { changes: authority.toReversed() }],
+    [
+      'limit root reused from hidden control',
+      4,
+      categoryReceipt(discoveryLimitCorpus.categories[2], hiddenCategory, 6),
+    ],
+    ['duplicate decision', 5, { changes: authority.with(16, { id: fixtureId(35), kind: 'FIELD_GRANT', revision: 1 }) }],
+    ['missing grant', 5, { changes: authority.slice(0, -1) }],
+    ['misordered decisions', 5, { changes: authority.toReversed() }],
   ] as const) {
     it.effect(`rejects ${label}`, () =>
       Effect.gen(function* rejectRoot() {

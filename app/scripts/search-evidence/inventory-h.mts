@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v6';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v7';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -194,7 +194,8 @@ const entry = (options: {
       consumer: options.consumer,
       expectedRef,
       fixtureId: options.fixture,
-      fixtureRevision: fixtureRevisionH,
+      fixtureRevision:
+        options.fixture === marketplace && options.boundary === nativeBoundary ? 'd26-d24-v3' : fixtureRevisionH,
       issue: options.issue,
       obligation: 'mandatory',
       outcomeCodes: details.outcomeCodes ?? [],
@@ -372,7 +373,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ] as const
   ).flatMap(([issue, fixture, id, defaults, configured]) => [
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-default-groups', guestA, [
-      [id, defaults, defaultGroups],
+      [id, defaults, issue === 1704 ? {} : defaultGroups],
     ]),
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-products-only', guestA, [
       [id, `${productsOnly} ${configured}`],

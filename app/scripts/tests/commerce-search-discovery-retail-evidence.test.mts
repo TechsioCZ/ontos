@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'effect-rstest';
 import { ASSORTMENT_CANONICAL_REFERENCES as refs } from '../../verticals/assortment/shared/domain/canonical-references.ts';
+import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
 import { hasDiscoveryRetailDisclosure } from '../integration/support/commerce-search-discovery-retail-evidence.mts';
 
 const fixture = {
@@ -13,7 +14,7 @@ const fixture = {
     permittedVariant: randomUUID(),
   },
   legalEntityId: randomUUID(),
-  limitProductIds: [randomUUID(), randomUUID()] as const,
+  limitProductIds: discoveryLimitCorpus.products.map(() => randomUUID()),
   marketId: randomUUID(),
   partyId: randomUUID(),
   principalId: randomUUID(),
@@ -78,7 +79,8 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all four products at matching and release for each identified search', () => {
+it('requires all eight products at matching and release for each identified search', () => {
+  expect(rows).toHaveLength(32);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -96,6 +98,15 @@ it('requires all four products at matching and release for each identified searc
       rows.map((row) => ({ ...row, registration: randomUUID() })),
     ),
   ).toBe(false);
+});
+
+it('requires exactly six distinct controls, including the last control at release', () => {
+  const { limitProductIds } = fixture;
+  const shorter = limitProductIds.slice(0, -1);
+  for (const ids of [shorter, [...shorter, catalog.permitted], [...limitProductIds, catalog.permitted]]) {
+    expect(hasDiscoveryRetailDisclosure({ ...fixture, limitProductIds: ids }, rows)).toBe(false);
+  }
+  expect(hasDiscoveryRetailDisclosure(fixture, rows.slice(0, -1))).toBe(false);
 });
 
 it('rejects missing, duplicated, substituted or denied eligible products in any observation', () => {

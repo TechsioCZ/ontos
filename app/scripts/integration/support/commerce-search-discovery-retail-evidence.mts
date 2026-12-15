@@ -16,6 +16,7 @@ import {
   AssortmentVisibilityRequestSchema,
   CatalogProductRefSchema,
 } from '../../../verticals/assortment/shared/domain/decision-contracts.ts';
+import { discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 interface RetailDisclosureInput {
@@ -24,7 +25,7 @@ interface RetailDisclosureInput {
   readonly bindingId: string;
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly legalEntityId: string;
-  readonly limitProductIds: readonly [string, string];
+  readonly limitProductIds: readonly string[];
   readonly marketId: string;
   readonly partyId: string;
   readonly principalId: string;
@@ -42,7 +43,11 @@ const Disclosure = Schema.Struct({
   registration: uuid,
   request: AssortmentVisibilityRequestSchema,
 });
-const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure), { onExcessProperty: 'error' });
+const productCount = discoveryLimitCorpus.products.length + 2;
+const rowCount = 2 * 2 * productCount;
+const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
+  onExcessProperty: 'error',
+});
 const sameProduct = Schema.toEquivalence(CatalogProductRefSchema);
 const sameSubject = Schema.toEquivalence(AssortmentDecisionSubjectSchema);
 const sameContext = Schema.toEquivalence(AssortmentTrustedCommerceContextSchema);
@@ -145,11 +150,14 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   const decisions = Option.getOrUndefined(decode(rows));
   const expected = new Map([
     [input.catalog.permitted, 'ELIGIBLE'],
-    [input.limitProductIds[0], 'ELIGIBLE'],
-    [input.limitProductIds[1], 'ELIGIBLE'],
+    ...input.limitProductIds.map((id) => [id, 'ELIGIBLE'] as const),
     [input.catalog.hidden, 'INELIGIBLE'],
   ]);
-  if (decisions === undefined || expected.size !== 4) {
+  if (
+    decisions === undefined ||
+    input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    expected.size !== productCount
+  ) {
     return false;
   }
   const requests = Map.groupBy(decisions, (row) => row.issuance);
@@ -158,7 +166,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
     return false;
   }
   for (const request of requests.values()) {
-    // Search asks once before matching and once before release. Each must decide all four Products independently.
+    // Search asks once before matching and once before release. Each must decide every Product independently.
     const observations = Map.groupBy(request, (row) => row.observation);
     if (observations.size !== 2) {
       return false;

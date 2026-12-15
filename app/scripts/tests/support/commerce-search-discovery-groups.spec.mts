@@ -13,13 +13,20 @@ const article = { ...ids(), useKey: 'discovery-mug-news' };
 const page = { ...ids(), useKey: 'discovery-mug-guide' };
 const hidden = ids();
 const token = 'offline-category-bearer';
-const limitProductIds: readonly [string, string] = [randomUUID(), randomUUID()];
+const limitProductIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()] as const;
+const limitCategoryIds = [randomUUID(), randomUUID(), randomUUID()] as const;
+const limits = [
+  { ...ids(), useKey: 'discovery-set-ideas' },
+  { ...ids(), useKey: 'discovery-set-care' },
+  { ...ids(), useKey: 'discovery-set-making' },
+] as const;
 export const groupFixture = {
   bearer: Redacted.make(token),
   catalog,
-  content: { article, hidden, page },
+  content: { article, hidden, limits, page },
   d24BaseUrl: 'https://storefront.invalid',
   hiddenCategory: randomUUID(),
+  limitCategoryIds,
   limitProductIds,
   permittedCategory: randomUUID(),
 };
@@ -30,10 +37,26 @@ const publications = [
   { kind: 'PAGE', name: 'Horní hrnek průvodce', seed: page },
 ];
 const hits = publications.map(({ name, seed }) => ({ contentId: seed.contentId, language, name, useKey: seed.useKey }));
-const sets = [
-  { ...title, name: 'Kameninová sada bílá', productId: limitProductIds[0] },
-  { ...title, name: 'Kameninová sada modrá', productId: limitProductIds[1] },
-];
+export const limitHits = {
+  categories: [
+    { categoryId: limitCategoryIds[0], name: 'Kameninová sada misek' },
+    { categoryId: limitCategoryIds[1], name: 'Kameninová sada talířů' },
+    { categoryId: limitCategoryIds[2], name: 'Kameninová sada šálků' },
+  ],
+  content: [
+    { contentId: limits[0].contentId, language, name: 'Kameninová sada inspirace', useKey: limits[0].useKey },
+    { contentId: limits[1].contentId, language, name: 'Kameninová sada péče', useKey: limits[1].useKey },
+    { contentId: limits[2].contentId, language, name: 'Kameninová sada výroba', useKey: limits[2].useKey },
+  ],
+  products: [
+    { ...title, name: 'Kameninová sada bílá', productId: limitProductIds[0] },
+    { ...title, name: 'Kameninová sada modrá', productId: limitProductIds[1] },
+    { ...title, name: 'Kameninová sada černá', productId: limitProductIds[2] },
+    { ...title, name: 'Kameninová sada zelená', productId: limitProductIds[3] },
+    { ...title, name: 'Kameninová sada žlutá', productId: limitProductIds[4] },
+    { ...title, name: 'Kameninová sada červená', productId: limitProductIds[5] },
+  ],
+};
 const decode = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
@@ -44,16 +67,25 @@ const decode = Schema.decodeUnknownSync(
   { onExcessProperty: 'error' },
 );
 const search = (query: ReturnType<typeof decode>['query'], suggest: boolean, onlyProducts: boolean) => {
-  const categories =
-    query === 'Porcelánové' ? [{ categoryId: groupFixture.permittedCategory, name: 'Porcelánové hrnky' }] : [];
-  const content = query === 'Horní hrnek' ? hits : [];
-  const products = { 'Horní hrnek': [title], 'Kameninová sada': sets, Porcelánové: [] }[query];
+  const { categories, content, products } = {
+    'Horní hrnek': { categories: [], content: hits, products: [title] },
+    'Kameninová sada': limitHits,
+    Porcelánové: {
+      categories: [{ categoryId: groupFixture.permittedCategory, name: 'Porcelánové hrnky' }],
+      content: [],
+      products: [],
+    },
+  }[query];
   if (suggest) {
-    const group = { group: 'PRODUCTS', items: onlyProducts ? products.slice(0, 1) : products };
+    const group = { group: 'PRODUCTS', items: products.slice(0, onlyProducts ? 1 : 5) };
     return {
       groups: onlyProducts
         ? [group]
-        : [group, { group: 'CATEGORIES', items: categories }, { group: 'CONTENT', items: content }],
+        : [
+            group,
+            { group: 'CATEGORIES', items: categories.slice(0, 2) },
+            { group: 'CONTENT', items: content.slice(0, 2) },
+          ],
       state: 'suggestions',
     };
   }

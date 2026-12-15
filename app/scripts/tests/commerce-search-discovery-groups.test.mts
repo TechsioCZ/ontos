@@ -13,7 +13,7 @@ import {
 
 import { catalog, title } from './support/commerce-search-discovery-retail.spec.mts';
 
-import { groupClient, groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
+import { groupClient, groupFixture, limitHits } from './support/commerce-search-discovery-groups.spec.mts';
 
 const token = 'offline-category-bearer';
 const projectionRevision = `${randomUUID()}:2:4:0`;
@@ -48,6 +48,7 @@ const journey = (
   contentSearch: Schema.JsonObject = full([], hits),
   contentSuggest: Schema.JsonObject = suggestions([], hits),
   limitSuggestion?: Schema.JsonObject,
+  limitFull?: Schema.JsonObject,
 ) => {
   const paths: string[] = [];
   const real = groupClient(search['categories'] === disabled);
@@ -56,7 +57,8 @@ const journey = (
       return real.execute(request);
     }
     paths.push(url.href);
-    if (paths.length > 4 && (paths.length !== 6 || limitSuggestion === undefined)) {
+    const reply = [search, suggest, contentSearch, contentSuggest, limitFull, limitSuggestion][paths.length - 1];
+    if (reply === undefined) {
       return real.execute(request);
     }
     expect(request.method).toBe('POST');
@@ -78,7 +80,7 @@ const journey = (
     return Effect.succeed(
       HttpClientResponse.fromWeb(
         request,
-        Response.json([search, suggest, contentSearch, contentSuggest, null, limitSuggestion][paths.length - 1], {
+        Response.json(reply, {
           headers,
         }),
       ),
@@ -102,6 +104,40 @@ describe('D24 Guest Current Category and selected Content', () => {
         'https://storefront.invalid/storefront/v1/search-suggestions',
       ];
       expect(paths).toStrictEqual([...endpoints, ...endpoints, ...endpoints]);
+    }),
+  );
+  it.effect('requires all 6/3/3 eligible hits and the first 5/2/2 suggestions, not merely at most those limits', () =>
+    Effect.gen(function* configuredBounds() {
+      const bounded = {
+        categories: limitHits.categories.slice(0, 2),
+        content: limitHits.content.slice(0, 2),
+        products: limitHits.products.slice(0, 5),
+      };
+      for (const key of ['products', 'categories', 'content'] as const) {
+        const shorter = { ...limitHits, [key]: bounded[key] };
+        const incomplete = {
+          ...full(shorter.categories, shorter.content),
+          products: { items: shorter.products },
+        };
+        yield* Effect.flip(journey(undefined, undefined, undefined, undefined, undefined, undefined, incomplete).run);
+        for (const replacement of [
+          limitHits[key],
+          bounded[key].slice(1),
+          limitHits[key].slice(1),
+          bounded[key].toReversed(),
+        ]) {
+          const changed = { ...bounded, [key]: replacement };
+          const ask = {
+            groups: [
+              { group: 'PRODUCTS', items: changed.products },
+              { group: 'CATEGORIES', items: changed.categories },
+              { group: 'CONTENT', items: changed.content },
+            ],
+            state: 'suggestions',
+          };
+          yield* Effect.flip(journey(undefined, undefined, undefined, undefined, undefined, ask).run);
+        }
+      }
     }),
   );
   it.effect('requires one exact owner answer on each route', () =>
@@ -238,7 +274,7 @@ describe('D24 products-only activation', () => {
       }
     }),
   );
-  it.effect('requires exactly the leading hit from a two-product Full Search when the limit is one', () =>
+  it.effect('requires exactly the leading hit from a six-product Full Search when the limit is one', () =>
     Effect.gen(function* bounded() {
       const white = { ...title, name: 'Kameninová sada bílá', productId: input.limitProductIds[0] };
       const blue = { ...title, name: 'Kameninová sada modrá', productId: input.limitProductIds[1] };
@@ -275,7 +311,13 @@ describe('D24 products-only activation', () => {
         yield* Effect.flip(productsJourney(undefined, undefined, onlyFull(items)));
         yield* Effect.flip(productsJourney(undefined, undefined, undefined, onlySuggestions(items)));
       }
-      for (const value of [input.permittedCategory, guide.contentId, catalog.hiddenVariant]) {
+      for (const value of [
+        input.permittedCategory,
+        guide.contentId,
+        catalog.hiddenVariant,
+        input.limitCategoryIds[2],
+        input.content.limits[2].useKey,
+      ]) {
         const error = yield* Effect.flip(
           journey(
             onlyFull([]),

@@ -740,7 +740,8 @@ describe('Search acceptance evidence runner', () => {
         const { rows } = yield* readOutput(result.stdout);
         const defaults = rows.filter(({ variant }) => variant === 'd24-default-groups');
         expect(defaults.map(({ scenarioId }) => scenarioId)).toEqual(['H1-06', 'H3-12', 'H5-R08']);
-        for (const row of defaults) {
+        expect(defaults[0]).toMatchObject({ status: notRun });
+        for (const row of defaults.slice(1)) {
           expect(row).toMatchObject({
             status: blocked,
           });

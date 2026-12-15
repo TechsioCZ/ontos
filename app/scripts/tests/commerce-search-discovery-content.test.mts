@@ -5,6 +5,7 @@ import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { seedDiscoveryContent } from '../integration/support/commerce-search-discovery-content.mts';
+import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
 const compositionRevision = 'b'.repeat(64);
@@ -44,15 +45,21 @@ const unit = (kind: string, title: string, position: number, useKey?: string) =>
 const page = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide');
 const article = unit('ARTICLE', 'Horní hrnek novinky', 3, 'discovery-mug-news');
 const hidden = unit('PAGE', 'Horní hrnek tajný', 5);
-const steps = [...page.steps, ...article.steps, ...hidden.steps];
-const exercise = (override?: { at: number; patch: object }) => {
+const limits = discoveryLimitCorpus.content.map(({ title, useKey }, index) =>
+  unit('PAGE', title, 6 + index * 2, useKey),
+);
+const steps = [...page.steps, ...article.steps, ...hidden.steps, ...limits.flatMap((limit) => limit.steps)];
+const exercise = (
+  override?: { at: number; patch: object },
+  receipts: readonly { readonly reply: object }[] = steps,
+) => {
   const calls: { body: Schema.Json; headers: Headers; method: string; url: string }[] = [];
   const send: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const index = calls.length;
     const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
     calls.push({ body, headers: request.headers, method: request.method, url: request.url });
-    const reply = steps[index]?.reply;
+    const reply = receipts[index]?.reply;
     return Response.json(override?.at === index ? { ...reply, ...override.patch } : reply);
   };
   let signatures = 0;
@@ -69,10 +76,15 @@ const exercise = (override?: { at: number; patch: object }) => {
   return { calls, seed };
 };
 describe('Guest Czech mug Content setup', () => {
-  it.effect('publishes three subjectless tenant revisions but selects only the guide and news', () =>
+  it.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
     Effect.gen(function* verify() {
       const { calls, seed } = exercise();
-      expect(yield* seed).toStrictEqual({ article: article.expected, hidden: hidden.expected, page: page.expected });
+      expect(yield* seed).toStrictEqual({
+        article: article.expected,
+        hidden: hidden.expected,
+        limits: limits.map(({ expected }) => expected),
+        page: page.expected,
+      });
       expect(calls.map(({ body, method, url }) => ({ body, method, url }))).toStrictEqual(
         steps.map(({ action, body }) => ({
           body,
@@ -88,6 +100,20 @@ describe('Guest Czech mug Content setup', () => {
         const values = new Set(calls.map(({ headers }) => headers.get(name)));
         expect(values.has(null)).toBe(false);
         expect(values.size).toBe(calls.length);
+      }
+    }),
+  );
+  it.effect('rejects a limit page reusing an identity from the hidden page even when its receipts agree', () =>
+    Effect.gen(function* duplicate() {
+      for (const field of ['contentId', 'variantId', 'revisionId'] as const) {
+        const receipts = steps.map((step, index) => {
+          if (index < steps.length - 5 || !(field in step.reply)) {
+            return step;
+          }
+          return { ...step, reply: { ...step.reply, [field]: hidden.expected[field] } };
+        });
+        const { seed } = exercise(undefined, receipts);
+        expect((yield* Effect.flip(seed)).message).toContain('duplicate content identity');
       }
     }),
   );

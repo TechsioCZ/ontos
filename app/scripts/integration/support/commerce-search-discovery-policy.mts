@@ -37,7 +37,7 @@ import { ACTION_GATEWAY_AUDIENCE as assortment } from '../../../verticals/assort
 import { AssociateStorefrontResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/associate-storefront.ts';
 import { CreateMarketResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/create-market.ts';
 import { ACTION_GATEWAY_AUDIENCE as marketCatalog } from '../../../verticals/commerce-market-catalog/src/api/action-gateway.ts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 type PolicyOwner = typeof assortment | typeof marketCatalog;
@@ -46,7 +46,7 @@ interface DiscoveryPolicyInput {
   readonly compositionRevision: string;
   readonly hiddenProductId: string;
   readonly legalEntityId: string;
-  readonly limitProductIds: readonly [string, string];
+  readonly limitProductIds: readonly string[];
   readonly ownerBaseUrl: (appId: PolicyOwner) => string | URL;
   readonly permittedProductId: string;
   readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
@@ -62,11 +62,14 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
   const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds];
   if (
-    new Set(productIds).size !== 4 ||
+    input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    new Set(productIds).size !== productIds.length ||
     ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
     return yield* Effect.fail(
-      new Error('Discovery fixture needs four distinct Products and a Storefront registration'),
+      new Error(
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + 2} distinct Products and a Storefront registration`,
+      ),
     );
   }
 

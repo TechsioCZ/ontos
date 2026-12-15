@@ -37,3 +37,22 @@ export const discoveryExpectedFacts = Object.freeze({
 
 export const lookupDiscoveryExpectedFacts = (identity: { readonly id: string; readonly revision: number }) =>
   identity.id === fixtureId && identity.revision === revision ? discoveryExpectedFacts[fixtureId][revision] : undefined;
+
+/** Each enabled group has one more eligible title than its default suggestion limit. */
+export const discoveryLimitCorpus = Object.freeze({
+  categories: Object.freeze(['Kameninová sada misek', 'Kameninová sada talířů', 'Kameninová sada šálků'] as const),
+  content: Object.freeze([
+    Object.freeze({ title: 'Kameninová sada inspirace', useKey: 'discovery-set-ideas' }),
+    Object.freeze({ title: 'Kameninová sada péče', useKey: 'discovery-set-care' }),
+    Object.freeze({ title: 'Kameninová sada výroba', useKey: 'discovery-set-making' }),
+  ] as const),
+  products: Object.freeze([
+    'Kameninová sada bílá',
+    'Kameninová sada modrá',
+    'Kameninová sada černá',
+    'Kameninová sada zelená',
+    'Kameninová sada žlutá',
+    'Kameninová sada červená',
+  ] as const),
+  query: 'Kameninová sada',
+});

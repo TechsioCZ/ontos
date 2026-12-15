@@ -11,7 +11,7 @@ import type { seedDiscoveryContent } from './commerce-search-discovery-content.m
 
 interface ContentDetailInput {
   readonly bearer: Redacted.Redacted;
-  readonly content: Effect.Success<ReturnType<typeof seedDiscoveryContent>>;
+  readonly content: Pick<Effect.Success<ReturnType<typeof seedDiscoveryContent>>, 'article' | 'hidden' | 'page'>;
   readonly d24BaseUrl: string;
   readonly hits: readonly {
     readonly contentId: string;

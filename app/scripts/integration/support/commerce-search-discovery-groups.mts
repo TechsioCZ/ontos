@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
@@ -10,12 +11,12 @@ import {
 
 import { verifyDiscoveryContentDetails } from './commerce-search-discovery-content-detail.mts';
 import type { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const categoryQuery = 'Porcelánové';
-const limitQuery = 'Kameninová sada';
+const { query: limitQuery } = discoveryLimitCorpus;
 const locale = facts.intent.languageTag;
 interface GroupsInput {
   readonly bearer: Redacted.Redacted;
@@ -23,7 +24,8 @@ interface GroupsInput {
   readonly content: Effect.Success<ReturnType<typeof seedDiscoveryContent>>;
   readonly d24BaseUrl: string;
   readonly hiddenCategory: string;
-  readonly limitProductIds: readonly [string, string];
+  readonly limitCategoryIds: readonly string[];
+  readonly limitProductIds: readonly string[];
   readonly permittedCategory: string;
   readonly projectionRevision: string;
 }
@@ -96,29 +98,53 @@ const readGroups = (answer: GroupAnswer, onlyProducts: boolean) => {
 };
 
 type Groups = NonNullable<ReturnType<typeof readGroups>>;
-const limitProducts = (input: GroupsInput, groups: Groups, limit: number) => {
+// A short suggestion list alone cannot distinguish a real bound from an exhausted group.
+const completeLimitGroups = (input: GroupsInput, groups: Groups, onlyProducts: boolean) => {
   const { categories, content, products } = groups;
-  const [white, blue] = input.limitProductIds;
-  const titles = new Map([
-    [white, 'Kameninová sada bílá'],
-    [blue, 'Kameninová sada modrá'],
-  ]);
+  const expected = discoveryLimitCorpus;
+  if (
+    products.length !== expected.products.length ||
+    expected.products.length !== input.limitProductIds.length ||
+    !expected.products.every((name, index) =>
+      products.some(
+        (product) =>
+          product.productId === input.limitProductIds[index] &&
+          product.name === name &&
+          product.exactTarget === undefined &&
+          product.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE'),
+      ),
+    )
+  ) {
+    return false;
+  }
+  if (onlyProducts) {
+    return categories.length === 0 && content.length === 0;
+  }
   return (
-    categories.length === 0 &&
-    content.length === 0 &&
-    products.length === limit &&
-    new Set(products.map(({ productId }) => productId)).size === limit &&
-    products.every(
-      (product) =>
-        titles.get(product.productId) === product.name &&
-        product.exactTarget === undefined &&
-        product.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE'),
+    categories.length === expected.categories.length &&
+    expected.categories.length === input.limitCategoryIds.length &&
+    expected.categories.every((name, index) =>
+      categories.some((hit) => hit.categoryId === input.limitCategoryIds[index] && hit.name === name),
+    ) &&
+    content.length === expected.content.length &&
+    expected.content.length === input.content.limits.length &&
+    expected.content.every(({ title, useKey }, index) =>
+      content.some(
+        (hit) =>
+          hit.contentId === input.content.limits[index]?.contentId &&
+          hit.name === title &&
+          hit.language === locale &&
+          hit.useKey === useKey,
+      ),
     )
   );
 };
 
 const expectedGroups = (input: GroupsInput, query: string, groups: Groups, onlyProducts: boolean) => {
   const { categories, content, products } = groups;
+  if (query === limitQuery) {
+    return completeLimitGroups(input, groups, onlyProducts);
+  }
   if (query === categoryQuery) {
     if (onlyProducts) {
       return products.length === 0;
@@ -203,6 +229,10 @@ const ask = Effect.fnUntraced(function* ask(
       bearer,
       ...(onlyProducts
         ? [
+            ...input.limitCategoryIds,
+            ...discoveryLimitCorpus.categories,
+            ...input.content.limits.flatMap(({ contentId, useKey }) => [contentId, useKey]),
+            ...discoveryLimitCorpus.content.map(({ title }) => title),
             input.permittedCategory,
             'Porcelánové hrnky',
             input.content.page.contentId,
@@ -225,11 +255,7 @@ const ask = Effect.fnUntraced(function* ask(
     return yield* Effect.fail(new Error(`D24 ${route}: private data in public response`));
   }
   const groups = readGroups(answer, onlyProducts);
-  const limit = onlyProducts && route === 'search-suggestions' ? 1 : 2;
-  if (
-    groups === null ||
-    !(query === limitQuery ? limitProducts(input, groups, limit) : expectedGroups(input, query, groups, onlyProducts))
-  ) {
+  if (groups === null || (route === 'searches' && !expectedGroups(input, query, groups, onlyProducts))) {
     return yield* Effect.fail(new Error(`D24 ${route}: unexpected discovery groups`));
   }
   return groups;
@@ -239,8 +265,14 @@ const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProd
   for (const query of [categoryQuery, facts.title.query, limitQuery]) {
     const results = yield* ask(input, query, onlyProducts, 'searches');
     const suggested = yield* ask(input, query, onlyProducts, 'search-suggestions');
-    if (suggested.products.some(({ productId }, index) => results.products[index]?.productId !== productId)) {
-      return yield* Effect.fail(new Error('D24 groups: suggestions are not the leading Full Search products'));
+    if (
+      !isDeepStrictEqual(suggested, {
+        categories: results.categories.slice(0, 2),
+        content: results.content.slice(0, 2),
+        products: results.products.slice(0, onlyProducts ? 1 : 5),
+      })
+    ) {
+      return yield* Effect.fail(new Error('D24 groups: suggestions do not match the bounded Full Search groups'));
     }
     if (query === facts.title.query && !onlyProducts) {
       yield* verifyDiscoveryContentDetails({ ...input, hits: results.content });

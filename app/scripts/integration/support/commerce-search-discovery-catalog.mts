@@ -32,7 +32,7 @@ import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared
 import { SetProductLocalizedFactsResultSchema } from '../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
 import { UpdateProductResultSchema } from '../../../verticals/catalog/shared/actions/update-product.ts';
 import { DiscoveryResourceIdSchema } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 interface DiscoveryCatalogAccess {
@@ -314,15 +314,21 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   access: DiscoveryCatalogAccess,
 ) {
   const act = catalogActions(access);
-  const white = yield* createMug(access, 'Kameninová sada bílá');
-  const blue = yield* createMug(access, 'Kameninová sada modrá');
-  const ids = [white.productRef.resourceId, blue.productRef.resourceId] as const;
-  if (new Set([...ids, white.variantRef.resourceId, blue.variantRef.resourceId]).size !== 4) {
-    return yield* Effect.fail(new Error('Discovery fixture needs four distinct Catalog identities'));
+  const identities = new Set<string>();
+  const products: Mug[] = [];
+  for (const name of discoveryLimitCorpus.products) {
+    const product = yield* createMug(access, name);
+    identities.add(product.productRef.resourceId);
+    identities.add(product.variantRef.resourceId);
+    products.push(product);
+    if (identities.size !== products.length * 2) {
+      return yield* Effect.fail(new Error('Discovery fixture needs distinct Catalog identities'));
+    }
   }
-  yield* activateMug(act, white);
-  yield* activateMug(act, blue);
-  return ids;
+  for (const product of products) {
+    yield* activateMug(act, product);
+  }
+  return products.map(({ productRef }) => productRef.resourceId);
 });
 
 export const discoveryPackageGtin = '4006381333931';
@@ -412,6 +418,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const { tenantId } = access;
   const resourceType = 'commerce.catalog.product-category';
   const locale = intent.languageTag;
+  const categoryIds = new Set<string>();
   const create = (name: string) =>
     Effect.gen(function* createCategory() {
       const { category, changed, hierarchyRevision } = yield* act(
@@ -425,6 +432,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
         hierarchyRevision < 1 ||
         category.categoryRef.tenantId !== tenantId ||
         !isResourceId(resourceId) ||
+        categoryIds.has(resourceId) ||
         category.lifecycle !== 'ACTIVE' ||
         category.revision !== 1 ||
         category.parentRef !== undefined ||
@@ -432,6 +440,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
       ) {
         return yield* unexpected(createAction);
       }
+      categoryIds.add(resourceId);
       return {
         decision: { label: name, locale, resourceId, resourceType, revision: 1, state: 'APPROVED', tenantId },
         expectedRevision: 0,
@@ -443,11 +452,11 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const hidden = yield* create('Porcelánové šálky');
   const permittedCategory = permitted.decision.resourceId;
   const hiddenCategory = hidden.decision.resourceId;
-  if (permittedCategory === hiddenCategory) {
-    return yield* unexpected(createAction);
-  }
+  const limits = yield* Effect.all(discoveryLimitCorpus.categories.map(create));
+  const limitCategoryIds: readonly string[] = limits.map(({ decision }) => decision.resourceId);
   const effectiveFrom = yield* DateTime.now;
   const grant = (
+    resourceId: string,
     dimensions: { field: 'CATEGORY_IDENTITY' } | { field: 'CATEGORY_LABEL'; language: typeof locale },
     use: 'DISPLAY' | 'MATCH',
   ) =>
@@ -458,7 +467,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
         state: 'GRANTED',
         target: {
           ...dimensions,
-          resourceId: permittedCategory,
+          resourceId,
           resourceType,
           scope: 'B2C_GUEST_DISCOVERY',
           tenantId,
@@ -472,9 +481,12 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const changes = [
     permitted,
     hidden,
-    grant({ field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
-    grant({ field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
-    grant({ field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+    ...limits,
+    ...[permittedCategory, ...limitCategoryIds].flatMap((id) => [
+      grant(id, { field: 'CATEGORY_IDENTITY' }, 'DISPLAY'),
+      grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'DISPLAY'),
+      grant(id, { field: 'CATEGORY_LABEL', language: locale }, 'MATCH'),
+    ]),
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
     executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
@@ -486,5 +498,5 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   ) {
     return yield* unexpected(authorityAction);
   }
-  return { hiddenCategory, permittedCategory };
+  return { hiddenCategory, limitCategoryIds, permittedCategory };
 });
