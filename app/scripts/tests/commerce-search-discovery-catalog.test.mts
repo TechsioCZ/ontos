@@ -14,6 +14,7 @@ import {
   seedDiscoveryPrivateDefinition,
   seedDiscoveryInventoryProduct,
   seedDiscoveryRankingProducts,
+  seedDiscoverySecondCatalog,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import {
@@ -38,6 +39,7 @@ const definitionResource = 'attribute-definition';
 const reason = 'D24 Guest Czech Mug discovery';
 const evidenceRefs = ['fixture:guest-czech-mug:1'];
 const unexpectedReceipt = 'unexpected owner receipt';
+const createAction = 'create-product-category';
 const createProductAction = 'create-product';
 const assignSkuAction = 'assign-sku';
 const authorityAction = 'govern-discovery-authority';
@@ -124,7 +126,7 @@ const activation = (item: typeof permitted) =>
   ] as const;
 const decision = { changed: true, decisionRevision: 1, decisionState: 'CONFIRMED', productRef: permitted.productRef };
 const receipts = [
-  ['create-product-category', category],
+  [createAction, category],
   [createProductAction, permitted.created],
   [createProductAction, hidden.created],
   ...activation(permitted),
@@ -481,6 +483,86 @@ describe('Guest Czech mug Catalog setup', () => {
 });
 
 const fixtureId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+describe('Second Tenant discovery Catalog', () => {
+  const first = mug('Kameninová sada jantarová', fixtureId(0), fixtureId(1));
+  const second = mug('Kameninová sada měděná', fixtureId(2), fixtureId(3));
+  const replies = [
+    [createAction, category],
+    [createProductAction, first.created],
+    [createProductAction, second.created],
+    ...activation(first),
+    ...activation(second),
+    [assignSkuAction, { revision: 1 }],
+    [authorityAction, { changes }],
+  ] as const;
+  it.effect('publishes two bilingual Products and grants the shared SKU only to the first Variant', () =>
+    Effect.gen(function* seedSecond() {
+      const { calls, seed } = exerciseSeed(seedDiscoverySecondCatalog, replies);
+      expect(yield* seed).toStrictEqual({
+        productIds: [fixtureId(0), fixtureId(2)],
+        variantIds: [fixtureId(1), fixtureId(3)],
+      });
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toStrictEqual(replies.map(([action]) => action));
+      expect(calls[0]?.body).toStrictEqual({ name: 'Hrnky', reason });
+      for (const [index, item, english] of [
+        [0, first, 'Stoneware set yellow amber'],
+        [1, second, 'Stoneware set copper'],
+      ] as const) {
+        const { name, productRef, variantRef } = item;
+        expect(calls[index + 1]?.body).toStrictEqual({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name, reason });
+        const start = 3 + index * 5;
+        expect(calls[start]?.body).toMatchObject({ axes: [], productRef });
+        expect(calls[start + 1]?.body).toMatchObject({ productRef, variantRef });
+        for (const [offset, locale, title] of [
+          [2, 'cs-CZ', name],
+          [3, 'en-US', english],
+        ] as const) {
+          expect(calls[start + offset]?.body).toStrictEqual({
+            evidenceRefs,
+            expectedRevision: 0,
+            facts: { name: title },
+            locale,
+            productRef,
+            reason,
+          });
+        }
+        expect(calls[start + 4]?.body).toStrictEqual({
+          expectedRevision: 1,
+          productRef,
+          reason,
+          targetLifecycle: 'ACTIVE',
+        });
+      }
+      expect(calls.at(-2)?.body).toStrictEqual({
+        code: 'NATIVE-MUG-CS-001',
+        evidenceRefs,
+        expectedRevision: 0,
+        reason,
+        target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
+      });
+      expect(calls.at(-1)?.body).toStrictEqual(variantGrants(fixtureId(1), DateTime.formatIso(yield* DateTime.now)));
+    }),
+  );
+  it.effect('stops at malformed hierarchy, identity, activation and grant receipts', () =>
+    Effect.gen(function* rejectSecondReceipts() {
+      for (const [at, body] of [
+        [0, { ...category, hierarchyRevision: 2 }],
+        [2, mug(second.name, fixtureId(1), fixtureId(3)).created],
+        [2, mug(second.name, fixtureId(2), fixtureId(1)).created],
+        [2, mug(second.name, 'invalid', fixtureId(3)).created],
+        [2, mug(second.name, fixtureId(2), 'invalid').created],
+        [12, first.active],
+        [13, { revision: 2 }],
+        [14, { changes: changes.slice(1) }],
+      ] as const) {
+        const { calls, seed } = exerciseSeed(seedDiscoverySecondCatalog, replies, { at, reply: Response.json(body) });
+        expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
+        expect(calls).toHaveLength(at + 1);
+      }
+    }),
+  );
+});
 
 describe('Guest Czech ranking', () => {
   const tiedTitle = 'Potah stolu bílý';
@@ -1318,7 +1400,6 @@ describe('Guest package GTIN', () => {
 });
 
 const categoryType = 'product-category';
-const createAction = 'create-product-category';
 const guestName = 'Porcelánové hrnky';
 const hiddenName = 'Porcelánové šálky';
 const categoryReceipt = (name: string, resourceId: string, hierarchyRevision: number) => ({

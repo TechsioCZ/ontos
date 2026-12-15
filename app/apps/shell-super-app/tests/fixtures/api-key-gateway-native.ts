@@ -253,6 +253,14 @@ export const ShellNativeSystemWorkloadEnrollmentResponseSchema = Schema.TaggedSt
 });
 /** The signed-in fixture human's own session, for the Shell routes that accept only a browser session. */
 export const ShellNativeHumanSessionCommandSchema = Schema.TaggedStruct(humanSessionTag, {});
+export const ShellNativeCreateSecondOperatorCommandSchema = Schema.TaggedStruct('create-second-operator', {});
+export const ShellNativeSecondOperatorResponseSchema = Schema.TaggedStruct('second-operator', {
+  providerUserId: ProviderSubjectIdSchema,
+});
+export const ShellNativeSecondHumanSessionCommandSchema = Schema.TaggedStruct('second-human-session', {
+  principalId: PrincipalIdSchema,
+  tenantId: TenantIdSchema,
+});
 export const ShellNativeHumanSessionResponseSchema = Schema.TaggedStruct(humanSessionTag, {
   cookie: Schema.String,
   origin: Schema.String,
@@ -427,6 +435,8 @@ export const ShellNativeChildCommandSchema = Schema.Union([
   ShellNativeTenantSetupGatewayCommandSchema,
   ShellNativeSystemWorkloadEnrollmentCommandSchema,
   ShellNativeHumanSessionCommandSchema,
+  ShellNativeCreateSecondOperatorCommandSchema,
+  ShellNativeSecondHumanSessionCommandSchema,
   Schema.TaggedStruct('enabled', { enabled: Schema.Boolean }),
 ]);
 export const ShellNativeIssuedResponseSchema = Schema.TaggedStruct('issued', {
@@ -467,6 +477,7 @@ export const ShellNativeChildResponseSchema = Schema.Union([
   ShellNativeSetupGatewayResponseSchema,
   ShellNativeSystemWorkloadEnrollmentResponseSchema,
   ShellNativeHumanSessionResponseSchema,
+  ShellNativeSecondOperatorResponseSchema,
   Schema.TaggedStruct('ack', {}),
   ShellNativeUnavailableResponseSchema,
 ]);
@@ -1073,6 +1084,17 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         },
       ),
       compositionSourceUrl: sourceUrl,
+      createSecondFixtureOperator: Effect.fn('ApiKeyGatewayNativeFixture.createSecondFixtureOperator')(
+        function* createSecondFixtureOperator() {
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ _tag: 'create-second-operator' });
+          return Schema.is(ShellNativeSecondOperatorResponseSchema)(response)
+            ? response.providerUserId
+            : yield* unavailable();
+        },
+      ),
       fixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.fixtureHumanSession')(function* fixtureHumanSession() {
         yield* ensureOpen;
         if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
@@ -1093,6 +1115,19 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           ? response.outcomes
           : yield* unavailable();
       }),
+      secondFixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.secondFixtureHumanSession')(
+        function* secondFixtureHumanSession(
+          input: Omit<typeof ShellNativeSecondHumanSessionCommandSchema.Encoded, '_tag'>,
+        ) {
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ ...input, _tag: 'second-human-session' });
+          return Schema.is(ShellNativeHumanSessionResponseSchema)(response)
+            ? Object.freeze({ cookie: Redacted.make(response.cookie), origin: response.origin })
+            : yield* unavailable();
+        },
+      ),
       /** How many delegation outcomes the Shell has recorded in all, which a full window cannot show. */
       gatewayDiagnosticTotal: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnosticTotal')(
         function* gatewayDiagnosticTotal() {

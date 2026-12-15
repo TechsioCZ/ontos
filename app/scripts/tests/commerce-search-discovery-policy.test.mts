@@ -15,7 +15,10 @@ import {
   discoveryRankingCorpus,
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
-import { seedDiscoveryPolicy } from '../integration/support/commerce-search-discovery-policy.mts';
+import {
+  seedDiscoveryPolicy,
+  seedDiscoverySecondPolicy,
+} from '../integration/support/commerce-search-discovery-policy.mts';
 
 const unexpectedReplacement = 'unexpected replacement';
 const duplicateReceipts = 'duplicate policy receipts';
@@ -34,11 +37,11 @@ const fixture = {
   storefrontRegistrationId: randomUUID(),
   tenantId,
 };
-const ref = (moduleId: string, type: string, resourceId: string) => ({
+const ref = (moduleId: string, type: string, resourceId: string, ownerTenant = tenantId) => ({
   moduleId,
   resourceId,
   resourceType: `${moduleId}.${type}`,
-  tenantId,
+  tenantId: ownerTenant,
 });
 const market = 'commerce.market-catalog';
 const assortment = 'commerce.assortment';
@@ -50,28 +53,34 @@ const createBinding = '/assortment-api/assortment/actions/create-applicability-b
 const createRevision = `${createRule}-revision`;
 const replaceBinding = '/assortment-api/assortment/actions/replace-applicability-binding';
 
-const policyReceipt = () => ({
-  binding: { applicabilityBindingRef: ref(assortment, 'applicability-binding', randomUUID()), created: true },
+const policyReceipt = (ownerTenant = tenantId) => ({
+  binding: {
+    applicabilityBindingRef: ref(assortment, 'applicability-binding', randomUUID(), ownerTenant),
+    created: true,
+  },
   rule: {
     created: true,
     initialRuleRevisionRef: {
       ownerModuleId: assortment,
       revision: '1',
-      sourceRef: ref(assortment, 'rule-revision', randomUUID()),
+      sourceRef: ref(assortment, 'rule-revision', randomUUID(), ownerTenant),
     },
-    stableRuleRef: ref(assortment, 'stable-rule', randomUUID()),
+    stableRuleRef: ref(assortment, 'stable-rule', randomUUID(), ownerTenant),
   },
 });
 
 /** Only replace the fetch transport: the real generated clients encode requests and decode replies. */
-const exercise = (override?: { readonly path: string; readonly respond: (body: Schema.Json) => Response }) => {
+const exercise = (
+  override?: { readonly path: string; readonly respond: (body: Schema.Json) => Response },
+  ownerTenant = tenantId,
+) => {
   const requests: { body: Schema.Json; headers: Headers; path: string }[] = [];
-  const hidden = policyReceipt();
-  const permitted = policyReceipt();
-  const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt() }));
-  const rankings = fixture.rankingProductIds.map((productId) => ({ productId, ...policyReceipt() }));
-  const first = policyReceipt();
-  const second = policyReceipt();
+  const hidden = policyReceipt(ownerTenant);
+  const permitted = policyReceipt(ownerTenant);
+  const limits = fixture.limitProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
+  const rankings = fixture.rankingProductIds.map((productId) => ({ productId, ...policyReceipt(ownerTenant) }));
+  const first = policyReceipt(ownerTenant);
+  const second = policyReceipt(ownerTenant);
   const lastLimit = limits.at(-1);
   const lastRanking = rankings.at(-1);
   if (!lastLimit || !lastRanking) {
@@ -80,14 +89,14 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
   const revision = {
     created: true,
     revisionNumber: 2,
-    ruleRevisionRef: { ...policyReceipt().rule.initialRuleRevisionRef, revision: '2' },
+    ruleRevisionRef: { ...policyReceipt(ownerTenant).rule.initialRuleRevisionRef, revision: '2' },
   };
   const replacement = {
-    createdBindingRef: policyReceipt().binding.applicabilityBindingRef,
+    createdBindingRef: policyReceipt(ownerTenant).binding.applicabilityBindingRef,
     endedBindingRef: permitted.binding.applicabilityBindingRef,
     replaced: true,
   };
-  const definitionRevisionRef = ref(market, 'market-definition-revision', randomUUID());
+  const definitionRevisionRef = ref(market, 'market-definition-revision', randomUUID(), ownerTenant);
   const transport: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
@@ -101,14 +110,14 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
       return Response.json({
         created: true,
         definitionRevisionRef,
-        marketRef: ref(market, 'market', marketId),
+        marketRef: ref(market, 'market', marketId, ownerTenant),
         revision: 1,
       });
     }
     if (path === associate) {
       const { associationId, marketRef } = Schema.decodeUnknownSync(AssociateStorefrontPayloadSchema)(body);
       return Response.json({
-        associationRef: ref(market, 'storefront-association', associationId),
+        associationRef: ref(market, 'storefront-association', associationId, ownerTenant),
         changed: true,
         marketRef,
         revision: 1,
@@ -162,6 +171,103 @@ const exercise = (override?: { readonly path: string; readonly respond: (body: S
 };
 
 describe('Guest Czech Mug owner policy', () => {
+  const secondInput = {
+    compositionRevision: fixture.compositionRevision,
+    legalEntityId: randomUUID(),
+    ownerBaseUrl: fixture.ownerBaseUrl,
+    productIds: [randomUUID(), randomUUID()] as const,
+    signBuyer: () => Effect.sync(() => Redacted.make(`Bearer ${randomUUID()}`)),
+    storefrontAppId: fixture.storefrontAppId,
+    storefrontRegistrationId: randomUUID(),
+    tenantId: randomUUID(),
+  };
+
+  it.effect('uses the same business code but an independent Market and only two shared ALLOWs', () =>
+    Effect.gen(function* secondPolicy() {
+      const primary = exercise();
+      const original = yield* primary.seed;
+      const { hidden, permitted, provideOwner, requests } = exercise(undefined, secondInput.tenantId);
+      const result = yield* provideOwner(seedDiscoverySecondPolicy(secondInput));
+      expect(Object.keys(result)).toEqual(['marketId']);
+      expect(result.marketId).not.toBe(original.marketId);
+      const { marketCode } = Schema.decodeUnknownSync(CreateMarketPayloadSchema)(primary.requests[0]?.body);
+      expect(requests.map(({ path }) => path)).toEqual([
+        createMarket,
+        associate,
+        createRule,
+        createBinding,
+        createRule,
+        createBinding,
+      ]);
+      expect(requests[0]?.body).toMatchObject({ marketCode, marketId: result.marketId });
+      expect(requests[1]?.body).toMatchObject({
+        storefrontRef: { appId: fixture.storefrontAppId, tenantId: secondInput.tenantId },
+      });
+      for (const [index, receipt] of [hidden, permitted].entries()) {
+        expect(requests[2 + index * 2]?.body).toMatchObject({
+          effect: 'ALLOW',
+          purpose: 'VISIBILITY',
+          selector: {
+            kind: 'PRODUCT',
+            productRef: { resourceId: secondInput.productIds[index], tenantId: secondInput.tenantId },
+          },
+        });
+        expect(requests[3 + index * 2]?.body).toMatchObject({
+          audience: { kind: 'SHARED' },
+          commercialScope: {
+            commerceMarketRef: ref(market, 'market', result.marketId, secondInput.tenantId),
+            storefrontRef: { resourceId: secondInput.storefrontRegistrationId, tenantId: secondInput.tenantId },
+          },
+          ruleRevisionRef: receipt.rule.initialRuleRevisionRef,
+        });
+      }
+    }),
+  );
+
+  it.effect('rejects invalid second Products or registration before authorization', () =>
+    Effect.gen(function* invalidSecond() {
+      const [id] = secondInput.productIds;
+      for (const changes of [
+        { productIds: [id] },
+        { productIds: [...secondInput.productIds, randomUUID()] },
+        { productIds: [id, id] },
+        { productIds: [id, 'invalid'] },
+        { storefrontRegistrationId: 'invalid' },
+      ]) {
+        const productIds: [string, string] = [...secondInput.productIds];
+        if (changes.productIds) {
+          productIds.splice(0, 2, ...changes.productIds);
+        }
+        const input = {
+          ...secondInput,
+          productIds,
+          signBuyer: () => Effect.die('unexpected authorization'),
+          storefrontRegistrationId: changes.storefrontRegistrationId ?? secondInput.storefrontRegistrationId,
+        };
+        const failure = yield* Effect.flip(
+          seedDiscoverySecondPolicy(input).pipe(Effect.provide(discoveryOwnerActionLayer)),
+        );
+        expect(failure.message).toContain('2 distinct Products');
+      }
+    }),
+  );
+
+  it.effect('rejects repeated second Rule, Revision and Binding receipts', () =>
+    Effect.gen(function* repeatedSecond() {
+      const rules = exercise(undefined, secondInput.tenantId);
+      rules.permitted.rule.stableRuleRef = rules.hidden.rule.stableRuleRef;
+      const revisions = exercise(undefined, secondInput.tenantId);
+      revisions.permitted.rule.initialRuleRevisionRef = revisions.hidden.rule.initialRuleRevisionRef;
+      const bindings = exercise(undefined, secondInput.tenantId);
+      bindings.permitted.binding = bindings.hidden.binding;
+      for (const { provideOwner } of [rules, revisions, bindings]) {
+        expect((yield* Effect.flip(provideOwner(seedDiscoverySecondPolicy(secondInput)))).message).toContain(
+          duplicateReceipts,
+        );
+      }
+    }),
+  );
+
   it.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
     Effect.gen(function* installPolicy() {
       const { definitionRevisionRef, hidden, limits, permitted, rankings, requests, seed } = exercise();

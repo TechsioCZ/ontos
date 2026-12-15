@@ -97,6 +97,8 @@ import {
   ShellNativeSafeFailureSchema,
   ShellNativeSystemWorkloadEnrollmentCommandSchema,
   ShellNativeHumanSessionCommandSchema,
+  ShellNativeCreateSecondOperatorCommandSchema,
+  ShellNativeSecondHumanSessionCommandSchema,
 } from '../fixtures/api-key-gateway-native.ts';
 import type {
   ShellNativeGatewayDiagnosticSchema,
@@ -1072,6 +1074,62 @@ const serve = Effect.scoped(
         secret: Redacted.value(issued.secret),
       });
     });
+    const secondOperator = yield* Ref.make(
+      Option.none<{ readonly email: string; readonly password: Redacted.Redacted }>(),
+    );
+    const createSecondOperator = Effect.fn('ShellNativeChild.createSecondOperator')(function* createSecondOperator() {
+      if (
+        !productionGate ||
+        !(yield* Ref.get(mounted)) ||
+        Option.isNone(yield* Ref.get(sessionPrincipal)) ||
+        Option.isSome(yield* Ref.get(secondOperator))
+      ) {
+        return yield* unavailable();
+      }
+      const operator = {
+        email: `native-second-${yield* crypto.uuidV4()}@fixture.invalid`,
+        password: Redacted.make(`${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`),
+      };
+      const id = yield* authentication.createFixtureUser(
+        operator.email,
+        'Second native gateway fixture',
+        operator.password,
+      );
+      if (id === providerUserId) {
+        return yield* unavailable();
+      }
+      yield* Ref.set(secondOperator, Option.some(operator));
+      return yield* sendPrivate(writer, { _tag: 'second-operator', providerUserId: id });
+    });
+    const secondHumanSession = Effect.fn('ShellNativeChild.secondHumanSession')(function* secondHumanSession(
+      command: typeof ShellNativeSecondHumanSessionCommandSchema.Type,
+    ) {
+      const original = yield* Ref.get(sessionPrincipal);
+      const operator = yield* Ref.get(secondOperator);
+      if (!productionGate || !(yield* Ref.get(mounted)) || Option.isNone(original) || Option.isNone(operator)) {
+        return yield* unavailable();
+      }
+      const origin = configuration.baseUrl;
+      const session = yield* authentication.signIn(
+        operator.value.email,
+        operator.value.password,
+        new Headers({ origin }),
+      );
+      const { principalId, tenantId } = session.identity;
+      if (
+        principalId !== command.principalId ||
+        tenantId !== command.tenantId ||
+        principalId === original.value.principalId ||
+        tenantId === original.value.tenantId
+      ) {
+        return yield* unavailable();
+      }
+      const cookie = session.setCookieHeaders.map((value) => value.split(';')[0]).join('; ');
+      if (cookie.length === 0 || Option.contains(yield* Ref.get(sessionCookie), cookie)) {
+        return yield* unavailable();
+      }
+      return yield* sendPrivate(writer, { _tag: 'human-session', cookie, origin });
+    });
     const humanSession = Effect.fn('ShellNativeChild.humanSession')(function* humanSession() {
       const cookie = yield* Ref.get(sessionCookie);
       if (!productionGate || !(yield* Ref.get(mounted)) || Option.isNone(cookie)) {
@@ -1166,6 +1224,12 @@ const serve = Effect.scoped(
           }
           if (Schema.is(ShellNativeSystemWorkloadEnrollmentCommandSchema)(command)) {
             return yield* changeSystemWorkloadEnrollment(command);
+          }
+          if (Schema.is(ShellNativeCreateSecondOperatorCommandSchema)(command)) {
+            return yield* createSecondOperator();
+          }
+          if (Schema.is(ShellNativeSecondHumanSessionCommandSchema)(command)) {
+            return yield* secondHumanSession(command);
           }
           if (Schema.is(ShellNativeHumanSessionCommandSchema)(command)) {
             return yield* humanSession();

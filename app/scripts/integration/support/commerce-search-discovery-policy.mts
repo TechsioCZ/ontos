@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   executeCreateApplicabilityBindingWithAuthorization,
@@ -47,39 +47,35 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
 
 type PolicyOwner = typeof assortment | typeof marketCatalog;
 
-interface DiscoveryPolicyInput {
+interface DiscoveryScopeInput {
   readonly compositionRevision: string;
-  readonly hiddenProductId: string;
   readonly legalEntityId: string;
-  readonly limitProductIds: readonly string[];
   readonly ownerBaseUrl: (appId: PolicyOwner) => string | URL;
-  readonly permittedProductId: string;
-  readonly rankingProductIds: readonly string[];
   readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
   readonly storefrontAppId: string;
   readonly storefrontRegistrationId: string;
   readonly tenantId: string;
 }
 
+interface DiscoveryPolicyInput extends DiscoveryScopeInput {
+  readonly hiddenProductId: string;
+  readonly limitProductIds: readonly string[];
+  readonly permittedProductId: string;
+  readonly rankingProductIds: readonly string[];
+}
+
+interface DiscoverySecondPolicyInput extends DiscoveryScopeInput {
+  readonly productIds: readonly [string, string];
+}
+
 const reason = 'D24 Guest Czech Mug discovery';
 const { languageTag } = discoveryExpectedFacts['guest-czech-mug'][1].intent;
 
-export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
-  const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
-  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds, ...input.rankingProductIds];
-  if (
-    input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
-    input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
-    new Set(productIds).size !== productIds.length ||
-    ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
-  ) {
-    return yield* Effect.fail(
-      new Error(
-        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2} distinct Products and a Storefront registration`,
-      ),
-    );
-  }
-
+const preparePolicy = Effect.fnUntraced(function* preparePolicy(
+  input: DiscoveryScopeInput,
+  productIds: readonly string[],
+) {
+  const { storefrontRegistrationId, tenantId } = input;
   // Each Action consumes a new assertion. Only Rule and Revision creation runs without a selected Legal Entity.
   const invocation = Effect.fnUntraced(function* authorize(owner: PolicyOwner, legalEntity: boolean) {
     const authorization = yield* input
@@ -110,7 +106,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         effectivePeriod: { startsAt },
         jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
         lifecycle: 'ACTIVE',
-        marketCode: `D24-CZ-${marketId.toUpperCase()}`,
+        marketCode: `D24-CZ-${createHash('sha256').update(input.storefrontAppId).digest('hex').slice(0, 32).toUpperCase()}`,
         marketId,
         purpose: reason,
         reason,
@@ -238,6 +234,66 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     return { binding, rule };
   });
 
+  return {
+    association,
+    bindVisibility,
+    claimIdentity,
+    commercialScope,
+    invocation,
+    market,
+    marketId,
+    productSelector,
+    provenanceRef,
+    startsAt,
+  };
+});
+
+export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')(function* seedSecondPolicy(
+  input: DiscoverySecondPolicyInput,
+) {
+  const { productIds, storefrontRegistrationId } = input;
+  if (
+    productIds.length !== 2 ||
+    new Set(productIds).size !== 2 ||
+    ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
+  ) {
+    return yield* Effect.fail(new Error('Discovery fixture needs 2 distinct Products and a Storefront registration'));
+  }
+  const { bindVisibility, marketId } = yield* preparePolicy(input, productIds);
+  for (const productId of productIds) {
+    yield* bindVisibility(productId, 'ALLOW');
+  }
+  return { marketId };
+});
+
+export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
+  const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
+  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds, ...input.rankingProductIds];
+  if (
+    input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
+    input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
+    new Set(productIds).size !== productIds.length ||
+    ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
+  ) {
+    return yield* Effect.fail(
+      new Error(
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + 2} distinct Products and a Storefront registration`,
+      ),
+    );
+  }
+
+  const {
+    association,
+    bindVisibility,
+    claimIdentity,
+    commercialScope,
+    invocation,
+    market,
+    marketId,
+    productSelector,
+    provenanceRef,
+    startsAt,
+  } = yield* preparePolicy(input, productIds);
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');

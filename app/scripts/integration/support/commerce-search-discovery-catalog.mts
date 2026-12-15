@@ -79,6 +79,7 @@ import {
   discoveryLimitCorpus,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
+  discoverySecondCorpus,
   discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
@@ -96,6 +97,7 @@ const axesAction = 'govern-variant-axes';
 const confirmAction = 'confirm-variant-combination';
 const variantAction = 'catalog-create-variant';
 const authorityAction = 'govern-discovery-authority';
+const createProductAction = 'create-product';
 const createAction = 'create-product-category';
 const {
   1: { intent },
@@ -174,7 +176,7 @@ export const seedDiscoveryPrivateDefinition = Effect.fn('Discovery.seedPrivateDe
 const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: DiscoveryCatalogAccess, name: string) {
   const act = catalogActions(access);
   const { classification, initialVariantRevision, product, variantId } = yield* act(
-    'create-product',
+    createProductAction,
     CreateProductResultSchema,
     (...args) =>
       executeCreateProductWithAuthorization({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name, reason }, ...args),
@@ -196,7 +198,7 @@ const createMug = Effect.fn('Discovery.createMug')(function* createMug(access: D
     variant.variantRef.tenantId !== access.tenantId ||
     variant.variantRef.resourceId !== variantId
   ) {
-    return yield* unexpected('create-product');
+    return yield* unexpected(createProductAction);
   }
   return {
     initialVariantRevision,
@@ -470,21 +472,25 @@ const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assig
   return assigned.revision;
 });
 
-export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
-  access: DiscoveryCatalogAccess,
+const initializeHierarchy = Effect.fn('Discovery.initializeHierarchy')(function* initializeHierarchy(
+  act: ReturnType<typeof catalogActions>,
+  tenantId: string,
 ) {
-  const act = catalogActions(access);
   // The classification reader requires the Tenant's hierarchy fence even for uncategorized Products.
   const category = yield* act(createAction, CreateProductCategoryResultSchema, (...args) =>
     executeCreateProductCategoryWithAuthorization({ name: 'Hrnky', reason }, ...args),
   );
-  if (
-    !category.changed ||
-    category.category.categoryRef.tenantId !== access.tenantId ||
-    category.hierarchyRevision !== 1
-  ) {
+  if (!category.changed || category.category.categoryRef.tenantId !== tenantId || category.hierarchyRevision !== 1) {
     return yield* unexpected(createAction);
   }
+  return yield* Effect.void;
+});
+
+export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  yield* initializeHierarchy(act, access.tenantId);
   const permitted = yield* createMug(access, intent.permittedTitle);
   const hidden = yield* createMug(access, intent.hiddenTitle);
   const ids = {
@@ -1004,6 +1010,28 @@ const createDistinctProducts = Effect.fn('Discovery.createDistinctProducts')(fun
     }
   }
   return { identities, products };
+});
+
+export const seedDiscoverySecondCatalog = Effect.fn('Discovery.seedSecondCatalog')(function* seedSecondCatalog(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  yield* initializeHierarchy(act, access.tenantId);
+  const {
+    identities,
+    products: [first, second],
+  } = yield* createDistinctProducts(access, discoverySecondCorpus.products);
+  if (first === undefined || second === undefined || ![...identities].every(isResourceId)) {
+    return yield* unexpected(createProductAction);
+  }
+  yield* activateMug(act, first, discoverySecondCorpus.englishProducts[0]);
+  yield* activateMug(act, second, discoverySecondCorpus.englishProducts[1]);
+  yield* assignCurrentSku(act, first.variantRef, intent.permittedSku);
+  yield* grantCode(act, first.variantRef, first.variantRef.resourceId, 'SKU');
+  return {
+    productIds: [first.productRef.resourceId, second.productRef.resourceId],
+    variantIds: [first.variantRef.resourceId, second.variantRef.resourceId],
+  } as const;
 });
 
 export const seedDiscoveryRankingProducts = Effect.fn('Discovery.seedRankingProducts')(function* seedRankingProducts(

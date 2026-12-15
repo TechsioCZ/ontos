@@ -62,6 +62,11 @@ export const discoveryInventory = Object.freeze({
   oldSku: 'QUARTZ-OLD-804',
 });
 
+export const discoverySecondCorpus = Object.freeze({
+  englishProducts: Object.freeze(['Stoneware set yellow amber', 'Stoneware set copper'] as const),
+  products: Object.freeze(['Kameninová sada jantarová', 'Kameninová sada měděná'] as const),
+});
+
 /** Equal public titles force the final identity tie-break independently of the lexical tier. */
 export const discoveryRankingCorpus = Object.freeze({
   products: Object.freeze([
