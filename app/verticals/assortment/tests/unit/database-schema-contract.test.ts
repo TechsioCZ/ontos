@@ -73,8 +73,8 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
     // The fence and the Guest browse contexts are reached only through owner routines, never by the request role.
     const isRoutineOnly = isFence || config.name === 'assortment_guest_browse_contexts';
     expect(legacy.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
-    const requestCommands =
-      config.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'];
+    const lockable = config.name === 'assortment_stable_rules' || config.name === 'assortment_applicability_bindings';
+    const requestCommands = lockable ? ['select', 'insert', 'update'] : ['select', 'insert'];
     expect(request.map((policy) => policy.for)).toEqual(isRoutineOnly ? [] : requestCommands);
     expect(regularPolicies).toHaveLength(legacy.length + request.length + (isFence ? 1 : 0));
   }
@@ -316,6 +316,13 @@ it('leaves the scoped Assortment routines to the Assortment request identity alo
 });
 const scopedPredicate = (table: string, join: string) =>
   `"assortment"."${table}"."tenant_id" = (select trust.current_tenant_id()) ${join} "assortment"."${table}"."legal_entity_id" = (select trust.current_legal_entity_id())`;
+it('locks only the calling seller’s Binding and cannot rewrite the row', () => {
+  const table = 'assortment_applicability_bindings';
+  expect(onlyMigration('_binding-replacement-lock').trim()).toBe(
+    `CREATE POLICY "assortment_bindings_request_lock" ON "assortment"."${table}" AS PERMISSIVE FOR UPDATE TO "assortment_runtime" USING (${scopedPredicate(table, 'and')}) WITH CHECK (false);`,
+  );
+  expect(migrations()).toContain('CREATE TRIGGER "assortment_bindings_append_only" BEFORE UPDATE OR DELETE');
+});
 const checkNames = (table: (typeof GUEST_COVERAGE_TABLES)[number]) =>
   getTableConfig(table).checks.map(({ name }) => name);
 /** The text PostgreSQL reports for a migrated policy predicate: bare columns, upper-case keywords, aliased scalar subselects. */

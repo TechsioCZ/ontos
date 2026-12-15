@@ -353,6 +353,12 @@ export const applicabilityBindings = assortmentSchema.table.withRLS(
       table,
       sql`${table.fixtureScopeVersion} is null and ${nonFixtureProvenance(table.provenanceRef)}`,
     ),
+    pgPolicy('assortment_bindings_request_lock', {
+      for: 'update',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      using: trustedSeller(table),
+      withCheck: sql`false`,
+    }),
     fixtureRoutineInsert('assortment_bindings', table, table.legalEntityId),
   ],
 );

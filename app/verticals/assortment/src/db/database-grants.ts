@@ -9,7 +9,6 @@ import type { DatabaseRoleGrants } from '@app/core-runtime';
 const decisionReadTables = [
   'assortment_admission_set_entries',
   'assortment_admission_sets',
-  'assortment_applicability_binding_end_facts',
   'assortment_closed_boundaries',
   'assortment_closed_boundary_end_facts',
   'assortment_collection_revisions',
@@ -18,7 +17,7 @@ const decisionReadTables = [
 ] as const;
 
 const ordinaryWriteTables = [
-  'assortment_applicability_bindings',
+  'assortment_applicability_binding_end_facts',
   'assortment_decision_evidence',
   'assortment_rule_revisions',
 ] as const;
@@ -89,6 +88,12 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       reason,
       table: `assortment.${table}`,
     })),
+    {
+      columns: { update: ['applicability_binding_id'] },
+      privileges: ['select', 'insert', 'update'],
+      reason: 'Replacing or ending a binding locks it with SELECT FOR UPDATE; the immutable trigger forbids mutation.',
+      table: 'assortment.assortment_applicability_bindings',
+    },
     {
       columns: { update: ['stable_rule_id'] },
       privileges: ['select', 'insert', 'update'],

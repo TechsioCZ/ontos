@@ -363,6 +363,7 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
       Order.String,
     ),
   ).toEqual([
+    'assortment.assortment_applicability_binding_end_facts',
     'assortment.assortment_applicability_bindings',
     'assortment.assortment_decision_evidence',
     'assortment.assortment_rule_revisions',
@@ -373,7 +374,10 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
     ownerTables
       .filter(({ privileges }) => privileges.includes('update'))
       .map(({ columns, table }) => ({ columns, table })),
-  ).toEqual([{ columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' }]);
+  ).toEqual([
+    { columns: { update: ['applicability_binding_id'] }, table: 'assortment.assortment_applicability_bindings' },
+    { columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' },
+  ]);
   expect(
     EffectArray.sort(
       request.grants.tables
