@@ -6,12 +6,11 @@ import { Suspense, use, useEffect, useMemo } from 'react';
 import type { Usable } from 'react';
 
 import { renderElement } from '../../../module-document.ts';
-import { loadRemotePage } from '../../../load-remote-page.ts';
-import type { RemoteState } from '../../../load-remote-page.ts';
 import { useHydrated } from '../../../use-hydrated.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { reportModuleEntrypointFailure } from '../../../../module-diagnostics.ts';
-import { moduleEntrypointLoadIdentity } from '../../../module-entrypoint-loader.ts';
+import { loadRemotePage, moduleEntrypointLoadIdentity } from '../../../module-entrypoint-loader.ts';
+import type { RemoteState } from '../../../module-entrypoint-loader.ts';
 import { ModuleRenderFailure } from '../../../module-render-failure.tsx';
 import { ShellContentLayout } from '../../../shell-content-layout.tsx';
 import { useShellControls } from '../../../use-shell-controls.ts';

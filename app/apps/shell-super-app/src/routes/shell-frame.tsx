@@ -26,7 +26,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ResolvedModuleTargetSchema } from '../../shared/browser-api.ts';
-import { loadRemotePage } from './load-remote-page.ts';
+import { loadRemotePage } from './module-entrypoint-loader.ts';
 import type { OntosSearchResult, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
 import { hasSearchDestination } from '../../shared/search-destinations.ts';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
