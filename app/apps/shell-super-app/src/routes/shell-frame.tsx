@@ -406,6 +406,7 @@ const SidebarLink = ({
         as={LocalizedLink}
         className={`flex w-full min-w-0 items-center gap-150 rounded-md px-150 py-150 text-fg-primary no-underline ${current ? 'bg-primary-light font-semibold' : 'hover:bg-base-dark'}`}
         onClick={closeMobile}
+        prefetch="intent"
         size="sm"
         to={to}
       >
