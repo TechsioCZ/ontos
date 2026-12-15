@@ -1,0 +1,205 @@
+import { randomUUID } from 'node:crypto';
+
+import { Effect, Option, Redacted, Schema } from 'effect';
+import { Cookies, HttpBody, HttpClient } from 'effect/http';
+
+import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
+import {
+  StorefrontAuthenticationProblemSchema,
+  StorefrontForbiddenProblemSchema,
+} from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+
+interface Storefront {
+  readonly bearer: Redacted.Redacted;
+  readonly d24BaseUrl: string;
+}
+
+interface Retail {
+  readonly authBindingId: string;
+  readonly bindingId: string;
+  readonly email: string;
+  readonly partyId: string;
+  readonly password: Redacted.Redacted;
+  readonly principalId: string;
+  readonly profileId: string;
+  readonly revokeAccess: Effect.Effect<void, Error>;
+  readonly trustedOrigin: string;
+}
+
+interface RetailInput extends Storefront {
+  readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
+  readonly cccBaseUrl: string;
+  readonly marketId: string;
+  readonly retail: Retail;
+  readonly verifyDisclosure: Effect.Effect<void, Error>;
+}
+
+interface Selection {
+  readonly marketId: string;
+  readonly retail: Retail;
+  readonly session?: Redacted.Redacted;
+}
+
+const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
+const questions = ['title', 'exactSku'] as const;
+const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
+const created = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') })),
+);
+const refusal = Schema.Union([StorefrontAuthenticationProblemSchema, StorefrontForbiddenProblemSchema]);
+const decodeProblem = Schema.decodeUnknownOption(Schema.fromJsonString(refusal), {
+  onExcessProperty: 'error',
+});
+
+// A raw HTTP failure can include both the request body and the session header, even in a client exception span.
+const transportFailure = () => new Error('Discovery: transport failure');
+const post = (url: string, headers: Readonly<Record<string, string>>, payload: Schema.JsonObject) =>
+  HttpBody.json(payload).pipe(
+    Effect.flatMap((body) => HttpClient.post(url, { body, headers })),
+    Effect.withTracerEnabled(false),
+    Effect.mapError(transportFailure),
+  );
+
+const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: RetailInput) {
+  const response = yield* post(
+    `${cccBaseUrl}/api/portal-auth/sign-in/email`,
+    { origin: retail.trustedOrigin },
+    { email: retail.email, password: Redacted.value(retail.password) },
+  );
+  const body = yield* response.text.pipe(Effect.mapError(transportFailure));
+  const [cookie, duplicate] = Object.values(response.cookies.cookies).filter(({ name }) =>
+    /^(?:__Secure-)?commerce-portal\.session_token$/u.test(name),
+  );
+  if (
+    response.status !== 200 ||
+    Option.isNone(created(body)) ||
+    cookie === undefined ||
+    cookie.valueEncoded === '' ||
+    duplicate !== undefined
+  ) {
+    return yield* Effect.fail(new Error('Discovery: Portal did not issue one customer session'));
+  }
+  return Redacted.make(Cookies.toCookieHeader(Cookies.fromIterable([cookie])));
+});
+
+const ask = Effect.fnUntraced(function* ask(
+  storefront: Storefront,
+  question: (typeof questions)[number],
+  selection?: Selection,
+) {
+  const correlation = randomUUID();
+  const session = selection?.session;
+  const headers = {
+    authorization: `Bearer ${Redacted.value(storefront.bearer)}`,
+    'ontos-channel': 'B2C',
+    'x-correlation-id': correlation,
+  };
+  const query = { locale: facts.intent.languageTag, query: facts[question].query };
+  const response = yield* post(
+    `${storefront.d24BaseUrl}/storefront/v1/product-searches`,
+    session === undefined ? headers : { ...headers, 'ontos-customer-session': Redacted.value(session) },
+    selection === undefined
+      ? query
+      : { ...query, retail: { marketId: selection.marketId, retailProfileId: selection.retail.profileId } },
+  );
+  const { headers: received, status } = response;
+  const body = yield* response.text.pipe(Effect.mapError(transportFailure));
+  // Search always generates its own correlation, including on refusal.
+  const correlationId = received['x-correlation-id'];
+  if (
+    !isCorrelation(correlationId) ||
+    correlationId === correlation ||
+    received['cache-control'] !== 'no-store' ||
+    received['set-cookie'] !== undefined
+  ) {
+    return yield* Effect.fail(new Error(`D24 ${question}: invalid response headers`));
+  }
+  const privateValues = [Redacted.value(storefront.bearer)];
+  if (selection !== undefined) {
+    const { authBindingId, bindingId, email, partyId, principalId, profileId } = selection.retail;
+    privateValues.push(
+      authBindingId,
+      bindingId,
+      email,
+      partyId,
+      principalId,
+      profileId,
+      Redacted.value(selection.retail.password),
+    );
+  }
+  if (session !== undefined) {
+    const cookie = Redacted.value(session);
+    privateValues.push(cookie.slice(cookie.indexOf('=') + 1));
+  }
+  if (
+    privateValues.some(
+      (value) => body.includes(value) || Object.values(received).some((field) => field.includes(value)),
+    )
+  ) {
+    return yield* Effect.fail(new Error(`D24 ${question}: private data in public response`));
+  }
+  return { body, correlationId, headers: received, status };
+});
+
+type Answer = Effect.Success<ReturnType<typeof ask>>;
+const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expected: 401 | 403) => {
+  const code = expected === 401 ? 'CUSTOMER_SESSION_REQUIRED' : 'PROFILE_ACCESS_DENIED';
+  const entry = storefrontProblemCatalogue[code];
+  const words = code.toLowerCase().split('_');
+  const problem = Option.getOrUndefined(decodeProblem(body));
+  if (
+    status !== expected ||
+    headers['content-type']?.split(';')[0] !== 'application/problem+json' ||
+    headers['www-authenticate'] !== (expected === 401 ? 'OntosCustomerSession' : undefined) ||
+    problem?.code !== code ||
+    problem.status !== expected ||
+    problem.correlationId !== correlationId ||
+    problem.messageKey !== entry.messageKey ||
+    problem.detail !== entry.csCZ ||
+    problem.title !== words.join(' ') ||
+    problem.type !== `https://ontos.dev/problems/commerce-storefront/${words.join('-')}`
+  ) {
+    return Effect.fail(new Error(`D24 Retail: expected ${expected} ${code}`));
+  }
+  return Effect.void;
+};
+
+const listing = Effect.fnUntraced(function* listing(
+  storefront: Storefront,
+  question: (typeof questions)[number],
+  selection?: Selection,
+) {
+  const { body, headers, status } = yield* ask(storefront, question, selection);
+  if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json') {
+    return yield* Effect.fail(new Error(`D24 ${question}: expected a JSON listing, HTTP ${status}`));
+  }
+  return { body, status };
+});
+
+export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* readGuest(storefront: Storefront) {
+  return { exactSku: yield* listing(storefront, 'exactSku'), title: yield* listing(storefront, 'title') };
+});
+
+/** Reuse the same Portal session after revocation: only the customer's access should have changed. */
+export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {
+  const { catalog, marketId, retail } = input;
+  for (const question of questions) {
+    yield* verifyRefusal(yield* ask(input, question, { marketId, retail }), 401);
+  }
+  const signed = { marketId, retail, session: yield* signIn(input) };
+  for (const question of questions) {
+    const answer = yield* listing(input, question, signed);
+    yield* verifyDiscoveryListing(catalog, question, answer.body);
+  }
+  yield* input.verifyDisclosure;
+  yield* retail.revokeAccess;
+  for (const question of questions) {
+    yield* verifyRefusal(yield* ask(input, question, signed), 403);
+  }
+  const guest = yield* readDiscoveryGuest(input);
+  for (const question of questions) {
+    yield* verifyDiscoveryListing(catalog, question, guest[question].body);
+  }
+});

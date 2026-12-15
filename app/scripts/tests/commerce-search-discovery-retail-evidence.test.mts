@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it } from 'effect-rstest';
+import { ASSORTMENT_CANONICAL_REFERENCES as refs } from '../../verticals/assortment/shared/domain/canonical-references.ts';
+import { hasDiscoveryRetailDisclosure } from '../integration/support/commerce-search-discovery-retail-evidence.mts';
+
+const fixture = {
+  authBindingId: randomUUID(),
+  bindingId: randomUUID(),
+  catalog: {
+    hidden: randomUUID(),
+    hiddenVariant: randomUUID(),
+    permitted: randomUUID(),
+    permittedVariant: randomUUID(),
+  },
+  legalEntityId: randomUUID(),
+  marketId: randomUUID(),
+  partyId: randomUUID(),
+  principalId: randomUUID(),
+  profileId: randomUUID(),
+  storefrontAppId: 'shop',
+  tenantId: randomUUID(),
+};
+const { catalog, principalId, tenantId } = fixture;
+const registration = randomUUID();
+const operationTime = '2026-01-01T00:00:00.000Z';
+const ownerModuleId = 'commerce.customer-context';
+const customerRef = (resourceType: string, resourceId: string) => ({
+  moduleId: ownerModuleId,
+  resourceId,
+  resourceType: `${ownerModuleId}.${resourceType}`,
+  tenantId,
+});
+const trustedContext = {
+  channelRef: { ...refs.channel, resourceId: 'B2C', tenantId },
+  commerceMarketRef: { ...refs.market, resourceId: fixture.marketId, tenantId },
+  operationTime,
+  sellingLegalEntityRef: {
+    moduleId: 'core.identity',
+    resourceId: fixture.legalEntityId,
+    resourceType: 'core.identity.legal-entity',
+    tenantId,
+  },
+  storefrontRef: { ...refs.storefront, resourceId: registration, tenantId },
+  tenantId,
+};
+const subject = {
+  kind: 'IDENTIFIED',
+  subject: { kind: 'RETAIL_CUSTOMER_PROFILE', profileRef: customerRef('retail-customer-profile', fixture.profileId) },
+};
+const proof = {
+  evidenceRef: customerRef('signed-in-storefront-discovery-admission', `v1:${'a'.repeat(64)}`),
+  ownerModuleId,
+};
+const binding = { factRef: customerRef('retail-portal-profile-binding', fixture.bindingId), proof, state: 'CURRENT' };
+const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
+  ['match', 'release'].flatMap((observation) =>
+    [catalog.permitted, catalog.hidden].map((resourceId) => {
+      const productRef = { ...refs.product, resourceId, tenantId };
+      const outcome = resourceId === catalog.permitted ? 'ELIGIBLE' : 'INELIGIBLE';
+      const request = {
+        decisionPurpose: 'VISIBILITY',
+        principalRef: { principalId, tenantId },
+        productRef,
+        subject,
+        trustedContext,
+      };
+      const evidence = {
+        factCurrentness: [binding],
+        operationTime,
+        setCompleteness: [],
+        subject,
+        target: { kind: 'PRODUCT', productRef },
+        trustedContext,
+      };
+      return { decision: { evidence, outcome }, issuance, observation, outcome, registration, request };
+    }),
+  ),
+);
+
+it('requires both products at matching and release for each identified search', () => {
+  expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
+  for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
+    expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
+  }
+  expect(
+    hasDiscoveryRetailDisclosure(
+      { ...fixture, catalog: { ...catalog, hidden: catalog.permitted, permitted: catalog.hidden } },
+      rows,
+    ),
+  ).toBe(false);
+  expect(hasDiscoveryRetailDisclosure(fixture, rows.slice(1))).toBe(false);
+  expect(
+    hasDiscoveryRetailDisclosure(
+      fixture,
+      rows.map((row) => ({ ...row, registration: randomUUID() })),
+    ),
+  ).toBe(false);
+});
+
+it('rejects guest rows, missing CCC evidence and decisions detached from their request', () => {
+  const guest = { guestEvidence: proof, kind: 'GUEST_PURCHASE_CONTEXT' };
+  const [first, ...rest] = rows;
+  if (!first) {
+    throw new Error('Missing fixture');
+  }
+  const { decision, request } = first;
+  for (const change of [
+    { subject: guest },
+    { factCurrentness: [] },
+    { factCurrentness: [binding, binding] },
+    { target: { kind: 'PRODUCT', productRef: { ...request.productRef, resourceId: catalog.hidden } } },
+  ]) {
+    expect(
+      hasDiscoveryRetailDisclosure(fixture, [
+        { ...first, decision: { ...decision, evidence: { ...decision.evidence, ...change } } },
+        ...rest,
+      ]),
+    ).toBe(false);
+  }
+  expect(
+    hasDiscoveryRetailDisclosure(fixture, [
+      {
+        ...first,
+        decision: { ...decision, evidence: { ...decision.evidence, subject: guest } },
+        request: { ...request, subject: guest },
+      },
+      ...rest,
+    ]),
+  ).toBe(false);
+});

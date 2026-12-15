@@ -25,6 +25,7 @@ import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/sr
 import { changeStorefrontClientEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
+import { prepareDiscoveryRetail } from './commerce-search-discovery-retail-authority.spec.mts';
 import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
@@ -32,7 +33,6 @@ import {
 import { encodeProductComposition } from './symmy-c14-product-runtime.mts';
 
 const capabilityKeys = [
-  'core.identity.principal.create-non-human',
   'core.identity.managed-api-key.bind',
   'core.identity.self-api-key.bind',
   'core.identity.system-workload-enrollment.change',
@@ -70,6 +70,7 @@ const unavailable = (step: string) => new Error(`Discovery fixture: ${step} unav
 /** Each module signs as itself. The integration requests work, but only the enrolled system Principal runs it. */
 export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function* makeAuthority(
   snapshot: ActiveApplicationCompositionSnapshot,
+  providerOrigin: string,
 ) {
   const database = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -81,19 +82,6 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   const {
     composition: { modules, revision: compositionRevision },
   } = snapshot;
-  const shell = yield* makeApiKeyGatewayNativeFixture({
-    additionalRelaySources: [
-      { sourceAppId: 'commerce-market-catalog' },
-      { sourceAppId: 'catalog' },
-      { sourceAppId: 'assortment' },
-      { sourceAppId: 'commerce-search' },
-      { sourceAppId: 'commerce-storefront-api' },
-    ],
-    ownedDatabase: database,
-    productionGate: true,
-    relaySource: { sourceAppId: customerContext },
-    snapshotJson: yield* encodeProductComposition(snapshot),
-  });
   // Use only the disposable tenancy of this fixture. No Action or Read runs through its in-process gate.
   const { legalEntityId, tenantId } = yield* Effect.acquireRelease(
     makeLiveOperationFixture({
@@ -105,28 +93,65 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     }),
     (fixture) => fixture.close().pipe(Effect.orDie),
   );
+  const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+  const { bindingReaderId, clientId, commerceExternalIdentityDeployment, portalEnvironment, retail } =
+    yield* prepareDiscoveryRetail({
+      admin,
+      connections: database.connections,
+      executor,
+      legalEntityId,
+      providerOrigin,
+      tenantId,
+    });
+  const shell = yield* makeApiKeyGatewayNativeFixture({
+    additionalRelaySources: [
+      { sourceAppId: 'commerce-market-catalog' },
+      { sourceAppId: 'catalog' },
+      { sourceAppId: 'assortment' },
+      { sourceAppId: 'commerce-search' },
+      { sourceAppId: 'commerce-storefront-api' },
+    ],
+    commerceExternalIdentityDeployment,
+    ownedDatabase: database,
+    productionGate: true,
+    relaySource: { sourceAppId: customerContext },
+    snapshotJson: yield* encodeProductComposition(snapshot),
+  });
   const requester = yield* seedCustomerFixtureProviderPrincipal(admin, tenantId, 'integration', shell.providerUserId);
   const principalId = requester.issuerPrincipalId;
   yield* provisionFixtureStaffSearch({ adminConnectionString, principalId, snapshot, tenantId });
-  yield* grantTestTenantRoleAccess({
+  const roleTarget = {
     adminConnectionString,
-    holders: [{ capabilityKeys, principalId }],
     legalEntityIds: [legalEntityId],
     spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
     tenantId,
+  } as const;
+  yield* grantTestTenantRoleAccess({ ...roleTarget, holders: [{ capabilityKeys, principalId }] });
+  yield* grantTestTenantRoleAccess({
+    ...roleTarget,
+    assignmentScope: 'companies',
+    holders: [
+      {
+        capabilityKeys: ['commerce.customer-context.issue-storefront-discovery-proof.read'],
+        principalId: retail.principalId,
+      },
+    ],
   });
-  const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
   const createdAt = yield* DateTime.nowAsDate;
   const scope = yield* stageScopeOf({ principalId, tenantId });
+  const binding = (holder: string, workloadKey: string) => ({
+    bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
+    createdAt,
+    incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
+    principalId: PrincipalIdSchema.make(holder),
+    tenantId: TenantIdSchema.make(tenantId),
+    workloadKey: WorkloadKeySchema.make(workloadKey),
+  });
   yield* writeWorkloadBindings({ executor }, scope, {
-    bindings: requesterBindings.map((workloadKey) => ({
-      bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
-      createdAt,
-      incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
-      principalId: PrincipalIdSchema.make(requester.principalId),
-      tenantId: TenantIdSchema.make(tenantId),
-      workloadKey: WorkloadKeySchema.make(workloadKey),
-    })),
+    bindings: [
+      ...requesterBindings.map((key) => binding(requester.principalId, key)),
+      binding(bindingReaderId, 'core.identity-provider'),
+    ],
   });
   const apiKey = yield* shell.issueFixtureProviderKey(requester);
   yield* bindCustomerFixtureProviderKey(admin, requester, apiKey.providerKeyId);
@@ -186,30 +211,24 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       payload: { name: 'D24 discovery operator' },
     })
     .pipe(Effect.mapError(() => unavailable('operator key')));
-  const client = yield* identity
-    .createNonHumanPrincipal({
-      headers: { 'idempotency-key': randomUUID() },
-      payload: { displayName: 'D24 discovery storefront', kind: 'service' },
-    })
-    .pipe(Effect.mapError(() => unavailable('Storefront Client')));
-  if (client.principalId === undefined || client.status !== 'active') {
-    return yield* Effect.fail(unavailable('active Storefront Client'));
-  }
   yield* changeStorefrontClientEnrollment(executor, {
     action: 'register',
-    identityProvider: false,
+    identityProvider: true,
     operator: principalId,
-    principalId: client.principalId,
+    principalId: clientId,
     reason: 'Czech storefront discovery',
     rebindRevoked: false,
     tenantId,
   });
-  const storefrontKey = yield* identity
-    .issueManagedApiKey({
-      headers: { 'idempotency-key': randomUUID() },
-      payload: { name: 'D24 discovery storefront', principalId: client.principalId },
-    })
-    .pipe(Effect.mapError(() => unavailable('Storefront Client key')));
+  const managedKey = (name: string, holder: typeof clientId) =>
+    identity
+      .issueManagedApiKey({
+        headers: { 'idempotency-key': randomUUID() },
+        payload: { name, principalId: holder },
+      })
+      .pipe(Effect.mapError(() => unavailable(`${name} key`)));
+  const storefrontKey = yield* managedKey('D26 discovery storefront', clientId);
+  const bindingReaderKey = yield* managedKey('D26 Customer Context binding reader', bindingReaderId);
   const sign = (key: Redacted.Redacted, audience: string, company: boolean) =>
     issueApiKeyGatewayContext(
       company ? { audience, compositionRevision, legalEntityId } : { audience, compositionRevision },
@@ -235,6 +254,12 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ONTOS_SHELL_GATEWAY_BASE_URL: shellApi,
     },
     legalEntityId,
+    portalEnvironment: {
+      ...portalEnvironment,
+      COMMERCE_CORE_IDENTITY_API_KEY: Redacted.value(bindingReaderKey.secret),
+      COMMERCE_CORE_IDENTITY_BASE_URL: shellApi,
+    },
+    retail,
     runtime: yield* testCoreDatabase.pipe(
       Effect.provideService(
         PgClient.PgClient,
@@ -251,7 +276,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
           )
         : sign(buyer.secret, audience, company),
     signRequester: sign(apiKey.secret, 'commerce-search', true),
-    storefront: { principalId: client.principalId, secret: storefrontKey.secret },
+    storefront: { principalId: clientId, secret: storefrontKey.secret },
     tenantId,
   };
 });

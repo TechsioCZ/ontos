@@ -5,7 +5,7 @@ import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commer
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
-import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http';
+import { HttpClient, HttpClientRequest } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
 
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -33,6 +33,8 @@ import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertio
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
+import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
+import { readDiscoveryGuest, runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
@@ -55,8 +57,8 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
   const ports = yield* nativePorts(owners);
   const backends = Object.fromEntries([...ports].map(([owner, port]) => [owner, `http://127.0.0.1:${port}/`]));
   const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(owners), backends);
-  const authority = yield* makeDiscoveryAuthority(snapshot);
   const ownerBaseUrl = (owner: Owner) => `${backends[owner]}${owner}-api`;
+  const authority = yield* makeDiscoveryAuthority(snapshot, new URL(ownerBaseUrl(customerContext)).origin);
   const storefront = localStorefrontValues([]);
   const contextSettings = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
@@ -84,7 +86,8 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
             ...authority.environment,
             ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(key),
           };
-    const configured = owner === customerContext ? { ...issuer, ...contextSettings } : issuer;
+    const configured =
+      owner === customerContext ? { ...issuer, ...contextSettings, ...authority.portalEnvironment } : issuer;
     const environment =
       owner === edge
         ? {
@@ -98,6 +101,7 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
       contract,
       environment,
       port,
+      portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
     });
     return { buildMarker: contract.deployment.buildMarker, environment };
@@ -122,7 +126,7 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
       { baseUrl: ownerBaseUrl(registry), compositionRevision, idempotencyKey: randomUUID() },
     ] as const;
   });
-  const reason = 'D24 Czech Guest discovery';
+  const reason = 'D24 Czech Guest and Retail discovery';
   const application = yield* Schema.decodeEffect(RegisterStorefrontApplicationPayloadSchema)({
     allowedChannels: ['B2C'],
     allowedOrigins: [],
@@ -176,7 +180,7 @@ const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
     }),
   );
 
-const readGuest = Effect.fn('Discovery.readGuest')(function* readGuest(host: Host) {
+const issueStorefrontBearer = Effect.fn('Discovery.issueStorefrontBearer')(function* issueStorefrontBearer(host: Host) {
   const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
     baseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader('x-forwarded-for', '203.0.113.7')),
@@ -189,23 +193,7 @@ const readGuest = Effect.fn('Discovery.readGuest')(function* readGuest(host: Hos
       payload: { grant_type: 'client_credentials' },
     })
     .pipe(Effect.mapError(() => new Error('D24: Storefront Client token unavailable')));
-  const endpoint = `${host.ownerBaseUrl(edge)}/storefront/v1/product-searches`;
-  const ask = Effect.fnUntraced(function* ask(question: 'exactSku' | 'title') {
-    const unavailable = () => new Error(`D24 Guest ${question}: transport failure`);
-    const response = yield* HttpClient.post(endpoint, {
-      body: yield* HttpBody.json({ locale: languageTag, query: facts[question].query }),
-      headers: {
-        authorization: `Bearer ${token.access_token}`,
-        'ontos-channel': 'B2C',
-        'x-correlation-id': randomUUID(),
-      },
-    }).pipe(Effect.mapError(unavailable));
-    if (response.status !== 200) {
-      return yield* Effect.fail(new Error(`D24 Guest ${question}: HTTP ${response.status}`));
-    }
-    return { body: yield* response.text.pipe(Effect.mapError(unavailable)), status: response.status };
-  });
-  return { exactSku: yield* ask('exactSku'), title: yield* ask('title') };
+  return Redacted.make(token.access_token);
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
@@ -244,5 +232,29 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     requestId,
     tenantId,
   });
-  return { catalog, composition: host.composition, projectionRevision, ...(yield* readGuest(host)) };
+  const client = { bearer: yield* issueStorefrontBearer(host), d24BaseUrl: ownerBaseUrl(edge) };
+  const guest = yield* readDiscoveryGuest(client);
+  const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
+  yield* runDiscoveryRetail({
+    ...client,
+    catalog,
+    cccBaseUrl: ownerBaseUrl(customerContext),
+    marketId,
+    retail: host.retail,
+    verifyDisclosure: verifyDiscoveryRetailDisclosure({
+      admin,
+      authBindingId,
+      bindingId,
+      catalog,
+      legalEntityId,
+      marketId,
+      partyId,
+      principalId,
+      profileId,
+      storefrontAppId,
+      tenantId,
+    }),
+  });
+  // Only Guest observations belong to the approved H1-03 acceptance fixture.
+  return { catalog, composition: host.composition, projectionRevision, ...guest };
 });

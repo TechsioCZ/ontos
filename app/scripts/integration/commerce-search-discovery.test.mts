@@ -16,7 +16,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 
 it.live(
-  'H1-03: after projection idle, D24 Guest lists only the permitted Czech mug and selects its Variant only by Current SKU',
+  'H1-03: D24 Guest and signed Retail find only the permitted Czech mug; revocation blocks Retail but not Guest',
   () =>
     Effect.scoped(runDiscoveryHost).pipe(
       Effect.flatMap(verifyDiscoveryJourney),

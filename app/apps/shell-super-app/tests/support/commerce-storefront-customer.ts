@@ -9,7 +9,11 @@ import { Effect, Redacted, Schema } from 'effect';
 
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID as PORTAL_NAMESPACE } from '../../../../packages/commerce-customer-context-contracts/src/portal-session.ts';
 
+import type { CommerceExternalIdentityConfigurationSchema } from '../../api/auth/commerce-external-identity.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
+
+type CommerceDeployment = typeof CommerceExternalIdentityConfigurationSchema.Encoded;
+type CustomerAdmin = Pick<AccessAdminCase, 'admin'>;
 
 /*
  * A signed-in Retail customer of the composed Storefront API proof (#1418, #1420): a Commerce Portal account of its
@@ -74,7 +78,7 @@ const COUNTERPARTY_ROUTE_CAPABILITIES = [
 ].map((capability) => `commerce.customer-context.${capability}`);
 
 /** One statement of fixture setup on the case database, as its admin. */
-export const sqlOf = (accessCase: AccessAdminCase) => (statement: string) =>
+export const sqlOf = (accessCase: CustomerAdmin) => (statement: string) =>
   accessCase.admin.unsafe(statement).pipe(Effect.asVoid, Effect.orDie);
 
 /**
@@ -120,29 +124,31 @@ export const portalRealmEnvironment = (input: {
   RESEND_FROM_EMAIL: 'no-reply@commerce.example.test',
 });
 
-/** One operator grant of a workload, for a customer of the Commerce Portal and one audience. */
+/** A binding read names only the Portal namespace; customer admission also names a target audience. */
 export const externalIdentityGrant = (
-  operation: 'delegation-revalidate' | 'gateway-context',
+  operation: 'delegation-revalidate' | 'gateway-context' | 'read',
   principalId: string,
   tenantId: string,
   targetAudience: string = OWNER_AUDIENCE,
-) => ({
-  operation,
-  receivingAudience: OWNER_AUDIENCE,
-  targetAudience,
-  targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
-  tenantId,
-  workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-  workloadPrincipalId: principalId,
-});
+) => {
+  const grant = {
+    operation,
+    receivingAudience: OWNER_AUDIENCE,
+    targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
+    tenantId,
+    workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    workloadPrincipalId: principalId,
+  };
+  return operation === 'read' ? grant : { ...grant, targetAudience };
+};
 
 /** The Shell's Commerce external-identity deployment, as an operator would configure it for this flow. */
 export const externalIdentityDeployment = (input: {
   /** Further operator grants of the case, such as those of customer delegation. */
-  readonly additionalGrants?: readonly Schema.JsonObject[];
+  readonly additionalGrants?: CommerceDeployment['grants'];
   readonly providerOrigin: string;
   readonly workloads: readonly { readonly principalId: string; readonly tenantId: string }[];
-}) => ({
+}): CommerceDeployment => ({
   attesterPrincipalId: randomUUID(),
   authenticationNamespaceId: PORTAL_NAMESPACE,
   grants: [
@@ -161,7 +167,7 @@ const EnsuredSchema = Schema.Struct({ profileRef: Schema.Struct({ resourceId: Re
 
 /** One owner routine under the scope the owner installs for it. */
 const ownerRoutine = Effect.fn(function* ownerRoutine(
-  accessCase: AccessAdminCase,
+  accessCase: CustomerAdmin,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   call: string,
   /** Values of the call's `$1`, `$2`, ... placeholders, bound by the driver. */
@@ -188,7 +194,7 @@ const ownerRoutine = Effect.fn(function* ownerRoutine(
 
 /** A Retail profile of a Party in the company, optionally bound to a customer by the owner's own routine. */
 export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
-  accessCase: AccessAdminCase,
+  accessCase: CustomerAdmin,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   actorPrincipalId: string,
   customer?: { readonly authBindingId: string; readonly principalId: string },
@@ -217,7 +223,7 @@ export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
 
 /** Revokes exactly one atomic Retail Portal Permission of the binding through the owner's own routine. */
 export const revokeRetailPermission = Effect.fn(function* revokeRetailPermission(
-  accessCase: AccessAdminCase,
+  accessCase: CustomerAdmin,
   input: {
     readonly actorPrincipalId: string;
     readonly bindingId: string;
@@ -393,7 +399,7 @@ export const openRetailReconciliation = Effect.fn(function* openRetailReconcilia
 
 /** One Commerce Portal account with its Principal and Auth Binding in the Tenant, with no access yet. */
 export const seedPortalIdentity = Effect.fn(function* seedPortalIdentity(
-  accessCase: AccessAdminCase,
+  accessCase: CustomerAdmin,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
 ) {
   const sql = sqlOf(accessCase);
