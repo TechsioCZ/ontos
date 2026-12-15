@@ -8,10 +8,7 @@ import {
   SHELL_RELEASE_ENVELOPE_KIND,
   verifyMicroVerticalReleaseEnvelope,
 } from '@modern-js/app-tools-extensions/release-envelope';
-import type {
-  MicroVerticalReleaseArtifact,
-  ReleaseEnvelopeKind,
-} from '@modern-js/app-tools-extensions/release-envelope';
+import type { ReleaseEnvelopeKind } from '@modern-js/app-tools-extensions/release-envelope';
 import { MICROVERTICAL_RELEASE_ENVELOPE_PATH } from '@modern-js/app-tools-extensions/release-envelope/framework-output';
 import {
   createUltramodernReleaseBuildMarker,
@@ -994,11 +991,7 @@ export const validateImmutableAssetRedirects = Effect.fn('ImmutableApplicationRe
 );
 
 export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.assetReadback')(
-  function* verifyRetainedPublicAssetEffect(
-    plan: PublicAssetPlan,
-    file: ReleaseFile,
-    options: { readonly freshNodeUpload?: boolean } = {},
-  ) {
+  function* verifyRetainedPublicAssetEffect(plan: PublicAssetPlan, file: ReleaseFile) {
     const client = yield* HttpClient.HttpClient;
     const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
     const url = `${plan.assetsOrigin}${encodedPath}`;
@@ -1006,10 +999,7 @@ export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.
     let lastNotReady: ImmutableAssetNotReadyError | null = null;
     const attempt = Effect.scoped(
       Effect.gen(function* readRetainedPublicAssetAttempt() {
-        const response = yield* client.get(
-          url,
-          options.freshNodeUpload === true ? { headers: { 'cache-control': 'no-cache' } } : undefined,
-        );
+        const response = yield* client.get(url);
         if (response.status === 404) {
           yield* response.stream.pipe(Stream.runDrain);
           return false;
@@ -1085,17 +1075,11 @@ export const verifyRetainedPublicAsset = Effect.fn('ImmutableApplicationRelease.
       }),
     );
     return yield* Effect.gen(function* awaitRetainedPublicAssetBytes() {
-      // A new workers.dev route can still be propagating after one readback window.
-      // Bound each request separately; a stalled body must never extend the window.
-      const read =
-        options.freshNodeUpload === true
-          ? attempt.pipe(Effect.timeoutOrElse({ duration: Duration.seconds(30), orElse: () => Effect.succeed(false) }))
-          : attempt;
-      while (!(yield* read)) {
+      while (!(yield* attempt)) {
         yield* Effect.sleep(Duration.seconds(1));
       }
     }).pipe(
-      Effect.timeout(Duration.seconds(options.freshNodeUpload === true ? 120 : 30)),
+      Effect.timeout(Duration.seconds(30)),
       Effect.catchTag('TimeoutError', (cause) =>
         Effect.fail(lastNotReady === null ? cause : fail(lastNotReady.message, lastNotReady.cause)),
       ),
@@ -1607,93 +1591,6 @@ export const validateImmutableNodePublicArtifacts = Effect.fn('ImmutableNodeRele
   },
 );
 
-const NODE_MARKER = 'ultramodern-build.json';
-const nodeClientEntries = new Set(['mf-manifest.json', 'routes-manifest.json', 'remoteEntry.js']);
-
-// The SDK verifies each link's lexical and resolved targets. A Node package alias is
-// an inventory entry, not a subtree to follow or an asset to serve.
-const matchesNodeEntry = (entry: MicroVerticalReleaseArtifact, type: FileSystem.File.Type) =>
-  entry.kind === 'file'
-    ? type === 'File'
-    : type === 'SymbolicLink' &&
-      entry.runtime === 'nodejs-deployment' &&
-      entry.targetKind === 'directory' &&
-      entry.logicalPath.startsWith('node_modules/') &&
-      entry.targetLogicalPath.startsWith('node_modules/') &&
-      !path.isAbsolute(entry.linkTarget);
-
-const checkNodeInventory = Effect.fn('ImmutableNodeRelease.inventory')(function* nodeInventory(
-  output: string,
-  entries: readonly MicroVerticalReleaseArtifact[],
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const bound = new Map(entries.map((entry) => [entry.logicalPath, entry]));
-  const directories = [''];
-  for (const directory of directories) {
-    for (const { name, type } of yield* fs.readDirectoryEntries(path.join(output, directory))) {
-      const relative = `${directory}${name}`;
-      if (type === 'Directory') {
-        directories.push(`${relative}/`);
-      } else if (relative !== MICROVERTICAL_RELEASE_ENVELOPE_PATH || type !== 'File') {
-        const entry = bound.get(relative);
-        if (!entry || !matchesNodeEntry(entry, type)) {
-          return yield* fail('unexpected file or symbolic link in Node release');
-        }
-        bound.delete(relative);
-      }
-    }
-  }
-  if (bound.size) {
-    return yield* fail('Node release inventory is incomplete');
-  }
-  return yield* Effect.void;
-});
-
-// Modern stages public metadata under public/, but client bundles and federation entries
-// beside it. Only project browser files from the verified envelope, never the Node runtime.
-const readNodePublicFiles = Effect.fn('ImmutableNodeRelease.publicFiles')(function* nodePublicFiles(
-  output: string,
-  plan: ImmutableNodeReleasePlan,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  if ((yield* fs.lstat(output)).type !== 'Directory') {
-    return yield* fail('Expected a real Node output directory');
-  }
-  const envelope = yield* verifyNativeReleaseOutput(
-    output,
-    plan,
-    plan.appId === SHELL_APP_ID ? SHELL_RELEASE_ENVELOPE_KIND : MICROVERTICAL_RELEASE_ENVELOPE_KIND,
-  );
-  yield* checkNodeInventory(output, envelope.artifacts);
-  const assets: ReleaseFile[] = [];
-  for (const entry of envelope.artifacts) {
-    const relative = entry.logicalPath;
-    const isPublic = relative.startsWith('public/');
-    const isClient = entry.runtime === 'browser' && (relative.startsWith('static/') || nodeClientEntries.has(relative));
-    if (
-      entry.kind !== 'file' ||
-      (!isPublic && !isClient && relative !== NODE_MARKER) ||
-      /\.(?:map|gz|br)$/u.test(relative)
-    ) {
-      continue;
-    }
-    const bytes = yield* fs.readFile(path.join(output, relative));
-    if (hash(bytes) !== entry.sha256) {
-      return yield* fail('Node public artifact changed after envelope verification');
-    }
-    const assetPath = isPublic ? relative.slice('public/'.length) : relative;
-    // API-only deployments emit their marker at the root; UI builds also carry a public copy.
-    const marker = assetPath === NODE_MARKER ? assets.find((item) => item.path === NODE_MARKER) : undefined;
-    if (marker === undefined) {
-      assets.push({ bytes, path: assetPath });
-    } else if (hash(marker.bytes) !== entry.sha256) {
-      return yield* fail('Node build markers disagree');
-    }
-  }
-  yield* validateReleaseFilePaths(assets);
-  return assets;
-});
-
 export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.output')(function* nodeOutput(
   appDirectory: string,
   plan: ImmutableNodeReleasePlan,
@@ -1705,8 +1602,16 @@ export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.out
     'Node plan does not identify the current clean source checkout',
   );
   const output = path.resolve(appDirectory, '.output');
-  const compiledAssets = yield* readNodePublicFiles(output, plan);
-  yield* validateImmutableAssetRedirects(path.join(output, 'public'));
+  // SDK verification checks the complete local Node payload, not a fabricated Cloudflare backend package.
+  yield* readVerifiedReleaseFiles(
+    output,
+    plan,
+    [],
+    plan.appId === SHELL_APP_ID ? SHELL_RELEASE_ENVELOPE_KIND : MICROVERTICAL_RELEASE_ENVELOPE_KIND,
+  );
+  const publicDirectory = path.join(output, 'public');
+  yield* validateImmutableAssetRedirects(publicDirectory);
+  const compiledAssets = yield* readImmutablePublicReleaseFiles(publicDirectory);
   const assets = [
     ...compiledAssets.filter((entry) => entry.path !== '_headers'),
     {
@@ -1717,7 +1622,7 @@ export const readVerifiedNodeReleaseOutput = Effect.fn('ImmutableNodeRelease.out
     },
   ];
   const artifacts = yield* validateImmutableNodePublicArtifacts(plan, assets);
-  const build = assets.find((file) => file.path === NODE_MARKER);
+  const build = assets.find((file) => file.path === 'ultramodern-build.json');
   if (build === undefined) {
     return yield* fail('Node public output lacks its native compiled delivery-unit marker');
   }
@@ -1767,21 +1672,18 @@ export const deployImmutableNodeAssets = Effect.fn('ImmutableNodeRelease.assets'
       Effect.timeout(Duration.seconds(30)),
       Effect.mapError(() => fail('Node immutable asset existence could not be checked')),
     );
-  // A Worker serving only static assets has no script body (204). It still owns a
-  // deployment: pin its version before readback and never replace it on a retry.
-  const freshNodeUpload = existence.status === 404;
-  if (!freshNodeUpload && existence.status !== 200 && existence.status !== 204) {
-    return yield* fail('Node immutable asset existence could not be checked');
-  }
-  const originalVersion = freshNodeUpload
-    ? undefined
-    : yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName);
-  if (freshNodeUpload) {
+  const originalVersion =
+    existence.status === 200
+      ? yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName)
+      : undefined;
+  if (existence.status === 404) {
     yield* deployImmutableAssets({ accountId, appDirectory: input.appDirectory, configFile, plan: input.plan, token });
+  } else if (existence.status !== 200) {
+    return yield* fail('Node immutable asset existence could not be checked');
   }
   yield* Effect.forEach(
     verified.assets.filter((file) => !['_headers', '_redirects', ASSETS_IGNORE_FILE].includes(file.path)),
-    (file) => verifyRetainedPublicAsset(input.plan, file, { freshNodeUpload }),
+    (file) => verifyRetainedPublicAsset(input.plan, file),
     { concurrency: 4, discard: true },
   );
   const assetsVersionId = yield* readRetainedImmutableWorkerVersion(accountId, token, input.plan.assetsScriptName);
@@ -2369,23 +2271,6 @@ const nodePlanCommand = Command.make(
       );
     }),
 );
-/** The CLI and the production runner issue the same receipt under the publication lock. */
-export const retainImmutableNodeAssets = (
-  appDirectory: string,
-  plan: ImmutableNodeReleasePlan,
-  assetsReceiptFile: string,
-) =>
-  withApplicationCompositionPublicationLock(
-    Effect.gen(function* retainNodeAssets() {
-      const receipt = yield* deployImmutableNodeAssets({ appDirectory, plan });
-      const fileSystem = yield* FileSystem.FileSystem;
-      yield* fileSystem.writeFileString(
-        assetsReceiptFile,
-        yield* Schema.encodeEffect(Schema.fromJsonString(ImmutableNodeAssetReceiptSchema))(receipt),
-      );
-    }),
-  );
-
 const nodeAssetsCommand = Command.make(
   'node-assets',
   {
@@ -2397,8 +2282,13 @@ const nodeAssetsCommand = Command.make(
     Effect.gen(function* nodeAssetsCommandEffect() {
       const document = yield* readNodeDocument(planFile, NodePlanDocumentSchema);
       const plan = yield* Schema.decodeUnknownEffect(ImmutableNodeReleasePlanSchema)(document);
-      return yield* retainImmutableNodeAssets(appDirectory, plan, assetsReceiptFile);
-    }),
+      const receipt = yield* deployImmutableNodeAssets({ appDirectory, plan });
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(
+        assetsReceiptFile,
+        yield* Schema.encodeEffect(Schema.fromJsonString(ImmutableNodeAssetReceiptSchema))(receipt),
+      );
+    }).pipe(withApplicationCompositionPublicationLock),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 const nodeDeployCommand = Command.make(
   'node-deploy',

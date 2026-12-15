@@ -82,9 +82,6 @@ import {
   verifyInitialCompositionCutover,
   verifyRetiredCompositionCutover,
 } from './initial-composition-cutover.mts';
-import { greenfieldFile, verifyGreenfield } from './greenfield-composition.mts';
-import type { GreenfieldPublication } from './greenfield-composition.mts';
-import { MAIN_PROJECT } from './greenfield-inventory.mts';
 import { ApplicationCompositionLegacyOwnersLive } from './application-composition-legacy-owners.mts';
 import { DeploymentEnvironmentSchema } from './materialize-zerops-environment.mts';
 import { observeApplicationCompositionBackend } from './observe-application-composition-backend.mts';
@@ -589,7 +586,6 @@ export const publishSnapshot = Effect.fn('ActiveApplicationComposition.publishSn
   snapshotFile: Option.Option<string>,
   verifyInitialCutover: Effect.Effect<void, InitialFailure, InitialRequirements>,
   baseline?: PublicationBaseline,
-  environment?: string,
 ) {
   const snapshot = yield* validateActiveApplicationCompositionSnapshot(input).pipe(
     Effect.mapError(
@@ -619,23 +615,7 @@ export const publishSnapshot = Effect.fn('ActiveApplicationComposition.publishSn
   yield* publishApplicationCompositionAuthoritySnapshot(
     snapshot,
     Effect.gen(function* publishProviderPointer() {
-      // Same-revision renewal deliberately skips the transition callback. Check MAIN on the
-      // locked provider path too, using the exact pointer bytes about to be compared and replaced.
-      const file = yield* greenfieldFile;
       const current = yield* readPublishedSnapshot;
-      if (file !== undefined) {
-        if (baseline === undefined) {
-          return yield* providerFailure('MAIN publication requires a captured baseline')();
-        }
-        yield* verifyGreenfield(
-          {
-            environment: environment ?? '',
-            file,
-            publication: { baselineRevision: baseline.revision, phase: 'provider', target: snapshot.composition },
-          },
-          Effect.succeed(current),
-        );
-      }
       yield* assertNoConflictingPublication(current, snapshot);
       if (baseline !== undefined) {
         yield* requireProviderBaseline(current, snapshot, baseline);
@@ -1105,22 +1085,8 @@ export const observeCandidate = Effect.fn('ActiveApplicationComposition.observeC
 
 // Before the first authority row the obsolete pointer must be gone; afterwards the active pointer is
 // this system's own release, so later publications re-observe only the retired executables.
-export const configuredInitialCutover = (
-  environment: string,
-  operation?: { readonly projectId: string; readonly serviceId: string } | GreenfieldPublication,
-) =>
+const configuredInitialCutover = (environment: string) =>
   Effect.gen(function* verifyConfiguredInitialCutover() {
-    const file = yield* greenfieldFile;
-    if (file !== undefined) {
-      if (operation && 'target' in operation) {
-        return yield* verifyGreenfield(
-          { environment, file, publication: { ...operation, phase: 'cutover' } },
-          readPublishedSnapshot,
-        );
-      }
-      const input = operation === undefined ? { environment, file } : { environment, file, migrator: operation };
-      return yield* verifyGreenfield(input, readPublishedSnapshot);
-    }
     const [inventoryFile, receiptFile] = yield* Effect.all([
       Config.String('ONTOS_INITIAL_COMPOSITION_EXECUTION_INVENTORY_FILE'),
       Config.String('ONTOS_INITIAL_COMPOSITION_CUTOVER_RECEIPT_FILE'),
@@ -1137,7 +1103,7 @@ export const configuredInitialCutover = (
         .from(applicationCompositionAuthority)
         .where(eq(applicationCompositionAuthority.authorityKey, 'active'))).length > 0;
     const input = { environment, inventoryFile, receiptFile };
-    return yield* published ? verifyRetiredCompositionCutover(input) : verifyInitialCompositionCutover(input);
+    yield* published ? verifyRetiredCompositionCutover(input) : verifyInitialCompositionCutover(input);
   });
 
 const quiesceInitialCutoverCommand = Command.make(
@@ -1150,38 +1116,10 @@ const quiesceInitialCutoverCommand = Command.make(
   quiesceInitialCompositionCutover,
 ).pipe(Command.provide(() => ZeropsPublicApiLive));
 
-const proveGreenfieldCommand = Command.make(
-  'prove-greenfield',
-  { environment: Flag.String('environment') },
-  ({ environment }) =>
-    withApplicationCompositionPublicationLock(
-      Effect.gen(function* proveGreenfield() {
-        const file = yield* greenfieldFile;
-        if (file === undefined) {
-          return yield* providerFailure('An explicit ONTOS_GREENFIELD_PROOF_FILE is required')();
-        }
-        yield* verifyInitialApplicationCompositionPublicationEnvironment(Effect.void);
-        return yield* verifyGreenfield({ environment, file, issue: true }, readPublishedSnapshot);
-      }),
-    ),
-).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
-
 const verifyInitialCutoverCommand = Command.make(
   'verify-initial-cutover',
   { environment: Flag.String('environment') },
-  ({ environment }) =>
-    Effect.gen(function* verifyCutover() {
-      const file = yield* greenfieldFile;
-      if (file === undefined) {
-        return yield* verifyInitialApplicationCompositionPublicationEnvironment(configuredInitialCutover(environment));
-      }
-      // The legacy preflight intentionally returns early for published installations; MAIN must not.
-      return yield* withApplicationCompositionPublicationLock(
-        verifyGreenfield({ environment, file }, readPublishedSnapshot).pipe(
-          Effect.andThen(verifyInitialApplicationCompositionPublicationEnvironment(Effect.void)),
-        ),
-      );
-    }),
+  ({ environment }) => verifyInitialApplicationCompositionPublicationEnvironment(configuredInitialCutover(environment)),
 ).pipe(Command.provide(() => Layer.merge(ApplicationCompositionAuthorityAdminDatabaseLive, ZeropsPublicApiLive)));
 
 interface MigrationProviderDeployment {
@@ -1249,9 +1187,6 @@ const migrateCommand = Command.make(
   }) =>
     Effect.scoped(
       Effect.gen(function* migrateUnderNativePublicationLock() {
-        if (projectId === MAIN_PROJECT || (yield* greenfieldFile) !== undefined) {
-          return yield* providerFailure('MAIN migrations require the witnessed zerops-main-install.mjs installer')();
-        }
         const path = yield* Path.Path;
         const fileSystem = yield* FileSystem.FileSystem;
         const appDirectory = path.resolve(import.meta.dirname, '..');
@@ -1329,11 +1264,11 @@ const resumeDurableWorkCommand = Command.make(
   ({ expectedRevision }) => resumeApplicationCompositionDurableWork(expectedRevision),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 
-export const captureApprovedSnapshotCommand = Command.make(
+const captureApprovedSnapshotCommand = Command.make(
   'capture-approved-snapshot',
   {
-    allowAbsent: Flag.Boolean('allow-absent').pipe(Flag.withDefault(false)),
-    baselineOnly: Flag.Boolean('baseline-only').pipe(Flag.withDefault(false)),
+    allowAbsent: Flag.Boolean('allow-absent'),
+    baselineOnly: Flag.Boolean('baseline-only'),
     environment: Flag.Literals('environment', DeploymentEnvironmentSchema.literals),
     snapshotFile: Flag.String('snapshot-file'),
   },
@@ -1356,14 +1291,14 @@ export const captureApprovedSnapshotCommand = Command.make(
     }),
 ).pipe(Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive));
 
-export const prepareCommand = Command.make(
+const prepareCommand = Command.make(
   'prepare',
   {
     candidateFile: Flag.String(CANDIDATE_FILE_FLAG),
     environment: Flag.String('environment'),
     expectedCompositionFile: Flag.String(EXPECTED_COMPOSITION_FILE_FLAG),
     intentFile: Flag.String(RELEASE_INTENT_FILE_FLAG).pipe(Flag.withDefault(DEFAULT_RELEASE_INTENT_FILE)),
-    observeBackends: Flag.Boolean('observe-backends').pipe(Flag.withDefault(false)),
+    observeBackends: Flag.Boolean('observe-backends'),
     selectionFile: Flag.String(RELEASE_SELECTION_FILE_FLAG),
   },
   ({ candidateFile, environment, expectedCompositionFile, intentFile, observeBackends, selectionFile }) =>
@@ -1407,12 +1342,8 @@ const publishCommand = Command.make(
       return yield* publishSnapshot(
         snapshot,
         snapshotFile,
-        configuredInitialCutover(environment, {
-          baselineRevision: expected.candidate.baseline.revision,
-          target: expected.composition,
-        }),
+        configuredInitialCutover(environment),
         expected.candidate.baseline,
-        environment,
       );
     }),
 ).pipe(
@@ -1465,13 +1396,7 @@ export const refreshApplicationComposition = Effect.fn('ActiveApplicationComposi
         reason: 'conflicting_revision',
       });
     }
-    return yield* publishSnapshot(
-      snapshot,
-      Option.none(),
-      configuredInitialCutover(environment),
-      candidate.baseline,
-      environment,
-    );
+    return yield* publishSnapshot(snapshot, Option.none(), configuredInitialCutover(environment), candidate.baseline);
   },
 );
 
@@ -1818,7 +1743,6 @@ const cli = Command.make('publish-active-application-composition').pipe(
     refreshCommand,
     configureSourceCommand,
     quiesceInitialCutoverCommand,
-    proveGreenfieldCommand,
     verifyInitialCutoverCommand,
     migrateCommand,
     resumeDurableWorkCommand,
