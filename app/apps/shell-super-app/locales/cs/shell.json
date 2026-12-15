@@ -317,7 +317,6 @@
           "declaration_changed": "Změna deklarace"
         },
         "provenance": "Původ",
-        "sourceCatalog": "Snímek katalogu",
         "release": "Vydání katalogu",
         "lineage": "Návaznost",
         "suggestedRoles": "Doporučené role",
@@ -380,7 +379,9 @@
           "ephemeral": "Krátkodobé potvrzení",
           "yes": "Ano",
           "meaningVersion": "Verze významu oprávnění",
-          "fields": "Chráněná pole"
+          "fields": "Chráněná pole",
+          "no": "Ne",
+          "admitsAdminSurface": "Pouští správce firmy do správy tenanta"
         },
         "acknowledgeOnly": "Přijetí jen zaznamená, že jste změnu zkontrolovali. Žádnou roli nezmění; oprávnění rolí upravíte v obrazovce Role.",
         "noSuggestedRole": "Žádná doporučená role. Vyberte roli níže nebo upravte oprávnění na stránce Role.",
@@ -394,7 +395,38 @@
           "adopt": "Přijetí zaznamenáno",
           "decline": "Odmítnuto za celého tenanta",
           "undo": "Přijetí vráceno"
-        }
+        },
+        "offeredBy": "Vydání katalogu {{release}}",
+        "superseded": "Vydání katalogu {{release}} tuto nabídku změnilo. Zobrazuje se tak, jak ji vytvořilo původní vydání, a už ji nelze přijmout. Můžete ji odmítnout za celého tenanta.",
+        "supersededDeclined": "Vydání katalogu {{release}} tuto nabídku po jejím odmítnutí změnilo. Zobrazuje se tak, jak ji vytvořilo původní vydání, a už ji nelze přijmout.",
+        "selectedRoles": "Vybrané role: {{roles}}",
+        "acknowledgedRoles": "Zkontrolováno beze změny role: {{roles}}",
+        "emptyRoleChoose": "Těmto rolím by nic nezůstalo ani nepřibylo: {{roles}}. Vyberte režimy a rozsah záznamů, nebo tyto role odškrtněte.",
+        "unconfirmedTitle": "Nepotvrzené rozhodnutí",
+        "resendHelp": "Opětovné odeslání zopakuje zcela stejný požadavek, takže zaznamenané rozhodnutí nevznikne podruhé. Než zobrazíte náhled další změny, odešlete ho znovu, nebo ho zahoďte.",
+        "resendDecision": "Odeslat stejné rozhodnutí znovu",
+        "discardDecision": "Zahodit požadavek",
+        "keptRequest": {
+          "adopt": "Uchováno z doby před opětovným načtením stránky: přijetí {{items}}.",
+          "decline": "Uchováno z doby před opětovným načtením stránky: odmítnutí {{items}}.",
+          "undo": "Uchováno z doby před opětovným načtením stránky: vrácení {{items}}."
+        },
+        "unconfirmedNotKept": "Prohlížeč nedokázal požadavek uchovat. Když stránku opustíte nebo znovu načtete, ztratí se.",
+        "resendAfterRefresh": "Opětovné odeslání je zakázáno, dokud obnovení seznamu nepotvrdí, že tyto změny stále smíte číst.",
+        "listNotReloaded": "Seznam se nepodařilo znovu načíst. Obnovte jej, abyste viděli aktuální stav.",
+        "receipt": {
+          "title": "Potvrzení rozhodnutí",
+          "release": "Zaznamenáno k vydání katalogu {{release}}",
+          "decisions": "Záznamy rozhodnutí",
+          "recovered": "Toto rozhodnutí zaznamenala předchozí verze. Bylo jen načteno a nic nového se nepovolilo.",
+          "unproven": {
+            "catalog_release": "Nelze doložit, ke kterému vydání katalogu bylo zaznamenáno.",
+            "request_payload": "Nelze doložit, že tento požadavek odpovídá původnímu.",
+            "skipped_cells": "Nelze zobrazit, které buňky vrácení přeskočilo."
+          }
+        },
+        "unchangeableRoles": "Tady nelze vybrat: {{roles}}. Roli, která toto oprávnění nebo jeho předchůdce má nebo měla, přijetí nezmění. Takovou roli upravte na stránce Role.",
+        "noRoleLeft": "Tuto změnu nemůže převzít žádná role. Tady ji lze jen odmítnout."
       },
       "approvals": {
         "title": "Ke schválení",

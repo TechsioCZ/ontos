@@ -268,8 +268,12 @@ const plainDeclaration = (entry: CatalogSnapshotEntry) => {
     paths,
     entry.meaningVersion === undefined ? {} : { meaningVersion: entry.meaningVersion },
   );
+  const admission = withOptional(
+    meaning,
+    entry.admitsAdminSurface === undefined ? {} : { admitsAdminSurface: entry.admitsAdminSurface },
+  );
   return withOptional(
-    withOptional(meaning, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
+    withOptional(admission, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
     entry.ephemeral === undefined ? {} : { ephemeral: entry.ephemeral },
   );
 };
@@ -337,15 +341,37 @@ const plainChangeFields = (item: AccessChangesItemView) => {
     risk: item.risk,
     status: item.status,
     suggestedRoleIds: [...item.suggestedRoleIds],
+    unchangeableRoleIds: [...item.unchangeableRoleIds],
     widens: item.widens,
   };
 };
 
 const plainChange = (item: AccessChangesItemView) =>
   withOptional(
-    withOptional(plainChangeFields(item), item.entry === undefined ? {} : { entry: plainEntry(item.entry) }),
-    item.namedEffect === undefined ? {} : { namedEffect: item.namedEffect },
+    withOptional(
+      withOptional(plainChangeFields(item), item.entry === undefined ? {} : { entry: plainEntry(item.entry) }),
+      item.namedEffect === undefined ? {} : { namedEffect: item.namedEffect },
+    ),
+    item.supersededByCatalogSnapshotId === undefined
+      ? {}
+      : { supersededByCatalogSnapshotId: item.supersededByCatalogSnapshotId },
   );
+
+type Selection = NonNullable<AccessChangesReceipt['selections']>[number];
+type SelectedRoles = Pick<Selection, 'acknowledgedRoleIds' | 'roleIds'>;
+
+const plainSelectedRoles = ({ acknowledgedRoleIds, roleIds }: SelectedRoles) => ({
+  acknowledgedRoleIds: [...acknowledgedRoleIds],
+  roleIds: [...roleIds],
+});
+
+/** An adoption's selected Roles per item, absent for a decision that selects none. */
+const plainSelections = (selections: AccessChangesReceipt['selections']) =>
+  selections === undefined
+    ? {}
+    : {
+        selections: selections.map((selection) => ({ ...plainSelectedRoles(selection), itemId: selection.itemId })),
+      };
 
 /** One role as both the Novinky screen and the role editor read it: one shape, never two. */
 const plainRole = (role: RoleSummary) =>
@@ -389,6 +415,7 @@ interface HistoricalEffect {
   readonly decision: AccessChangesView['decisions'][number]['decision'];
   readonly id: string;
   readonly roles: readonly { readonly revisionId: string; readonly roleId: string }[];
+  readonly selection?: ReturnType<typeof plainSelectedRoles>;
 }
 
 /** The part of the tenant's Novinky one person's company authority covers (O88). */
@@ -399,6 +426,12 @@ interface ReadableChanges {
   readonly roleIds: ReadonlySet<string>;
   readonly roles: readonly RoleSummary[];
 }
+
+/** Core names unchangeable Roles across the whole tenant, so an item carries only the shown ones. */
+const withinShownRoles = (item: AccessChangesItemView, roleIds: ReadonlySet<string>): AccessChangesItemView => ({
+  ...item,
+  unchangeableRoleIds: item.unchangeableRoleIds.filter((roleId) => roleIds.has(roleId)),
+});
 
 /**
  * The view narrowed to the roles whose company admitted this operation. A role the view does not
@@ -415,15 +448,28 @@ const readableChangesOf = (view: AccessChangesView, readable: RoleReadScope): Re
       const roleId = view.roleIdsByRevision?.get(revisionId);
       return roleId !== undefined && roleIds.has(roleId) ? [{ revisionId, roleId }] : [];
     });
-    if (effects.length !== decision.roleRevisionIds.length) {
+    // A selected or acknowledged Role wrote no revision, so it is narrowed on its own.
+    const selection = view.selectionsByDecision?.get(decision.id);
+    const selectionReadable =
+      selection === undefined ||
+      [...selection.roleIds, ...selection.acknowledgedRoleIds].every((roleId) => roleIds.has(roleId));
+    if (effects.length !== decision.roleRevisionIds.length || !selectionReadable) {
       hidden.add(decision.itemId);
     }
+    const record = { decision: decision.decision, id: decision.id, roles: effects };
     const records = history.get(decision.itemId) ?? [];
-    records.push({ decision: decision.decision, id: decision.id, roles: effects });
+    records.push(
+      withOptional(
+        record,
+        selection === undefined || !selectionReadable ? {} : { selection: plainSelectedRoles(selection) },
+      ),
+    );
     history.set(decision.itemId, records);
   }
-  const items = view.items.filter(
-    ({ id, suggestedRoleIds }) => !hidden.has(id) && suggestedRoleIds.every((roleId) => roleIds.has(roleId)),
+  const items = view.items.flatMap((item) =>
+    !hidden.has(item.id) && item.suggestedRoleIds.every((roleId) => roleIds.has(roleId))
+      ? [withinShownRoles(item, roleIds)]
+      : [],
   );
   return { history, items, roleIds, roles };
 };
@@ -464,6 +510,7 @@ const previewRoleIds = (previewed: AccessChangesPreview): readonly string[] => [
   ...previewed.removedCells.map(({ roleId }) => roleId),
   ...previewed.roleChanges.map(({ roleId }) => roleId),
   ...previewed.skipped.map(({ roleId }) => roleId),
+  ...(previewed.selections ?? []).flatMap(({ roleIds }) => roleIds),
   ...previewed.items.flatMap(({ holders, suggestedRoleIds }) => [
     ...suggestedRoleIds,
     ...holders.map(({ roleId }) => roleId),
@@ -537,7 +584,11 @@ export const makeAccessChangesBff = (context: Context.Context<AccessChangesBffCo
   ): Effect.Effect<AccessChangesReceipt, AccessAdminProblem> => {
     if (payload.decision === 'decline') {
       return commands
-        .decline(scope, { idempotencyKey, itemIds: [...payload.itemIds] })
+        .decline(scope, {
+          catalogSnapshotId: payload.catalogSnapshotId,
+          idempotencyKey,
+          itemIds: [...payload.itemIds],
+        })
         .pipe(Effect.mapError(accessChangesFailureProblem));
     }
     if (payload.decision === 'adopt') {
@@ -659,21 +710,24 @@ export const makeAccessChangesBff = (context: Context.Context<AccessChangesBffCo
       // preview that names any other role is refused like the item it came from.
       return yield* Effect.fail(itemsUnavailable(payload.itemIds));
     }
-    return yield* Schema.decodeUnknownEffect(PreviewAccessChangesResponseSchema)({
+    const answer = {
       addedCells: previewed.addedCells.map(plainCellChange),
       affectedAgentCount: previewed.preview.agentCount,
       affectedHumanCount: previewed.preview.humanCount,
       individualItemIds: [...previewed.individualItemIds],
       // The preview answers for the decision it names: an adoption is described per item, an undo
       // by the exact cells it would restore or remove plus what it leaves alone.
-      items: previewed.items.map(plainChange),
+      items: previewed.items.map((item) => plainChange(withinShownRoles(item, changes.roleIds))),
       legalEntityId: payload.legalEntityId,
       previewToken: previewed.token,
       removedCells: previewed.removedCells.map(plainCellChange),
       requiresNamedEffect: previewed.individualItemIds.length > 0,
       roleChanges: previewed.roleChanges.map(plainRoleChange),
       skipped: previewed.skipped.map(plainSkip),
-    }).pipe(Effect.mapError(contractFailure));
+    };
+    return yield* Schema.decodeUnknownEffect(PreviewAccessChangesResponseSchema)(
+      withOptional(answer, plainSelections(previewed.selections)),
+    ).pipe(Effect.mapError(contractFailure));
   });
 
   const decide: AccessChangesBffService['decide'] = Effect.fn('AccessChangesBff.decide')(function* decideNovinky(
@@ -703,12 +757,19 @@ export const makeAccessChangesBff = (context: Context.Context<AccessChangesBffCo
       payload.decision === 'decline' ? undefined : payload.roleChoices,
     );
     const receipt = yield* decideCommand(admitted.scope, payload, idempotencyKey);
-    return yield* Schema.decodeUnknownEffect(DecideAccessChangesResponseSchema)({
+    const answer = {
       catalogSnapshotId: receipt.catalogSnapshotId,
       decisionIds: [...receipt.decisionIds],
       legalEntityId: payload.legalEntityId,
       skipped: receipt.skipped.map(plainSkip),
-    }).pipe(Effect.mapError(contractFailure));
+    };
+    const recovered =
+      receipt.recovery === undefined
+        ? {}
+        : { recovery: { recordedBy: receipt.recovery.recordedBy, unproven: [...receipt.recovery.unproven] } };
+    return yield* Schema.decodeUnknownEffect(DecideAccessChangesResponseSchema)(
+      withOptional(withOptional(answer, recovered), plainSelections(receipt.selections)),
+    ).pipe(Effect.mapError(contractFailure));
   });
 
   return Object.freeze({ decide, list, preview });

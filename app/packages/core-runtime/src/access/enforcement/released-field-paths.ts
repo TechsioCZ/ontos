@@ -26,13 +26,38 @@ import type { AccessDecision } from '../decision/contract.ts';
 /** What this seam reads of one entry of the newest release. */
 export type ReleasedFieldEntry = Pick<
   CatalogSnapshotEntry,
-  'fieldClass' | 'fields' | 'key' | 'kind' | 'modes' | 'parentKey' | 'placement' | 'risk'
+  | 'fieldClass'
+  | 'fields'
+  | 'key'
+  | 'kind'
+  | 'lineage'
+  | 'modes'
+  | 'parentKey'
+  | 'placement'
+  | 'risk'
+  | 'searchAliasesRecorded'
 >;
 
 // Internal metadata survives the per-path and per-class object spreads. No owner key
 // is reserved, extended, or interpreted as evidence that a path is pending.
 const pendingRelease = Symbol('pendingRelease');
 export const isPendingFieldGroup = (group: AccessFieldGroup): boolean => pendingRelease in group;
+
+// A release published before alias bindings were recorded names paths only (#2251 C1): a staff Search
+// field could have been gated by this group in a registration alone, so its absence proves nothing.
+const unrecordedSearchAliases = Symbol('unrecordedSearchAliases');
+export const hasUnrecordedSearchAliases = (group: AccessFieldGroup): boolean => unrecordedSearchAliases in group;
+
+export const lacksAliasRecord = (entry: ReleasedFieldEntry): boolean =>
+  entry.kind === 'field_read' && entry.searchAliasesRecorded !== true;
+
+const markUnrecorded = (
+  groups: readonly AccessFieldGroup[],
+  unrecorded: ReadonlySet<string>,
+): readonly AccessFieldGroup[] =>
+  groups.map((group) =>
+    unrecorded.has(group.key) ? Object.freeze({ ...group, [unrecordedSearchAliases]: true }) : group,
+  );
 
 export const pendingFieldDecision: AccessDecision = {
   evidence: [],
@@ -49,8 +74,11 @@ export const unknownReleasedFieldPaths = (): AccessDecisionUnavailable =>
   });
 
 /** A group the release still names under this parent and the deploy no longer declares: its paths stay dark. */
-const deletedGroup = (entry: ReleasedFieldEntry): readonly AccessFieldGroup[] => {
-  const { fieldClass, fields, kind, modes, placement, risk } = entry;
+const deletedGroup = (
+  entry: ReleasedFieldEntry,
+  fields: readonly string[] | undefined = entry.fields,
+): readonly AccessFieldGroup[] => {
+  const { fieldClass, kind, modes, placement, risk } = entry;
   if (fields === undefined || (kind !== 'field_read' && kind !== 'field_write')) {
     return [];
   }
@@ -107,15 +135,18 @@ export const governedFieldGroups = (
 ): readonly AccessFieldGroup[] => {
   const byKey = new Map<string, ReleasedFieldEntry>(released.map((entry) => [entry.key, entry]));
   const declaredKeys = new Set<string>(groups.map(({ key }) => key));
-  return [
-    ...groups.flatMap((group) => {
-      const named = byKey.get(group.key);
-      return governedGroup(group, named?.parentKey === parentKey ? (named.fields ?? []) : []);
-    }),
-    ...released.flatMap((entry) =>
-      entry.parentKey === parentKey && !declaredKeys.has(entry.key) ? deletedGroup(entry) : [],
-    ),
-  ];
+  return markUnrecorded(
+    [
+      ...groups.flatMap((group) => {
+        const named = byKey.get(group.key);
+        return governedGroup(group, named?.parentKey === parentKey ? (named.fields ?? []) : []);
+      }),
+      ...released.flatMap((entry) =>
+        entry.parentKey === parentKey && !declaredKeys.has(entry.key) ? deletedGroup(entry) : [],
+      ),
+    ],
+    new Set(released.flatMap((entry) => (entry.parentKey === parentKey && lacksAliasRecord(entry) ? [entry.key] : []))),
+  );
 };
 
 // Read redaction and write refusal operate on paths. A newly added path in a held
@@ -137,7 +168,7 @@ export class ReleasedFieldPaths extends Context.Service<ReleasedFieldPaths, Rele
   '@app/core-runtime/access/enforcement/released-field-paths/ReleasedFieldPaths',
 ) {}
 
-const readUnavailable = (cause?: unknown): AccessDecisionUnavailable =>
+export const readUnavailable = (cause?: unknown): AccessDecisionUnavailable =>
   accessDecisionUnavailable('The published field groups could not be read', cause);
 
 // Follow parent renames backwards even after a later publication drops its lineage.
@@ -199,15 +230,24 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
       continue;
     }
     const retired = entry.fields?.filter((path) => !covered.has(path)) ?? [];
-    const [first, ...others] = retired;
-    if (first !== undefined) {
-      historical.push(...deletedGroup({ ...entry, fields: [first, ...others] }));
+    if (retired.length > 0) {
+      historical.push(...deletedGroup(entry, retired));
       for (const path of retired) {
         covered.add(path);
       }
     }
   }
-  return [...governed, ...historical];
+  // One release without the record leaves a key's aliases unknown, however many later ones carry it.
+  const unrecorded = new Map(
+    rows.flatMap(({ entry }) => (entry !== null && lacksAliasRecord(entry) ? [[entry.key, entry] as const] : [])),
+  );
+  const all = [...governed, ...historical];
+  const named = new Set<string>(all.map(({ key }) => key));
+  // A key whose every path another group took over is still named, holding no path, so it redacts nothing.
+  const aliasesOnly = [...unrecorded.values()].flatMap((entry) =>
+    named.has(entry.key) ? [] : deletedGroup(entry, []),
+  );
+  return markUnrecorded([...all, ...aliasesOnly], new Set(unrecorded.keys()));
 });
 
 /** The same read over a Core database, as the seam a test may replace. */

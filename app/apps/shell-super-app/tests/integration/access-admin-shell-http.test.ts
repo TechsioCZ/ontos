@@ -1,10 +1,10 @@
-import { makeReleasedFieldPaths } from '@app/core-runtime/access/enforcement';
+import { makeReleasedSearchPaths } from '@app/core-runtime/access/enforcement';
 import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
-import { LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
+import { CapabilityKeySchema, LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
@@ -385,12 +385,14 @@ interface Decision {
   readonly idempotencyKey: string;
   readonly persona?: Persona;
   readonly previewToken?: string;
+  /** The release the person reviewed, when it is not the one the list reports. */
+  readonly reviewedRelease?: string;
 }
 
 const decide = (handler: ShellHandler, listed: Listed, input: Decision) => {
   const item = itemOf(listed, input.capabilityKey);
   const base = {
-    catalogSnapshotId: listed.catalogSnapshotId,
+    catalogSnapshotId: input.reviewedRelease ?? listed.catalogSnapshotId,
     decision: input.decision,
     itemIds: [item.id],
     legalEntityId: null,
@@ -440,12 +442,39 @@ const beforePartyTitle = (catalog: AccessAdminCase['catalog']): AccessAdminCase[
     ),
   }));
 
+const PARTY_BROWSE = 'party.registry.party.browse';
+
+/** A second list read of the Party resource, without the field group the Party list read carries. */
+const withPartyBrowse = (catalog: AccessAdminCase['catalog']): AccessAdminCase['catalog'] =>
+  catalog.map((module) => ({
+    ...module,
+    descriptors: module.descriptors.flatMap((descriptor) => {
+      const declaration = descriptor.accessDeclaration;
+      return declaration?.key === PARTY_LIST
+        ? [
+            descriptor,
+            {
+              ...descriptor,
+              accessDeclaration: { ...declaration, key: PARTY_BROWSE },
+              accessFieldGroups: [],
+              entrypoint: { ...descriptor.entrypoint, entrypointKey: 'party.registry.search.browse-parties' },
+            },
+          ]
+        : [descriptor];
+    }),
+  }));
+
 // Bind the Party registration to its real published owner declarations from the
 // application artifact. The P14 fixture supplies the actor and the disposable database.
-const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(accessCase: AccessAdminCase) {
-  const descriptor = accessCase.catalog
+const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(
+  accessCase: AccessAdminCase,
+  deployed: AccessAdminCase['catalog'] = accessCase.catalog,
+  titleGates: readonly string[] = [PARTY_NAME],
+  listKey: string = PARTY_LIST,
+) {
+  const descriptor = deployed
     .find(({ moduleId }) => moduleId === PARTY)
-    ?.descriptors.find(({ accessDeclaration }) => accessDeclaration?.key === PARTY_LIST);
+    ?.descriptors.find(({ accessDeclaration }) => accessDeclaration?.key === listKey);
   const registration = yield* Schema.decodeUnknownEffect(OntosStaffSearchRegistrationSchema)({
     declaration: {
       dimensions: ['legal-entity', 'record-key'],
@@ -458,7 +487,7 @@ const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(acc
     listRead: {
       accessDeclaration: descriptor?.accessDeclaration,
       accessFieldGroups: descriptor?.accessFieldGroups,
-      fieldGates: [{ field: 'title', gates: [PARTY_NAME] }],
+      fieldGates: [{ field: 'title', gates: [...titleGates] }],
       readKey: descriptor?.entrypoint.entrypointKey,
     },
     unit,
@@ -532,7 +561,7 @@ const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(acc
           catalog,
           moduleStates: makeTenantModuleStateService({ executor: scoped }),
           release: ontosSearchRelease,
-          releasedFieldPaths: makeReleasedFieldPaths({ executor: scoped }),
+          releasedFieldPaths: makeReleasedSearchPaths({ executor: scoped }),
         }).prepare({ now: access.now, scope }, { query: title });
       }),
     );
@@ -561,9 +590,165 @@ const chooseTitleFor = (handler: ShellHandler, decision: 'adopt' | 'undo') =>
     });
   });
 
+/**
+ * Adds an older release to the history, as an upgraded database holds one: a copy of the newest release
+ * published before alias bindings (and, with `paths`, before field paths) were recorded.
+ */
+const publishedBeforeAliasRecords = (
+  accessCase: AccessAdminCase,
+  digestCharacter: string,
+  paths: 'recorded' | 'unrecorded' = 'recorded',
+) =>
+  accessCase.admin
+    .unsafe(
+      `with newest as (
+         select catalog_snapshot_id from core.access_catalog_snapshots order by published_at desc limit 1
+       ), legacy as (
+         insert into core.access_catalog_snapshots (catalog_snapshot_id, digest, published_at)
+         values (gen_random_uuid(), repeat('${digestCharacter}', 64), 'epoch')
+         returning catalog_snapshot_id
+       )
+       insert into core.access_catalog_entries (catalog_snapshot_id, capability_key, entry_json)
+       select legacy.catalog_snapshot_id, entry.capability_key,
+         entry.entry_json - 'searchAliasesRecorded'${paths === 'unrecorded' ? " - 'fields'" : ''}
+       from legacy, newest join core.access_catalog_entries as entry using (catalog_snapshot_id)`,
+    )
+    .pipe(Effect.orDie);
+
+/** A release older than every published one, holding the entries `select` takes from the newest. */
+const addedOldRelease = (accessCase: AccessAdminCase, digestCharacter: string, select: string) =>
+  accessCase.admin
+    .unsafe(
+      `with newest as (
+         select catalog_snapshot_id from core.access_catalog_snapshots order by published_at desc limit 1
+       ), old as (
+         insert into core.access_catalog_snapshots (catalog_snapshot_id, digest, published_at)
+         values (gen_random_uuid(), repeat('${digestCharacter}', 64), 'epoch')
+         returning catalog_snapshot_id
+       )
+       insert into core.access_catalog_entries (catalog_snapshot_id, capability_key, entry_json)
+       select old.catalog_snapshot_id, added.* from old, (${select}) as added`,
+    )
+    .pipe(Effect.orDie);
+
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
   'the Shell serves Novinky writes against the real gate',
   (suite) => {
+    suite.effect(
+      'keeps a Party title alias dark after its registration drops the gate, across publication and Undo',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyTitleAlias() {
+                // The deployed code still derives the title from `formerTitle` and no longer names the gate.
+                const discover = yield* partySearch(accessCase, beforePartyTitle(accessCase.catalog), []);
+                const hidden = Effect.gen(function* hiddenTitle() {
+                  const { answer, suggestions } = yield* discover('owner');
+                  expect(answer.total).toBe(0);
+                  expect(answer.results).toEqual([]);
+                  expect(suggestions).toEqual([]);
+                  expect((yield* discover('member')).answer.total).toBe(0);
+                });
+                // A release that records aliases attests there was none, so only an older one withholds it.
+                expect((yield* discover('owner')).answer.total).toBe(1);
+                yield* publishedBeforeAliasRecords(accessCase, 'a');
+                yield* hidden;
+                expect((yield* publishCurrentBuild(accessCase)).outcome).toBe('published');
+                yield* hidden;
+                const handler = yield* shellHandlerFor(accessCase);
+                yield* chooseTitleFor(handler, 'adopt');
+                // The new release names `title`, so the group gates it by path for whoever adopted it.
+                expect((yield* discover('owner')).answer.results[0]?.title).toBe('Orchidea');
+                expect((yield* discover('member')).answer.total).toBe(0);
+                yield* chooseTitleFor(handler, 'undo');
+                yield* hidden;
+                // A release from before field paths cannot be interpreted at all.
+                yield* publishedBeforeAliasRecords(accessCase, 'b', 'unrecorded');
+                yield* hidden;
+              }),
+            ),
+          { bootstrapCatalog: beforePartyTitle },
+        ),
+      { timeout: 150_000 },
+    );
+    suite.effect(
+      'withholds a Party title whose list read moves to a sibling read without its field group',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyListReadMove() {
+                const listed = yield* partySearch(accessCase);
+                expect((yield* listed('owner')).answer.results[0]?.title).toBe('Orchidea');
+                // The same releases, but the build lists Parties under the other read and drops the title gate.
+                const moved = yield* partySearch(accessCase, withPartyBrowse(accessCase.catalog), [], PARTY_BROWSE);
+                const withheld = Effect.gen(function* withheldTitle() {
+                  const { answer, suggestions } = yield* moved('owner');
+                  expect({ results: answer.results, suggestions, total: answer.total }).toEqual({
+                    results: [],
+                    suggestions: [],
+                    total: 0,
+                  });
+                  expect(answer.partial).toBe(true);
+                  expect(answer.reports).toMatchObject([{ state: 'blocked' }]);
+                  expect((yield* moved('member')).answer.total).toBe(0);
+                });
+                yield* withheld;
+                yield* publishedBeforeAliasRecords(accessCase, 'c');
+                yield* withheld;
+                expect((yield* listed('owner')).answer.results[0]?.title).toBe('Orchidea');
+              }),
+            ),
+          { bootstrapCatalog: withPartyBrowse },
+        ),
+      { timeout: 150_000 },
+    );
+    suite.effect(
+      'reads the gates of a former resource name once a release declares the rename',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* renamedPartyResource() {
+                const { executor } = yield* openRuntimeCoreDatabase(accessCase);
+                const paths = makeReleasedSearchPaths({ executor })
+                  .otherReadGates({ moduleId: PARTY, parentKey: PARTY_BROWSE, resourceType: unit.resourceType })
+                  .pipe(Effect.map((gates) => gates.paths));
+                // The newest field groups, as an earlier release held them under the resource's former name.
+                yield* addedOldRelease(
+                  accessCase,
+                  'd',
+                  `select entry.capability_key, jsonb_set(
+                   replace(entry.entry_json::text, 'party.registry.party.', 'party.registry.contact.')::jsonb,
+                   '{fields}', '["formerName"]')
+                 from newest join core.access_catalog_entries as entry using (catalog_snapshot_id)
+                 where entry.entry_json->>'kind' = 'field_read'`,
+                );
+                expect(yield* paths).not.toContain('formerName');
+                // The running list read declares that name before any release does.
+                const declared = yield* makeReleasedSearchPaths({ executor }).otherReadGates({
+                  lineage: { renamedFrom: [CapabilityKeySchema.make('party.registry.contact.list')] },
+                  moduleId: PARTY,
+                  parentKey: PARTY_BROWSE,
+                  resourceType: unit.resourceType,
+                });
+                expect(declared.paths).toContain('formerName');
+                yield* addedOldRelease(
+                  accessCase,
+                  'e',
+                  `select entry.capability_key, jsonb_set(
+                   entry.entry_json, '{lineage}', '{"renamedFrom":["party.registry.contact.search"]}')
+                 from newest join core.access_catalog_entries as entry using (catalog_snapshot_id)
+                 where entry.capability_key = '${PARTY_LIST}'`,
+                );
+                expect(yield* paths).toContain('formerName');
+              }),
+            ),
+          { bootstrapCatalog: withPartyBrowse },
+        ),
+      { timeout: 150_000 },
+    );
     suite.effect(
       'keeps a moved Party title dark in Search until explicit Adoption and after undo',
       () =>
@@ -696,6 +881,15 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 });
                 expect(stale.status).toBe(409);
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
+
+                // A decline is bound to the release the person reviewed, so another one is refused.
+                const staleDecline = yield* decide(handler, listed, {
+                  capabilityKey: STOCK_LIST,
+                  decision: 'decline',
+                  idempotencyKey: 'stale-decline',
+                  reviewedRelease: '00000000-0000-4000-8000-00000000f7f7',
+                });
+                expect(staleDecline.status).toBe(409);
 
                 const declined = yield* decide(handler, listed, {
                   capabilityKey: STOCK_LIST,

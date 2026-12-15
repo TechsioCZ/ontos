@@ -17,7 +17,7 @@ import type {
   TenantModuleStateServiceContract,
   makeTenantModuleStateService,
 } from '@app/core-runtime';
-import { makeReleasedFieldPaths } from '@app/core-runtime/access/enforcement';
+import { makeReleasedSearchPaths } from '@app/core-runtime/access/enforcement';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Context, Effect, Layer, Schema, Struct } from 'effect';
 
@@ -213,7 +213,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
             access: bound,
             catalog: capturedShellCatalog,
             moduleStates: scopedModuleStateFactory(transaction),
-            releasedFieldPaths: makeReleasedFieldPaths({ executor: transaction }),
+            releasedFieldPaths: makeReleasedSearchPaths({ executor: transaction }),
           }),
           now: bound.now,
         }),

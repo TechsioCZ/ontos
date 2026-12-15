@@ -893,6 +893,8 @@ export interface AccessCatalogDescriptor {
 export interface AccessCatalogModule {
   readonly descriptors: readonly AccessCatalogDescriptor[];
   readonly moduleId: string;
+  /** The declarations come from a build whose manifest contract records every staff Search alias. */
+  readonly searchAliasesRecorded?: true;
 }
 
 /** A descriptor declaration or one of its field groups; a group entry is tied to its parent. */

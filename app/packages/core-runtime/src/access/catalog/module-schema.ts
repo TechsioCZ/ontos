@@ -28,6 +28,11 @@ export type AccessCatalogDescriptorInput = typeof AccessCatalogDescriptorSchema.
 export const AccessCatalogModuleSchema = Schema.Struct({
   descriptors: Schema.Array(AccessCatalogDescriptorSchema),
   moduleId: ModuleKeySchema,
+  /**
+   * Written by a build whose manifest contract makes every staff Search field gate name its field (#2251 C1).
+   * Declarations retained from an earlier build lack it, so a release says nothing about their aliases.
+   */
+  searchAliasesRecorded: Schema.optionalKey(Schema.Literal(true)),
 });
 export type AccessCatalogModuleInput = typeof AccessCatalogModuleSchema.Type;
 

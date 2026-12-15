@@ -1,10 +1,10 @@
-import { buildAccessCatalogRelease } from '../../src/access/catalog/release.ts';
+import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
 import { v1 } from '@authzed/authzed-node';
 import { fileURLToPath } from 'node:url';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, Exit, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
+import { Cause, Context, DateTime, Effect, Exit, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
 import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -701,6 +701,31 @@ const noteAdd = declared(NOTE_ADD);
 const partyExport = declared(PARTY_EXPORT, { kind: 'export', risk: 'sensitive' });
 const ruleNote = declared(RULE_NOTE, { moduleKey: ASSORTMENT });
 
+/** An administration page of the Shell that admits a company administrator (O88). */
+const agentsAdminPage: AccessCatalogModule = {
+  descriptors: [
+    {
+      accessDeclaration: {
+        admitsAdminSurface: true,
+        key: 'shell-super-app.access-admin.agents',
+        kind: 'admin',
+        modes: ['run'],
+        placement: { group: 'access', level: 'manage' },
+        risk: 'sensitive',
+        selectors: [],
+      },
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: 'shell-super-app.page.access-agents',
+        moduleKey: 'shell-super-app',
+        role: 'page',
+      }),
+    },
+  ],
+  moduleId: 'shell-super-app',
+};
+
 /** The build every tenant of these cases started on. */
 const FIRST_BUILD = composition([shellRead, partyRead, partyChange, tagChange]);
 
@@ -740,6 +765,10 @@ const gateOutcome = (stage: Stage, tenant: Tenant, key: keyof typeof releaseCarr
     .decide({ carrier: releaseCarriers[key], principalId: tenant.owner, tenantId: tenant.tenantId })
     .pipe(Effect.map((decision) => decision.outcome));
 
+/** The stored entries of these capabilities, as a release holds them. */
+const rowsOf = <Row extends { readonly capability_key: string }>(rows: readonly Row[], keys: ReadonlySet<string>) =>
+  rows.filter((row) => keys.has(row.capability_key));
+
 const PUBLISH_COMMAND = fileURLToPath(
   new URL('../../../../scripts/authorization-catalog-publish.mts', import.meta.url),
 );
@@ -756,6 +785,13 @@ interface PublishRun {
 
 const PublicationControlSchema = Schema.Literals(['wrong-target', 'runtime', 'selective', 'missing-retained']);
 type PublicationControl = typeof PublicationControlSchema.Type;
+
+/** Owners a selective promotion did not rebuild: the inventory they were built from, and whose copy is shipped. */
+interface RetainedOwners {
+  readonly archived: readonly string[];
+  readonly modules: readonly string[];
+  readonly original: readonly AccessCatalogModule[];
+}
 
 // Stand in for provider deployment only. The publisher validates real owner pins, the sealed
 // composition and the native target authority before it can change any catalog state.
@@ -820,6 +856,7 @@ const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffec
   build: readonly AccessCatalogModule[],
   args: readonly string[],
   control?: PublicationControl,
+  retained?: RetainedOwners,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -831,6 +868,26 @@ const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffec
     jsonOf({ modules: build, schemaVersion: 1 }),
   );
   const approved = yield* approveBuild(stage, root, build, control);
+  if (retained !== undefined) {
+    const archive = path.join(root, 'topology', 'authorization-catalog');
+    yield* fileSystem.makeDirectory(archive);
+    const inventory = jsonOf({ modules: retained.original, schemaVersion: 1 });
+    yield* Effect.forEach(
+      retained.archived,
+      Effect.fnUntraced(function* shipRetainedInventory(moduleId) {
+        const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(root, moduleId);
+        yield* fileSystem.writeFileString(path.join(archive, `${accessCatalogSha256}.json`), inventory);
+      }),
+      { concurrency: 1 },
+    );
+    yield* fileSystem.writeFileString(
+      path.join(root, 'topology', 'authorization-catalog.json'),
+      jsonOf({
+        modules: build.filter(({ moduleId }) => !retained.modules.includes(moduleId)),
+        schemaVersion: 1,
+      }),
+    );
+  }
   if (control === 'selective' || control === 'missing-retained') {
     // The independently approved Party owner stays on its original build. The fresh inventory
     // contains Shell only, as on a selective promotion with a retained Party deployment.
@@ -868,8 +925,9 @@ const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
   build: readonly AccessCatalogModule[],
   args: readonly string[],
   control?: PublicationControl,
+  retained?: RetainedOwners,
 ) {
-  const handle = yield* spawnPublishCommand(stage, build, args, control);
+  const handle = yield* spawnPublishCommand(stage, build, args, control, retained);
   const [stdout, stderr, status] = yield* Effect.all(
     [
       Stream.mkString(handle.stdout.pipe(Stream.decodeText())),
@@ -1283,7 +1341,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
           // Declining changes no role.
           const exportItem = itemOf(view, PARTY_EXPORT, 'new');
-          yield* commands.decline(customized.scope, { idempotencyKey: 'decline-export', itemIds: [exportItem.id] });
+          yield* commands.decline(customized.scope, {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'decline-export',
+            itemIds: [exportItem.id],
+          });
           expect(yield* gateOutcome(stage, customized, PARTY_EXPORT)).toBe('DENIED');
 
           // A later revocation of something else, then the undo: only the adopted cells leave.
@@ -1372,6 +1434,98 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   );
 
   suite.effect(
+    'refuses a new tenant on a stored head that lost an entry and resumes once the entry is restored',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* incompleteStoredHead() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const store = yield* storeOf(stage);
+          const first = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const next = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const successor = yield* Effect.fromResult(
+            buildAccessCatalogRelease({
+              modules: next,
+              publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(first.publishedAt.getTime() + 1)),
+            }),
+          ).pipe(Effect.orDie);
+          // The header keeps the identity of the whole release while one row that no other entry names is gone.
+          yield* store.publishCatalog({
+            expectedCurrentId: first.id,
+            snapshot: { ...successor, entries: successor.entries.filter(({ key }) => key !== NOTE_ADD) },
+          });
+
+          const lateTenantId = yield* stage.uuid;
+          const input = { retiredTenants: [], tenants: [tenantBootstrap(lateTenantId, MODULE, 100)] };
+          const refused = yield* Effect.flip(stage.reconcile(input, next));
+          expect(refused.reason).toContain('access_bootstrap_catalog_refused');
+          expect(refused.reason).toContain(`stored catalog release ${successor.id} does not match`);
+          expect(
+            yield* stage.admin.unsafe(
+              `select role_id from core.access_role_revisions where tenant_id = '${lateTenantId}'`,
+            ),
+          ).toEqual([]);
+          // The earlier tenant keeps its pin and its access, and the stored head is neither replaced nor removed.
+          expect((yield* fullAccessRole(stage, tenant)).revision.catalogSnapshotId).toBe(first.id);
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
+          expect((yield* store.loadReleaseHistory()).map(({ id }) => id)).toEqual([first.id, successor.id]);
+
+          const missing = Option.getOrThrow(
+            Option.fromUndefinedOr(successor.entries.find(({ key }) => key === NOTE_ADD)),
+          );
+          yield* stage.admin`insert into core.access_catalog_entries (catalog_snapshot_id,capability_key,entry_json)
+            values (${successor.id},${NOTE_ADD},${jsonOf(missing)}::jsonb)`;
+          const late = yield* bootstrapTenant(stage, next, { offset: 100, tenantId: lateTenantId });
+          expect((yield* fullAccessRole(stage, late)).revision.catalogSnapshotId).toBe(successor.id);
+          expect(yield* gateOutcome(stage, late, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'pins a new tenant to a valid head stored before the catalog facts were recorded',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* olderStoredHead() {
+          const build = withSalaryGroup(FIRST_BUILD, ['salary']).map((module) => ({
+            ...module,
+            searchAliasesRecorded: true as const,
+          }));
+          const current = yield* Effect.fromResult(
+            buildAccessCatalogRelease({
+              modules: build,
+              publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+            }),
+          ).pipe(Effect.orDie);
+          // The same declarations as the previous binary stored them, under the identity it computed.
+          const entries = current.entries.map(
+            ({ admitsAdminSurface: _admits, searchAliasesRecorded: _aliases, ...stored }) => stored,
+          );
+          const digest = catalogReleaseDigest(entries);
+          expect(digest).not.toBe(current.digest);
+          const older = { ...current, digest, entries, id: catalogReleaseId(digest) };
+          const store = yield* storeOf(stage);
+          yield* store.publishCatalog({ snapshot: older });
+
+          const tenant = yield* bootstrapTenant(stage, build, { offset: 0, tenantId: stage.tenantId });
+          expect((yield* fullAccessRole(stage, tenant)).revision.catalogSnapshotId).toBe(older.id);
+          expect((yield* store.loadReleaseHistory()).map(({ id }) => id)).toEqual([older.id]);
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
+
+          // The first build after the upgrade owes one publication, with identical declarations.
+          expect((yield* publish(stage, build, 'keep', { check: true })).outcome).toBe('publication_required');
+          expect((yield* publish(stage, build, 'keep')).outcome).toBe('published');
+          expect((yield* store.loadReleaseHistory()).map((release) => release.digest)).toEqual([
+            older.digest,
+            current.digest,
+          ]);
+          expect((yield* publish(stage, build)).outcome).toBe('unchanged');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
     'never publishes before a tenant exists, reverts silently or forks the release history',
     () =>
       withStage((stage) =>
@@ -1394,6 +1548,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect(forward.outcome).toBe('published');
           expect([first?.id, published.catalogSnapshotId]).not.toContain(forward.catalogSnapshotId);
           expect((yield* publish(stage, FIRST_BUILD)).outcome).toBe('unchanged');
+          // That head verifies only against its predecessor, and a new tenant still starts on it.
+          const late = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 100 });
+          expect((yield* fullAccessRole(stage, late)).revision.catalogSnapshotId).toBe(forward.catalogSnapshotId);
           expect(
             (yield* viewOf(stage, tenant)).items
               .map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`)
@@ -1782,6 +1939,121 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   );
 
   suite.effect(
+    'promotes one rebuilt owner beside two retained ones, then removes an owner only on explicit approval',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* selectivePromotion() {
+          const ledger = 'inventory.ledger';
+          const ledgerRead = declared(`${ledger}.entry.read`, { kind: 'read', moduleKey: ledger });
+          const ruleRetire = declared('commerce.assortment.rule.retire', {
+            modes: ['run', 'propose'],
+            moduleKey: ASSORTMENT,
+            risk: 'sensitive',
+          });
+          // A is Party, B is Assortment, C is the ledger.
+          const original = composition([shellRead, partyRead, ruleRead, ruleRetire, ledgerRead]);
+          yield* bootstrapTenant(stage, original, { offset: 0, tenantId: stage.tenantId });
+          const rebuilt = composition([
+            shellRead,
+            partyRead,
+            declared(RULE_READ, { kind: 'read', moduleKey: ASSORTMENT, risk: 'sensitive' }),
+            ruleNote,
+            ledgerRead,
+          ]);
+          const retained = { archived: [MODULE, ledger], modules: [MODULE, ledger], original };
+          const run = (
+            build: readonly AccessCatalogModule[],
+            args: readonly string[],
+            control?: PublicationControl,
+            owners: RetainedOwners = retained,
+          ) => runPublishCommand(stage, build, args, control, owners);
+          const store = yield* storeOf(stage);
+          const head = store.loadPublishedCatalog().pipe(Effect.map(Option.getOrThrow));
+          const storedOf = (snapshotId: string) =>
+            stage.admin<{ readonly capability_key: string; readonly entry: string }>`
+              select capability_key, entry_json::text as entry from core.access_catalog_entries
+              where catalog_snapshot_id = ${snapshotId} order by capability_key`;
+          const first = yield* head;
+          const firstEntries = yield* storedOf(first.id);
+
+          // Missing retained proof and a foreign target change nothing.
+          const unproven = yield* run(rebuilt, ['--application-live'], undefined, {
+            ...retained,
+            archived: [MODULE],
+          });
+          expect(unproven.status).toBe(1);
+          expect(printedBy(unproven)).toContain(`missing retained declarations for ${ledger}`);
+          const foreign = yield* run(rebuilt, ['--application-live'], 'wrong-target');
+          expect(foreign.status).toBe(1);
+          expect(printedBy(foreign)).toContain('no longer active');
+          expect((yield* head).id).toBe(first.id);
+
+          const promoted = yield* run(rebuilt, ['--application-live']);
+          expect([promoted.status, printedBy(promoted)]).toEqual([0, expect.stringContaining(': published ')]);
+          const second = yield* head;
+          expect(promoted.stdout).toContain(second.id);
+          const secondEntries = yield* storedOf(second.id);
+          expect(secondEntries.map((row) => row.capability_key)).toEqual(
+            ['commerce.assortment.rule.note', RULE_READ, SHELL_READ, `${ledger}.entry.read`, PARTY_READ].toSorted(),
+          );
+          const retainedKeys = new Set([SHELL_READ, PARTY_READ, `${ledger}.entry.read`]);
+          expect(rowsOf(secondEntries, retainedKeys)).toEqual(rowsOf(firstEntries, retainedKeys));
+          expect(yield* storedOf(first.id)).toEqual(firstEntries);
+
+          const retried = yield* run(rebuilt, ['--application-live']);
+          expect([retried.status, printedBy(retried)]).toEqual([0, expect.stringContaining(': unchanged ')]);
+          expect((yield* store.loadReleaseHistory()).length).toBe(2);
+
+          // Leaving the ledger out of the approved composition is the only way its declarations go.
+          const without = rebuilt.filter(({ moduleId }) => moduleId !== ledger);
+          const onlyParty = { archived: [MODULE], modules: [MODULE], original };
+          const kept = yield* run(without, ['--keep-superseded', '--application-live'], undefined, onlyParty);
+          expect([kept.status, printedBy(kept)]).toEqual([0, expect.stringContaining('kept_current')]);
+          expect((yield* head).id).toBe(second.id);
+          const removed = yield* run(without, ['--application-live'], undefined, onlyParty);
+          expect([removed.status, printedBy(removed)]).toEqual([0, expect.stringContaining(': published ')]);
+          const third = yield* head;
+          expect((yield* storedOf(third.id)).map((row) => row.capability_key)).not.toContain(`${ledger}.entry.read`);
+          expect(yield* storedOf(second.id)).toEqual(secondEntries);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 240_000 },
+  );
+
+  suite.effect(
+    'a bootstrap racing a later publication pins one complete release and owes exactly what it missed',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* bootstrapRacingPublication() {
+          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const next = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const tenantId = yield* stage.uuid;
+          const bootstrap = bootstrapTenant(stage, next, { offset: 100, tenantId });
+          const [, raced] = yield* Effect.all([publish(stage, next), Effect.exit(bootstrap)], { concurrency: 2 });
+          // A bootstrap overtaken by the publication is refused; running it again completes it.
+          if (Exit.isFailure(raced)) {
+            expect(Cause.pretty(raced.cause)).toContain('access_changes_catalog_conflict');
+          }
+          const racing = Exit.isSuccess(raced) ? raced.value : yield* bootstrap;
+          const repaired = yield* publish(stage, next);
+          expect([repaired.outcome, repaired.incompleteTenants]).toEqual(['unchanged', []]);
+          const history = yield* (yield* storeOf(stage)).loadReleaseHistory();
+          expect(history.length).toBe(2);
+          const role = yield* fullAccessRole(stage, racing);
+          const pinned = history.find(({ id }) => id === role.revision.catalogSnapshotId);
+          const holdsNote = role.revision.cells.some(({ capabilityKey }) => capabilityKey === NOTE_ADD);
+          const offered = (yield* viewOf(stage, racing)).items.map(({ capabilityKey }) => capabilityKey);
+          // Either it started on the later release with everything, or it is offered what it missed.
+          const pinnedLater = pinned?.entries.some(({ key }) => key === NOTE_ADD) === true;
+          expect([holdsNote, offered]).toEqual(pinnedLater ? [true, []] : [false, [NOTE_ADD]]);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
     'the publish command checks, publishes and refuses with its own exit status and no stack trace',
     () =>
       withStage((stage) =>
@@ -1798,6 +2070,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           // A check publishes nothing: the current build is current, another is owed, and only the second fails.
           const current = yield* run(withNote, ['--check']);
           expect([current.status, printedBy(current)]).toEqual([0, expect.stringContaining('(check): unchanged')]);
+          expect(current.stdout).toMatch(/matches approved Composition [a-f0-9]{64}\./u);
           const missing = yield* runPublishCommand(stage, withNote, ['--application-live'], 'missing-retained');
           expect(missing.status).toBe(1);
           expect(printedBy(missing)).toContain('missing retained declarations for party.registry');
@@ -1823,6 +2096,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           // An older build under the migrator's flags keeps the current release and owes nothing.
           const older = yield* run(FIRST_BUILD, ['--check', '--keep-superseded']);
           expect([older.status, printedBy(older)]).toEqual([0, expect.stringContaining('(check): kept_current')]);
+          expect(older.stdout).toMatch(/not verified equal to approved Composition [a-f0-9]{64}/u);
+          expect(older.stdout).not.toContain('matches approved Composition');
+          // A removal together with a changed meaning is not a rollback: the change reaches no tenant.
+          const materialRead = declared(PARTY_READ, { kind: 'read', risk: 'sensitive' });
+          const changedAndRemoved = composition([shellRead, materialRead, partyChange, noteAdd]);
+          for (const args of [
+            ['--check', '--keep-superseded'],
+            ['--keep-superseded', '--application-live'],
+          ]) {
+            const heldBack = yield* run(changedAndRemoved, args);
+            expect([heldBack.status, printedBy(heldBack)]).toEqual([1, expect.stringContaining(': kept_current ')]);
+            expect(heldBack.stderr).toContain(PARTY_READ);
+            expect(heldBack.stderr).not.toContain('\n    at ');
+          }
           const owed = yield* run(publishedWithExport, ['--check']);
           expect(owed.status).toBe(1);
           expect(printedBy(owed)).toContain('publication_required');
@@ -1843,6 +2130,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             0,
             expect.stringContaining(': published '),
           ]);
+          // A page that opens the administration surface is named to the operator, checking and publishing.
+          const withAdminPage = [...publishedWithExport, agentsAdminPage];
+          for (const args of [['--check'], ['--application-live']]) {
+            const opened = yield* run(withAdminPage, args);
+            expect(opened.stdout).toContain(
+              'Administration admission change: shell-super-app.access-admin.agents now admits a company administrator',
+            );
+          }
           return yield* Effect.void;
         }),
       ),
@@ -1892,6 +2187,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             'keep',
           );
           expect(forward.outcome).toBe('published');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'reports a changed capability held back with a removal and tells it from a rollback to released meaning',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* keptChangedMeaning() {
+          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const [first] = yield* (yield* storeOf(stage)).loadReleaseHistory();
+          const materialRead = declared(PARTY_READ, { kind: 'read', risk: 'sensitive' });
+
+          // The build removes one capability and gives another a meaning no release has published.
+          const withRemoval = composition([shellRead, materialRead, partyChange]);
+          for (const check of [true, false]) {
+            const kept = yield* publish(stage, withRemoval, 'keep', { check });
+            expect([kept.outcome, kept.catalogSnapshotId, kept.recordedItems]).toEqual(['kept_current', first?.id, 0]);
+            expect(kept.unpublished).toEqual([PARTY_READ]);
+            expect(kept.heldAtCurrent).toEqual([]);
+          }
+
+          // Once that meaning is released, a build declaring the earlier one is a rollback: it adds nothing
+          // unreleased, and the report still names what stays different from the build.
+          expect((yield* publish(stage, composition([shellRead, materialRead, partyChange, tagChange]))).outcome).toBe(
+            'published',
+          );
+          for (const older of [FIRST_BUILD, composition([shellRead, partyRead, partyChange])]) {
+            const rolledBack = yield* publish(stage, older, 'keep');
+            expect([rolledBack.outcome, rolledBack.unpublished, rolledBack.heldAtCurrent]).toEqual([
+              'kept_current',
+              [],
+              [PARTY_READ],
+            ]);
+          }
+
+          // Past a released removal the earlier build declares something the current release does not serve,
+          // so it is reported as unpublished even though it was released before.
+          expect((yield* publish(stage, composition([shellRead, materialRead, partyChange]))).outcome).toBe(
+            'published',
+          );
+          const pastRemoval = yield* publish(stage, FIRST_BUILD, 'keep');
+          expect([pastRemoval.outcome, pastRemoval.unpublished, pastRemoval.heldAtCurrent]).toEqual([
+            'kept_current',
+            [TAG_CHANGE],
+            [PARTY_READ],
+          ]);
         }),
       ),
     { timeout: 120_000 },
@@ -1951,7 +2294,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect(item.suggestedRoleIds).toEqual([]);
           const commands = yield* commandsOf(stage);
           const itemIds = [item.id];
-          const declined = yield* commands.decline(tenant.scope, { idempotencyKey: 'decline-note', itemIds });
+          const declined = yield* commands.decline(tenant.scope, {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'decline-note',
+            itemIds,
+          });
           expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('DENIED');
           const roleChoices = [
             { itemId: item.id, reconsiderDeclineId: declined.decisionIds[0] ?? '', roleIds: [narrowed.role.id] },
@@ -2015,7 +2362,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             yield* Effect.flip(commands.read(tenant.scope)),
             yield* Effect.flip(commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' })),
             yield* Effect.flip(commands.adopt(tenant.scope, request)),
-            yield* Effect.flip(commands.decline(tenant.scope, { idempotencyKey: 'no', itemIds: [item.id] })),
+            yield* Effect.flip(
+              commands.decline(tenant.scope, {
+                catalogSnapshotId: request.catalogSnapshotId,
+                idempotencyKey: 'no',
+                itemIds: [item.id],
+              }),
+            ),
           ]) {
             expect(refused.code).toBe('access_changes_command_unavailable');
           }

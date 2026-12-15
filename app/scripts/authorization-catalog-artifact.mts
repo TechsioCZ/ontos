@@ -93,6 +93,7 @@ export const sortAccessCatalogModules = (
 ): readonly AccessCatalogArtifactModule[] =>
   sortedBy(modules, (left, right) => compareText(left.moduleId, right.moduleId)).map(
     (module): AccessCatalogArtifactModule => ({
+      ...module,
       descriptors: sortedBy(module.descriptors, (left, right) =>
         compareText(declarationKeyOf(left), declarationKeyOf(right)),
       ).map((descriptor): AccessCatalogArtifactDescriptor => {
@@ -110,7 +111,6 @@ export const sortAccessCatalogModules = (
           actor: sortedActorOf(descriptor.actor),
         };
       }),
-      moduleId: module.moduleId,
     }),
   );
 

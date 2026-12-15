@@ -4,7 +4,7 @@ import type { AccessCatalogModule } from '../../authorization/access-declaration
 import { releaseRefusal } from '../catalog/errors.ts';
 import type { AccessCatalogReleaseError } from '../catalog/errors.ts';
 import { withOptional } from '../decision/optional.ts';
-import { buildAccessCatalogRelease, catalogReleaseDigest } from '../catalog/release.ts';
+import { buildAccessCatalogRelease, catalogReleaseDigest, verifiedRelease } from '../catalog/release.ts';
 import type { AccessChangesStoreError } from '../changes/persistence/errors/index.ts';
 import { AccessChangesStore } from '../changes/persistence/store.ts';
 import type { CatalogSnapshot } from '../model.ts';
@@ -56,16 +56,26 @@ export const makeAccessCatalogSnapshotWriterLive = (
     AccessCatalogSnapshotWriter,
     Effect.gen(function* accessCatalogSnapshotWriterLayer() {
       const store = yield* AccessChangesStore;
+      // A head is pinned only when its rows still are what its identity names, the publisher's own check.
+      // A restore that lost an entry would otherwise compile a new tenant's access from what is left.
+      const loadCurrent = store.loadReleaseHistory(undefined, approvedCompositionRevision).pipe(
+        Effect.mapError(storeRefusal),
+        Effect.flatMap((history) => {
+          const head = history.at(-1);
+          return head === undefined || verifiedRelease(head, history.at(-2))
+            ? Effect.succeed(Option.fromUndefinedOr(head))
+            : Effect.fail(
+                releaseRefusal(
+                  'access_catalog_release_snapshot_refused',
+                  `stored catalog release ${head.id} does not match its persisted digest ${head.digest} and predecessor`,
+                ),
+              );
+        }),
+      );
       const ensureInitialRelease: AccessCatalogSnapshotWriterService['ensureInitialRelease'] = Effect.fn(
         'AccessCatalogSnapshotWriter.ensureInitialRelease',
       )(function* ensureInitialReleaseEffect(request: EnsureInitialReleaseRequest) {
-        const loadCurrent =
-          approvedCompositionRevision === undefined
-            ? store.loadPublishedCatalog()
-            : store
-                .loadReleaseHistory(undefined, approvedCompositionRevision)
-                .pipe(Effect.map((history) => Option.fromUndefinedOr(history.at(-1))));
-        const published = yield* loadCurrent.pipe(Effect.mapError(storeRefusal));
+        const published = yield* loadCurrent;
         if (Option.isSome(published)) {
           return published.value;
         }
@@ -83,7 +93,7 @@ export const makeAccessCatalogSnapshotWriterLive = (
             withOptional({ snapshot: release.success }, 'approvedCompositionRevision', approvedCompositionRevision),
           )
           .pipe(Effect.mapError(storeRefusal));
-        const current = yield* loadCurrent.pipe(Effect.mapError(storeRefusal));
+        const current = yield* loadCurrent;
         if (
           Option.isNone(current) ||
           current.value.id !== release.success.id ||

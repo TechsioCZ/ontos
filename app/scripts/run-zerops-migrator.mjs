@@ -313,14 +313,18 @@ const main = (requirementsPath, verifyOnly) =>
       // application deploys, and an instance of the previous build cannot read the items a release records:
       // publication is the last step of a promotion, run once every instance serves the new build
       // (docs/architecture/DEPLOYMENT.md, Access catalog release). Read-only, this only says whether that
-      // step is still owed, so a forgotten one shows in the migrator's log.
+      // step is owed for the approved Composition revision of this moment, so a forgotten one shows in the
+      // migrator's log. The check prints that revision; it may still be the predecessor of this build.
       yield* runAppScript('scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']).pipe(
         Effect.matchEffect({
           onFailure: () =>
             Effect.logWarning(
-              'Access catalog release publication is pending or could not be checked. After every instance serves this build, run on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live',
+              'Access catalog release publication is pending or could not be checked. After every instance serves this build, run on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live . If the output names capabilities the kept release leaves unpublished: during an application rollback, publish nothing and recover forward; for a deliberate removal or change, run without --keep-superseded',
             ),
-          onSuccess: () => Effect.logInfo('Access catalog release is current; no publication step is owed'),
+          onSuccess: () =>
+            Effect.logInfo(
+              'Access catalog check passed for the approved Composition revision named above; its verdict says whether the release matches it or was only kept. A build that revision does not approve was not checked: after every instance serves this build, repeat on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --check --keep-superseded',
+            ),
         }),
       );
       yield* Effect.logInfo('Application migration verification complete', {

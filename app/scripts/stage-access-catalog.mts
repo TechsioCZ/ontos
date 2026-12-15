@@ -264,6 +264,8 @@ export const stageAccessModulesFromSources = (
     const modules: readonly AccessCatalogModule[] = moduleOrder.map((moduleId): AccessCatalogModule => ({
       descriptors: descriptorsByModule.get(moduleId) ?? [],
       moduleId,
+      // These sources build under the manifest rule, so their releases may attest the Search aliases.
+      searchAliasesRecorded: true,
     }));
     // Core's own collector is the last word: a release that cannot be collected must not be published.
     const collected = collectAccessCatalog(modules);

@@ -41,8 +41,12 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * nothing else. No request can publish a release.
  *
  * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
- * would be published as the next release, which is what the migrator logs as a reminder; an older build that
- * keeps the current release owes nothing. Before publishing, each
+ * would be published as the next release, or declares something a kept release would leave unpublished,
+ * which is what the migrator logs as a reminder. A rollback passes when the current release has every
+ * capability the build declares and each changed declaration was released before; the verdict says the kept
+ * release is not verified equal. A deliberate return to an earlier declaration looks the same. A rollback
+ * past a removal, rename or split fails, because that capability is not served. Every verdict covers only the
+ * approved Composition revision it names. Before publishing, each
  * tenant is planned with the successor as its newest declaration; a tenant the compiler would then refuse
  * stops the publication until the incompatible configuration has been repaired.
  *
@@ -50,8 +54,8 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * release whenever the build does not declare everything the current release declares (an older build,
  * or one without a released module or capability), so an application rollback is never followed by a
  * removal; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
- * adds a capability publishes nothing and fails, so the addition is never silently dropped: publish
- * without `--keep-superseded` to release the addition together with the removal.
+ * adds a capability, or changes one in a way no release has published, publishes nothing and fails, so it
+ * is never silently dropped: publish without `--keep-superseded` to release it together with the removal.
  */
 
 class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishError>()('AccessCatalogPublishError', {
@@ -138,6 +142,24 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   Effect.scoped,
 );
 
+/** What the run established about the approved revision it read; a kept release is never called a match. */
+const verdictOf = (report: AccessReleaseReport, revision: string): string => {
+  const composition = `approved Composition ${revision}`;
+  const release = `release ${report.catalogSnapshotId ?? 'none'}`;
+  const held =
+    report.heldAtCurrent.length === 0
+      ? ''
+      : ` These capabilities keep the current declaration, not the earlier one of this build: ${report.heldAtCurrent.join(', ')}.`;
+  const verdicts = {
+    kept_current: `Kept ${release}; it is not verified equal to ${composition} and nothing was published.${held}`,
+    no_release_yet: `No release exists yet, so nothing was compared with ${composition}.`,
+    publication_required: `The ${release} differs from ${composition}.`,
+    published: `Published ${release} from ${composition}.`,
+    unchanged: `The ${release} matches ${composition}. A build that revision does not approve was not checked.`,
+  } satisfies Record<AccessReleaseReport['outcome'], string>;
+  return verdicts[report.outcome];
+};
+
 const supersededChoiceOf = (keep: boolean, republish: boolean): 'keep' | 'publish' | 'refuse' => {
   if (republish) {
     return 'publish';
@@ -181,6 +203,12 @@ const command = Command.make(
       yield* Console.log(
         `Access catalog publication${check ? ' (check)' : ''}: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} attempt=${attempt} composition=${revision} tenants=${report.tenants} newItems=${report.recordedItems}`,
       );
+      yield* Console.log(verdictOf(report, revision));
+      for (const { admits, key } of report.adminAdmissionChanges) {
+        yield* Console.log(
+          `Administration admission change: ${key} ${admits ? 'now admits' : 'no longer admits'} a company administrator to the tenant administration surface in this build.`,
+        );
+      }
       for (const { issue, tenantId } of report.frozen) {
         yield* Console.log(
           `Tenant ${tenantId} could not reconcile once the release is the newest declaration: ${issue}`,
@@ -192,13 +220,13 @@ const command = Command.make(
         );
       }
       if (report.unpublished.length > 0) {
-        // The build adds capabilities but also lacks something released, so nothing was published.
+        // The build adds or changes capabilities but also lacks something released, so nothing was published.
         return yield* refuse(
-          `The current release was kept, so these capabilities reach no tenant: ${report.unpublished.join(', ')}. Run again without --keep-superseded to publish them with the removal`,
+          `The current release was kept, so these capabilities reach no tenant as this build declares them: ${report.unpublished.join(', ')}. During an application rollback, publish nothing and recover forward. To release a deliberate removal or change, run again without --keep-superseded`,
         );
       }
       if (check && report.outcome === 'publication_required') {
-        // A kept release (an older build, with --keep-superseded) owes nothing: it is never published.
+        // A kept release with nothing unpublished passes; the verdict says it is not a match.
         return yield* refuse(
           `This build would be published as the next release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
         );

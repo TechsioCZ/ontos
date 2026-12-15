@@ -150,7 +150,36 @@ const catalogEntryEphemeralIssue = (entry: {
     : `${entry.key} is ephemeral and supports only run mode (O22)`;
 };
 
+/**
+ * Only a field read group can carry a Search alias, so only its release entry can attest that every
+ * alias is one of its `fields`.
+ */
+const catalogEntryAliasRecordIssue = (entry: {
+  readonly key: string;
+  readonly kind: AccessKind;
+  readonly searchAliasesRecorded?: true;
+}): string | undefined =>
+  entry.searchAliasesRecorded === undefined || entry.kind === 'field_read'
+    ? undefined
+    : `${entry.key} is not a field read group and records no Search aliases`;
+
+/** Only an admin page can admit the administration surface (O88), so only an admin entry says whether it does. */
+const catalogEntryAdminSurfaceIssue = (entry: {
+  readonly admitsAdminSurface?: boolean;
+  readonly key: string;
+  readonly kind: AccessKind;
+}): string | undefined =>
+  entry.admitsAdminSurface === undefined || entry.kind === 'admin'
+    ? undefined
+    : `${entry.key} is not an admin capability and admits no administration surface`;
+
 const catalogEntryFields = Schema.Struct({
+  /**
+   * Whether the admin page admits a company administrator to the tenant administration surface (O88).
+   * Structural, never a grant: it decides no operation and adds no cell. Recorded as `true` or `false`
+   * so a change is reviewable; absent on releases that did not record it, where it is unknown.
+   */
+  admitsAdminSurface: Schema.optionalKey(Schema.Boolean),
   amountInput: Schema.optionalKey(LabelSchema),
   meaningVersion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u))),
   /** Present only for a short-lived proof that cannot wait for an approval (O22). */
@@ -176,11 +205,19 @@ const catalogEntryFields = Schema.Struct({
   parentKey: Schema.optionalKey(CapabilityKeySchema),
   placement: Schema.Struct({ group: LabelSchema, level: PlacementLevelSchema }),
   risk: AccessRiskSchema,
+  /**
+   * This release was built under the rule that a staff Search field a group protects under another name
+   * is one of the group's `fields`, so removing the registration's gate is detectable. Absent on older
+   * releases: their alias bindings are unknown and are never inferred from today's registration.
+   */
+  searchAliasesRecorded: Schema.optionalKey(Schema.Literal(true)),
   selectors: Schema.Array(RecordSelectorSchema).check(Schema.isUnique()),
 });
 export const CatalogSnapshotEntrySchema = catalogEntryFields.check(
   Schema.makeFilter(catalogEntryParentIssue),
   Schema.makeFilter(catalogEntryEphemeralIssue),
+  Schema.makeFilter(catalogEntryAliasRecordIssue),
+  Schema.makeFilter(catalogEntryAdminSurfaceIssue),
 );
 
 /** Old rows did not record paths. Preserve their absence as unknown, never infer paths from today's code. */
@@ -191,6 +228,8 @@ export const StoredCatalogEntrySchema = catalogEntryFields.check(
       : catalogEntryParentIssue(entry),
   ),
   Schema.makeFilter(catalogEntryEphemeralIssue),
+  Schema.makeFilter(catalogEntryAliasRecordIssue),
+  Schema.makeFilter(catalogEntryAdminSurfaceIssue),
 );
 export type CatalogSnapshotEntry = typeof CatalogSnapshotEntrySchema.Type;
 
