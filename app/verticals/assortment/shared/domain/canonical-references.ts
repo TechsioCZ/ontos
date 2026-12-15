@@ -1,10 +1,12 @@
 import type { AssortmentCatalogSelector, AssortmentCommercialScope } from './decision-contracts.ts';
 
 /** Lower-case hyphenated UUID, the only spelling an owner identity is compared in. */
-export const isCanonicalAssortmentOwnerId = (id: string): boolean =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id);
+export const canonicalAssortmentOwnerIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+export const isCanonicalAssortmentOwnerId = (id: string): boolean => canonicalAssortmentOwnerIdPattern.test(id);
 
-export const isCanonicalAssortmentChannelId = (id: string): boolean => id === 'B2C' || id === 'B2B';
+export const assortmentChannels = ['B2C', 'B2B'] as const;
+export const isCanonicalAssortmentChannelId = (id: string): boolean =>
+  assortmentChannels.some((channel) => id === channel);
 
 const catalogModule = 'commerce.catalog';
 
