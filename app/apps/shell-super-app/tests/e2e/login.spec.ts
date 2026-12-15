@@ -292,7 +292,16 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
 
-  expect(accessReads, 'Navigating to Contacts must not load access administration pages').toEqual([]);
+  // Check background reads only after Contacts is usable: navigation must not wait for them.
+  const { accessAdminApprovals, accessAdminChanges, accessAdminPeople, accessAdminRoles } =
+    ShellAuthenticationApi.groups;
+  const sidebarReads = [
+    accessAdminRoles.endpoints.listAccessRoles.path,
+    accessAdminPeople.endpoints.listAccessPeople.path,
+    accessAdminChanges.endpoints.listAccessChanges.path,
+    accessAdminApprovals.endpoints.listAccessApprovals.path,
+  ].map((path) => `${shellAuthenticationApiContract.apiPrefix}${path}`);
+  await expect.poll(() => accessReads, { timeout: 15_000 }).toEqual(expect.arrayContaining(sidebarReads));
 
   const scripts = Promise.withResolvers<true>();
   await page.route('**/*.js', async (route) => {
@@ -306,6 +315,7 @@ test('loads localized English and Czech Contacts pages only after login', async 
     const original = await heading.elementHandle();
     scripts.resolve(true);
     await waitForInteractiveAccountMenu(page);
+    await expect(page.locator('[data-module-ready=true]')).toBeVisible();
     expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
   } finally {
     scripts.resolve(true);
@@ -425,6 +435,12 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   // deadline cut that retry, surfacing the fence hold instead of the real cause. The budget is the
   // fixture's own 25 s access-operation bound, the same bound again for its one in-fence retry, and
   // Playwright's 30 s for the browser work that follows. `retries` stays 0.
+  const downloaded = new Set<string>();
+  page.on('response', (response) => {
+    if (response.ok() && response.request().resourceType() === 'script') {
+      downloaded.add(response.url());
+    }
+  });
   test.setTimeout(80_000);
   await login(page, 'en', authentication.credentials);
   const revision = await page.locator(compositionRevisionSelector).getAttribute('content');
@@ -461,16 +477,9 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   await expect(navigation.getByRole('link', { exact: true, name: 'Party Registry' })).toBeVisible();
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
-    // The containment deadline starts when the approved Contacts code reaches the browser. Before that the
-    // click waits on the Shell route loader, which shares the CI runner with every parallel worker (job
-    // 134923830551: the browser's module-target read went out 3.2 s after the click). Registered before the
-    // click: the Shell fetches this chunk only when the resolved Contacts target mounts.
-    const approvedRemoteCodeResponse = page.waitForResponse((response) =>
-      approvedExposeChunks.includes(response.url()),
-    );
+    // A background preload can finish before the click; observe the entire authenticated document.
     await navigation.getByRole('link', { exact: true, name: 'Party Registry' }).click();
-    const approvedRemoteCode = await approvedRemoteCodeResponse;
-    expect(approvedRemoteCode.ok()).toBe(true);
+    await expect.poll(() => approvedExposeChunks.some((url) => downloaded.has(url))).toBe(true);
     const localFailure = page.getByRole('alert');
     await expect(localFailure).toHaveText('This module could not be displayed. Reload the page to try again.');
     await expect(localFailure).not.toContainText(contactsRenderInitializationFault);

@@ -68,9 +68,11 @@ export const loadModulePageModel = ({
   request,
 }: ModuleTargetLoaderArguments): Effect.Effect<ModuleTargetPageModel, Cause.TimeoutError> =>
   loadHomePageWith(request, (compositionRevision, options) =>
-    Schema.decodeEffect(ResolveModuleTargetPayloadSchema)({
+    Schema.decodeUnknownEffect(ResolveModuleTargetPayloadSchema)({
+      ...(import.meta.env.MODERN_TARGET === 'browser'
+        ? { compositionRevision }
+        : { compositionRevision, documentLanguage: new URL(request.url).pathname.split('/')[1] }),
       ...(canonicalPath === undefined ? params : { canonicalPath }),
-      compositionRevision,
     }).pipe(
       Effect.flatMap((payload) => resolveModuleTarget(payload, options)),
       Effect.result,

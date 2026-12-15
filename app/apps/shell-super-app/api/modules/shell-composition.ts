@@ -445,7 +445,6 @@ export const makeShellComposition = (sources: ShellCompositionSources) => {
       appId: contract.deployment.appId,
       compositionRevision: catalog.composition.revision,
       federation: {
-        buildMarker: approvedModule.deployment.buildMarker,
         expose: page.expose,
         manifest: approvedModule.federation.manifest,
         remoteName: approvedModule.federation.remoteName,
