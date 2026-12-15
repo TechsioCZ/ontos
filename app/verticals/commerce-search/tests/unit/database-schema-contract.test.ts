@@ -27,7 +27,10 @@ import {
   sliceRunPages,
   sliceRuns,
 } from '../../src/database/schema.ts';
-import { CONFIGURATION_LANE_ROUTINE_SQL } from '../../src/configuration/lifecycle/lane-routines.ts';
+import {
+  CONFIGURATION_LANE_REPLACEMENT_SQL,
+  CONFIGURATION_LANE_ROUTINE_SQL,
+} from '../../src/configuration/lifecycle/lane-routines.ts';
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
@@ -405,7 +408,7 @@ describe('Commerce Search database contract', () => {
 
   const historicalRoutineFolder = '20261204142007_discovery_projection_routines';
 
-  it('preserves the four historical migrations and snapshots byte for byte', () => {
+  it('preserves the historical migrations and snapshots byte for byte', () => {
     const historical = [
       [
         '20261202184428_gateway_assertion_redemptions',
@@ -427,6 +430,11 @@ describe('Commerce Search database contract', () => {
         '83dde4b696ba0c59862cf0b8ebe068b93ad45ece52864c0ba65033f328cb0d35',
         '4039b5940cbddb493e14d8c889b51bb6f979c13bad0336c4369df3fa220be8f6',
       ],
+      [
+        '20261205000649_configuration_lane_routines',
+        'f4dbf544d9876dcc15042974ae063591bdd41938b4ead30ea007a310e67d687a',
+        'cf69505076f2c1055ddf879ef5cb07c0a70ffe48ad0d4f64ee7b49b4754df24e',
+      ],
     ] as const;
     expect(migrationFolders().slice(0, historical.length)).toEqual(historical.map(([folder]) => folder));
     for (const [folder, sqlDigest, snapshotDigest] of historical) {
@@ -443,9 +451,7 @@ describe('Commerce Search database contract', () => {
     const [folder] = configurationFolders;
     expect(folders[folders.indexOf(historicalRoutineFolder) + 1]).toBe(folder);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed).toBe(
-      `${CONFIGURATION_LANE_ROUTINE_SQL}\n--> statement-breakpoint\n${SELLER_CONFIGURATION_FENCE_SQL}\n`,
-    );
+    expect(installed.endsWith(`\n--> statement-breakpoint\n${SELLER_CONFIGURATION_FENCE_SQL}\n`)).toBe(true);
     const configurationSnapshot = decodeSnapshot(snapshot(folder));
     const predecessor = decodeSnapshot(snapshot(historicalRoutineFolder));
     expect(configurationSnapshot.prevIds).toEqual([predecessor.id]);
@@ -454,8 +460,7 @@ describe('Commerce Search database contract', () => {
 
   it('installs the lane Core basis once after configuration', () => {
     const folders = migrationFolders();
-    const [configuration, folder] = folders.slice(-5, -3);
-    expect(folders).toHaveLength(9);
+    const [configuration, folder] = folders.slice(4, 6);
     expect(configuration).toBe('20261205000649_configuration_lane_routines');
     expect(folder).toMatch(/_lane_core_basis$/u);
     const finalSnapshot = decodeSnapshot(snapshot(folder));
@@ -530,7 +535,7 @@ describe('Commerce Search database contract', () => {
 
   it('installs the runner wiring routines, the reconcile pass and the notice generation after the lane Core basis', () => {
     const folders = migrationFolders();
-    const [laneCoreBasis, folder] = folders.slice(-4, -2);
+    const [laneCoreBasis, folder] = folders.slice(5, 7);
     expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
     expect(folder).toMatch(/_runner_wiring$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -568,7 +573,7 @@ describe('Commerce Search database contract', () => {
   });
 
   it('installs the lane work read after the runner wiring, without schema changes', () => {
-    const [runnerWiring, folder] = migrationFolders().slice(-3, -1);
+    const [runnerWiring, folder] = migrationFolders().slice(6, 8);
     expect(runnerWiring).toMatch(/_runner_wiring$/u);
     expect(folder).toMatch(/_lane_build$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -579,8 +584,8 @@ describe('Commerce Search database contract', () => {
     expect(finalSnapshot.ddl).toEqual(predecessor.ddl);
   });
 
-  it('installs the lane successor column and its staging routine as the final migration', () => {
-    const [laneBuild, folder] = migrationFolders().slice(-2);
+  it('installs the lane successor column and its staging routine after the lane build', () => {
+    const [laneBuild, folder] = migrationFolders().slice(7, 9);
     expect(laneBuild).toMatch(/_lane_build$/u);
     expect(folder).toMatch(/_lane_successor$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -601,6 +606,20 @@ describe('Commerce Search database contract', () => {
         type: 'jsonb',
       }),
     );
+  });
+
+  it('replaces the configuration routines after the lane successor without changing tables or grants', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(10);
+    const [successor, folder] = folders.slice(8, 10);
+    expect(successor).toMatch(/_lane_successor$/u);
+    expect(folder).toMatch(/_configuration_lane_freshness$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(`${CONFIGURATION_LANE_REPLACEMENT_SQL}\n`);
+    const predecessor = decodeSnapshot(snapshot(successor));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
