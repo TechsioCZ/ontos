@@ -102,7 +102,8 @@ interface NamedPaths {
  * The paths a referrer's text names. Each word that a quote, a bracket, a separator or a space leaves is resolved
  * against the referrer's directory, the app root and the repository root, because a script or an import reads from
  * each of them. A `${…}` interpolation is a wildcard. Only a word with a slash names a directory or a glob: a bare
- * word such as `scripts` in prose or `*` in a pattern names nothing but a file beside the referrer.
+ * word such as `scripts` in prose or `*` in a pattern names nothing but a file beside the referrer. Parent-only
+ * fragments do not name a tree: this lexical model does not infer a directory from a computed base.
  */
 const namedPaths = (referrer: string, text: string): NamedPaths => {
   const files = new Set<string>();
@@ -125,7 +126,7 @@ const namedPaths = (referrer: string, text: string): NamedPaths => {
       }
       if (!word.includes('*')) {
         files.add(named);
-        if (slashed) {
+        if (slashed && word.split('/').some((segment) => segment !== '' && segment !== '.' && segment !== '..')) {
           trees.add(named);
         }
       } else if (
@@ -429,6 +430,16 @@ it('tells a reference from a same-named file in another directory', () => {
       'app/scripts/zerops/module-credentials.mts',
     ),
   ).toBe(true);
+});
+
+it('does not turn a parent-only path fragment into a read of the referrer tree', () => {
+  const scaffold = 'app/scripts/scaffolding/microvertical-action-boundary/owner-approval-publication.mts';
+  // The actual generator resolves this fragment against its ownerPath, not the generator's own directory.
+  expect(names(scaffold, code(scaffold), PROVE_APP_RUNTIME)).toBe(false);
+  expect(names(scaffold, "path.resolve(ownerPath, '../..')", PROVE_APP_RUNTIME)).toBe(false);
+  // Concrete parent-relative directories and imports must still name the scoped runtime proof.
+  expect(names(scaffold, "readDirectory('../../zerops')", PROVE_APP_RUNTIME)).toBe(true);
+  expect(names(scaffold, "from '../../zerops/prove-app-runtime.mjs'", PROVE_APP_RUNTIME)).toBe(true);
 });
 
 const TsconfigSchema = Schema.Struct({
