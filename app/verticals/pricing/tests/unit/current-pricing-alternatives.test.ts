@@ -1,5 +1,14 @@
-import { PricingPurchaseContextVerificationResponseSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
+import {
+  PricingPurchaseContextVerificationRequestSchema,
+  PricingPurchaseContextVerificationResponseSchema,
+} from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
+import {
+  buildInstalledModuleCatalog,
+  defineTenantModuleEntrypoint,
+  projectOntosModuleOperationContracts,
+} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
@@ -9,10 +18,19 @@ import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 
+import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
+import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
+import { pricingManifest } from '../../vertical.manifest.ts';
+import { pricingRegistration } from '../../vertical.registration.ts';
+import {
+  CurrentPricingDecisionCustomerContextGatewayIssuer,
+  CurrentPricingDecisionSubjectAuthority,
+} from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
   makeCurrentPricingDecisionAttemptSource,
   makeCurrentPricingDecisionWholeComposition,
@@ -55,48 +73,144 @@ const scope = verifiedTestScope({
   principalId: '11111111-2222-4333-8444-555555555555',
   tenantId: unitPriceFixtureTenantId,
 });
-const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+// Use the registered Pricing Read and its own declared contract, not a stand-in requirement checker.
+const pricing = makeModuleContractFixture({ appId: 'pricing', moduleId: pricingManifest.module.id });
+const operations = projectOntosModuleOperationContracts(pricingManifest);
+const customer = makeModuleContractFixture({
+  appId: 'commerce-customer-context',
+  moduleId: 'commerce.customer-context',
+});
+const verificationApi = 'commerce.customer-context.api.pricing-purchase-context-verification';
+const verificationOperation = 'pricingPurchaseContextVerification.execute';
+const catalog = buildInstalledModuleCatalog([
   {
-    issue: () => Effect.succeed({ baseUrl: new URL('https://owner.example.test'), credential: Redacted.make('test') }),
-  },
-  scope.correlationId,
-  testCompositionRevision,
-  (request) =>
-    Effect.succeed(
-      Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)({
-        evidence: {
-          currentness: {
-            evaluatedAt: request.operationTime,
-            observedAt: request.operationTime,
-            validFrom: request.operationTime,
-            validTo: null,
-          },
-          ownerRef: request.purchasingContext.contextRef,
-          ownerRevisionRef: request.purchasingContext.contextRevision,
-          subjectAuthority: {
-            guestEvidenceAuthorityRef: 'guest-evidence:1696',
-            guestSessionAuthorityRef: 'guest-session:1696',
-            kind: 'GUEST',
-            subject: request.subject,
-            subjectAuthorityRevisionRef: 'guest-revision:1696',
-          },
-          verificationRef: 'verification:1696',
-          verifiedScope: {
-            channelId: request.purchasingContext.channelId,
-            legalEntityId: sellingLegalEntityId,
-            marketId: request.purchasingContext.marketId,
-            tenantId: request.tenantId,
-          },
+    contract: {
+      ...pricing,
+      manifest: {
+        ...pricing.manifest,
+        publicSurface: {
+          ...pricing.manifest.publicSurface,
+          api: operations.map(({ apiKey, operationKey }) => ({ key: apiKey, operationKeys: [operationKey] })),
+          operationContracts: operations,
         },
-        outcome: 'PURCHASE_CONTEXT_VERIFIED',
-        request,
-      }),
-    ),
-);
+        requirements: pricingManifest.requirements,
+      },
+    },
+    expectedAppId: pricing.deployment.appId,
+  },
+  {
+    contract: {
+      ...customer,
+      manifest: {
+        ...customer.manifest,
+        publicSurface: {
+          ...customer.manifest.publicSurface,
+          api: [{ key: verificationApi, operationKeys: [verificationOperation] }],
+          operationContracts: [
+            {
+              apiKey: verificationApi,
+              entrypoint: defineTenantModuleEntrypoint({
+                access: 'read',
+                authorization: { kind: 'protected' },
+                entrypointKey: verificationApi,
+                moduleKey: customer.manifest.module.id,
+                role: 'api',
+              }),
+              operationKey: verificationOperation,
+              schemaVersion: '1',
+            },
+          ],
+        },
+      },
+    },
+    expectedAppId: customer.deployment.appId,
+  },
+]);
+const execution = {
+  loadCatalog: Effect.succeed(catalog),
+  ownerRegistration: pricingRegistration,
+  phase: 'execution' as const,
+  registration: currentPricingDecisionRead,
+  revision: testCompositionRevision,
+  scope,
+};
 
-const verify = (lines: readonly PricingLine[], guestSessionRef = 'guest:one') => {
+const decodeVerification = Schema.decodeUnknownSync(
+  Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
+);
+const unexpected = () => Effect.die('No publication without the remaining owner proofs');
+const customerContext = (denySecond = false) => {
+  let issued = 0;
+  const calls: Request[] = [];
+  const issuer = CurrentPricingDecisionCustomerContextGatewayIssuer.of({
+    issue: (input) => {
+      expect(input.principal).toBe(scope);
+      expect(input.audience).toBe('commerce-customer-context');
+      expect(input.compositionRevision).toBe(testCompositionRevision);
+      expect(input.requestCorrelation).toBe(scope.correlationId);
+      issued += 1;
+      return Effect.succeed({
+        baseUrl: new URL('https://owner.example.test'),
+        credential: Redacted.make(`Bearer grant-${issued}`),
+      });
+    },
+  });
+  const answer: typeof globalThis.fetch = (input, init) => {
+    calls.push(new Request(input, init));
+    const body = init?.body;
+    const request = decodeVerification(ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : body);
+    const response = Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)(
+      denySecond && calls.length === 2
+        ? {
+            outcome: 'PURCHASE_CONTEXT_MISMATCH',
+            reason: 'GUEST_NOT_AUTHORIZED',
+            request,
+          }
+        : {
+            evidence: {
+              currentness: {
+                evaluatedAt: request.operationTime,
+                observedAt: request.operationTime,
+                validFrom: request.operationTime,
+                validTo: null,
+              },
+              ownerRef: request.purchasingContext.contextRef,
+              ownerRevisionRef: request.purchasingContext.contextRevision,
+              subjectAuthority: {
+                guestEvidenceAuthorityRef: 'guest-evidence:1696',
+                guestSessionAuthorityRef: 'guest-session:1696',
+                kind: 'GUEST',
+                subject: request.subject,
+                subjectAuthorityRevisionRef: 'guest-revision:1696',
+              },
+              verificationRef: `verification:${calls.length}`,
+              verifiedScope: {
+                channelId: request.purchasingContext.channelId,
+                legalEntityId: sellingLegalEntityId,
+                marketId: request.purchasingContext.marketId,
+                tenantId: request.tenantId,
+              },
+            },
+            outcome: 'PURCHASE_CONTEXT_VERIFIED',
+            request,
+          },
+    );
+    return Promise.resolve(Response.json(response));
+  };
+  return {
+    calls,
+    issuer,
+    services: [
+      Effect.provideService(CurrentPricingDecisionCustomerContextGatewayIssuer, issuer),
+      Effect.provideService(FetchHttpClient.Fetch, answer),
+      Effect.provideService(CurrentPricingDecisionSubjectAuthority, { verify: unexpected }),
+    ] as const,
+  };
+};
+
+const purchaseFor = (lines: readonly PricingLine[], guestSessionRef = 'guest:one') => {
   const subject = { guestEvidenceRef: 'guest-evidence:1696', guestSessionRef, kind: 'GUEST' as const };
-  const request = Schema.decodeSync(CurrentPricingDecisionRequestSchema)({
+  return Schema.decodeSync(CurrentPricingDecisionRequestSchema)({
     decision: {
       commercialScope: { channelId: 'B2C', marketId: 'cz-launch', sellingLegalEntityId },
       currencyCode: 'CZK',
@@ -116,10 +230,8 @@ const verify = (lines: readonly PricingLine[], guestSessionRef = 'guest:one') =>
     },
     subject,
   });
-  return authority.verify({ request, scope: { principal: scope, sellingLegalEntityId } });
 };
 
-const unexpected = () => Effect.die('No publication without the remaining owner proofs');
 const noOwner = { confirmObservedGenerationsThrough: unexpected, verifyOpaqueProofsAgainstCurrentState: unexpected };
 const owners = Layer.mergeAll(
   NodeCrypto.layer,
@@ -274,6 +386,8 @@ const compareTiers = withTransaction((transaction) =>
         },
       },
     });
+    const customerOwner = customerContext();
+    const observations: string[] = [];
     const constructions: string[] = [];
     const evaluate = makeCurrentPricingAlternativesEvaluator(
       (tx, principal, revision, requirements) => {
@@ -282,7 +396,15 @@ const compareTiers = withTransaction((transaction) =>
         expect(revision).toBe(testCompositionRevision);
         expect(requirements).toBe(currentPricingDecisionRequirements);
         constructions.push('source');
-        return Effect.succeed(whole);
+        return Effect.succeed({
+          loadFresh: (...args: Parameters<typeof whole.loadFresh>) => {
+            const [request, trusted] = args;
+            const [line] = request.decision.lines;
+            assert(line !== undefined && request.decision.lines.length === 1);
+            observations.push(`${line.occurrenceId}:${trusted.purchaseContextEvidence.verificationRef}`);
+            return whole.loadFresh(...args);
+          },
+        });
       },
       (tx, principal, revision) => {
         expect(tx).toBe(transaction);
@@ -292,20 +414,40 @@ const compareTiers = withTransaction((transaction) =>
         return pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope(tx, principal, revision);
       },
     );
-    const left = yield* verify([a]);
-    const right = yield* verify([b]);
-    const combined = yield* verify([a, b]);
-    const otherGuest = yield* verify([b], 'guest:other');
+    const left = purchaseFor([a]);
+    const right = purchaseFor([b]);
+    const combinedRequest = purchaseFor([a, b]);
+    const otherGuest = purchaseFor([b], 'guest:other');
     const run = (purchases: readonly (typeof left)[]) =>
-      evaluate(purchases, transaction, scope, testCompositionRevision);
-    for (const invalid of [[], [left, otherGuest], [combined], [left, left]]) {
+      evaluate(purchases, transaction, scope, testCompositionRevision).pipe(...customerOwner.services);
+    const malformed = { ...right, subject: otherGuest.subject };
+    const extraneous = { ...right, evidence: 'caller-supplied' };
+    for (const invalid of [
+      [],
+      [left, otherGuest],
+      [combinedRequest],
+      [left, left],
+      [left, malformed],
+      [left, extraneous],
+    ]) {
       expect(yield* run(invalid)).toEqual({ kind: 'incomplete' });
     }
+    expect(customerOwner.calls).toEqual([]);
     expect(constructions).toEqual([]);
     expect(unitPrices).toEqual([]);
     expect(yield* run([left, right])).toEqual({
       kind: 'unavailable',
     });
+    expect(customerOwner.calls.map(({ headers }) => headers.get('authorization'))).toEqual([
+      'Bearer grant-1',
+      'Bearer grant-2',
+    ]);
+    for (const call of customerOwner.calls) {
+      expect(new URL(call.url).pathname).toBe('/reads/pricing-purchase-context-verification');
+      expect(call.headers.get('x-correlation-id')).toBe(scope.correlationId);
+      expect(call.headers.get('x-ontos-composition-revision')).toBe(testCompositionRevision);
+    }
+    expect(observations).toEqual(['A:verification:1', 'A:verification:1', 'B:verification:2', 'B:verification:2']);
     expect(constructions.toSorted()).toEqual(['fence', 'source']);
     expect(unitPrices).toEqual(['A:100', 'A:100', 'B:100', 'B:100']);
     expect([...tierPrices]).toEqual([]);
@@ -316,6 +458,17 @@ const compareTiers = withTransaction((transaction) =>
       testCompositionRevision,
     );
     const evaluation = factory.make(whole, fence, testCompositionRevision, scope, currentPricingDecisionRequirements);
+    const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+      customerOwner.issuer,
+      scope.correlationId,
+      testCompositionRevision,
+    );
+    const combined = yield* authority
+      .verify({
+        request: combinedRequest,
+        scope: { principal: scope, sellingLegalEntityId },
+      })
+      .pipe(...customerOwner.services);
     yield* evaluation.evaluate(combined.input.request, {
       purchaseContextEvidence: combined.evidence,
       sellingLegalEntityId,
@@ -329,7 +482,7 @@ const compareTiers = withTransaction((transaction) =>
     const distinct = yield* Schema.decodeEffect(codec)(
       (yield* Schema.encodeEffect(codec)(b)).replaceAll(variant, otherVariant),
     );
-    const other = yield* verify([distinct]);
+    const other = purchaseFor([distinct]);
     exactLookups.length = 0;
     expect(yield* run([left, other])).toEqual({ kind: 'unavailable' });
     expect(exactLookups).toEqual([variant, variant, otherVariant, otherVariant]);
@@ -342,11 +495,12 @@ const compareTiers = withTransaction((transaction) =>
 );
 
 it.layer(services)('Current Pricing alternatives', (suite) => {
-  suite.effect('refuses a different transaction scope or composition before reading owner material', () =>
-    withTransaction((transaction) =>
+  suite.effect('rejects a missing lease, another verified scope or different composition before asking CCC', () => {
+    const owner = customerContext();
+    return withTransaction((transaction) =>
       Effect.gen(function* wrongScope() {
         const { line } = yield* choice('A');
-        const purchase = yield* verify([line]);
+        const purchase = purchaseFor([line]);
         yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
         expect(
           yield* evaluateCurrentPricingAlternatives([purchase], transaction, scope, testCompositionRevision).pipe(
@@ -356,23 +510,66 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             ),
           ),
         ).toEqual({ kind: 'unavailable' });
+        expect(
+          yield* evaluateCurrentPricingAlternatives([purchase], transaction, scope, testCompositionRevision),
+        ).toEqual({ kind: 'unavailable' });
         const otherScope = verifiedTestScope({ ...scope, legalEntityId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
         for (const [principal, revision] of [
           [otherScope, testCompositionRevision],
+          [
+            verifiedTestScope({
+              correlationId: scope.correlationId,
+              legalEntityId: sellingLegalEntityId,
+              principalId: scope.principalId,
+              tenantId: scope.tenantId,
+            }),
+            testCompositionRevision,
+          ],
           [{ ...scope }, testCompositionRevision],
           [scope, 'b'.repeat(64)],
           [scope, undefined],
         ] as const) {
-          expect(yield* evaluateCurrentPricingAlternatives([purchase], transaction, principal, revision)).toEqual({
+          expect(
+            yield* withModuleOperationExecution(
+              execution,
+              evaluateCurrentPricingAlternatives([purchase], transaction, principal, revision),
+            ),
+          ).toEqual({
             kind: 'unavailable',
           });
         }
+        expect(owner.calls).toEqual([]);
       }),
-    ),
-  );
+    ).pipe(...owner.services);
+  });
 
-  suite.effect(
-    'two independent six-unit choices never receive the ten-unit tier of a joint purchase',
-    () => compareTiers,
+  suite.effect('a second CCC denial withholds every amount before any Pricing evaluation', () => {
+    const owner = customerContext(true);
+    return withModuleOperationExecution(
+      execution,
+      withTransaction((tx) =>
+        Effect.gen(function* secondDenied() {
+          const a = yield* choice('A');
+          const b = yield* choice('B');
+          yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+          const requests = [purchaseFor([a.line]), purchaseFor([b.line])];
+          const result = yield* evaluateCurrentPricingAlternatives(requests, tx, scope, testCompositionRevision).pipe(
+            Effect.provideService(CurrentPricingDecisionEvaluationFactory, {
+              make: () => ({ evaluate: unexpected }),
+              makeScoped: () => ({ confirmThrough: unexpected, evaluation: { evaluate: unexpected } }),
+            }),
+          );
+          expect(owner.calls.map(({ headers }) => headers.get('authorization'))).toEqual([
+            'Bearer grant-1',
+            'Bearer grant-2',
+          ]);
+          expect(result).toStrictEqual({ kind: 'unavailable' });
+        }),
+      ),
+    ).pipe(...owner.services);
+  });
+
+  suite.effect('two independent six-unit choices never receive the ten-unit tier of a joint purchase', () =>
+    withModuleOperationExecution(execution, compareTiers),
   );
 });

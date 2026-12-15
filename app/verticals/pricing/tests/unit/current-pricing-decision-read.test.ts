@@ -22,7 +22,6 @@ import {
   currentPricingDecisionRead,
   makeCurrentPricingDecisionReadServiceFactory,
   resolveCurrentPricingDecision,
-  resolveCurrentPricingDecisionTrustedScope,
 } from '../../src/api/current-pricing-decision.read.ts';
 import {
   CurrentPricingDecisionEvaluationFactory,
@@ -34,6 +33,7 @@ import {
   CurrentPricingDecisionSubjectAuthority,
   CurrentPricingDecisionSubjectAuthorityRejected,
   CurrentPricingDecisionSubjectAuthorityStale,
+  resolveCurrentPricingDecisionTrustedScope,
 } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
   PricingExternalOwnerEvidenceValidation,

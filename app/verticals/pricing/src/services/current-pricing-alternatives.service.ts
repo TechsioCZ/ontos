@@ -1,7 +1,11 @@
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import { readVerifiedGatewayCompositionRevision } from '@app/core-runtime';
+import { readModuleOperationRequirement, readVerifiedGatewayCompositionRevision } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { CurrentPricingDecisionPriceResolvedResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
+import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
+import {
+  CurrentPricingDecisionPriceResolvedResponseSchema,
+  CurrentPricingDecisionRequestSchema,
+} from '@app/pricing-contracts/current-pricing-decision';
 import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
 import {
   PricingCommercialScopeSchema,
@@ -10,16 +14,22 @@ import {
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationForScope } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
+import { currentPricingDecisionCustomerContextSubjectAuthorityForIssuer } from '../integrations/customer-context-subject-authority.ts';
 import { currentPricingDecisionRequirements } from '../integrations/pricing-operation-requirements.ts';
 import type {
   CurrentPricingDecisionEvaluationFactoryService,
   CurrentPricingDecisionResolvedEvaluation,
 } from './current-pricing-decision-evaluation.service.ts';
 import { CurrentPricingDecisionEvaluationFactory } from './current-pricing-decision-evaluation.service.ts';
+import {
+  CurrentPricingDecisionCustomerContextGatewayIssuer,
+  resolveCurrentPricingDecisionTrustedScope,
+  verifyCurrentPricingDecisionSubject,
+} from './current-pricing-decision-subject-authority.service.ts';
 import type { CurrentPricingDecisionSubjectAuthorityVerified } from './current-pricing-decision-subject-authority.service.ts';
 
 type ScopedEvaluation = ReturnType<NonNullable<CurrentPricingDecisionEvaluationFactoryService['makeScoped']>>;
@@ -31,6 +41,9 @@ const sameContext = Schema.toEquivalence(PricingPurchasingContextSchema);
 const sameCommercialScope = Schema.toEquivalence(PricingCommercialScopeSchema);
 const sameUnit = Schema.toEquivalence(PricingUnitBasisSchema.fields.unitRef);
 const sameAuthority = Schema.toEquivalence(PricingPurchaseContextVerificationEvidenceSchema.fields.subjectAuthority);
+const decodePurchases = Schema.decodeUnknownOption(Schema.Array(CurrentPricingDecisionRequestSchema), {
+  onExcessProperty: 'error',
+});
 const validOccurrences = Schema.is(
   CurrentPricingDecisionPriceResolvedResponseSchema.fields.candidate.fields.occurrenceIds,
 );
@@ -56,42 +69,48 @@ const comparableLine = (basis: PricingLine, line: PricingLine, now: string) => {
   );
 };
 
-/** Each verification is for its own complete purchase, under the same provenance-bearing Read scope. */
-const comparable = (
+/** Reject an ambiguous, combined or incomparable set before asking any owner. */
+const comparable = (requests: readonly CurrentPricingDecisionRequest[], now: string) => {
+  const reference = requests[0]?.decision;
+  const basis = reference?.lines[0];
+  if (reference === undefined || basis === undefined) {
+    return false;
+  }
+  // Use the ordinary customer publication limit and require unambiguous correlation across answers.
+  return (
+    validOccurrences(requests.map(({ decision }) => decision.lines[0]?.occurrenceId)) &&
+    requests.every(({ decision }) => {
+      const [line] = decision.lines;
+      return (
+        decision.lines.length === 1 &&
+        line !== undefined &&
+        decision.tenantId === reference.tenantId &&
+        sameCommercialScope(reference.commercialScope, decision.commercialScope) &&
+        sameContext(reference.purchasingContext, decision.purchasingContext) &&
+        decision.currencyCode === reference.currencyCode &&
+        decision.operationTime === reference.operationTime &&
+        comparableLine(basis, line, now)
+      );
+    })
+  );
+};
+
+const currentForSameSubject = (
   purchases: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
   scope: OperationalScope,
   now: string,
 ) => {
   const [first] = purchases;
-  const basis = first?.input.request.decision.lines[0];
-  if (first === undefined || basis === undefined || scope.legalEntityId === undefined) {
-    return false;
-  }
-  const reference = first.input.request.decision;
-  // Use the ordinary customer publication limit and require unambiguous correlation across answers.
   return (
-    validOccurrences(purchases.map(({ input }) => input.request.decision.lines[0]?.occurrenceId)) &&
+    first !== undefined &&
     purchases.every(({ evidence, input }) => {
-      const { decision } = input.request;
-      const [line] = decision.lines;
       const { currentness } = evidence;
       return (
         input.scope.principal === scope &&
-        input.scope.sellingLegalEntityId === scope.legalEntityId &&
-        decision.tenantId === scope.tenantId &&
-        decision.commercialScope.sellingLegalEntityId === scope.legalEntityId &&
-        sameCommercialScope(reference.commercialScope, decision.commercialScope) &&
-        sameContext(reference.purchasingContext, decision.purchasingContext) &&
         sameAuthority(first.evidence.subjectAuthority, evidence.subjectAuthority) &&
-        decision.currencyCode === reference.currencyCode &&
-        decision.operationTime === reference.operationTime &&
-        currentness.evaluatedAt === decision.operationTime &&
         currentness.evaluatedAt <= currentness.observedAt &&
         currentness.observedAt <= now &&
-        (currentness.validTo === null || now < currentness.validTo) &&
-        decision.lines.length === 1 &&
-        line !== undefined &&
-        comparableLine(basis, line, now)
+        (currentness.validTo === null || now < currentness.validTo)
       );
     })
   );
@@ -153,7 +172,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
 ) =>
   Effect.fn('Pricing.evaluateCurrentAlternatives')(
     function* evaluateAlternatives(
-      purchases: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
+      inputRequests: readonly CurrentPricingDecisionRequest[],
       transaction: ScopedTransactionExecutor,
       scope: OperationalScope,
       compositionRevision: string | undefined,
@@ -166,12 +185,32 @@ export const makeCurrentPricingAlternativesEvaluator = (
       ) {
         return unavailable;
       }
-      if (!comparable(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
+      const requests = decodePurchases(inputRequests);
+      if (Option.isNone(requests) || !comparable(requests.value, DateTime.formatIso(yield* DateTime.now))) {
         return incomplete;
       }
       const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
       if (makeScoped === undefined) {
         return unavailable;
+      }
+      const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
+      const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+        yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
+        scope.correlationId,
+        compositionRevision,
+      );
+      // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
+      // a fresh assertion on every verification, even when two purchases name the same context.
+      const purchases = yield* Effect.forEach(
+        requests.value,
+        (request) =>
+          readModuleOperationRequirement(currentPricingDecisionRequirements.purchaseContext, scope).pipe(
+            Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
+          ),
+        { concurrency: 1 },
+      );
+      if (!currentForSameSubject(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
+        return incomplete;
       }
       const { gateway, source } = yield* Effect.all(
         {
