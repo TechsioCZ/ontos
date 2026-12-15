@@ -646,6 +646,8 @@ for (const verified of [false, true]) {
     it.effect(`releases actual ${verified ? 'verified' : 'native'} Read checkouts across ${control}`, () =>
       Effect.gen(function* stagedCheckoutBoundary() {
         const acquired = { count: 0 };
+        const admissionInvocationId = '70000000-0000-4000-8000-000000000011';
+        let retainedTransaction: ReadFinishContext<BoundaryPreparation, readonly string[]>['transaction'] | undefined;
         let revision = '';
         let authority: ReadAuthorityFixture;
         const sqlEvents: string[] = [];
@@ -709,13 +711,23 @@ for (const verified of [false, true]) {
                 expect(context.compositionRevision).toBe(revision);
                 yield* remote('finish');
                 if (control !== 'stale-in-finish') {
+                  retainedTransaction = context.transaction;
+                  let retainedSnapshot: ReturnType<typeof readScopedSourceExecutionFence> | undefined;
                   yield* context.transaction((transaction) =>
                     Effect.gen(function* shortOwnerStateRead() {
                       expect(acquired.count).toBe(1);
                       expect(Option.isSome(yield* OpenDatabaseTransaction)).toBe(true);
                       yield* boundaryRows(transaction, context.scope);
+                      // After a remote profile proof, Privacy must recheck the original admission here.
+                      retainedSnapshot = readScopedSourceExecutionFence(transaction, admissionInvocationId);
+                      const snapshot = yield* retainedSnapshot;
+                      expect(Option.getOrThrow(snapshot).state).toBe('open');
                     }),
                   );
+                  if (retainedSnapshot === undefined) {
+                    expect.unreachable('The owner transaction must check the admission');
+                  }
+                  expect(Exit.isFailure(yield* Effect.exit(retainedSnapshot))).toBe(true);
                   expect(acquired.count).toBe(0);
                   expect(sqlEvents.at(-1)).toBe('COMMIT');
                   yield* refuseInsideDatabaseTransaction('outbound-fetch', 'read-boundary.after-owner-state');
@@ -761,6 +773,7 @@ for (const verified of [false, true]) {
             expectedDeployment: owner.expectedDeployment,
             ownerRegistration: owner.ownerRegistration,
           },
+          sourceExecutionFence: { admissionInvocationId, state: 'open', tenantId: scope.tenantId },
           sqlEvents,
         });
         const fiber = yield* harness.runtime
@@ -783,6 +796,11 @@ for (const verified of [false, true]) {
           expect(harness.evidence()).toBe(1);
           expect(harness.authorityCounts().authorityLocks).toBe(verified ? 4 : 3);
           expect(sqlEvents.filter((statement) => statement === 'COMMIT')).toHaveLength(verified ? 4 : 3);
+          if (retainedTransaction === undefined) {
+            expect.unreachable('The finish step must open its own transaction');
+          }
+          expect(Exit.isFailure(yield* Effect.exit(retainedTransaction(() => Effect.void)))).toBe(true);
+          expect(harness.authorityCounts().authorityLocks).toBe(verified ? 4 : 3);
         } else {
           expect(harness.evidence()).toBe(0);
           if (!Exit.isFailure(exit)) {
