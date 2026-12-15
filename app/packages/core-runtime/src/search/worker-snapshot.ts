@@ -119,10 +119,7 @@ const viewForSnapshot = Effect.fn('WorkerSnapshot.viewForSnapshot')(function* ma
         () => installedRead,
         () => reset,
       );
-    }).pipe(
-      admission.withPermitsIfAvailable(1),
-      Effect.flatMap((result) => (Option.isSome(result) ? Effect.succeed(result.value) : Effect.fail(invalid()))),
-    );
+    }).pipe(admission.withPermitsIfAvailable(1), Effect.flatMap(Effect.fromOption(invalid)));
   const view = Object.freeze({
     ...scope,
     forLegalEntity: <Value, Failure>(

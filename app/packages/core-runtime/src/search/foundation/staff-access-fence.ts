@@ -163,13 +163,11 @@ const openAndObserve = (transaction: CoreTransaction, input: SettleArguments[1])
     expectedRevision: input.admittedRevision,
     kind: 'read',
   }).pipe(
+    Effect.zipWith(observeStaffAccessFence(transaction, input.row.scope), ({ operationAt }, fence) => ({
+      fence,
+      operationAt,
+    })),
     Effect.mapError(stale),
-    Effect.flatMap((opening) =>
-      observeStaffAccessFence(transaction, input.row.scope).pipe(
-        Effect.mapError(stale),
-        Effect.map((fence) => ({ fence, operationAt: opening.operationAt })),
-      ),
-    ),
   );
 
 const evidenceFailure = (cause: unknown) =>

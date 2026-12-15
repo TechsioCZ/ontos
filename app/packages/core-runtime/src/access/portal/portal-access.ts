@@ -898,17 +898,17 @@ export const accessPortalWritesForTransaction = (
     const at = yield* DateTime.nowAsDate;
     const membership = { assignmentIds, at, principalId: input.principalId, tenantId };
     const changed = yield* endAssignment(transaction, tenantId, assignmentIncarnationId).pipe(
-      Effect.flatMap((assignmentEnded) =>
-        endPortalMembership(transaction, { ...membership, keepScopeIds: [], scopeId: scopes.company }).pipe(
-          Effect.map((companyEnded) => assignmentEnded || companyEnded),
-        ),
+      Effect.zipWith(
+        endPortalMembership(transaction, { ...membership, keepScopeIds: [], scopeId: scopes.company }),
+        (assignmentEnded, companyEnded) => assignmentEnded || companyEnded,
       ),
-      Effect.flatMap((endedSoFar) =>
+      Effect.zipWith(
         endTenantContextMembership(transaction, {
           ...membership,
           companyScopeIds,
           tenantContextScopeId: scopes.tenantContext,
-        }).pipe(Effect.map((tenantEnded) => endedSoFar || tenantEnded)),
+        }),
+        (endedSoFar, tenantEnded) => endedSoFar || tenantEnded,
       ),
     );
     return { assignmentIncarnationId, changed };
