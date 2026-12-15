@@ -242,7 +242,14 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ),
     ),
     scope,
-    signBuyer: (audience: string, company: boolean) => sign(buyer.secret, audience, company),
+    // Registry permits an Assortment binding to pin the application only under the staff session.
+    signBuyer: (audience: string, company: boolean) =>
+      audience === 'assortment' && company
+        ? shell.issueFixtureSetupGateway({ audience, legalEntityId }).pipe(
+            Effect.mapError(() => unavailable('Assortment staff binding authorization')),
+            Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+          )
+        : sign(buyer.secret, audience, company),
     signRequester: sign(apiKey.secret, 'commerce-search', true),
     storefront: { principalId: client.principalId, secret: storefrontKey.secret },
     tenantId,
