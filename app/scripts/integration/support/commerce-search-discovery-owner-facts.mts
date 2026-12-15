@@ -25,6 +25,9 @@ import { InitializePopulationAuthorityActionApi } from '../../../verticals/comme
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
+import { ActivateStorefrontSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
+import { SaveSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-configuration-draft-action.ts';
+import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
 import { CreateVariantActionApi } from '../../../verticals/content/shared/apis/create-variant-action.ts';
@@ -51,6 +54,7 @@ const actionContract = <Id extends string, Groups extends HttpApiGroup.Constrain
 };
 const actionApis = {
   'activate-package-definition': actionContract(ActivatePackageDefinitionActionApi),
+  'activate-storefront-search-configuration': actionContract(ActivateStorefrontSearchConfigurationActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
   'change-selection': actionContract(ChangeSelectionActionApi),
@@ -75,8 +79,10 @@ const actionApis = {
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
+  'save-search-configuration-draft': actionContract(SaveSearchConfigurationDraftActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'update-product': actionContract(UpdateProductActionApi),
+  'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
 };
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });
 const decodeProblemFields = Schema.decodeUnknownOption(Schema.fromJsonString(problemFields));

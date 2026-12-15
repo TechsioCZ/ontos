@@ -13,6 +13,7 @@ const fixture = {
     permittedVariant: randomUUID(),
   },
   legalEntityId: randomUUID(),
+  limitProductIds: [randomUUID(), randomUUID()] as const,
   marketId: randomUUID(),
   partyId: randomUUID(),
   principalId: randomUUID(),
@@ -54,9 +55,9 @@ const proof = {
 const binding = { factRef: customerRef('retail-portal-profile-binding', fixture.bindingId), proof, state: 'CURRENT' };
 const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ['match', 'release'].flatMap((observation) =>
-    [catalog.permitted, catalog.hidden].map((resourceId) => {
+    [catalog.permitted, catalog.hidden, ...fixture.limitProductIds].map((resourceId) => {
       const productRef = { ...refs.product, resourceId, tenantId };
-      const outcome = resourceId === catalog.permitted ? 'ELIGIBLE' : 'INELIGIBLE';
+      const outcome = resourceId === catalog.hidden ? 'INELIGIBLE' : 'ELIGIBLE';
       const request = {
         decisionPurpose: 'VISIBILITY',
         principalRef: { principalId, tenantId },
@@ -77,7 +78,7 @@ const rows = [randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires both products at matching and release for each identified search', () => {
+it('requires all four products at matching and release for each identified search', () => {
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -95,6 +96,32 @@ it('requires both products at matching and release for each identified search', 
       rows.map((row) => ({ ...row, registration: randomUUID() })),
     ),
   ).toBe(false);
+});
+
+it('rejects missing, duplicated, substituted or denied eligible products in any observation', () => {
+  for (const row of rows) {
+    if (!fixture.limitProductIds.some((id) => id === row.request.productRef.resourceId)) {
+      continue;
+    }
+    const rest = rows.filter((other) => other !== row);
+    expect(hasDiscoveryRetailDisclosure(fixture, rest)).toBe(false);
+    expect(hasDiscoveryRetailDisclosure(fixture, [...rows, row])).toBe(false);
+    const { decision, request } = row;
+    for (const resourceId of [catalog.permitted, randomUUID()]) {
+      const productRef = { ...request.productRef, resourceId };
+      const evidence = { ...decision.evidence, target: { kind: 'PRODUCT', productRef } };
+      expect(
+        hasDiscoveryRetailDisclosure(fixture, [
+          ...rest,
+          { ...row, decision: { ...decision, evidence }, request: { ...request, productRef } },
+        ]),
+      ).toBe(false);
+    }
+    const outcome = 'INELIGIBLE';
+    expect(
+      hasDiscoveryRetailDisclosure(fixture, [...rest, { ...row, decision: { ...decision, outcome }, outcome }]),
+    ).toBe(false);
+  }
 });
 
 it('rejects guest rows, missing CCC evidence and decisions detached from their request', () => {

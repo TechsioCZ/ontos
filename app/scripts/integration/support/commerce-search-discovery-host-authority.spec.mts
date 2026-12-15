@@ -39,6 +39,9 @@ const capabilityKeys = [
   'commerce.storefront-registry.storefront-application.register',
   'commerce.storefront-registry.storefront-application.read-current',
   'commerce.storefront-registry.storefront-client-binding.register',
+  'commerce.search.search-configuration-draft.save',
+  'commerce.search.search-configuration.validate',
+  'commerce.search.storefront-search-configuration.activate',
   'commerce.cart.population-authority.initialize',
   'commerce.catalog.product-category.create',
   'commerce.catalog.product.create',
@@ -71,6 +74,7 @@ const capabilityKeys = [
   'commerce.assortment.applicability-binding-replacement.policy-detail',
 ];
 
+const searchAudience = 'commerce-search';
 const customerContext = 'commerce-customer-context';
 // The Shell rechecks the original integration's binding at every nested owner call, separately from the worker.
 const requesterBindings = [
@@ -123,7 +127,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       { sourceAppId: 'catalog' },
       { sourceAppId: 'content' },
       { sourceAppId: 'assortment' },
-      { sourceAppId: 'commerce-search' },
+      { sourceAppId: searchAudience },
       { sourceAppId: 'commerce-storefront-api' },
     ],
     commerceExternalIdentityDeployment,
@@ -282,15 +286,19 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ),
     ),
     scope,
-    // Registry permits an Assortment binding to pin the application only under the staff session.
-    signBuyer: (audience: string, company: boolean) =>
-      audience === 'assortment' && company
-        ? shell.issueFixtureSetupGateway({ audience, legalEntityId }).pipe(
-            Effect.mapError(() => unavailable('Assortment staff binding authorization')),
+    // Search configuration is tenant-scoped; Assortment bindings require the seller's staff session.
+    signBuyer: (audience: string, company: boolean) => {
+      if ((audience === 'assortment' && company) || (audience === searchAudience && !company)) {
+        return shell
+          .issueFixtureSetupGateway(audience === 'assortment' ? { audience, legalEntityId } : { audience })
+          .pipe(
+            Effect.mapError(() => unavailable(`${audience} staff authorization`)),
             Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
-          )
-        : sign(buyer.secret, audience, company),
-    signRequester: sign(apiKey.secret, 'commerce-search', true),
+          );
+      }
+      return sign(buyer.secret, audience, company);
+    },
+    signRequester: sign(apiKey.secret, searchAudience, true),
     storefront: { principalId: clientId, secret: storefrontKey.secret },
     tenantId,
   };

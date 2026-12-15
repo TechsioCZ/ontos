@@ -13,6 +13,10 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import { discoveryConfigurationRevision } from './commerce-search-discovery-configuration.mts';
+import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
+import { isDiscoveryGroupsProof, isDiscoveryProductsOnlyProof } from './commerce-search-discovery-groups.mts';
+import type { DiscoveryGroupsProof, DiscoveryProductsOnlyProof } from './commerce-search-discovery-groups.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
@@ -28,11 +32,15 @@ export const guestScenarioKey = 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION';
 export const discoveryScenarioKey = 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION';
 export const retailScenarioKey = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
 export const gtinScenarioKey = 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION';
+export const groupsScenarioKey = 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION';
+export const productsOnlyScenarioKey = 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION';
 export const detailScenarioKey = 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION';
 const scenarios = {
   detail: { key: detailScenarioKey, subject: 'guest' },
+  groups: { key: groupsScenarioKey, subject: 'guest' },
   guest: { key: guestScenarioKey, subject: 'guest' },
   packaging: { key: gtinScenarioKey, subject: 'guest' },
+  productsOnly: { key: productsOnlyScenarioKey, subject: 'guest' },
   retail: { key: retailScenarioKey, subject: 'retail' },
   sku: { key: discoveryScenarioKey, subject: 'guest' },
 } as const;
@@ -75,15 +83,23 @@ interface DiscoveryBasis extends Omit<SearchEvidenceBasis, 'configRevision'> {
   readonly composition: ApplicationComposition;
 }
 
-type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> & {
-  readonly detailProof: DiscoveryDetailProof;
-  readonly gtinProof: DiscoveryGtinProof;
-  readonly guestProof: DiscoveryGuestProof;
-  readonly retailProof: DiscoveryRetailProof;
-};
+interface ProductsOnlyObservation {
+  readonly configurationProof: DiscoveryConfigurationProof;
+  readonly groupsProof: DiscoveryGroupsProof;
+  readonly productsOnlyProof: DiscoveryProductsOnlyProof;
+}
+type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
+  ProductsOnlyObservation & {
+    readonly detailProof: DiscoveryDetailProof;
+    readonly gtinProof: DiscoveryGtinProof;
+    readonly guestProof: DiscoveryGuestProof;
+    readonly retailProof: DiscoveryRetailProof;
+  };
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
-    | { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' }
+    | (ProductsOnlyObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
+    | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
+    | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' | 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
     | { readonly retailProof: DiscoveryRetailProof; readonly scenario: 'retail' }
@@ -122,7 +138,20 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     ]),
   );
   const records = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
-  const labels = input.scenario === 'packaging' ? [...records, 'permittedPackage'] : records;
+  const labels: string[] = [...records];
+  if (input.scenario === 'packaging') {
+    labels.push('permittedPackage');
+  }
+  if (input.scenario === 'productsOnly' || input.scenario === 'groups') {
+    labels.push('permittedCategory', 'selectedPage', 'selectedArticle', 'whiteSet', 'blueSet');
+  }
+  const configRevision =
+    input.scenario === 'productsOnly' || input.scenario === 'detail'
+      ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, composition.revision)
+      : composition.revision;
+  if (configRevision === null) {
+    return yield* rejected();
+  }
   const fixture = yield* decodeSearchEvidenceFixtureManifest({
     fixtureId: entry.fixtureId,
     fixtureRevision: entry.fixtureRevision,
@@ -130,7 +159,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   });
   const pins = { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions };
   const manifest = {
-    basis: { buildSha, configRevision: composition.revision, projectionRevision, runId },
+    basis: { buildSha, configRevision, projectionRevision, runId },
     fixtures: [fixture],
     inventoryRevision: searchAcceptanceInventoryRevision,
     scenarios: { [scenarioKey]: pins },
@@ -142,30 +171,47 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   if (!validCatalog(input.catalog) || new Set(Object.values(input.catalog)).size !== 4) {
     return yield* rejected();
   }
+  if (input.scenario === 'groups' || input.scenario === 'productsOnly' || input.scenario === 'detail') {
+    if (!isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision)) {
+      return yield* rejected();
+    }
+    if (input.scenario === 'groups') {
+      // Each of the Category and mug questions on both surfaces, two Current opens and one refused substitution.
+      return { caseCount: 7, observations: {} };
+    }
+    if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
+      return yield* rejected();
+    }
+    if (input.scenario === 'productsOnly') {
+      // Three questions on two surfaces, before and after the activation.
+      return { caseCount: 12, observations: {} };
+    }
+  }
+  const total = facts.exactSku.visibleProducts.length;
   if (input.scenario === 'detail') {
     if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
     }
     // The same Product opens once, then refuses after Assortment replaces its allow decision.
-    return { caseCount: 2, observations: {} };
+    return { caseCount: 2, observations: { total } };
   }
   if (input.scenario === 'packaging') {
     if (!isDiscoveryGtinProof(input.gtinProof, input.catalog, input.projectionRevision)) {
       return yield* rejected();
     }
-    return { caseCount: 1, observations: { httpStatus: 200 } };
+    return { caseCount: 1, observations: { httpStatus: 200, total } };
   }
   if (input.scenario === 'retail') {
     if (!isDiscoveryRetailProof(input.retailProof, input.catalog)) {
       return yield* rejected();
     }
     // Both questions with no session, signed in, after revocation, and as unaffected Guest.
-    return { caseCount: questions.length * 4, observations: {} };
+    return { caseCount: questions.length * 4, observations: { total } };
   }
   if (!isDiscoveryGuestProof(input.guestProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
-  return { caseCount: questions.length, observations: { httpStatus: 200 } };
+  return { caseCount: questions.length, observations: { httpStatus: 200, total } };
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
@@ -183,7 +229,6 @@ export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(f
     observedSafeFields: {
       fixtureRecordRefs: fixture.recordRefs,
       ...observations,
-      total: facts.exactSku.visibleProducts.length,
     },
     ownerContractVersions: pins.ownerContractVersions,
     status: 'PASS',
@@ -213,23 +258,39 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
   journey: DiscoveryJourney,
 ) {
   const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
+  const files = [
+    ['guest', 'guest-manifest.json', 'h1-01.jsonl'],
+    ['retail', 'retail-manifest.json', 'h1-02-retail.jsonl'],
+    ['sku', 'manifest.json', 'h1-03.jsonl'],
+    ['packaging', 'gtin-manifest.json', 'h1-04.jsonl'],
+    ['groups', 'groups-manifest.json', 'h1-05.jsonl'],
+    ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
+    ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
+  ] as const;
   if (Option.isNone(directory)) {
-    yield* verifyAnswers({ ...journey, scenario: 'guest' });
-    yield* verifyAnswers({ ...journey, scenario: 'sku' });
-    yield* verifyAnswers({ ...journey, scenario: 'retail' });
-    yield* verifyAnswers({ ...journey, scenario: 'packaging' });
-    yield* verifyAnswers({ ...journey, scenario: 'detail' });
+    if (
+      discoveryConfigurationRevision(journey.configurationProof, journey.groupsProof, journey.composition.revision) ===
+      null
+    ) {
+      return yield* rejected();
+    }
+    for (const [scenario] of files) {
+      yield* verifyAnswers({ ...journey, scenario });
+    }
     return yield* Effect.void;
   }
   const buildSha = yield* Config.String('GITHUB_SHA');
   const run = yield* Config.schema(ciNumber, 'GITHUB_RUN_ID');
   const attempt = yield* Config.schema(ciNumber, 'GITHUB_RUN_ATTEMPT');
   const basis = { ...journey, buildSha, runId: `${run}:${attempt}` };
-  const guest = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-01.jsonl', scenario: 'guest' });
-  const sku = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-03.jsonl', scenario: 'sku' });
-  const retail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-02-retail.jsonl', scenario: 'retail' });
-  const packaging = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-04.jsonl', scenario: 'packaging' });
-  const detail = yield* produceDiscoveryEvidence({ ...basis, artifactRef: 'h1-07.jsonl', scenario: 'detail' });
+  const results = yield* Effect.forEach(
+    files,
+    ([scenario, file, artifactRef]) =>
+      produceDiscoveryEvidence({ ...basis, artifactRef, scenario }).pipe(
+        Effect.map(({ manifest, row }) => ({ file, manifest, row })),
+      ),
+    { concurrency: 1 },
+  );
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
@@ -245,13 +306,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     }
   }
   yield* fs.makeDirectory(directory.value);
-  for (const [file, { manifest, row }] of [
-    ['guest-manifest.json', guest],
-    ['manifest.json', sku],
-    ['retail-manifest.json', retail],
-    ['gtin-manifest.json', packaging],
-    ['detail-manifest.json', detail],
-  ] as const) {
+  for (const { file, manifest, row } of results) {
     yield* fs.writeFileString(path.join(directory.value, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
     yield* fs.writeFileString(path.join(directory.value, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });
   }

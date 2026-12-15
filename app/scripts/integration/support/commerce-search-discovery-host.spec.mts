@@ -29,13 +29,15 @@ import {
   discoveryPackageGtin,
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
+  seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
 } from './commerce-search-discovery-catalog.mts';
+import { activateDiscoveryProductsOnly } from './commerce-search-discovery-configuration.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
-import { runDiscoveryGroups } from './commerce-search-discovery-groups.mts';
+import { runDiscoveryGroups, runDiscoveryProductsOnly } from './commerce-search-discovery-groups.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
-import { runDiscoveryPackage } from './commerce-search-discovery-gtin-evidence.mts';
+import { runDiscoveryPackage, verifyDiscoveryGtinAttribution } from './commerce-search-discovery-gtin-evidence.mts';
 import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
@@ -224,6 +226,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     return yield* Effect.fail(new Error('Discovery fixture: unexpected Cart population authority'));
   }
   const catalog = yield* seedDiscoveryCatalog(access);
+  const limitProductIds = yield* seedDiscoveryLimitProducts(access);
   const packaging = yield* seedDiscoveryPackage(access, catalog);
   const categories = yield* seedDiscoveryCategories(access);
   const content = yield* seedDiscoveryContent(access);
@@ -231,6 +234,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ...access,
     hiddenProductId: catalog.hidden,
     legalEntityId,
+    limitProductIds,
     permittedProductId: catalog.permitted,
     storefrontAppId,
     storefrontRegistrationId,
@@ -264,8 +268,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
   });
-  yield* runDiscoveryGroups({ ...client, ...categories, catalog, content });
-  const gtinProof = yield* runDiscoveryPackage({
+  const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
+  const groupsProof = yield* runDiscoveryGroups(groups);
+  const gtin = {
     ...client,
     ...packaging,
     ...slice,
@@ -275,7 +280,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     legalEntityId,
     projectionRevision,
     tenantId,
-  });
+  };
+  const gtinProof = yield* runDiscoveryPackage(gtin);
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
   const retailProof = yield* runDiscoveryRetail({
     ...client,
@@ -289,6 +295,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       bindingId,
       catalog,
       legalEntityId,
+      limitProductIds,
       marketId,
       partyId,
       principalId,
@@ -297,6 +304,10 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       tenantId,
     }),
   });
+  const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, groupsProof, storefrontAppId });
+  const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
+  // Query-only settings must not swap or invalidate the serving publication underneath these observations.
+  yield* verifyDiscoveryGtinAttribution({ ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant });
   // Replacing the Allow invalidates the search population. Do it only after every positive Search read.
   const detailProof = yield* runDiscoveryDetail({
     ...client,
@@ -311,9 +322,12 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   return {
     catalog,
     composition: host.composition,
+    configurationProof,
     detailProof,
+    groupsProof,
     gtinProof,
     guestProof,
+    productsOnlyProof,
     projectionRevision,
     retailProof,
   };

@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v5';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v6';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -422,7 +422,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, d24, guestA, [
     ['H1-01', 'Guest machine OAuth without shopper login or prior session returns only owner-approved Products.'],
     ...targets,
-    ['H1-05', 'Category and Current public Content are separate locale-correct groups.', currentContent],
+    ['H1-05', 'Category and Current public Content are separate locale-correct groups.'],
     ['H1-07', 'Owner changes after a hit are observed by a separate Current detail read; a hit is not a grant.'],
     ['H1-08', 'Foreign context returns no cross data and no fallback; effective I4 policies stay distinct.'],
     ['H1-09', 'A missing mandatory owner port produces a named prerequisite, not success.'],

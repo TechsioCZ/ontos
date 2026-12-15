@@ -5,12 +5,14 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
+  seedDiscoveryLimitProducts,
   seedDiscoveryPackage,
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
+const createProductAction = 'create-product';
 const authorityAction = 'govern-discovery-authority';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
@@ -86,8 +88,8 @@ const activation = (item: typeof permitted) =>
   ] as const;
 const receipts = [
   ['create-product-category', category],
-  ['create-product', permitted.created],
-  ['create-product', hidden.created],
+  [createProductAction, permitted.created],
+  [createProductAction, hidden.created],
   ...activation(permitted),
   ...activation(hidden),
   ['assign-sku', { revision: 1 }],
@@ -289,6 +291,50 @@ describe('Guest Czech mug Catalog setup', () => {
         'Discovery fixture assign-sku: HTTP 409 (AssignSkuActionConflictProblem/sku_action_conflict)',
       );
       expect(calls).toHaveLength(12);
+    }),
+  );
+});
+
+describe('Guest Czech result limit', () => {
+  const white = mug(
+    'Kameninová sada bílá',
+    '12121212-1212-4212-8212-121212121212',
+    '13131313-1313-4313-8313-131313131313',
+  );
+  const blue = mug(
+    'Kameninová sada modrá',
+    '14141414-1414-4414-8414-141414141414',
+    '15151515-1515-4515-8515-151515151515',
+  );
+  const replies = [
+    [createProductAction, white.created],
+    [createProductAction, blue.created],
+    ...activation(white),
+    ...activation(blue),
+  ] as const;
+
+  it.effect('returns only the ordered Product IDs after localizing and activating both without codes', () =>
+    Effect.gen(function* seedLimit() {
+      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies);
+      expect(yield* seed).toStrictEqual([white.productRef.resourceId, blue.productRef.resourceId]);
+      expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
+      for (const [index, { name, productRef }] of [white, blue].entries()) {
+        expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
+        expect(calls[4 + index * 4]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef });
+        expect(calls[5 + index * 4]?.body).toMatchObject({ productRef, targetLifecycle: 'ACTIVE' });
+      }
+    }),
+  );
+
+  it.effect('rejects a repeated Product ID before activating either candidate', () =>
+    Effect.gen(function* rejectDuplicate() {
+      const duplicate = mug(blue.name, white.productRef.resourceId, blue.variantRef.resourceId);
+      const { calls, seed } = exerciseSeed(seedDiscoveryLimitProducts, replies, {
+        at: 1,
+        reply: Response.json(duplicate.created),
+      });
+      expect((yield* Effect.flip(seed)).message).toContain('distinct Catalog identities');
+      expect(calls).toHaveLength(2);
     }),
   );
 });

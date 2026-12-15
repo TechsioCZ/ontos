@@ -24,6 +24,7 @@ interface RetailDisclosureInput {
   readonly bindingId: string;
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly legalEntityId: string;
+  readonly limitProductIds: readonly [string, string];
   readonly marketId: string;
   readonly partyId: string;
   readonly principalId: string;
@@ -81,8 +82,8 @@ const disclosures = (input: RetailDisclosureInput) => input.admin<typeof Disclos
 `;
 
 type Fixture = Omit<RetailDisclosureInput, 'admin'>;
-const wrongRequest = (input: Fixture, { outcome, registration, request }: typeof Disclosure.Type) => {
-  const { principalRef, productRef, subject, trustedContext } = request;
+const wrongRequest = (input: Fixture, { registration, request }: typeof Disclosure.Type) => {
+  const { principalRef, subject, trustedContext } = request;
   const { sellingLegalEntityRef, tenantId } = trustedContext;
   return (
     tenantId !== input.tenantId ||
@@ -96,8 +97,7 @@ const wrongRequest = (input: Fixture, { outcome, registration, request }: typeof
     trustedContext.storefrontRef?.resourceId !== registration ||
     sellingLegalEntityRef.moduleId !== 'core.identity' ||
     sellingLegalEntityRef.resourceType !== 'core.identity.legal-entity' ||
-    sellingLegalEntityRef.resourceId !== input.legalEntityId ||
-    productRef.resourceId !== (outcome === 'ELIGIBLE' ? input.catalog.permitted : input.catalog.hidden)
+    sellingLegalEntityRef.resourceId !== input.legalEntityId
   );
 };
 
@@ -143,7 +143,13 @@ const admissionOf = (input: Fixture, row: typeof Disclosure.Type) => {
 
 export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly object[]): boolean => {
   const decisions = Option.getOrUndefined(decode(rows));
-  if (decisions === undefined || input.catalog.permitted === input.catalog.hidden) {
+  const expected = new Map([
+    [input.catalog.permitted, 'ELIGIBLE'],
+    [input.limitProductIds[0], 'ELIGIBLE'],
+    [input.limitProductIds[1], 'ELIGIBLE'],
+    [input.catalog.hidden, 'INELIGIBLE'],
+  ]);
+  if (decisions === undefined || expected.size !== 4) {
     return false;
   }
   const requests = Map.groupBy(decisions, (row) => row.issuance);
@@ -152,13 +158,25 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
     return false;
   }
   for (const request of requests.values()) {
-    // Search asks once before matching and once before release. Each must decide both Products independently.
+    // Search asks once before matching and once before release. Each must decide all four Products independently.
     const observations = Map.groupBy(request, (row) => row.observation);
-    if (
-      observations.size !== 2 ||
-      [...observations.values()].some((pair) => pair.length !== 2 || pair[0]?.outcome === pair[1]?.outcome)
-    ) {
+    if (observations.size !== 2) {
       return false;
+    }
+    for (const roster of observations.values()) {
+      const remaining = new Map(expected);
+      for (const {
+        outcome,
+        request: { productRef },
+      } of roster) {
+        if (remaining.get(productRef.resourceId) !== outcome) {
+          return false;
+        }
+        remaining.delete(productRef.resourceId);
+      }
+      if (remaining.size !== 0) {
+        return false;
+      }
     }
   }
   return true;

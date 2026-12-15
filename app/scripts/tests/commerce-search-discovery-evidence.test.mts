@@ -14,14 +14,18 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   detailScenarioKey,
   discoveryScenarioKey,
+  groupsScenarioKey,
   gtinScenarioKey,
   guestScenarioKey,
   produceDiscoveryEvidence,
+  productsOnlyScenarioKey,
   retailScenarioKey,
   verifyDiscoveryJourney,
 } from '../integration/support/commerce-search-discovery-evidence.mts';
 import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { runSearchAcceptance } from '../search-acceptance.mts';
+import { exercise } from './support/commerce-search-discovery-configuration.spec.mts';
+import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
 import { searchEvidenceRowKey } from '../search-evidence/schema.mts';
 import {
@@ -113,7 +117,10 @@ const admit = (
     }),
   );
 
-describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
+const observations = (host: Effect.Success<ReturnType<typeof input>>) =>
+  exercise(undefined, undefined, host.composition.revision, host.projectionRevision).run;
+
+describe('H1-01–07 native D24 scenario evidence', () => {
   it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
@@ -310,11 +317,61 @@ describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('keeps Czech Current hits and the products-only setting separate and proves both on this publication', () =>
+    Effect.gen(function* groupEvidence() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)) };
+      const enabled = { ...host, artifactRef: 'h1-05.jsonl', scenario: 'groups' as const };
+      const configured = { ...host, artifactRef: 'h1-06-products-only.jsonl', scenario: 'productsOnly' as const };
+      for (const [request, key, count] of [
+        [enabled, groupsScenarioKey, 7],
+        [configured, productsOnlyScenarioKey, 12],
+      ] as const) {
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        const result = yield* admit(manifest, JSON.stringify(row), key);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toStrictEqual([key]);
+        expect(row.caseCount).toBe(count);
+        expect(row.configRevision === host.composition.revision).toBe(request.scenario === 'groups');
+        expect(row.observedSafeFields.total).toBeUndefined();
+        for (const value of [
+          groupFixture.permittedCategory,
+          groupFixture.hiddenCategory,
+          groupFixture.content.page.revisionId,
+          groupFixture.content.article.contentId,
+          ...groupFixture.limitProductIds,
+          'Kameninová',
+          'Porcelánové',
+        ]) {
+          expect(JSON.stringify({ manifest, row })).not.toContain(value);
+        }
+        yield* Effect.flip(produceDiscoveryEvidence({ ...request, groupsProof: { ...host.groupsProof } }));
+        yield* Effect.flip(produceDiscoveryEvidence({ ...request, projectionRevision: `${randomUUID()}:2:4:0` }));
+      }
+      yield* Effect.flip(
+        produceDiscoveryEvidence({ ...configured, configurationProof: { ...host.configurationProof } }),
+      );
+      yield* Effect.flip(produceDiscoveryEvidence({ ...configured, productsOnlyProof: { ...host.productsOnlyProof } }));
+      yield* Effect.flip(
+        produceDiscoveryEvidence({
+          ...configured,
+          configurationProof: (yield* observations(basis)).configurationProof,
+        }),
+      );
+    }),
+  );
+
   it.effect('accepts a former hit denied at detail only for the actual revoked owner journey', () =>
     Effect.gen(function* revokedDetail() {
       const host = yield* input();
       const detailProof = yield* detailJourney(host.projectionRevision).run;
-      const scenario = { ...host, artifactRef: 'h1-07.jsonl', detailProof, scenario: 'detail' as const };
+      const scenario = {
+        ...host,
+        ...(yield* observations(host)),
+        artifactRef: 'h1-07.jsonl',
+        detailProof,
+        scenario: 'detail' as const,
+      };
       const { manifest, row } = yield* produceDiscoveryEvidence(scenario);
       const result = yield* admit(manifest, JSON.stringify(row), detailScenarioKey);
       expect(result.exitCode).toBe(0);
@@ -328,11 +385,12 @@ describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes the ten proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes the fourteen proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
         ...basis,
+        ...(yield* observations(basis)),
         detailProof: yield* detailJourney(basis.projectionRevision).run,
         gtinProof: yield* journey().packaging(basis.projectionRevision),
         retailProof: yield* journey().run,
@@ -392,6 +450,18 @@ describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
         runId: '99:2',
         scenario: 'packaging',
       });
+      const groups = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h1-05.jsonl',
+        runId: '99:2',
+        scenario: 'groups',
+      });
+      const productsOnly = yield* produceDiscoveryEvidence({
+        ...host,
+        artifactRef: 'h1-06-products-only.jsonl',
+        runId: '99:2',
+        scenario: 'productsOnly',
+      });
       const detail = yield* produceDiscoveryEvidence({
         ...host,
         artifactRef: 'h1-07.jsonl',
@@ -406,6 +476,10 @@ describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
           [`${directory}/h1-03.jsonl`, `${JSON.stringify(row)}\n`],
           [`${directory}/retail-manifest.json`, `${JSON.stringify(signed.manifest)}\n`],
           [`${directory}/h1-02-retail.jsonl`, `${JSON.stringify(signed.row)}\n`],
+          [`${directory}/groups-manifest.json`, `${JSON.stringify(groups.manifest)}\n`],
+          [`${directory}/h1-05.jsonl`, `${JSON.stringify(groups.row)}\n`],
+          [`${directory}/products-only-manifest.json`, `${JSON.stringify(productsOnly.manifest)}\n`],
+          [`${directory}/h1-06-products-only.jsonl`, `${JSON.stringify(productsOnly.row)}\n`],
           [`${directory}/detail-manifest.json`, `${JSON.stringify(detail.manifest)}\n`],
           [`${directory}/h1-07.jsonl`, `${JSON.stringify(detail.row)}\n`],
           [`${directory}/gtin-manifest.json`, `${JSON.stringify(packaged.manifest)}\n`],
@@ -421,14 +495,28 @@ describe('H1-01–04 and H1-07 native D24 scenario evidence', () => {
       const detailProof = yield* detailJourney(host.projectionRevision).run;
       const proof = yield* journey().run;
       const gtinProof = yield* journey().packaging(host.projectionRevision);
-      const check = (guestProof = host.guestProof, retailProof = proof) =>
-        verifyDiscoveryJourney({ ...host, detailProof, gtinProof, guestProof, retailProof }).pipe(
+      const groups = yield* observations(host);
+      const check = (
+        guestProof = host.guestProof,
+        retailProof = proof,
+        configurationProof = groups.configurationProof,
+      ) =>
+        verifyDiscoveryJourney({
+          ...host,
+          ...groups,
+          configurationProof,
+          detailProof,
+          gtinProof,
+          guestProof,
+          retailProof,
+        }).pipe(
           Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown({}))]),
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );
       yield* check();
       yield* Effect.flip(check({ ...host.guestProof }));
       yield* Effect.flip(check(host.guestProof, { ...proof }));
+      yield* Effect.flip(check(host.guestProof, proof, { ...groups.configurationProof }));
     }),
   );
 

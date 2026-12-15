@@ -8,12 +8,14 @@ import {
   StorefrontSearchSuggestionsSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 
+import { verifyDiscoveryContentDetails } from './commerce-search-discovery-content-detail.mts';
 import type { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const categoryQuery = 'Porcelánové';
+const limitQuery = 'Kameninová sada';
 const locale = facts.intent.languageTag;
 interface GroupsInput {
   readonly bearer: Redacted.Redacted;
@@ -21,7 +23,9 @@ interface GroupsInput {
   readonly content: Effect.Success<ReturnType<typeof seedDiscoveryContent>>;
   readonly d24BaseUrl: string;
   readonly hiddenCategory: string;
+  readonly limitProductIds: readonly [string, string];
   readonly permittedCategory: string;
+  readonly projectionRevision: string;
 }
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -32,20 +36,32 @@ const transportFailure = () => new Error('D24 groups: transport failure');
 
 type GroupAnswer = typeof StorefrontSearchResultsSchema.Type | typeof StorefrontSearchSuggestionsSchema.Type;
 
-const readyGroups = (answer: GroupAnswer) => {
-  if (answer.state === 'results') {
-    const { categories, content, products } = answer;
-    if (
-      categories.state !== 'ready' ||
-      content.state !== 'ready' ||
-      products.nextCursor !== undefined ||
-      (products.total !== undefined && products.total !== products.items.length)
-    ) {
-      return null;
-    }
-    return { categories: categories.items, content: content.items, products: products.items };
-  }
+type Catalog = GroupsInput['catalog'];
+const GroupsProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryGroupsProof'));
+const ProductsOnlyProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryProductsOnlyProof'));
+export type DiscoveryGroupsProof = typeof GroupsProof.Type;
+export type DiscoveryProductsOnlyProof = typeof ProductsOnlyProof.Type;
+interface GroupObservation {
+  readonly catalog: WeakRef<Catalog>;
+  readonly projectionRevision: string;
+}
+const enabled = new WeakMap<object, GroupObservation>();
+const productsOnly = new WeakMap<object, GroupObservation>();
+
+const samePublication = (observation: GroupObservation | undefined, catalog: Catalog, revision: string) =>
+  observation?.catalog.deref() === catalog && observation.projectionRevision === revision;
+export const isDiscoveryGroupsProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) =>
+  Schema.is(GroupsProof)(proof) && samePublication(enabled.get(proof), catalog, revision);
+export const isDiscoveryProductsOnlyProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) =>
+  Schema.is(ProductsOnlyProof)(proof) && samePublication(productsOnly.get(proof), catalog, revision);
+
+const readSuggestions = (answer: typeof StorefrontSearchSuggestionsSchema.Type, onlyProducts: boolean) => {
   const [products, categories, content, extra] = answer.groups;
+  if (onlyProducts) {
+    return products?.group === 'PRODUCTS' && categories === undefined
+      ? { categories: [], content: [], products: products.items }
+      : null;
+  }
   if (
     products?.group !== 'PRODUCTS' ||
     categories?.group !== 'CATEGORIES' ||
@@ -57,13 +73,56 @@ const readyGroups = (answer: GroupAnswer) => {
   return { categories: categories.items, content: content.items, products: products.items };
 };
 
-const expectedGroups = (input: GroupsInput, query: string, answer: GroupAnswer) => {
-  const groups = readyGroups(answer);
-  if (groups === null) {
-    return false;
+const readGroups = (answer: GroupAnswer, onlyProducts: boolean) => {
+  if (answer.state === 'results') {
+    const { categories, content, products } = answer;
+    if (
+      products.nextCursor !== undefined ||
+      (products.total !== undefined && products.total !== products.items.length)
+    ) {
+      return null;
+    }
+    if (onlyProducts) {
+      return categories.state === 'disabled' && content.state === 'disabled'
+        ? { categories: [], content: [], products: products.items }
+        : null;
+    }
+    if (categories.state !== 'ready' || content.state !== 'ready') {
+      return null;
+    }
+    return { categories: categories.items, content: content.items, products: products.items };
   }
+  return readSuggestions(answer, onlyProducts);
+};
+
+type Groups = NonNullable<ReturnType<typeof readGroups>>;
+const limitProducts = (input: GroupsInput, groups: Groups, limit: number) => {
+  const { categories, content, products } = groups;
+  const [white, blue] = input.limitProductIds;
+  const titles = new Map([
+    [white, 'Kameninová sada bílá'],
+    [blue, 'Kameninová sada modrá'],
+  ]);
+  return (
+    categories.length === 0 &&
+    content.length === 0 &&
+    products.length === limit &&
+    new Set(products.map(({ productId }) => productId)).size === limit &&
+    products.every(
+      (product) =>
+        titles.get(product.productId) === product.name &&
+        product.exactTarget === undefined &&
+        product.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE'),
+    )
+  );
+};
+
+const expectedGroups = (input: GroupsInput, query: string, groups: Groups, onlyProducts: boolean) => {
   const { categories, content, products } = groups;
   if (query === categoryQuery) {
+    if (onlyProducts) {
+      return products.length === 0;
+    }
     const [category] = categories;
     return (
       products.length === 0 &&
@@ -74,10 +133,12 @@ const expectedGroups = (input: GroupsInput, query: string, answer: GroupAnswer) 
     );
   }
   const [product] = products;
-  const publications = [
-    [input.content.page, 'Horní hrnek průvodce'],
-    [input.content.article, 'Horní hrnek novinky'],
-  ] as const;
+  const publications = onlyProducts
+    ? []
+    : ([
+        [input.content.page, 'Horní hrnek průvodce'],
+        [input.content.article, 'Horní hrnek novinky'],
+      ] as const);
   return (
     products.length === 1 &&
     product?.productId === input.catalog.permitted &&
@@ -101,6 +162,7 @@ const expectedGroups = (input: GroupsInput, query: string, answer: GroupAnswer) 
 const ask = Effect.fnUntraced(function* ask(
   input: GroupsInput,
   query: string,
+  onlyProducts: boolean,
   route: 'searches' | 'search-suggestions',
 ) {
   const correlation = randomUUID();
@@ -135,10 +197,22 @@ const ask = Effect.fnUntraced(function* ask(
   const normalized = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))(answer).pipe(
     Effect.mapError(() => new Error('D24 groups: invalid answer')),
   );
-  const fields = [body, normalized, ...Object.values(headers)];
+  const fields = [body, normalized, ...Object.keys(headers), ...Object.values(headers)];
   if (
     [
       bearer,
+      ...(onlyProducts
+        ? [
+            input.permittedCategory,
+            'Porcelánové hrnky',
+            input.content.page.contentId,
+            input.content.article.contentId,
+            input.content.page.useKey,
+            input.content.article.useKey,
+            'Horní hrnek průvodce',
+            'Horní hrnek novinky',
+          ]
+        : []),
       input.hiddenCategory,
       'Porcelánové šálky',
       input.catalog.hidden,
@@ -150,16 +224,44 @@ const ask = Effect.fnUntraced(function* ask(
   ) {
     return yield* Effect.fail(new Error(`D24 ${route}: private data in public response`));
   }
-  if (!expectedGroups(input, query, answer)) {
+  const groups = readGroups(answer, onlyProducts);
+  const limit = onlyProducts && route === 'search-suggestions' ? 1 : 2;
+  if (
+    groups === null ||
+    !(query === limitQuery ? limitProducts(input, groups, limit) : expectedGroups(input, query, groups, onlyProducts))
+  ) {
     return yield* Effect.fail(new Error(`D24 ${route}: unexpected discovery groups`));
   }
-  return yield* Effect.void;
+  return groups;
+});
+
+const observe = Effect.fnUntraced(function* observe(input: GroupsInput, onlyProducts: boolean) {
+  for (const query of [categoryQuery, facts.title.query, limitQuery]) {
+    const results = yield* ask(input, query, onlyProducts, 'searches');
+    const suggested = yield* ask(input, query, onlyProducts, 'search-suggestions');
+    if (suggested.products.some(({ productId }, index) => results.products[index]?.productId !== productId)) {
+      return yield* Effect.fail(new Error('D24 groups: suggestions are not the leading Full Search products'));
+    }
+    if (query === facts.title.query && !onlyProducts) {
+      yield* verifyDiscoveryContentDetails({ ...input, hits: results.content });
+    }
+  }
+  return { catalog: new WeakRef(input.catalog), projectionRevision: input.projectionRevision };
 });
 
 /** A published page without a Current selection and a labelled Category without display grants stay hidden. */
 export const runDiscoveryGroups = Effect.fn('Discovery.runGroups')(function* runGroups(input: GroupsInput) {
-  for (const query of [categoryQuery, facts.title.query]) {
-    yield* ask(input, query, 'searches');
-    yield* ask(input, query, 'search-suggestions');
-  }
+  const observation = yield* observe(input, false);
+  const proof = GroupsProof.make(Object.freeze({}));
+  enabled.set(proof, observation);
+  return proof;
+});
+
+export const runDiscoveryProductsOnly = Effect.fn('Discovery.runProductsOnly')(function* runProductsOnly(
+  input: GroupsInput,
+) {
+  const observation = yield* observe(input, true);
+  const proof = ProductsOnlyProof.make(Object.freeze({}));
+  productsOnly.set(proof, observation);
+  return proof;
 });

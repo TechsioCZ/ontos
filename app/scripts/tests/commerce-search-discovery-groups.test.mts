@@ -1,25 +1,24 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Match, Redacted, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
-import { runDiscoveryGroups } from '../integration/support/commerce-search-discovery-groups.mts';
+import {
+  isDiscoveryGroupsProof,
+  isDiscoveryProductsOnlyProof,
+  runDiscoveryGroups,
+  runDiscoveryProductsOnly,
+} from '../integration/support/commerce-search-discovery-groups.mts';
 
 import { catalog, title } from './support/commerce-search-discovery-retail.spec.mts';
 
-const published = () => ({ contentId: randomUUID(), revisionId: randomUUID(), variantId: randomUUID() });
-const article = { ...published(), useKey: 'discovery-mug-news' };
-const guide = { ...published(), useKey: 'discovery-mug-guide' };
+import { groupClient, groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
+
 const token = 'offline-category-bearer';
-const input = {
-  bearer: Redacted.make(token),
-  catalog,
-  content: { article, hidden: published(), page: guide },
-  d24BaseUrl: 'https://storefront.invalid',
-  hiddenCategory: randomUUID(),
-  permittedCategory: randomUUID(),
-};
+const projectionRevision = `${randomUUID()}:2:4:0`;
+const input = { ...groupFixture, projectionRevision };
+const { article, page: guide } = input.content;
 const current = { categoryId: input.permittedCategory, name: 'Porcelánové hrnky' };
 const hidden = { categoryId: input.hiddenCategory, name: 'Porcelánové šálky' };
 const hits = [
@@ -41,16 +40,25 @@ const suggestions = (items: readonly Schema.JsonObject[], content: readonly Sche
   state: 'suggestions',
 });
 
+const disabled = { state: 'disabled' };
 const journey = (
   search: Schema.JsonObject = full([current]),
   suggest: Schema.JsonObject = suggestions([current]),
   change?: (headers: Headers, correlation: string) => void,
   contentSearch: Schema.JsonObject = full([], hits),
   contentSuggest: Schema.JsonObject = suggestions([], hits),
+  limitSuggestion?: Schema.JsonObject,
 ) => {
   const paths: string[] = [];
+  const real = groupClient(search['categories'] === disabled);
   const client = HttpClient.make((request, url) => {
+    if (request.method === 'GET') {
+      return real.execute(request);
+    }
     paths.push(url.href);
+    if (paths.length > 4 && (paths.length !== 6 || limitSuggestion === undefined)) {
+      return real.execute(request);
+    }
     expect(request.method).toBe('POST');
     expect(request.headers['authorization']).toBe(`Bearer ${token}`);
     expect(request.headers['ontos-channel']).toBe('B2C');
@@ -63,18 +71,25 @@ const journey = (
     );
     expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text)).toStrictEqual({
       locale: 'cs-CZ',
-      query: paths.length <= 2 ? 'Porcelánové' : 'Horní hrnek',
+      query: ['Porcelánové', 'Horní hrnek', 'Kameninová sada'][Math.floor((paths.length - 1) / 2)],
     });
     const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
     change?.(headers, correlation);
     return Effect.succeed(
       HttpClientResponse.fromWeb(
         request,
-        Response.json([search, suggest, contentSearch, contentSuggest][paths.length - 1], { headers }),
+        Response.json([search, suggest, contentSearch, contentSuggest, null, limitSuggestion][paths.length - 1], {
+          headers,
+        }),
       ),
     );
   });
-  return { paths, run: runDiscoveryGroups(input).pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+  const provide = Effect.provideService(HttpClient.HttpClient, client);
+  return {
+    paths,
+    productsOnly: runDiscoveryProductsOnly(input).pipe(provide),
+    run: runDiscoveryGroups(input).pipe(provide),
+  };
 };
 
 describe('D24 Guest Current Category and selected Content', () => {
@@ -86,7 +101,7 @@ describe('D24 Guest Current Category and selected Content', () => {
         'https://storefront.invalid/storefront/v1/searches',
         'https://storefront.invalid/storefront/v1/search-suggestions',
       ];
-      expect(paths).toStrictEqual([...endpoints, ...endpoints]);
+      expect(paths).toStrictEqual([...endpoints, ...endpoints, ...endpoints]);
     }),
   );
   it.effect('requires one exact owner answer on each route', () =>
@@ -165,6 +180,113 @@ describe('D24 Guest Current Category and selected Content', () => {
         runDiscoveryGroups(input).pipe(Effect.provideService(HttpClient.HttpClient, client)),
       );
       expect(error.message).toBe('D24 groups: transport failure');
+    }),
+  );
+});
+
+const onlyFull = (items: readonly Schema.JsonObject[]) => ({
+  categories: disabled,
+  content: disabled,
+  products: { items },
+  state: 'results',
+});
+const onlySuggestions = (items: readonly Schema.JsonObject[]) => ({
+  groups: [{ group: 'PRODUCTS', items }],
+  state: 'suggestions',
+});
+const productsJourney = (
+  search: Schema.JsonObject = onlyFull([]),
+  suggest: Schema.JsonObject = onlySuggestions([]),
+  titleSearch: Schema.JsonObject = onlyFull([title]),
+  titleSuggest: Schema.JsonObject = onlySuggestions([title]),
+) => journey(search, suggest, undefined, titleSearch, titleSuggest).productsOnly;
+
+const limited = (items: readonly Schema.JsonObject[]) =>
+  journey(
+    onlyFull([]),
+    onlySuggestions([]),
+    undefined,
+    onlyFull([title]),
+    onlySuggestions([title]),
+    onlySuggestions(items),
+  ).productsOnly;
+
+describe('D24 products-only activation', () => {
+  it.effect('binds distinct opaque proofs to the original catalog after both modes check all three queries', () =>
+    Effect.gen(function* proofs() {
+      const before = yield* journey().run;
+      const { paths, productsOnly } = journey(
+        onlyFull([]),
+        onlySuggestions([]),
+        undefined,
+        onlyFull([title]),
+        onlySuggestions([title]),
+      );
+      const after = yield* productsOnly;
+      const pair = ['searches', 'search-suggestions'];
+      expect(paths.map((path) => path.split('/').at(-1))).toStrictEqual([...pair, ...pair, ...pair]);
+      for (const [check, proof, other] of [
+        [isDiscoveryGroupsProof, before, after],
+        [isDiscoveryProductsOnlyProof, after, before],
+      ] as const) {
+        expect(check(proof, catalog, projectionRevision)).toBe(true);
+        expect(check(proof, { ...catalog }, projectionRevision)).toBe(false);
+        expect(check(other, catalog, projectionRevision)).toBe(false);
+        expect(check({ ...proof }, catalog, projectionRevision)).toBe(false);
+        expect(check(proof, catalog, `${randomUUID()}:2:4:0`)).toBe(false);
+        expect(Object.keys(proof)).toStrictEqual([]);
+      }
+    }),
+  );
+  it.effect('requires exactly the leading hit from a two-product Full Search when the limit is one', () =>
+    Effect.gen(function* bounded() {
+      const white = { ...title, name: 'Kameninová sada bílá', productId: input.limitProductIds[0] };
+      const blue = { ...title, name: 'Kameninová sada modrá', productId: input.limitProductIds[1] };
+      yield* limited([white]);
+      for (const items of [[], [blue], [white, blue], [white, white], [title]]) {
+        yield* Effect.flip(limited(items));
+      }
+    }),
+  );
+  it.effect('distinguishes disabled groups from ready empty ones and keeps the empty Products group', () =>
+    Effect.gen(function* groups() {
+      for (const key of ['categories', 'content']) {
+        yield* Effect.flip(
+          productsJourney(undefined, undefined, { ...onlyFull([title]), [key]: { items: [], state: 'ready' } }),
+        );
+      }
+      yield* Effect.flip(productsJourney(full([current])));
+      yield* Effect.flip(productsJourney(onlyFull([title])));
+      yield* Effect.flip(productsJourney(undefined, suggestions([current])));
+      yield* Effect.flip(productsJourney(undefined, { groups: [], state: 'suggestions' }));
+      yield* Effect.flip(productsJourney(undefined, undefined, undefined, suggestions([], hits)));
+    }),
+  );
+  it.effect('rejects missing, fabricated, private or extra product data on either route', () =>
+    Effect.gen(function* products() {
+      for (const items of [
+        [],
+        [title, title],
+        [{ ...title, productId: randomUUID() }],
+        [{ ...title, matches: [] }],
+        [{ ...title, revision: 1 }],
+        [{ ...title, exactTarget: { kind: 'variant', variantId: catalog.permittedVariant } }],
+      ]) {
+        yield* Effect.flip(productsJourney(undefined, undefined, onlyFull(items)));
+        yield* Effect.flip(productsJourney(undefined, undefined, undefined, onlySuggestions(items)));
+      }
+      for (const value of [input.permittedCategory, guide.contentId, catalog.hiddenVariant]) {
+        const error = yield* Effect.flip(
+          journey(
+            onlyFull([]),
+            onlySuggestions([]),
+            (headers) => headers.set('x-debug', value),
+            onlyFull([title]),
+            onlySuggestions([title]),
+          ).productsOnly,
+        );
+        expect(error.message).not.toContain(value);
+      }
     }),
   );
 });

@@ -310,6 +310,21 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   return ids;
 });
 
+export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
+  access: DiscoveryCatalogAccess,
+) {
+  const act = catalogActions(access);
+  const white = yield* createMug(access, 'Kameninová sada bílá');
+  const blue = yield* createMug(access, 'Kameninová sada modrá');
+  const ids = [white.productRef.resourceId, blue.productRef.resourceId] as const;
+  if (new Set([...ids, white.variantRef.resourceId, blue.variantRef.resourceId]).size !== 4) {
+    return yield* Effect.fail(new Error('Discovery fixture needs four distinct Catalog identities'));
+  }
+  yield* activateMug(act, white);
+  yield* activateMug(act, blue);
+  return ids;
+});
+
 export const discoveryPackageGtin = '4006381333931';
 const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
 

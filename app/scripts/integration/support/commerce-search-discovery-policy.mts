@@ -46,6 +46,7 @@ interface DiscoveryPolicyInput {
   readonly compositionRevision: string;
   readonly hiddenProductId: string;
   readonly legalEntityId: string;
+  readonly limitProductIds: readonly [string, string];
   readonly ownerBaseUrl: (appId: PolicyOwner) => string | URL;
   readonly permittedProductId: string;
   readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
@@ -59,11 +60,14 @@ const { languageTag } = discoveryExpectedFacts['guest-czech-mug'][1].intent;
 
 export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
   const { hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
+  const productIds = [hiddenProductId, permittedProductId, ...input.limitProductIds];
   if (
-    hiddenProductId === permittedProductId ||
-    ![hiddenProductId, permittedProductId, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
+    new Set(productIds).size !== 4 ||
+    ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
-    return yield* Effect.fail(new Error('Discovery fixture needs two distinct Products and a Storefront registration'));
+    return yield* Effect.fail(
+      new Error('Discovery fixture needs four distinct Products and a Storefront registration'),
+    );
   }
 
   // Each Action consumes a new assertion. Only Rule and Revision creation runs without a selected Legal Entity.
@@ -198,12 +202,12 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
-  if (
-    hidden.rule.stableRuleRef.resourceId === permitted.rule.stableRuleRef.resourceId ||
-    hidden.rule.initialRuleRevisionRef.sourceRef.resourceId ===
-      permitted.rule.initialRuleRevisionRef.sourceRef.resourceId ||
-    hidden.binding.applicabilityBindingRef.resourceId === permitted.binding.applicabilityBindingRef.resourceId
-  ) {
+  const limits = yield* Effect.all(input.limitProductIds.map((id) => bindVisibility(id, 'ALLOW')));
+  const policies = [hidden, permitted, ...limits];
+  const ruleIds = new Set(policies.map(({ rule }) => rule.stableRuleRef.resourceId));
+  const revisionIds = new Set(policies.map(({ rule }) => rule.initialRuleRevisionRef.sourceRef.resourceId));
+  const bindingIds = new Set(policies.map(({ binding }) => binding.applicabilityBindingRef.resourceId));
+  if ([ruleIds, revisionIds, bindingIds].some((ids) => ids.size !== policies.length)) {
     return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
   }
   const revokeVisibility = yield* Effect.cached(
@@ -228,9 +232,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         revision.revisionNumber !== 2 ||
         ruleRevisionRef.revision !== '2' ||
         ruleRevisionRef.sourceRef.tenantId !== tenantId ||
-        [hidden, permitted].some(
-          ({ rule }) => rule.initialRuleRevisionRef.sourceRef.resourceId === ruleRevisionRef.sourceRef.resourceId,
-        )
+        revisionIds.has(ruleRevisionRef.sourceRef.resourceId)
       ) {
         return yield* Effect.fail(
           new Error('Discovery fixture create-rule-revision: unexpected DENY Revision receipt'),
@@ -273,9 +275,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         endedBindingRef.tenantId !== tenantId ||
         endedBindingRef.resourceId !== existingBindingRef.resourceId ||
         createdBindingRef.tenantId !== tenantId ||
-        [hidden, permitted].some(
-          ({ binding }) => binding.applicabilityBindingRef.resourceId === createdBindingRef.resourceId,
-        )
+        bindingIds.has(createdBindingRef.resourceId)
       ) {
         return yield* Effect.fail(
           new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),

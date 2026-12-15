@@ -31,7 +31,7 @@ const observe = (effect = projection()) =>
   runDiscoveryOwnerAction(projectionAction, RequestSearchProjectionWorkResultSchema, effect);
 
 describe('Discovery fixture governed Action receipts', () => {
-  it.effect('recognizes Content and Assortment conflicts without exposing owner details', () =>
+  it.effect('recognizes Content, Assortment and Search conflicts without exposing owner details', () =>
     Effect.gen(function* conflicts() {
       for (const [action, tag] of [
         ['create-rule-revision', 'CreateRuleRevisionActionConflictProblem'],
@@ -41,6 +41,9 @@ describe('Discovery fixture governed Action receipts', () => {
         ['create-variant', 'CreateVariantActionConflictProblem'],
         ['publish-revision', 'PublishRevisionActionConflictProblem'],
         ['save-revision', 'SaveRevisionActionConflictProblem'],
+        ['activate-storefront-search-configuration', 'ActivateStorefrontSearchConfigurationActionConflictProblem'],
+        ['save-search-configuration-draft', 'SaveSearchConfigurationDraftActionConflictProblem'],
+        ['validate-search-configuration', 'ValidateSearchConfigurationActionConflictProblem'],
       ] as const) {
         const refusal = yield* decodeDiscoveryOwnerResponse(
           action,
