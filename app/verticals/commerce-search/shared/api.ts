@@ -4,6 +4,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 // <generated-governed-http-api-imports>
 import { ActivateStorefrontSearchConfigurationActionApi } from './apis/activate-storefront-search-configuration-action.ts';
 import { ActivateTenantSearchConfigurationActionApi } from './apis/activate-tenant-search-configuration-action.ts';
+import { GuestPreviewApi } from './apis/guest-preview.ts';
 import { RequestSearchProjectionWorkActionApi } from './apis/request-search-projection-work-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from './apis/save-search-configuration-draft-action.ts';
 import { SaveSearchLexiconDraftActionApi } from './apis/save-search-lexicon-draft-action.ts';
@@ -13,6 +14,7 @@ import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-
 import { SearchConfigurationCurrentApi } from './apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsApi } from './apis/search-configuration-revisions.ts';
 import { SearchProjectionStatusApi } from './apis/search-projection-status.ts';
+import { StaffPreviewAuthorizeApi } from './apis/staff-preview-authorize.ts';
 import { StorefrontProductSearchApi } from '@app/commerce-search-contracts/storefront-product-search';
 import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
@@ -36,6 +38,7 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(ActivateStorefrontSearchConfigurationActionApi)
   .addHttpApi(ActivateTenantSearchConfigurationActionApi)
+  .addHttpApi(GuestPreviewApi)
   .addHttpApi(RequestSearchProjectionWorkActionApi)
   .addHttpApi(SaveSearchConfigurationDraftActionApi)
   .addHttpApi(SaveSearchLexiconDraftActionApi)
@@ -45,6 +48,7 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(SearchConfigurationCurrentApi)
   .addHttpApi(SearchConfigurationRevisionsApi)
   .addHttpApi(SearchProjectionStatusApi)
+  .addHttpApi(StaffPreviewAuthorizeApi)
   .addHttpApi(StorefrontProductSearchApi)
   .addHttpApi(StorefrontSearchApi)
   .addHttpApi(StorefrontSearchSuggestionsApi)

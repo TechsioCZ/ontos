@@ -1861,11 +1861,25 @@ it.live(
       yield* inTenant(runtime, scope, (transaction) =>
         Effect.gen(function* fullInventory() {
           const page = pageOf(yield* rootPage(transaction));
-          expect(page.rows.map(rowOf).toSorted()).toEqual(['candidate', 'omitted PRODUCT_NOT_ACTIVE']);
+          const ids = [product, draft].toSorted();
+          const productRefs = ids.map((id) => refOf(tenant, id));
+          expect(page.rows.map((row) => row.productRef)).toEqual(productRefs);
+          expect(page.rows.map(rowOf)).toEqual(
+            ids.map((id) => (id === product ? 'candidate' : 'omitted PRODUCT_NOT_ACTIVE')),
+          );
           expect(BigInt(page.basis.inventoryEpoch) - BigInt(before.inventoryEpoch)).toBe(1n);
           expect(BigInt(page.basis.sourceEpoch) - BigInt(before.sourceEpoch)).toBe(3n);
           expect(answerOf(yield* currentness(transaction, before))).toBe('stale');
+          expect(answerOf(yield* currentness(transaction, page.basis))).toBe('current');
           expect(answerOf(yield* coverOne(transaction, page.basis, existing))).toBe('not covered');
+          const full = yield* classify(transaction, {
+            _tag: 'COVER',
+            basis: page.basis,
+            interval: rootInterval(ids),
+            productRefs,
+            terminal: true,
+          });
+          expect(answerOf(full)).toBe('covered');
         }),
       );
       const guest = (presented?: readonly string[]) =>

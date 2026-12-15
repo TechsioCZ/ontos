@@ -184,7 +184,14 @@ const packageLevel = { contentRevision: 3, definitionRef: packageLevelRef };
 const packageSku = 'PACK-12';
 const packageGtin = '4006381333931';
 
-const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'long-sku', 'lookup', 'sibling-text']);
+const CodeScenarioSchema = Schema.Literals([
+  'ambiguous',
+  'hidden-target',
+  'long-sku',
+  'lookup',
+  'sibling-text',
+  'brand-and-sibling',
+]);
 type CodeScenario = typeof CodeScenarioSchema.Type;
 /** 129 code points in one token: one more than Core prepares lexically, well inside the Catalog SKU domain. */
 const longSku = `SKU-${'7'.repeat(125)}`;
@@ -196,7 +203,7 @@ const memberCodes = (
   codeScenario: CodeScenario | undefined,
 ) => {
   if (memberIndex === 0) {
-    const shortSku = codeScenario === 'sibling-text' ? 'BLUE' : 'RED-01';
+    const shortSku = codeScenario === 'sibling-text' || codeScenario === 'brand-and-sibling' ? 'BLUE' : 'RED-01';
     const currentSku = codeScenario === 'long-sku' ? longSku : shortSku;
     return [
       {
@@ -439,6 +446,12 @@ const fixture = Effect.fnUntraced(function* fixture({
     worker,
   );
   const categoryKey = { kind: categoryKind } as const;
+  const brandText = (index: number) => {
+    if (codeScenario === 'brand-and-sibling' && index === 0) {
+      return 'blue';
+    }
+    return matchOnly ? brandOnlyQuery.query : query.query;
+  };
   const codeUses = codeScenario === 'lookup' ? ['DISPLAY', 'LOOKUP'] : ['DISPLAY', 'MATCH', 'LOOKUP'];
   const identityUses = (memberIndex: number) =>
     memberIndex === 0 && codeScenario !== 'hidden-target' ? ['DISPLAY', 'MATCH'] : ['MATCH'];
@@ -556,7 +569,7 @@ const fixture = Effect.fnUntraced(function* fixture({
               label: {
                 locale: languageTag,
                 revision: 1,
-                text: matchOnly ? brandOnlyQuery.query : query.query,
+                text: brandText(index),
                 uses: matchOnly ? ['MATCH'] : uses,
               },
               revision: 1,
@@ -1495,6 +1508,37 @@ describe('commerce discovery groups', () => {
       ]);
     }),
   );
+
+  for (const variantPolicy of ['BROAD_PRODUCT', 'STRICT_COMPATIBILITY'] as const) {
+    it.effect(`withholds the ${variantPolicy} SKU when a Product brand masks sibling text`, () =>
+      Effect.gen(function* checkMixedWitnesses() {
+        const { context, listingOptions, options, provide } = yield* fixture({
+          codeScenario: 'brand-and-sibling',
+          patch: { ...disabledOptions, variantPolicy },
+          withVariants: true,
+        });
+        const request = { languageTag, query: 'BLUE' };
+        const hits = [
+          {
+            identity: { kind: 'product', productRef: catalogRef('product', '4') },
+            matchReasons: [
+              { field: 'BRAND_NAME', kind: 'text', mechanism: 'direct' },
+              { codeKind: 'sku', kind: 'current_code', target: publicRedTarget },
+            ],
+            title: 'Table 0',
+          },
+        ];
+        const page = yield* provide(runProductListing(request, listingOptions, context));
+        expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual(hits);
+        const full = yield* provide(runFullSearch(request, options, context));
+        expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+        expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+          groups: [{ group: 'PRODUCTS', hits }],
+          state: 'suggestions',
+        });
+      }),
+    );
+  }
 
   it.effect('does not preselect a broad SKU when an undisclosed Variant satisfies the attribute filter', () =>
     Effect.gen(function* checkConflictingWitness() {

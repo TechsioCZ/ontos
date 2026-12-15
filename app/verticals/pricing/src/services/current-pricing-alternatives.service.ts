@@ -1,6 +1,6 @@
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { readModuleOperationRequirement, readVerifiedGatewayCompositionRevision } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import {
   CurrentPricingDecisionPriceResolvedResponseSchema,
@@ -16,10 +16,10 @@ import {
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from '../integrations/current-pricing-decision-owner-final-fence.ts';
-import { currentPricingDecisionWholeEvaluationForScope } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
+import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead } from '../integrations/current-pricing-decision-owner-final-fence.ts';
+import { currentPricingDecisionWholeEvaluationPerRead } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
 import { currentPricingDecisionCustomerContextSubjectAuthorityForIssuer } from '../integrations/customer-context-subject-authority.ts';
-import { currentPricingDecisionRequirements } from '../integrations/pricing-operation-requirements.ts';
+import { currentPricingAlternativesRequirements } from '../integrations/pricing-operation-requirements.ts';
 import type {
   CurrentPricingDecisionEvaluationFactoryService,
   CurrentPricingDecisionResolvedEvaluation,
@@ -161,70 +161,89 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   return nextApplicabilityBoundary === undefined ? price : { ...price, nextApplicabilityBoundary };
 });
 
-/**
- * A list is not a purchase. Keep the entire ordinary evaluation (including retries, discounts and
- * promotions) inside each alternative. The transaction and its scoped owner fence are shared,
- * never the material of two candidates. No partial amount escapes if a proof cannot be replayed.
- */
+export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurrentAlternatives')(
+  function* prepareAlternatives(
+    inputRequests: readonly CurrentPricingDecisionRequest[],
+    scope: OperationalScope,
+    compositionRevision: string | undefined,
+  ) {
+    if (compositionRevision === undefined || readVerifiedGatewayCompositionRevision(scope) !== compositionRevision) {
+      return unavailable;
+    }
+    const requests = decodePurchases(inputRequests);
+    if (Option.isNone(requests) || !comparable(requests.value, DateTime.formatIso(yield* DateTime.now))) {
+      return incomplete;
+    }
+    const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
+    if (makeScoped === undefined) {
+      return unavailable;
+    }
+    const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
+    const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+      yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
+      scope.correlationId,
+      compositionRevision,
+    );
+    // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
+    // a fresh assertion on every verification, even when two purchases name the same context.
+    const purchases = yield* Effect.forEach(
+      requests.value,
+      (request) =>
+        readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope).pipe(
+          Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
+        ),
+      { concurrency: 1 },
+    );
+    if (!currentForSameSubject(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
+      return incomplete;
+    }
+    return { compositionRevision, correlationId: scope.correlationId, kind: 'ready' as const, purchases, scope };
+  },
+  Effect.orElseSucceed(() => unavailable),
+);
+
+export type PreparedPricingAlternatives = Effect.Success<ReturnType<typeof prepareCurrentPricingAlternatives>>;
+
+/** Each choice gets its own whole evaluation. Only short Pricing reads hold a connection. */
 export const makeCurrentPricingAlternativesEvaluator = (
-  wholeEvaluationForScope: typeof currentPricingDecisionWholeEvaluationForScope,
-  pricingOwnerFinalFenceForScope: typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope,
+  wholeEvaluationPerRead: typeof currentPricingDecisionWholeEvaluationPerRead,
+  pricingOwnerFinalFencePerRead: typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
 ) =>
   Effect.fn('Pricing.evaluateCurrentAlternatives')(
     function* evaluateAlternatives(
-      inputRequests: readonly CurrentPricingDecisionRequest[],
-      transaction: ScopedTransactionExecutor,
+      prepared: PreparedPricingAlternatives,
+      transaction: ReadOwnerTransaction,
       scope: OperationalScope,
-      compositionRevision: string | undefined,
     ) {
+      if (prepared.kind !== 'ready') {
+        return prepared;
+      }
+      const { compositionRevision, correlationId, purchases } = prepared;
       if (
-        compositionRevision === undefined ||
-        readVerifiedGatewayCompositionRevision(scope) !== compositionRevision ||
-        transaction.scope.tenantId !== scope.tenantId ||
-        transaction.scope.legalEntityId !== scope.legalEntityId
+        prepared.scope !== scope ||
+        scope.correlationId !== correlationId ||
+        readVerifiedGatewayCompositionRevision(scope) !== compositionRevision
       ) {
         return unavailable;
       }
-      const requests = decodePurchases(inputRequests);
-      if (Option.isNone(requests) || !comparable(requests.value, DateTime.formatIso(yield* DateTime.now))) {
-        return incomplete;
-      }
+      yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
       const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
       if (makeScoped === undefined) {
         return unavailable;
       }
-      const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
-      const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
-        yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
-        scope.correlationId,
+      const source = yield* wholeEvaluationPerRead(
+        transaction,
+        scope,
         compositionRevision,
+        currentPricingAlternativesRequirements,
       );
-      // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
-      // a fresh assertion on every verification, even when two purchases name the same context.
-      const purchases = yield* Effect.forEach(
-        requests.value,
-        (request) =>
-          readModuleOperationRequirement(currentPricingDecisionRequirements.purchaseContext, scope).pipe(
-            Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
-          ),
-        { concurrency: 1 },
-      );
-      if (!currentForSameSubject(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
-        return incomplete;
-      }
-      const { gateway, source } = yield* Effect.all(
-        {
-          gateway: pricingOwnerFinalFenceForScope(transaction, scope, compositionRevision),
-          source: wholeEvaluationForScope(transaction, scope, compositionRevision, currentPricingDecisionRequirements),
-        },
-        { concurrency: 2 },
-      );
+      const gateway = pricingOwnerFinalFencePerRead(transaction, scope, compositionRevision);
       const { confirmThrough, evaluation } = makeScoped(
         source,
         gateway,
         compositionRevision,
         scope,
-        currentPricingDecisionRequirements,
+        currentPricingAlternativesRequirements,
       );
       const results = yield* Effect.forEach(
         purchases,
@@ -272,6 +291,6 @@ export const makeCurrentPricingAlternativesEvaluator = (
   );
 
 export const evaluateCurrentPricingAlternatives = makeCurrentPricingAlternativesEvaluator(
-  currentPricingDecisionWholeEvaluationForScope,
-  pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope,
+  currentPricingDecisionWholeEvaluationPerRead,
+  pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
 );

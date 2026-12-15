@@ -1,8 +1,10 @@
 /* eslint-disable oxc/no-barrel-file, sonarjs/no-wildcard-import -- Intentional public aggregate for Pricing-owned contracts; expires: 2027-03-31. */
 export * from './apis/current-supported-currencies.ts';
+export * from './apis/current-pricing-alternatives.ts';
 export * from './apis/current-pricing-decision.ts';
 export * from './apis/price-definition.ts';
 export * from './api/current-supported-currencies-client.ts';
+export * from './api/current-pricing-alternatives-client.ts';
 export * from './api/current-pricing-decision-client.ts';
 export * from './api/price-definition-client.ts';
 export * from './domain/accepted-order-handoff.ts';

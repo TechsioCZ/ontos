@@ -1,3 +1,5 @@
+import { SliceMetricLayoutSchema } from '../configuration/lifecycle/lane-routines.ts';
+import type { DiscoveryContext } from './context.ts';
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { CoreSearchProjectionStore } from '@app/core-runtime';
@@ -21,7 +23,7 @@ import {
 import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
 import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';
-import { logProductSearchFailure } from '../services/guest-admission.ts';
+import { logProductSearchFailure, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 
 type LaneRow = typeof sliceLanes.$inferSelect;
@@ -500,3 +502,100 @@ export const readBoundLane = (
   laneId: string,
   expectedState: BoundLaneState,
 ) => readLane(guest, directory, scope, now, { expectedState, laneId });
+
+const decodeMetricLayout = Schema.decodeUnknownOption(SliceMetricLayoutSchema, { onExcessProperty: 'error' });
+
+/** Read the planned layout and verified alternatives only while the admitted serving pointer still holds. */
+export const readPreviewProfile = Effect.fnUntraced(function* readPreviewProfile(
+  tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
+  scope: OperationalScope,
+  { guest, lane }: DiscoveryContext,
+) {
+  if (
+    tx.scope.tenantId !== guest.tenantId ||
+    tx.scope.legalEntityId !== guest.sellingLegalEntityId ||
+    scope.tenantId !== guest.tenantId ||
+    scope.legalEntityId !== guest.sellingLegalEntityId ||
+    storefrontEdgeRelay(scope)?.storefrontAppId !== guest.storefrontAppId ||
+    lane.tenantId !== guest.tenantId ||
+    lane.state !== serving
+  ) {
+    return yield* queryUnavailable(scope, 'QueryProjectionUnavailable');
+  }
+  const rows = yield* tx
+    .select({
+      candidate: {
+        attributeRoleBindings: sliceLanes.attributeRoleBindings,
+        laneId: sliceLanes.laneId,
+        profileFingerprint: sliceLanes.profileFingerprint,
+        releaseDeadline: sliceLanes.releaseDeadline,
+        sliceId: sliceLanes.sliceId,
+        state: sliceLanes.state,
+        tenantId: sliceLanes.tenantId,
+        validFrom: sliceLanes.validFrom,
+        validUntil: sliceLanes.validUntil,
+      },
+      layout: sql<unknown>`${discoverySlices.plannedFrom} -> 'metricLayout'`,
+    })
+    .from(discoverySlices)
+    .leftJoin(
+      sliceLanes,
+      and(
+        eq(sliceLanes.tenantId, discoverySlices.tenantId),
+        eq(sliceLanes.sliceId, discoverySlices.sliceId),
+        eq(sliceLanes.state, 'VERIFIED'),
+      ),
+    )
+    .where(
+      and(
+        eq(discoverySlices.tenantId, guest.tenantId),
+        eq(discoverySlices.sliceId, lane.sliceId),
+        eq(discoverySlices.servingLaneId, lane.laneId),
+        ne(discoverySlices.state, retired),
+        eq(discoverySlices.sellingLegalEntityId, guest.sellingLegalEntityId),
+        eq(discoverySlices.storefrontAppId, guest.storefrontAppId),
+        eq(discoverySlices.marketId, guest.marketId),
+        eq(discoverySlices.languageTag, guest.languageTag),
+        eq(discoverySlices.channel, guest.channel),
+        eq(discoverySlices.subjectClass, guestSubjectClass),
+      ),
+    )
+    .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
+  const layout = decodeMetricLayout(rows[0]?.layout);
+  if (Option.isNone(layout)) {
+    return yield* queryUnavailable(scope, 'QueryProjectionUnavailable');
+  }
+  const now = yield* DateTime.now;
+  const candidates = rows.flatMap(({ candidate }) => {
+    if (candidate === null) {
+      return [];
+    }
+    const interval = decodeInterval(candidate);
+    if (Option.isNone(interval)) {
+      return [];
+    }
+    const { attributeRoleBindings, laneId, profileFingerprint, sliceId, state, tenantId } = candidate;
+    const { releaseDeadline, validFrom, validUntil } = interval.value;
+    if (
+      DateTime.Order(now, validFrom) < 0 ||
+      DateTime.Order(now, validUntil) >= 0 ||
+      (Option.isSome(releaseDeadline) && DateTime.Order(now, releaseDeadline.value) >= 0)
+    ) {
+      return [];
+    }
+    return [
+      {
+        attributeRoleBindings,
+        laneId,
+        profileFingerprint,
+        releaseDeadline: Option.getOrNull(releaseDeadline),
+        sliceId,
+        state,
+        tenantId,
+        validFrom,
+        validUntil,
+      },
+    ];
+  });
+  return { candidates, metrics: layout.value.metrics };
+});

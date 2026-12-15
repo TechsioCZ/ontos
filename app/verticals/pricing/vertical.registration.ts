@@ -12,6 +12,7 @@ import { commitmentConfirmationVerificationRead } from './src/api/commitment-con
 import { compensateCurrencySupportRecoveryAction } from './src/actions/compensate-currency-support-recovery.action.ts';
 import { contractualDiscountResultLookupRead } from './src/api/contractual-discount-result-lookup.read.ts';
 import { currencySupportResultLookupRead } from './src/api/currency-support-result-lookup.read.ts';
+import { currentPricingAlternativesRead } from './src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from './src/api/current-pricing-decision.read.ts';
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
 import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.action.ts';
@@ -71,6 +72,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
         import('@app/pricing-contracts/commitment-confirmation-verification/client'),
       'contractual-discount-result-lookup': () => import('./src/api/contractual-discount-result-lookup-client.ts'),
       'currency-support-result-lookup': () => import('./src/api/currency-support-result-lookup-client.ts'),
+      'current-pricing-alternatives': () => import('@app/pricing-contracts/current-pricing-alternatives/client'),
       'current-pricing-decision': () => import('@app/pricing-contracts/current-pricing-decision/client'),
       'current-supported-currencies': () => import('@app/pricing-contracts/current-supported-currencies/client'),
       'exact-price-resolution': () => import('./src/api/exact-price-resolution-client.ts'),
@@ -119,6 +121,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     commitmentConfirmationVerificationRead,
     contractualDiscountResultLookupRead,
     currencySupportResultLookupRead,
+    currentPricingAlternativesRead,
     currentPricingDecisionRead,
     currentSupportedCurrenciesRead,
     exactPriceResolutionRead,

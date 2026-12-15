@@ -996,6 +996,8 @@ export interface CoreSearchStructuredHit {
    */
   readonly codePrefix?: true;
   readonly document: CoreSearchProjectionHit;
+  /** A different matched member contributes its own text to a complete lexical match, before member capping. */
+  readonly hasCompetingMemberText?: boolean;
   /**
    * Row handle of this hit. `coreSearchStructuredCursorAfter(page.basis, hit.key)` continues the
    * read after it, so a consumer that drops hits can resume from the last one it returned.

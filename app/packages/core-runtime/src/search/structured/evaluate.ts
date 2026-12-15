@@ -968,6 +968,47 @@ const edgeEvidence = (
     : { ...evidence, occurrences: slotOccurrences(document, document.occurrences, ranked.matched, leaf, roles) };
 };
 
+/** Track complete slot covers with member evidence, including alternatives to the displayed cover. */
+export const structuredMemberContributesText = (
+  compiled: CompiledStructuredQuery,
+  bits: readonly boolean[],
+  vector: LexemeVector,
+  spans: readonly StructuredRoleSpan[],
+): boolean => {
+  // Levels are cumulative. The last admits every allowed mechanism, even when a
+  // better Product-only match (e.g. direct before morphology) won the displayed slot.
+  const level = compiled.tierFormulas.length - 1;
+  const reachable = new Map<number, boolean>([[0, false]]);
+  const count = compiled.scoreQueries.length;
+  for (let slot = 0; slot < count; slot += 1) {
+    const contributed = reachable.get(slot);
+    if (contributed === undefined) {
+      continue;
+    }
+    for (const edge of compiled.edges) {
+      const index = edge.leaves[level];
+      const end = Math.min(edge.end, count);
+      if (
+        edge.start !== slot ||
+        end <= slot ||
+        index === undefined ||
+        index === null ||
+        bits[index] !== true ||
+        reachable.get(end) === true
+      ) {
+        continue;
+      }
+      const leaf = compiled.leaves[index];
+      reachable.set(
+        end,
+        contributed ||
+          (leaf !== undefined && spans.some((span) => evaluateNormalTsQuery(leaf, withinSpan(vector, span)))),
+      );
+    }
+  }
+  return reachable.get(count) === true;
+};
+
 /** Slot evidence on the lowest-ordinal matched path that reaches the hit's best lexical level. */
 const slotEvidence = (
   snapshot: StructuredScopeSnapshot,
@@ -1103,6 +1144,16 @@ const hitOf = (
   };
   if (prefix) {
     hit.codePrefix = true;
+  } else if (
+    ranked.matched.some(
+      ({ leafBits, member, textLevel }) =>
+        textLevel !== null &&
+        member.lexemes !== null &&
+        codes.some(({ ordinal }) => ordinal !== null && ordinal !== member.ordinal) &&
+        structuredMemberContributesText(compiled, leafBits, member.lexemes, member.roleSpans),
+    )
+  ) {
+    hit.hasCompetingMemberText = true;
   }
   if (occurrences !== undefined && codes.length > 0) {
     hit.codeOccurrence = codeOccurrence(occurrences, codes);

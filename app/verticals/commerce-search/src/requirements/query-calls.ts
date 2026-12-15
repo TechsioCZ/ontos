@@ -7,6 +7,7 @@ import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 
 type DiscoveryQueryEntrypointKey = `commerce.search.api.${
+  | 'guest-preview'
   | 'storefront-product-search'
   | 'storefront-search'
   | 'storefront-search-suggestions'}`;

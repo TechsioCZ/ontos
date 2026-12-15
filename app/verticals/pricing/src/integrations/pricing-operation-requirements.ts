@@ -21,6 +21,15 @@ export const currentPricingDecisionRequirements = {
   quantityBasis: 'commerce.pricing.requirement.current-pricing-decision-quantity-basis',
 } as const;
 
+export const currentPricingAlternativesRequirements = {
+  assignedGroupCompatibility: 'commerce.pricing.requirement.current-pricing-alternatives-assigned-group-compatibility',
+  marketFinalFence: 'commerce.pricing.requirement.current-pricing-alternatives-market-final-fence',
+  profilePriceGroup: 'commerce.pricing.requirement.current-pricing-alternatives-profile-price-group',
+  purchaseContext: 'commerce.pricing.requirement.current-pricing-alternatives-purchase-context',
+  purposeEquivalence: 'commerce.pricing.requirement.current-pricing-alternatives-purpose-equivalence',
+  quantityBasis: 'commerce.pricing.requirement.current-pricing-alternatives-quantity-basis',
+} as const;
+
 /** Fixed by the genuine Action factory, independently from the Read's requirements. */
 export const manageQuotationRequirements = {
   assignedGroupCompatibility: 'commerce.pricing.requirement.manage-quotation-assigned-group-compatibility',
@@ -32,6 +41,7 @@ export const manageQuotationRequirements = {
 } as const;
 
 export type PricingWholeEvaluationRequirements =
+  | typeof currentPricingAlternativesRequirements
   | typeof currentPricingDecisionRequirements
   | typeof manageQuotationRequirements;
 

@@ -58,6 +58,7 @@ import {
 } from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
+import { previewKeysLayer } from './preview-keys.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -70,6 +71,7 @@ import {
 // <generated-governed-http-handler-imports>
 import { activateStorefrontSearchConfigurationActionApiLive } from './activate-storefront-search-configuration-action-server.ts';
 import { activateTenantSearchConfigurationActionApiLive } from './activate-tenant-search-configuration-action-server.ts';
+import { guestPreviewReadApiLive } from './guest-preview-read-server.ts';
 import { requestSearchProjectionWorkActionApiLive } from './request-search-projection-work-action-server.ts';
 import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
 import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
@@ -79,6 +81,7 @@ import { searchConfigurationCapabilitiesReadApiLive } from './search-configurati
 import { searchConfigurationCurrentReadApiLive } from './search-configuration-current-read-server.ts';
 import { searchConfigurationRevisionsReadApiLive } from './search-configuration-revisions-read-server.ts';
 import { searchProjectionStatusReadApiLive } from './search-projection-status-read-server.ts';
+import { staffPreviewAuthorizeReadApiLive } from './staff-preview-authorize-read-server.ts';
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
@@ -250,6 +253,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     // <generated-governed-http-handler-layers>
     activateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    guestPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     requestSearchProjectionWorkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -259,6 +263,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     searchConfigurationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationRevisionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchProjectionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    staffPreviewAuthorizeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchSuggestionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -266,6 +271,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),
+    Layer.provide(previewKeysLayer),
     Layer.provide(
       commerceSearchHttpCapabilities.pipe(
         Layer.provide(

@@ -46,6 +46,7 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
+import { structuredMemberContributesText } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -236,6 +237,8 @@ const DetailsRowSchema = Schema.Struct({
   matchedMembers: Schema.Array(Schema.String),
   members: Schema.Array(
     Schema.Struct({
+      bits: Schema.Array(Schema.Boolean),
+      key: Schema.OptionFromNullOr(Schema.String),
       ordinal: Schema.Number,
       spans: Schema.Array(Schema.Number),
       vectors: Schema.Array(VectorRowSchema),
@@ -633,6 +636,21 @@ const structuredHit = (
   const evidence = hitEvidenceOf(context, row.hidden, details);
   if (evidence === undefined) {
     return Effect.fail(structuredUnavailable());
+  }
+  if (
+    !details.codePrefix &&
+    details.members.some(({ bits, key, ordinal }) => {
+      const member = evidence.members.get(ordinal);
+      return (
+        member !== undefined &&
+        Option.isSome(key) &&
+        bits.length > 0 &&
+        hit.codeMatches.some((code) => code.member !== undefined && code.member !== key.value) &&
+        structuredMemberContributesText(compiled, bits, member.vector, member.spans)
+      );
+    })
+  ) {
+    hit.hasCompetingMemberText = true;
   }
   if (evidence.occurrences !== undefined && hit.codeMatches.length > 0) {
     hit.codeOccurrence = decideCoreSearchOccurrences(
