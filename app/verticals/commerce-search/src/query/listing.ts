@@ -138,8 +138,11 @@ export const assembleProducts: (
       observation.page.hits,
       (hit) => {
         const { reasons, undisclosed } = publicReasons(hit, slots);
-        // Under broad compatibility an exact-code witness can be outside the filtered member set.
-        const competingMember = hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
+        // Broad code matching admits sibling paths. Only an attribute filter makes them filter witnesses;
+        // competing text and code witnesses are checked separately by discoveryExactTarget.
+        const competingMember =
+          observation.hasAttributeFilters &&
+          hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
         const exactTarget = undisclosed || competingMember ? undefined : discoveryExactTarget(reasons);
         const product = {
           identity: { kind: 'product', productRef: hit.document.ref },

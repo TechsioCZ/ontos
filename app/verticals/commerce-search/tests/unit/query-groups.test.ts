@@ -184,7 +184,7 @@ const packageLevel = { contentRevision: 3, definitionRef: packageLevelRef };
 const packageSku = 'PACK-12';
 const packageGtin = '4006381333931';
 
-const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'long-sku', 'lookup']);
+const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'long-sku', 'lookup', 'sibling-text']);
 type CodeScenario = typeof CodeScenarioSchema.Type;
 /** 129 code points in one token: one more than Core prepares lexically, well inside the Catalog SKU domain. */
 const longSku = `SKU-${'7'.repeat(125)}`;
@@ -196,7 +196,8 @@ const memberCodes = (
   codeScenario: CodeScenario | undefined,
 ) => {
   if (memberIndex === 0) {
-    const currentSku = codeScenario === 'long-sku' ? longSku : 'RED-01';
+    const shortSku = codeScenario === 'sibling-text' ? 'BLUE' : 'RED-01';
+    const currentSku = codeScenario === 'long-sku' ? longSku : shortSku;
     return [
       {
         _tag: 'CURRENT_SKU',
@@ -1445,6 +1446,53 @@ describe('commerce discovery groups', () => {
       // A nonmatching code of the same length is a released, verified zero, never a match of everything.
       const other = yield* run(`SKU-${'8'.repeat(125)}`);
       expect(other).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
+    }),
+  );
+
+  it.effect('keeps an unfiltered exact SKU on its Variant across broad listing, Full Search and suggestions', () =>
+    Effect.gen(function* checkBroadNavigation() {
+      const { context, listingOptions, options, provide } = yield* fixture({
+        patch: { ...disabledOptions, variantPolicy: 'BROAD_PRODUCT' },
+        withVariants: true,
+      });
+      const request = { languageTag, query: 'RED-01' };
+      const hits = [
+        {
+          exactTarget: publicRedTarget,
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+          title: 'Table 0',
+        },
+      ];
+      const page = yield* provide(runProductListing(request, listingOptions, context));
+      expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual(hits);
+      const full = yield* provide(runFullSearch(request, options, context));
+      expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+      expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+        groups: [{ group: 'PRODUCTS', hits }],
+        state: 'suggestions',
+      });
+    }),
+  );
+
+  it.effect('withholds the broad target when the SKU also matches text on an undisclosed sibling Variant', () =>
+    Effect.gen(function* checkSiblingText() {
+      const { context, listingOptions, provide } = yield* fixture({
+        codeScenario: 'sibling-text',
+        patch: { variantPolicy: 'BROAD_PRODUCT' },
+        withVariants: true,
+      });
+      const page = yield* provide(runProductListing({ languageTag, query: 'BLUE' }, listingOptions, context));
+      expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual([
+        {
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [
+            { field: 'VARIANT_AXIS_VALUE', kind: 'text', level: 'member', mechanism: 'direct' },
+            { codeKind: 'sku', kind: 'current_code', target: publicRedTarget },
+          ],
+          title: 'Table 0',
+        },
+      ]);
     }),
   );
 

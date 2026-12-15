@@ -385,10 +385,14 @@ export const copyConfiguration = (configuration: EffectiveSearchConfiguration): 
   return Object.freeze(copy);
 };
 
+const hasAttributeFilters = (intent: BuildCoreQueryInput['intent']) =>
+  intent.kind === 'listing' && (intent.filters?.attributes?.length ?? 0) > 0;
+
 interface VerifiedPageObservation {
   readonly completeInput?: CompleteInput;
   readonly continuation: boolean;
   readonly evidence: DiscoveryReleaseEvidence;
+  readonly hasAttributeFilters: boolean;
   readonly identity: DiscoveryReleaseIdentity;
   readonly isAdmittedScope: (scope: OperationalScope) => boolean;
   readonly page: CoreSearchStructuredPage;
@@ -1142,6 +1146,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   const observation = {
     continuation,
     evidence,
+    hasAttributeFilters: hasAttributeFilters(intent),
     identity,
     isAdmittedScope: (candidate: OperationalScope) => candidate === scope,
     page: released.page,
