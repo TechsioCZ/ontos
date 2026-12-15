@@ -185,26 +185,16 @@ const answerOf = <A, I>(
   );
 };
 
-/** Every hit one caller's full search answers for one query, following `next` up to PROBE_PAGES pages. */
-const staffHits = (target: CapacityTarget, session: StaffSession, query: string) =>
-  Effect.gen(function* hits() {
-    const found: Hit[] = [];
-    let cursor: Option.Option<string> = Option.none();
-    let page = 0;
-    do {
-      const body = { compositionRevision: session.compositionRevision, query };
-      const request = HttpClientRequest.post(new URL(`${SHELL_API}/shell/search`, target.origin).toString()).pipe(
-        HttpClientRequest.bodyJsonUnsafe(
-          Option.match(cursor, { onNone: () => body, onSome: (next) => ({ ...body, cursor: next }) }),
-        ),
-      );
-      const answer = yield* answerOf(target, session.client, request, OntosSearchResponseSchema);
-      found.push(...answer.results);
-      cursor = Option.fromUndefinedOr(answer.next);
-      page += 1;
-    } while (Option.isSome(cursor) && page < PROBE_PAGES);
-    return found;
-  });
+type OwnerPage = (query: string, cursor: string | undefined) => Effect.Effect<OntosSearchResponse, CapacityTargetError>;
+
+const ownerPage =
+  (target: CapacityTarget, session: StaffSession): OwnerPage =>
+  (query, cursor) => {
+    const request = HttpClientRequest.post(new URL(`${SHELL_API}/shell/search`, target.origin).toString()).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ compositionRevision: session.compositionRevision, cursor, query }),
+    );
+    return answerOf(target, session.client, request, OntosSearchResponseSchema);
+  };
 
 /** Every question is asked once at rest; the ones the deployment already fails are counted by what they got. */
 /** An at-rest failure as the manifest names it: its kind and what the oracle or the refusal said. */
@@ -336,6 +326,52 @@ export const staffOracle = (proof: StaffProof, accounts: readonly StaffAccount[]
     return { questions, staffUnits: byUnit.size, units: [...byUnit.keys()].toSorted() };
   });
 
+// The oracle has verified owner access to every receipt. Search only determines the Shell destination.
+export const operatorOpens = (proof: StaffProof, seed: number, ownerKey: string, read: OwnerPage) =>
+  Effect.gen(function* discoverOpens() {
+    const opened: CapacityQuestionJson[] = [];
+    const records = sample(proof.records, seed + 1, 6, ({ ref }) => refKey(ref));
+    const byQuery = Map.groupBy(records, ({ terms }) => terms[0].query);
+    for (const [query, candidates] of byQuery) {
+      const views = new Set<string>();
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const answer = yield* read(query, cursor);
+        if (answer.partial) {
+          return yield* new CapacityTargetError({ reason: 'operator discovery returned partial results' });
+        }
+        for (const hit of answer.results) {
+          if (hit.opens?.kind === 'record-view') {
+            views.add(refKey(hit.ref));
+          }
+        }
+        cursor = answer.next;
+        pages += 1;
+      } while (cursor !== undefined && pages < PROBE_PAGES);
+      if (cursor !== undefined) {
+        return yield* new CapacityTargetError({ reason: 'operator discovery exceeded its page limit' });
+      }
+      for (const { ref } of candidates) {
+        if (!views.has(refKey(ref))) {
+          continue;
+        }
+        opened.push({
+          account: ownerKey,
+          class: OPERATOR,
+          cohort: ORDINARY,
+          id: questionIdOf('operator.open-hit', unitOf(ref).replaceAll('/', '-'), String(opened.length)),
+          operation: { kind: 'open-hit', ref: bareRef(ref) },
+        });
+      }
+    }
+    const unmeasured =
+      opened.length === 0
+        ? [{ gate: 'operator.open-hit', reason: 'No sampled owner receipt matched a Shell record view.' }]
+        : [];
+    return { opened, unmeasured };
+  });
+
 const staffQuestions = (
   options: LiveOptions,
   target: CapacityTarget,
@@ -351,24 +387,11 @@ const staffQuestions = (
       options.perUnit,
     );
     const ownerKey = owner.account.key;
-    const titled = new Map<string, Hit & { readonly title: string }>();
-    for (const probe of PROBES) {
-      for (const hit of yield* staffHits(target, owner.session, probe)) {
-        if (hit.title !== undefined && hit.title.trim().length >= 3) {
-          titled.set(refKey(hit.ref), { ...hit, title: hit.title });
-        }
-      }
-    }
-    // Only a record whose owner opens it in the Shell's record view has a Shell resource read to open.
-    const recordViews = [...titled.values()].filter(({ opens }) => opens?.kind === 'record-view');
-    const opened = sample(recordViews, options.seed + 1, 6, ({ ref }) => ref.resourceId).map(
-      (hit, index): CapacityQuestionJson => ({
-        account: ownerKey,
-        class: OPERATOR,
-        cohort: ORDINARY,
-        id: questionIdOf('operator.open-hit', unitOf(hit.ref).replaceAll('/', '-'), String(index)),
-        operation: { kind: 'open-hit', ref: bareRef(hit.ref) },
-      }),
+    const { opened, unmeasured } = yield* operatorOpens(
+      proof,
+      options.seed,
+      ownerKey,
+      ownerPage(target, owner.session),
     );
     const searchOperator: readonly CapacityQuestionJson[] = [
       {
@@ -389,6 +412,7 @@ const staffQuestions = (
     return {
       ...oracle,
       questions: [...oracle.questions, ...opened, ...searchOperator],
+      unmeasured,
     };
   });
 
@@ -616,6 +640,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     variants: 0,
   };
   const unmeasured = [
+    ...staff.unmeasured,
     {
       gate: '1,000-Variant Product, 4,000 codes and deep Category chains',
       reason:
