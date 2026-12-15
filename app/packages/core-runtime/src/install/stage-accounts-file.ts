@@ -118,6 +118,7 @@ const StageTenantSchema = Schema.Struct({
   accounts: Schema.NonEmptyArray(StageAccountSchema),
   defaultLocale: TrimmedNonEmptyString,
   displayName: TrimmedNonEmptyString,
+  installDeployedModules: Schema.optionalKey(Schema.Boolean),
   legalEntity: Schema.Struct({
     legalEntityId: LegalEntityIdSchema,
     legalName: TrimmedNonEmptyString,
