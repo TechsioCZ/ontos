@@ -8,6 +8,7 @@ import type { CoreTransaction } from '../../../db/types.ts';
 import type { AssignmentIncarnationId, CatalogSnapshotId } from '../../ids.ts';
 import type { GrantorCover } from '../authority.ts';
 import type { AccessChangeDecision, AccessChangeItem, CatalogSnapshot, Cell, Role, RoleRevision } from '../../model.ts';
+import { DecisionSelectionSchema } from '../adoption.ts';
 import type { AdoptionPlan, DeclinePlan } from '../adoption.ts';
 import type { ChangeItemPlan } from '../items.ts';
 import type { RoleCellEdit, RoleWithRevision } from '../role-edits.ts';
@@ -22,6 +23,8 @@ import type { AccessChangesStoreError } from './errors/index.ts';
 export const DecisionReceiptSchema = Schema.Struct({
   catalogSnapshotId: CatalogSnapshotIdSchema,
   decisionIds: Schema.Array(AccessChangeDecisionIdSchema),
+  /** An adoption's selected Roles, apart from the revisions its decisions name. */
+  selections: Schema.optionalKey(Schema.Array(DecisionSelectionSchema)),
   skipped: Schema.Array(UndoSkipSchema),
 });
 export type DecisionReceipt = typeof DecisionReceiptSchema.Type;

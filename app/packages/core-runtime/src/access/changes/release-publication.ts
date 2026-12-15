@@ -14,8 +14,8 @@ import { stableUuid } from '../catalog/stable-id.ts';
 import { withOptional } from '../decision/optional.ts';
 import { owedReleases, requireCompleteHandoff } from './handoff.ts';
 import type { CatalogSnapshotId, RoleId } from '../ids.ts';
-import type { AccessChangeItem, CatalogSnapshot } from '../model.ts';
-import { diffCatalogSnapshots, lineageParents } from './catalog-diff.ts';
+import type { AccessChangeItem, CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
+import { diffCatalogSnapshots, lineageParents, sameCatalogEffect } from './catalog-diff.ts';
 import type { CatalogChangeDraft } from './catalog-diff.ts';
 import { blueprintChangeItems, changeItemIdentityKey, planChangeItems } from './items.ts';
 import type { AccessChangesStoreError } from './persistence/errors/index.ts';
@@ -48,14 +48,27 @@ export interface PublishAccessReleaseInput {
    * What to do with a build that is not a plain successor. `refuse` (the default) fails when the
    * declarations equal a superseded release, which a run from an older build also produces. `keep`
    * leaves the current release in place, and only records the items still owed, for a build that does not
-   * declare everything the current release does or that equals a superseded release; what such a build adds
-   * is reported as `unpublished`. `publish` rolls
+   * declare everything the current release does or that equals a superseded release; what such a build
+   * declares differently is reported as `unpublished` or `heldAtCurrent`. `publish` rolls
    * forward to equal content as a new successor.
    */
   readonly superseded?: 'keep' | 'publish' | 'refuse';
 }
 
+/** A page whose administration admission the build declares differently from the current release (O88). */
+export interface AdminAdmissionChange {
+  /** Whether the build admits a company administrator to the tenant administration surface by it. */
+  readonly admits: boolean;
+  readonly key: string;
+}
+
 export interface AccessReleaseReport {
+  /**
+   * Admissions the build opens or closes. They are served from the running build's declarations, so they
+   * are named for a kept release too, and most such pages belong to no installed module, so no tenant is
+   * offered an item. An entry the current release recorded no admission for is not listed.
+   */
+  readonly adminAdmissionChanges: readonly AdminAdmissionChange[];
   /** The current release after the run; absent while no tenant has been bootstrapped. */
   readonly catalogSnapshotId?: CatalogSnapshotId;
   /**
@@ -64,6 +77,11 @@ export interface AccessReleaseReport {
    * every revocation recorded but not projected until its roles are repaired.
    */
   readonly frozen: readonly { readonly issue: string; readonly tenantId: string }[];
+  /**
+   * Capabilities of a kept release that the build declares as an earlier release did, as a rollback does.
+   * The current release's declaration stays in force.
+   */
+  readonly heldAtCurrent: readonly string[];
   readonly incompleteTenants: readonly string[];
   /** `publication_required` is only reported by a check: the build differs from the current release. */
   readonly outcome: 'kept_current' | 'no_release_yet' | 'publication_required' | 'published' | 'unchanged';
@@ -71,9 +89,9 @@ export interface AccessReleaseReport {
   readonly recordedItems: number;
   readonly tenants: number;
   /**
-   * Capabilities the build declares that the current release does not, when the current release was kept
-   * anyway because the build also lacks something released. They reach no tenant until an operator
-   * publishes without keeping.
+   * Capabilities a kept release does not serve as the build declares them: added ones, and existing ones
+   * whose declaration no release has published. They reach no tenant until an operator publishes without
+   * keeping.
    */
   readonly unpublished: readonly string[];
 }
@@ -98,10 +116,87 @@ const declaresEverythingOf = (current: CatalogSnapshot, built: CatalogSnapshot):
   return current.entries.every(({ key }) => covered.has(key));
 };
 
-/** The capabilities a build declares that a release does not. */
-const additionsOf = (current: CatalogSnapshot, built: CatalogSnapshot): readonly string[] => {
-  const released = new Set(current.entries.map(({ key }) => key));
-  return built.entries.flatMap(({ key }) => (released.has(key) ? [] : [key])).toSorted();
+/**
+ * The built entries as a release could have stored them: without each fact its entry of the same key does
+ * not record. A release stored before a fact existed says nothing about it, so only this way can its
+ * declarations equal a build that records it.
+ */
+const asRecordedBy = (
+  release: CatalogSnapshot,
+  built: readonly CatalogSnapshotEntry[],
+): readonly CatalogSnapshotEntry[] => {
+  const stored = new Map(release.entries.map((entry) => [entry.key, entry]));
+  return built.map(({ admitsAdminSurface, searchAliasesRecorded, ...declared }) => {
+    const earlier = stored.get(declared.key);
+    return withOptional(
+      withOptional(
+        declared,
+        'admitsAdminSurface',
+        earlier?.admitsAdminSurface === undefined ? undefined : admitsAdminSurface,
+      ),
+      'searchAliasesRecorded',
+      earlier?.searchAliasesRecorded === undefined ? undefined : searchAliasesRecorded,
+    );
+  });
+};
+
+const declaresTheSame = (release: CatalogSnapshot, built: CatalogSnapshot): boolean =>
+  catalogReleaseDigest(release.entries) === catalogReleaseDigest(asRecordedBy(release, built.entries));
+
+const adminAdmissionChanges = (current: CatalogSnapshot, built: CatalogSnapshot): readonly AdminAdmissionChange[] => {
+  const released = new Map(current.entries.map((entry) => [entry.key, entry]));
+  const declared = new Map(built.entries.map((entry) => [entry.key, entry]));
+  return [...new Set([...released.keys(), ...declared.keys()])].toSorted().flatMap((key) => {
+    const before = released.get(key);
+    const unrecorded = before?.kind === 'admin' && before.admitsAdminSurface === undefined;
+    const admits = declared.get(key)?.admitsAdminSurface === true;
+    return unrecorded || admits === (before?.admitsAdminSurface === true) ? [] : [{ admits, key }];
+  });
+};
+
+/**
+ * Whether an earlier release is silent about an administration admission in which the current release and
+ * the build differ. Such a release is no proof that the build's answer was ever published.
+ */
+const silentOnAdmission = (
+  release: CatalogSnapshot,
+  current: CatalogSnapshot,
+  built: readonly CatalogSnapshotEntry[],
+): boolean => {
+  const serving = new Map(current.entries.map((entry) => [entry.key, entry]));
+  const stored = new Map(release.entries.map((entry) => [entry.key, entry]));
+  return built.some(({ admitsAdminSurface, key }) => {
+    const recorded = serving.get(key)?.admitsAdminSurface;
+    return (
+      recorded !== undefined && recorded !== admitsAdminSurface && stored.get(key)?.admitsAdminSurface === undefined
+    );
+  });
+};
+
+/** What keeping the current release leaves different from the capabilities a build declares. */
+const keptRelease = (releases: readonly CatalogSnapshot[], current: CatalogSnapshot, built: CatalogSnapshot) => {
+  const serving = new Map(current.entries.map((entry) => [entry.key, entry]));
+  const heldAtCurrent: string[] = [];
+  const unpublished: string[] = [];
+  for (const entry of built.entries) {
+    const kept = serving.get(entry.key);
+    if (kept !== undefined && sameCatalogEffect(kept, entry)) {
+      continue;
+    }
+    const rolledBack =
+      kept !== undefined &&
+      releases.some(
+        (release) =>
+          !silentOnAdmission(release, current, [entry]) &&
+          release.entries.some((earlier) => sameCatalogEffect(earlier, entry)),
+      );
+    (rolledBack ? heldAtCurrent : unpublished).push(entry.key);
+  }
+  return {
+    heldAtCurrent: heldAtCurrent.toSorted(),
+    outcome: 'kept_current',
+    unpublished: unpublished.toSorted(),
+  } as const;
 };
 
 /** The successor the build calls for, or why there is none. */
@@ -119,30 +214,45 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   }
   const content = catalogReleaseDigest(built.success.entries);
   if (catalogReleaseDigest(current.entries) === content) {
-    return { outcome: 'unchanged', unpublished: [] } as const;
+    return { adminAdmissionChanges: [], heldAtCurrent: [], outcome: 'unchanged', unpublished: [] } as const;
   }
+  const admissions = adminAdmissionChanges(current, built.success);
   // A run that keeps what is released never takes a capability away, so a build that lacks something
-  // released is not published; what it adds is reported, because it reaches no tenant this way.
+  // released is not published; what it declares differently is reported, because it reaches no tenant this way.
   if (input.superseded === 'keep' && !declaresEverythingOf(current, built.success)) {
-    return { outcome: 'kept_current', unpublished: additionsOf(current, built.success) } as const;
+    return { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions };
   }
-  const superseded = releases.some((release) => catalogReleaseDigest(release.entries) === content);
+  // A build that only records facts the current release lacks supersedes nothing earlier.
+  const superseded =
+    !declaresTheSame(current, built.success) &&
+    releases.some(
+      (release) =>
+        !silentOnAdmission(release, current, built.success.entries) && declaresTheSame(release, built.success),
+    );
   if (superseded && input.superseded !== 'publish') {
     return input.superseded === 'keep'
-      ? ({ outcome: 'kept_current', unpublished: additionsOf(current, built.success) } as const)
+      ? { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions }
       : yield* releaseRefusal(
           'access_catalog_release_superseded',
           `these declarations equal a release that ${current.id} superseded; publish them again explicitly`,
         );
   }
-  const digest = superseded ? catalogReleaseDigest(built.success.entries, current.digest) : content;
+  // Content released before needs an identity of its own.
+  const released = releases.some((release) => catalogReleaseDigest(release.entries) === content);
+  const digest = released ? catalogReleaseDigest(built.success.entries, current.digest) : content;
   const successor: CatalogSnapshot = { ...built.success, digest, id: catalogReleaseId(digest) };
   // A release whose changes cannot be listed is never published.
   const changes = diffCatalogSnapshots(current, successor);
   if (Result.isFailure(changes)) {
     return yield* changesRefusal(changes.failure);
   }
-  return { outcome: 'published', successor, unpublished: [] } as const;
+  return {
+    adminAdmissionChanges: admissions,
+    heldAtCurrent: [],
+    outcome: 'published',
+    successor,
+    unpublished: [],
+  } as const;
 });
 
 interface TenantItemsRequest {
@@ -267,7 +377,9 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const current = releases.at(-1);
     if (current === undefined) {
       const empty: AccessReleaseReport = {
+        adminAdmissionChanges: [],
         frozen: [],
+        heldAtCurrent: [],
         incompleteTenants: [],
         outcome: 'no_release_yet',
         recordedItems: 0,
@@ -309,8 +421,10 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
         { concurrency: 1 },
       );
       const checked: AccessReleaseReport = {
+        adminAdmissionChanges: planned.adminAdmissionChanges,
         catalogSnapshotId: current.id,
         frozen,
+        heldAtCurrent: planned.heldAtCurrent,
         incompleteTenants: tenantIds.filter((_, index) => {
           const result = pending[index];
           return result === undefined || Result.isFailure(result);
@@ -371,8 +485,10 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       { concurrency: 1 },
     );
     const report: AccessReleaseReport = {
+      adminAdmissionChanges: planned.adminAdmissionChanges,
       catalogSnapshotId: head.id,
       frozen,
+      heldAtCurrent: planned.heldAtCurrent,
       incompleteTenants: recipients.filter((_, index) => {
         const result = recorded[index];
         return result === undefined || Result.isFailure(result);

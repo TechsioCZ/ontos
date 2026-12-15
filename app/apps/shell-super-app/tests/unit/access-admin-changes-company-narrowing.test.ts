@@ -15,6 +15,7 @@ import type { AccessDecision } from '@app/core-runtime/access/decision/contract'
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
 import { AccessDecisionGate, listManyOverList } from '@app/core-runtime/access/enforcement';
 import {
+  AccessChangeBatchIdSchema,
   AccessChangeDecisionIdSchema,
   AccessChangeItemIdSchema,
   AssignmentIncarnationIdSchema,
@@ -147,6 +148,7 @@ const item = (id: typeof TENANT_ITEM, roleIds: readonly (typeof TENANT_ROLE)[]):
   risk: 'routine',
   status: 'pending',
   suggestedRoleIds: roleIds,
+  unchangeableRoleIds: [],
   widens: true,
 });
 
@@ -197,7 +199,12 @@ const receipt = () =>
     tenantId: TENANT,
   });
 
-const scriptedCommands = (options: { readonly preview?: Partial<AccessChangesPreview> } = {}) => {
+interface Scripted {
+  readonly preview?: Partial<AccessChangesPreview>;
+  readonly read?: Partial<AccessChangesView>;
+}
+
+const scriptedCommands = (options: Scripted = {}) => {
   const calls = { adopt: 0, decline: 0, preview: 0, undo: 0 };
   const service: AccessChangesCommandsService = {
     adopt: () => {
@@ -212,7 +219,7 @@ const scriptedCommands = (options: { readonly preview?: Partial<AccessChangesPre
       calls.preview += 1;
       return Effect.succeed(previewOf(input.itemIds, options.preview));
     },
-    read: () => Effect.succeed(view()),
+    read: () => Effect.succeed({ ...view(), ...options.read }),
     readRelease: () => Effect.succeed(Option.none()),
     roleNames: () => Effect.succeed(new Map()),
     undo: () => {
@@ -294,7 +301,7 @@ const MANAGER: Script = {
   tenant: { [DECIDE]: 'allow', [LIST]: 'allow', [PREVIEW]: 'allow' },
 };
 
-const fixture = (script: Script = MANAGER, options: { readonly preview?: Partial<AccessChangesPreview> } = {}) => {
+const fixture = (script: Script = MANAGER, options: Scripted = {}) => {
   const commands = scriptedCommands(options);
   const gate = gateOf(script);
   const bff = makeAccessChangesBff(
@@ -359,6 +366,44 @@ it.effect('lists only the roles and items whose companies admitted the list, bef
     expect(first.nextCursor).toBe('1');
     expect(second.nextCursor).toBeNull();
     expect(sorted([...first.items, ...second.items].map(({ id }) => id))).toEqual(sorted([TENANT_ITEM, A_ITEM]));
+  }),
+);
+
+it.effect('withholds an item whose recorded selection only acknowledged company B’s Role', () =>
+  Effect.gen(function* acknowledgedRoleStaysHidden() {
+    const decisionId = decode(AccessChangeDecisionIdSchema)(uuid(71));
+    const { bff } = fixture(MANAGER, {
+      read: {
+        decisions: [
+          {
+            batchId: decode(AccessChangeBatchIdSchema)(uuid(72)),
+            decidedAt: instant(3),
+            decidedBy: PERSON,
+            decision: 'adopt',
+            id: decisionId,
+            itemId: A_ITEM,
+            roleRevisionIds: [],
+            tenantId: TENANT,
+          },
+        ],
+        selectionsByDecision: new Map([[decisionId, { acknowledgedRoleIds: [B_ROLE], roleIds: [A_ROLE, B_ROLE] }]]),
+      },
+    });
+    const listed = yield* bff.list(headers(), { limit: 10 });
+    expect(listed.items.map(({ id }) => id)).toEqual([TENANT_ITEM]);
+    expectNothingOfCompanyB(JSON.stringify(listed));
+  }),
+);
+
+it.effect('names only the shown Roles as unchangeable, in the list and in a preview', () =>
+  Effect.gen(function* unchangeableRolesStayNarrowed() {
+    const offered = { ...item(A_ITEM, [A_ROLE]), unchangeableRoleIds: [A_ROLE, B_ROLE] };
+    const { bff } = fixture(MANAGER, { preview: { items: [offered] }, read: { items: [offered] } });
+    const listed = yield* bff.list(headers(), { limit: 10 });
+    const previewed = yield* bff.preview(headers(), previewPayload([A_ITEM]));
+    expect(listed.items.map(({ unchangeableRoleIds }) => unchangeableRoleIds)).toEqual([[A_ROLE]]);
+    expect(previewed.items.map(({ unchangeableRoleIds }) => unchangeableRoleIds)).toEqual([[A_ROLE]]);
+    expectNothingOfCompanyB(JSON.stringify([listed.items, previewed.items]));
   }),
 );
 

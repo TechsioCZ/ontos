@@ -3,7 +3,7 @@ import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContra
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { isPendingFieldGroup } from '@app/core-runtime/access/enforcement';
 import type {
-  ReleasedFieldPathsService,
+  ReleasedSearchPathsService,
   AccessDecisionService,
   ListAccessDimension,
   ListManyInput,
@@ -53,7 +53,16 @@ import type {
   InstalledModuleCatalogUnavailableError,
   ShellInstalledCatalog,
 } from '../modules/installed-module-catalog.ts';
-import { ontosSearchAdoption, releasedSearchGates } from './adoption.ts';
+import {
+  aliasContinuityProven,
+  listReadContinuityProven,
+  ontosSearchAdoption,
+  releasedSearchGates,
+  UNKNOWN_FIELD_PATHS,
+  UNISOLATED_FIELD_GATES,
+  UNKNOWN_LIST_READ,
+  UNRECORDED_SEARCH_ALIASES,
+} from './adoption.ts';
 import type {
   OntosSearchAdoption,
   OntosSearchAdoptionReport,
@@ -122,7 +131,7 @@ export interface OntosSearchAdmissionDependencies {
   readonly release: (
     catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
   ) => Effect.Effect<OntosSearchRelease, ShellProviderUnavailableError>;
-  readonly releasedFieldPaths: ReleasedFieldPathsService;
+  readonly releasedFieldPaths: ReleasedSearchPathsService;
 }
 
 /** The governed operation one discovery runs in: its trusted scope and its trusted operation time. */
@@ -470,6 +479,34 @@ const callerReportOf = ({ report }: VisibleReport): OntosSearchUnitReportInput =
   return shown;
 };
 
+/** One indexed unit under the released field history: searchable with its gates, or withheld and reported. */
+interface GovernedUnit {
+  readonly units: readonly OntosSearchReleaseUnit[];
+  readonly withheld: readonly VisibleReport[];
+}
+
+/**
+ * A unit whose released history cannot prove what governs its text. It is missing coverage, so a caller
+ * whose list access shows its records is told why, never answered as if there were nothing.
+ */
+const withheldUnit = (indexed: OntosSearchReleaseUnit, reason: string): GovernedUnit => {
+  const { carrier, moduleId, projectedDimensions, unit } = indexed;
+  const visibility: OntosSearchVisibility = {
+    accessDeclaration: carrier.accessDeclaration,
+    legalEntityScope: carrier.legalEntityScope,
+    projectedDimensions,
+  };
+  return {
+    units: [],
+    withheld: [
+      {
+        report: { moduleId, reason, resourceType: unit.resourceType, state: 'blocked', visibility },
+        visibility,
+      },
+    ],
+  };
+};
+
 /** What the one batched access decision admits: the authorized units and the caller's coverage reports. */
 interface UnitDecisions {
   readonly authorized: readonly CoreSearchStaffAuthorizedUnit[];
@@ -695,24 +732,54 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   // field gates in this admission's transaction, keeping the owner's fingerprint.
   const governed = yield* Effect.forEach(
     active,
-    (indexed) => {
+    (indexed): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> => {
       const { listRead } = indexed.registration;
       if (listRead === undefined) {
-        return Effect.succeed([]);
+        return Effect.succeed({ units: [], withheld: [] });
       }
-      return dependencies.releasedFieldPaths.governed(listRead.accessDeclaration.key, listRead.accessFieldGroups).pipe(
-        Effect.map((groups) => {
+      const { releasedFieldPaths } = dependencies;
+      const { key } = listRead.accessDeclaration;
+      const { moduleId, resourceType } = indexed.unit;
+      return Effect.all(
+        [
+          releasedFieldPaths.governed(key, listRead.accessFieldGroups),
+          releasedFieldPaths.otherReadGates({
+            lineage: listRead.accessDeclaration.lineage,
+            moduleId,
+            parentKey: key,
+            resourceType,
+          }),
+        ],
+        // Both read through the admission's one transaction.
+        { concurrency: 1 },
+      ).pipe(
+        Effect.map(([groups, others]): GovernedUnit => {
+          if (!aliasContinuityProven(listRead, groups)) {
+            return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
+          }
+          if (!listReadContinuityProven(listRead, groups, others)) {
+            return withheldUnit(indexed, UNKNOWN_LIST_READ);
+          }
           const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
-          return fieldGates === undefined ? [] : [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }];
+          return fieldGates === undefined
+            ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
+            : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
         }),
         Effect.catch((error) =>
-          error.unknownFieldMapping === true ? Effect.succeed([]) : Effect.fail(unavailable(error._tag)),
+          error.unknownFieldMapping === true
+            ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
+            : Effect.fail(unavailable(error._tag)),
         ),
       );
     },
     { concurrency: 1 },
   );
-  const { authorized, reports } = yield* decideUnits(dependencies.access, governed.flat(), activeReports, operation);
+  const { authorized, reports } = yield* decideUnits(
+    dependencies.access,
+    governed.flatMap(({ units }) => units),
+    [...activeReports, ...governed.flatMap(({ withheld }) => withheld)],
+    operation,
+  );
   if (authorized.length === 0) {
     return yield* noPopulation(reports);
   }

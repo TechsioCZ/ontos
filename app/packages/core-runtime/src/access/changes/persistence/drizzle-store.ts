@@ -1,4 +1,5 @@
 import type { StoredRoleCell } from '../../catalog/compatibility.ts';
+import type { AdoptionPlan } from '../adoption.ts';
 import type { AccessConfigureBasis } from '../authority.ts';
 import { configuredCell, releaseForCell } from '../../catalog/compatibility.ts';
 import { joinedTenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
@@ -737,6 +738,7 @@ interface DecisionBatch {
   readonly items: readonly AccessChangeItem[];
   readonly reconsideredItemIds?: readonly string[];
   readonly roleEdits: readonly RoleCellEdit[];
+  readonly selections?: AdoptionPlan['selections'];
   readonly skipped?: DecisionReceipt['skipped'];
 }
 
@@ -991,11 +993,12 @@ const writeDecisionBatchTransaction = Effect.fn('AccessChangesStore.writeDecisio
       { concurrency: 1, discard: true },
     );
     yield* requireDecisionAuthority(transaction, scope, batch.authority);
-    const receipt = {
+    const outcome = {
       catalogSnapshotId,
       decisionIds: batch.decisions.map(({ id }) => id),
       skipped: batch.skipped ?? [],
     };
+    const receipt = batch.selections === undefined ? outcome : { ...outcome, selections: batch.selections };
     yield* Effect.forEach(
       batch.decisions,
       (decision) => recordDecision(transaction, scope.tenantId, decision, decision.id === decided.id ? receipt : null),
@@ -1612,6 +1615,7 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
               items: plan.items,
               reconsideredItemIds: plan.reconsideredItemIds ?? [],
               roleEdits: plan.roleEdits,
+              selections: plan.selections,
             },
             'checkedHolders',
             plan.checkedHolders,

@@ -1,10 +1,14 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 
 import { RoleIdSchema } from '../ids.ts';
 import { recordSelectorOf } from '../decision/selector.ts';
 import type { CatalogSnapshotEntry, Cell } from '../model.ts';
 import { AccessModeSchema, AmountCeilingSchema, CellSchema, RecordSelectorSchema } from '../model.ts';
 import { cellOf } from './cells.ts';
+import { compareText } from './compare.ts';
 
 /**
  * What an adoption writes into one role. Either a person's choice of the supported modes and record
@@ -30,9 +34,40 @@ export const targetsCells = (entry: CatalogSnapshotEntry, target: AdoptionTarget
     ? target.cells
     : target.modes.map((mode) => cellOf(entry.key, mode, target.selector, target.amountCeiling));
 
-/** Adoption names the effect it grants; the same entry always produces the same label (D7c). */
-export const capabilityEffectLabel = (entry: CatalogSnapshotEntry): string =>
-  `${entry.key} [${entry.kind}/${entry.risk}]`;
+/** The wire bound of a named effect; a longer label is shortened and stays distinct by its digest. */
+const NAMED_EFFECT_BOUND = 500;
+const NAMED_EFFECT_DIGEST_LENGTH = 16;
+
+const listed = (values: readonly string[]): string => values.toSorted(compareText).join(', ');
+
+/**
+ * Adoption names the effect it grants: the whole permission surface the release publishes, because a
+ * changed meaning can keep the key, kind and risk (D7c, C1). The same entry always produces the same
+ * label.
+ */
+export const capabilityEffectLabel = (entry: CatalogSnapshotEntry): string => {
+  const facts = [
+    `modes: ${listed(entry.modes)}`,
+    `records: ${entry.selectors.length === 0 ? 'all' : listed(entry.selectors)}`,
+    entry.fields === undefined ? undefined : `fields: ${listed(entry.fields)}`,
+    entry.fieldClass === undefined ? undefined : `field class: ${entry.fieldClass}`,
+    entry.amountInput === undefined ? undefined : `amount: ${entry.amountInput}`,
+    entry.parentKey === undefined ? undefined : `parent: ${entry.parentKey}`,
+    `module: ${entry.moduleKey}`,
+    entry.meaningVersion === undefined ? undefined : `meaning: ${entry.meaningVersion}`,
+    entry.ephemeral === true ? 'ephemeral' : undefined,
+    entry.admitsAdminSurface === undefined
+      ? undefined
+      : `admin surface: ${entry.admitsAdminSurface ? 'admitted' : 'not admitted'}`,
+  ].filter((fact) => fact !== undefined);
+  const label = `${entry.key} [${entry.kind}/${entry.risk}] ${facts.join('; ')}`;
+  if (label.length <= NAMED_EFFECT_BOUND) {
+    return label;
+  }
+  const digest = Hex.encode(sha256(utf8ToBytes(label))).slice(0, NAMED_EFFECT_DIGEST_LENGTH);
+  const suffix = `… #${digest}`;
+  return `${label.slice(0, NAMED_EFFECT_BOUND - suffix.length)}${suffix}`;
+};
 
 /** Why one cell's mode or record scope does not fit a declaration, if it does not. */
 export const undeclaredCellIssue = (entry: CatalogSnapshotEntry, cell: Cell): string | null => {

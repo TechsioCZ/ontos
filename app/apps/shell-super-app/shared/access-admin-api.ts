@@ -184,6 +184,8 @@ export const AccessCatalogEntrySchema = Schema.Struct({
 });
 /** One declaration as a release published it: what an administrator compares before deciding. */
 export const AccessDeclarationFactsSchema = Schema.Struct({
+  /** Whether the admin page admits a company administrator to tenant administration; absent is unknown. */
+  admitsAdminSurface: Schema.optionalKey(Schema.Boolean),
   amountInput: Schema.optionalKey(text),
   capabilityKey: AccessCapabilityKeySchema,
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
@@ -578,6 +580,15 @@ export const AccessChangeHolderSchema = Schema.Struct({
   roleId: AccessRoleIdSchema,
 });
 export const AccessCellChangeSchema = Schema.Struct({ cell: AccessCellSchema, roleId: AccessRoleIdSchema });
+/** The Roles a decision was taken for, apart from the revisions it wrote; an acknowledged one changed nothing. */
+const changeSelectionFields = {
+  acknowledgedRoleIds: Schema.Array(AccessRoleIdSchema),
+  roleIds: Schema.NonEmptyArray(AccessRoleIdSchema),
+};
+export const AccessChangeSelectionSchema = Schema.Struct({
+  ...changeSelectionFields,
+  itemId: AccessChangeItemIdSchema,
+});
 /** batchEligible is computed by Core from the current release and the exact effect;
  * requiresIndividualDecision only names the risk tier and is NEVER a safe batch criterion. */
 export const AccessChangeSchema = Schema.Struct({
@@ -599,6 +610,7 @@ export const AccessChangeSchema = Schema.Struct({
         decision: Schema.Literals(['adopt', 'decline', 'undo']),
         id: AccessChangeDecisionIdSchema,
         roles: Schema.Array(Schema.Struct({ revisionId: AccessRoleRevisionIdSchema, roleId: AccessRoleIdSchema })),
+        selection: Schema.optionalKey(Schema.Struct(changeSelectionFields)),
       }),
     ),
   ),
@@ -612,6 +624,9 @@ export const AccessChangeSchema = Schema.Struct({
   risk: accessRisk,
   status: Schema.Literals(['pending', 'adopted', 'declined', 'undone']),
   suggestedRoleIds: Schema.Array(AccessRoleIdSchema),
+  /** The later release that changed the offered effect; such an offer can no longer be adopted, only declined. */
+  supersededByCatalogSnapshotId: Schema.optionalKey(AccessCatalogSnapshotIdSchema),
+  unchangeableRoleIds: Schema.Array(AccessRoleIdSchema),
   widens: Schema.Boolean,
 });
 export const ListAccessChangesResponseSchema = Schema.Struct({
@@ -664,6 +679,7 @@ export const PreviewAccessChangesResponseSchema = Schema.Struct({
       roleId: AccessRoleIdSchema,
     }),
   ),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const DecideAccessChangesPayloadSchema = Schema.Union([
@@ -687,6 +703,14 @@ export const DecideAccessChangesResponseSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
   decisionIds: Schema.Array(AccessChangeDecisionIdSchema),
   legalEntityId: AccessCompanyTargetSchema,
+  /** Present only when a decision the previous release committed was read back instead of written. */
+  recovery: Schema.optionalKey(
+    Schema.Struct({
+      recordedBy: Schema.Literal('previous_release'),
+      unproven: Schema.Array(Schema.Literals(['catalog_release', 'request_payload', 'skipped_cells'])),
+    }),
+  ),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const accessAdminChangesGroup = HttpApiGroup.make('accessAdminChanges')

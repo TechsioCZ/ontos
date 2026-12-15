@@ -71,6 +71,10 @@ const entryLine = (entry: CatalogSnapshotEntry, encoding: Encoding): string =>
     [...(entry.lineage?.renamedFrom ?? [])].toSorted(compareText).join(','),
     entry.lineage?.splitFrom ?? '',
     ...(entry.meaningVersion === undefined ? [] : [entry.meaningVersion]),
+    // Appended only when present, so a release stored before the fact existed keeps its digest. `=` is
+    // outside the meaning-version alphabet, so neither optional segment can read as the other.
+    ...(entry.searchAliasesRecorded === undefined ? [] : ['searchAliases=recorded']),
+    ...(entry.admitsAdminSurface === undefined ? [] : [`admitsAdminSurface=${entry.admitsAdminSurface}`]),
   ].join(FIELD_SEPARATOR);
 
 /** The canonical text of a release: what its digest is computed over, and nothing else. */
@@ -118,7 +122,12 @@ export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnap
   };
   return (
     matches('canonical') ||
-    (release.entries.every((entry) => entry.meaningVersion === undefined) &&
+    (release.entries.every(
+      (entry) =>
+        entry.meaningVersion === undefined &&
+        entry.searchAliasesRecorded === undefined &&
+        entry.admitsAdminSurface === undefined,
+    ) &&
       (matches('ordered') || (release.entries.every((entry) => entry.fields === undefined) && matches('beforeFields'))))
   );
 };
@@ -177,7 +186,16 @@ export const buildAccessCatalogRelease = (
       ),
     );
   }
-  const { entries } = published.success;
+  // A marked module's registrations were checked against its field read groups when its manifest was
+  // defined, so the release can attest that no Search alias of it lives outside those paths.
+  const unchecked = new Set<string>(
+    input.modules.flatMap(({ moduleId, searchAliasesRecorded }) => (searchAliasesRecorded === true ? [] : [moduleId])),
+  );
+  const entries = published.success.entries.map((entry) =>
+    entry.kind === 'field_read' && !unchecked.has(entry.moduleKey)
+      ? { ...entry, searchAliasesRecorded: true as const }
+      : entry,
+  );
   const digest = catalogReleaseDigest(entries);
   const snapshot = Schema.decodeResult(
     CatalogSnapshotSchema,

@@ -77,6 +77,13 @@ const declarationRows = (
     { label: 'amountInput', value: (facts) => facts.amountInput },
     { label: 'parentKey', value: (facts) => facts.parentKey },
     {
+      label: 'admitsAdminSurface',
+      value: (facts) =>
+        facts.admitsAdminSurface === undefined
+          ? undefined
+          : t(`shell.accessAdmin.changes.declaration.${facts.admitsAdminSurface ? 'yes' : 'no'}`),
+    },
+    {
       label: 'ephemeral',
       value: (facts) => (facts.ephemeral === true ? t('shell.accessAdmin.changes.declaration.yes') : undefined),
     },

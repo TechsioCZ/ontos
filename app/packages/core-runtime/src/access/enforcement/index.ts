@@ -108,7 +108,10 @@ export {
   makeReleasedFieldPaths,
   governedFieldGroups,
   isPendingFieldGroup,
+  hasUnrecordedSearchAliases,
   unknownReleasedFieldPaths,
 } from './released-field-paths.ts';
 export type { ReleasedFieldPathsService } from './released-field-paths.ts';
+export { makeReleasedSearchPaths, otherReadGates } from './released-search-paths.ts';
+export type { OtherReadGates, ReleasedSearchPathsService, SearchListRead } from './released-search-paths.ts';
 export { accessDecisionUnavailable } from '../decision/errors.ts';

@@ -1,6 +1,6 @@
 import { Match, Predicate, Result, Schema } from 'effect';
 
-import { AccessChangeItemIdSchema } from '../ids.ts';
+import { AccessChangeItemIdSchema, RoleIdSchema } from '../ids.ts';
 import type { CapabilityKey, PrincipalId, RoleId } from '../ids.ts';
 import type { AccessChangeItem, AccessRisk, Assignment, CatalogSnapshotEntry, Cell, Holder, Role } from '../model.ts';
 import { ACCESS_MODEL_PARSE_OPTIONS, AccessChangeDecisionSchema, AccessChangeItemSchema } from '../model.ts';
@@ -28,6 +28,7 @@ import {
 } from './preview.ts';
 import type { RoleCellEditDraft, RoleWithRevision } from './role-edits.ts';
 import {
+  cellContentKey,
   cellsOfCapability,
   findRole,
   planRoleCellEdit,
@@ -44,6 +45,17 @@ export const AdoptionSelectionSchema = Schema.Struct({
 });
 export type AdoptionSelection = typeof AdoptionSelectionSchema.Type;
 
+/**
+ * The Roles one item's decision was taken for, kept apart from the revisions it wrote. An
+ * acknowledged Role was selected and takes no cell change from this item.
+ */
+export const DecisionSelectionSchema = Schema.Struct({
+  acknowledgedRoleIds: Schema.Array(RoleIdSchema).check(Schema.isUnique()),
+  itemId: AccessChangeItemIdSchema,
+  roleIds: Schema.NonEmptyArray(RoleIdSchema).check(Schema.isUnique()),
+});
+export type DecisionSelection = typeof DecisionSelectionSchema.Type;
+
 export const AdoptionPlanSchema = Schema.Struct({
   authority: AccessConfigureBasisSchema,
   /** Present when a delegation authorized the plan: the grantor assignments covering its cells. */
@@ -55,6 +67,7 @@ export const AdoptionPlanSchema = Schema.Struct({
   preview: AdoptionPreviewSchema,
   reconsideredItemIds: Schema.optionalKey(Schema.Array(AccessChangeItemIdSchema)),
   roleEdits: Schema.Array(RoleCellEditSchema),
+  selections: Schema.Array(DecisionSelectionSchema),
 });
 export type AdoptionPlan = typeof AdoptionPlanSchema.Type;
 
@@ -391,6 +404,37 @@ const removalsFor = (
   return removals;
 };
 
+/** A confirmed new meaning renews the unchanged cells it names, so their old incarnations end. */
+const renewsMeaning = (request: AdoptionRequest, item: AccessChangeItem): boolean =>
+  item.kind === 'declaration_changed' || request.reintroducedKeys?.has(item.capabilityKey) === true;
+
+/** Whether this item changes nothing in a selected Role: the Role keeps exactly what it holds. */
+const onlyAcknowledges = (
+  request: AdoptionRequest,
+  { entry, item }: ResolvedSelection,
+  target: AdoptionTarget,
+): boolean => {
+  const role = findRole(request.roles, target.roleId);
+  if (role === undefined) {
+    return false;
+  }
+  if (entry === undefined) {
+    return cellsOfCapability(role, item.capabilityKey).length === 0;
+  }
+  const cells = targetsCells(entry, target);
+  const held = new Set(role.revision.cells.map(cellContentKey));
+  return renewsMeaning(request, item) ? cells.length === 0 : cells.every((cell) => held.has(cellContentKey(cell)));
+};
+
+const decisionSelections = (request: AdoptionRequest, resolved: readonly ResolvedSelection[]) =>
+  resolved.map((selection) => ({
+    acknowledgedRoleIds: selection.targets.flatMap((target) =>
+      onlyAcknowledges(request, selection, target) ? [target.roleId] : [],
+    ),
+    itemId: selection.item.id,
+    roleIds: selection.targets.map(({ roleId }) => roleId),
+  }));
+
 /**
  * Adoption is the only path that writes cells: one complete new cell set per role whose intent
  * actually changes, and no revision at all for a role that already covers every adopted cell (M1).
@@ -419,9 +463,7 @@ const planEdits = (
     }
     const additions = additionsByRole.get(roleId) ?? [];
     const removals = removalsFor(resolved, role, roleId);
-    const renew = resolved.some(
-      ({ item }) => item.kind === 'declaration_changed' || request.reintroducedKeys?.has(item.capabilityKey) === true,
-    );
+    const renew = resolved.some(({ item }) => renewsMeaning(request, item));
     if (renew || roleCellEditChanges(role, additions, removals)) {
       const targetRevisionId = request.newRevisionIds.get(roleId);
       if (targetRevisionId === undefined) {
@@ -571,6 +613,7 @@ export const planAdoption = (request: AdoptionRequest): Result.Result<AdoptionPl
           preview,
           reconsideredItemIds: resolved.flatMap(({ item }) => (item.status === 'declined' ? [item.id] : [])),
           roleEdits: edits.success,
+          selections: decisionSelections(request, resolved),
         },
         'grantorCover',
         Predicate.isTagged(request.authority, 'DelegatedManager')

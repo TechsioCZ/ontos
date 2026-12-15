@@ -3,6 +3,7 @@ import {
   readApprovedAccessCatalog,
 } from '../../packages/core-runtime/src/access/catalog/approval.ts';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -65,6 +66,7 @@ export const ${slug}Action = defineAction(
 
 const retainedOwner = 'zeta.core';
 const freshOwner = 'alpha.core';
+const shellOwner = 'shell-super-app';
 const ZETA_ACTION_SOURCE = actionSource(retainedOwner, 'zeta.core.thing.do', 'alpha');
 
 const modulesOf = (sources: readonly { readonly file: string; readonly source: string }[]) =>
@@ -305,7 +307,7 @@ it.effect('rejects a changed module caller even when the catalog key and declara
       Effect.gen(function* replaceCaller() {
         const location = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
         yield* Effect.promise(() => writeFile(location, original));
-        const shell = yield* accessCatalogOwnerPin(root, 'shell-super-app');
+        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
         const approved = yield* accessCatalogOwnerPin(root, freshOwner);
         const changed = original.replace('"commerce-order"', '"inventory"');
         expect(changed).not.toBe(original);
@@ -439,6 +441,9 @@ it.effect(
       const migrator = readFileSync(MIGRATOR_SCRIPT, 'utf-8');
       expect(migrator).not.toContain("--application-live'])");
       expect(migrator).toContain("'scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']");
+      // A passing check also covers a kept release and a still-approved predecessor, so it promises neither.
+      expect(migrator).not.toContain('no publication step is owed');
+      expect(migrator).toContain('passed for the approved Composition revision named above');
       const refused = spawnSync(process.execPath, [PUBLISH_SCRIPT], { encoding: 'utf-8' });
       expect(refused.status).not.toBe(0);
       expect(`${refused.stdout}${refused.stderr}`).toContain('--application-live');
@@ -457,6 +462,36 @@ it.effect(
 const writeInventory = (location: string, selected: readonly unknown[]) =>
   Effect.promise(() => writeFile(location, JSON.stringify({ modules: selected, schemaVersion: 1 })));
 
+it.effect('marks the scanned modules as alias checked and keeps the pins of retained declarations', () =>
+  Effect.gen(function* aliasRecordPins() {
+    const modules = yield* modulesOf([{ file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE }]);
+    expect(modules.map(({ searchAliasesRecorded }) => searchAliasesRecorded)).toEqual([true]);
+    expect(yield* renderAccessCatalogArtifact(modules)).toContain('"searchAliasesRecorded": true');
+    // What a build without the rule shipped: the same declarations, without the mark.
+    const retainedModules = modules.map(({ searchAliasesRecorded: _checked, ...module }) => module);
+    yield* withTempRoot((root) =>
+      Effect.gen(function* verifyRetained() {
+        const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+        yield* writeInventory(current, retainedModules);
+        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
+        const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
+        // The pin that build's contract carries, over exactly the bytes it was computed from.
+        expect(retained.accessCatalogSha256).toBe(
+          createHash('sha256')
+            .update(JSON.stringify({ modules: retainedModules, owner: retainedOwner }))
+            .digest('hex'),
+        );
+        const archive = path.join(root, 'topology', 'authorization-catalog');
+        yield* Effect.promise(() => mkdir(archive));
+        yield* writeInventory(path.join(archive, `${retained.accessCatalogSha256}.json`), retainedModules);
+        yield* writeInventory(current, modules);
+        const selected = yield* readApprovedAccessCatalog(root, [shell, retained]);
+        expect(selected).toEqual(retainedModules);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect('uses the approved owners and retained pins, refusing missing evidence before publication', () =>
   Effect.gen(function* selectiveRelease() {
     const modules = yield* modulesOf([
@@ -467,7 +502,7 @@ it.effect('uses the approved owners and retained pins, refusing missing evidence
       Effect.gen(function* verifySelection() {
         const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
         yield* writeInventory(current, modules);
-        const shell = yield* accessCatalogOwnerPin(root, 'shell-super-app');
+        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
         const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
         const fresh = yield* accessCatalogOwnerPin(root, freshOwner);
         const receipts = [shell, retained, fresh];
