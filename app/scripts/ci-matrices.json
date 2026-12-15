@@ -57,6 +57,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/commerce-search-discovery.test.mts",
         "root:scripts/integration/invitation-contact-authority.test.mts",
         "./verticals/pricing#3/4",
         "./verticals/commerce-order#1/2",

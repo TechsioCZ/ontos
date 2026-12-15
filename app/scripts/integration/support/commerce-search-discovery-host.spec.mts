@@ -1,0 +1,251 @@
+import { randomUUID } from 'node:crypto';
+
+import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
+import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
+import { sql } from 'drizzle-orm';
+import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { Base64 } from 'effect/encoding';
+import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http';
+import { HttpApiClient } from 'effect/http-api';
+
+import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { StorefrontClientTokenApi } from '../../../packages/shared-contracts/src/storefront-client-token.ts';
+import {
+  RequestSearchProjectionWorkPayloadSchema,
+  RequestSearchProjectionWorkResultSchema,
+} from '../../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
+import {
+  RegisterStorefrontApplicationPayloadSchema,
+  RegisterStorefrontApplicationResultSchema,
+} from '../../../verticals/storefront-registry/shared/actions/register-storefront-application.ts';
+import {
+  RegisterStorefrontClientBindingPayloadSchema,
+  RegisterStorefrontClientBindingResultSchema,
+} from '../../../verticals/storefront-registry/shared/actions/register-storefront-client-binding.ts';
+import {
+  executeRegisterStorefrontApplicationWithAuthorization,
+  executeRegisterStorefrontClientBindingWithAuthorization,
+} from '../../../verticals/storefront-registry/src/api/storefront-registry-client.ts';
+import { localStorefrontValues } from '../../local-environment-values.mts';
+import { seedDiscoveryCatalog } from './commerce-search-discovery-catalog.mts';
+import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryCatalogBasis, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
+import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
+import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
+import { runDiscoveryRunnerCycle } from './commerce-search-discovery-runner-cycle.mts';
+import {
+  buildProductOwner,
+  nativePorts,
+  publishedComposition,
+  publishedOwnerContracts,
+  startProductOwner,
+} from './symmy-c14-product-runtime.mts';
+
+const registry = 'storefront-registry';
+const search = 'commerce-search';
+const edge = 'commerce-storefront-api';
+const customerContext = 'commerce-customer-context';
+const owners = [registry, 'catalog', 'commerce-market-catalog', customerContext, 'assortment', search, edge] as const;
+type Owner = (typeof owners)[number];
+const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
+const { languageTag } = facts.intent;
+
+const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost() {
+  const ports = yield* nativePorts(owners);
+  const backends = Object.fromEntries([...ports].map(([owner, port]) => [owner, `http://127.0.0.1:${port}/`]));
+  const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(owners), backends);
+  const authority = yield* makeDiscoveryAuthority(snapshot);
+  const ownerBaseUrl = (owner: Owner) => `${backends[owner]}${owner}-api`;
+  const storefront = localStorefrontValues([]);
+  const contextSettings = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({
+      ONTOS_GUEST_SESSION_LIFETIME: Schema.String,
+      ONTOS_PURCHASING_CONTEXT_KEY: Schema.String,
+    }),
+  )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Customer Context settings')));
+  const edgeSettings = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({
+      ONTOS_STOREFRONT_CURSOR_KEY: Schema.String,
+      ONTOS_STOREFRONT_ROUTE_LIMITS: Schema.String,
+    }),
+  )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
+  const start = Effect.fnUntraced(function* start(owner: Owner) {
+    const contract = contracts.find(({ deployment }) => deployment.appId === owner);
+    const port = ports.get(owner);
+    const key = authority.credentials.get(owner);
+    if (contract === undefined || port === undefined || (owner !== registry && key === undefined)) {
+      return yield* Effect.fail(new Error(`Discovery fixture: incomplete deployment for ${owner}`));
+    }
+    const issuer =
+      key === undefined
+        ? authority.environment
+        : {
+            ...authority.environment,
+            ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(key),
+          };
+    const configured = owner === customerContext ? { ...issuer, ...contextSettings } : issuer;
+    const environment =
+      owner === edge
+        ? {
+            ...configured,
+            ...edgeSettings,
+            ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
+          }
+        : configured;
+    yield* startProductOwner({
+      artifacts: yield* buildProductOwner(contract),
+      contract,
+      environment,
+      port,
+      prefix: `/${owner}-api`,
+    });
+    return { buildMarker: contract.deployment.buildMarker, environment };
+  });
+  const worker = yield* start(search);
+  for (const owner of owners) {
+    if (owner !== search) {
+      yield* start(owner);
+    }
+  }
+  return { ...authority, ownerBaseUrl, worker };
+});
+type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
+
+const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* registerStorefront(host: Host) {
+  const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, storefront, tenantId } = host;
+  const authorization = Effect.gen(function* authorize() {
+    const bearer = yield* signBuyer(registry, false);
+    return [
+      Redacted.value(bearer),
+      randomUUID(),
+      { baseUrl: ownerBaseUrl(registry), compositionRevision, idempotencyKey: randomUUID() },
+    ] as const;
+  });
+  const reason = 'D24 Czech Guest discovery';
+  const application = yield* Schema.decodeEffect(RegisterStorefrontApplicationPayloadSchema)({
+    allowedChannels: ['B2C'],
+    allowedOrigins: [],
+    effectiveInterval: { effectiveFrom: DateTime.formatIso(yield* DateTime.now) },
+    lifecycle: 'ACTIVE',
+    reason,
+    storefrontAppId: randomUUID(),
+  });
+  const result = yield* runDiscoveryOwnerAction(
+    'register-storefront-application',
+    RegisterStorefrontApplicationResultSchema,
+    executeRegisterStorefrontApplicationWithAuthorization(application, ...(yield* authorization)),
+  );
+  if (!result.created || result.storefrontApplicationRef.tenantId !== tenantId) {
+    return yield* Effect.fail(new Error('Discovery fixture: unexpected Storefront registration'));
+  }
+  const { storefrontAppId } = application;
+  const storefrontRegistrationId = result.storefrontApplicationRef.resourceId;
+  const payload = yield* Schema.decodeEffect(RegisterStorefrontClientBindingPayloadSchema)({
+    clientPrincipalId: storefront.principalId,
+    reason,
+    sellingLegalEntityIds: [legalEntityId],
+    storefrontAppId,
+  });
+  const binding = yield* runDiscoveryOwnerAction(
+    'register-storefront-client-binding',
+    RegisterStorefrontClientBindingResultSchema,
+    executeRegisterStorefrontClientBindingWithAuthorization(payload, ...(yield* authorization)),
+  );
+  if (
+    !binding.created ||
+    binding.clientPrincipalId !== storefront.principalId ||
+    binding.storefrontApplicationRef.resourceId !== storefrontRegistrationId ||
+    binding.storefrontApplicationRef.tenantId !== tenantId
+  ) {
+    return yield* Effect.fail(new Error('Discovery fixture: unexpected Storefront Client binding'));
+  }
+  return { storefrontAppId, storefrontRegistrationId };
+});
+
+/** Catalog's published read, through the runtime role and a Tenant-scoped transaction, before Search sees the request. */
+const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* observe() {
+      yield* installOperationalScope(transaction, scope);
+      const [row] = yield* transaction.execute<{ readonly observation: Schema.Json }>(
+        sql`select ${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(null::bigint, null::uuid[]) as observation`,
+        'objects',
+      );
+      return yield* discoveryCatalogBasis(tenantId, row?.observation ?? null);
+    }),
+  );
+
+const verifyGuest = Effect.fn('Discovery.verifyGuest')(function* verifyGuest(
+  host: Host,
+  catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>,
+) {
+  const { storefrontClientToken } = yield* HttpApiClient.make(StorefrontClientTokenApi, {
+    baseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
+    transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader('x-forwarded-for', '203.0.113.7')),
+  });
+  const { principalId, secret } = host.storefront;
+  const basic = Base64.encode(`${principalId}:${Redacted.value(secret)}`);
+  const token = yield* storefrontClientToken
+    .issueStorefrontClientToken({
+      headers: { authorization: Redacted.make(`Basic ${basic}`) },
+      payload: { grant_type: 'client_credentials' },
+    })
+    .pipe(Effect.mapError(() => new Error('D24: Storefront Client token unavailable')));
+  const endpoint = `${host.ownerBaseUrl(edge)}/storefront/v1/product-searches`;
+  for (const question of ['exactSku', 'title'] as const) {
+    const unavailable = () => new Error(`D24 Guest ${question}: transport failure`);
+    const response = yield* HttpClient.post(endpoint, {
+      body: yield* HttpBody.json({ locale: languageTag, query: facts[question].query }),
+      headers: {
+        authorization: `Bearer ${token.access_token}`,
+        'ontos-channel': 'B2C',
+        'x-correlation-id': randomUUID(),
+      },
+    }).pipe(Effect.mapError(unavailable));
+    if (response.status !== 200) {
+      return yield* Effect.fail(new Error(`D24 Guest ${question}: HTTP ${response.status}`));
+    }
+    yield* verifyDiscoveryListing(catalog, question, yield* response.text.pipe(Effect.mapError(unavailable)));
+  }
+  return yield* Effect.void;
+});
+
+export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
+  const host = yield* startDiscoveryHost();
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId, worker } = host;
+  const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
+  const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host);
+  const catalog = yield* seedDiscoveryCatalog(access);
+  const { marketId } = yield* seedDiscoveryPolicy({
+    ...access,
+    hiddenProductId: catalog.hidden,
+    legalEntityId,
+    permittedProductId: catalog.permitted,
+    storefrontAppId,
+    storefrontRegistrationId,
+  });
+  const expectedCatalogBasis = yield* observeCatalog(host);
+  const slice = { languageTag, marketId, storefrontAppId };
+  const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind: 'ENROLL', ...slice });
+  const { requestId } = yield* runDiscoveryOwnerAction(
+    'request-search-projection-work',
+    RequestSearchProjectionWorkResultSchema,
+    executeRequestSearchProjectionWorkWithAuthorization(
+      payload,
+      Redacted.value(yield* host.signRequester),
+      randomUUID(),
+      { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
+    ),
+  );
+  yield* runDiscoveryRunnerCycle({
+    ...worker,
+    ...slice,
+    admin,
+    expectedCatalogBasis,
+    legalEntityId,
+    requestId,
+    tenantId,
+  });
+  yield* verifyGuest(host, catalog);
+});

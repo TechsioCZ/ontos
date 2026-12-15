@@ -1,0 +1,95 @@
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { decodeGuestSearchFenceRow } from '@app/catalog-selection-contracts/guest-search-fence';
+import { Effect, Option, Schema } from 'effect';
+
+import { StorefrontProductSearchResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import type { StorefrontProductSearchResults } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+
+const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
+const decodeResponse = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResponseSchema), {
+  onExcessProperty: 'error',
+});
+
+/** The fixture labels resolve exclusively to the four IDs returned by Catalog's Actions. */
+interface DiscoveryCatalog {
+  readonly hidden: string;
+  readonly hiddenVariant: string;
+  readonly permitted: string;
+  readonly permittedVariant: string;
+}
+
+const completeListing = (answer: StorefrontProductSearchResults, count: number) =>
+  answer.items.length === count &&
+  answer.nextCursor === undefined &&
+  answer.facets === undefined &&
+  answer.sort === 'RELEVANCE' &&
+  (answer.total === undefined || answer.total === count);
+
+/** Reject partial pages and extra fields as well as a wrong hit. Never echo a hidden result or a cursor. */
+export const verifyDiscoveryListing = Effect.fn('Discovery.verifyListing')(function* verifyListing(
+  catalog: DiscoveryCatalog,
+  question: 'exactSku' | 'title',
+  body: string,
+) {
+  const refused = (reason: string) => Effect.fail(new Error(`D24 Guest ${question}: ${reason}`));
+  if (catalog.permitted === catalog.hidden || catalog.permittedVariant === catalog.hiddenVariant) {
+    return yield* refused('indistinguishable owner identities');
+  }
+  const expected = facts[question];
+  const answer = Option.getOrUndefined(decodeResponse(body));
+  if (answer?.state !== 'results') {
+    return yield* refused('invalid or missing results');
+  }
+  const [item] = answer.items;
+  if (
+    item === undefined ||
+    !completeListing(answer, expected.visibleProducts.length) ||
+    item.productId !== catalog[expected.visibleProducts[0]] ||
+    item.name !== facts.intent.permittedTitle
+  ) {
+    return yield* refused('expected only the permitted Czech Product');
+  }
+  const codes = item.matches.filter((match) => match.kind === 'code');
+  if (
+    codes.length !== expected.codeMatches.length ||
+    expected.codeMatches.some(
+      (code, index) => codes[index]?.code !== code.code || codes[index]?.historical !== code.historical,
+    )
+  ) {
+    return yield* refused('wrong or ambiguous code reason');
+  }
+  if ('exactTarget' in expected) {
+    if (
+      item.exactTarget?.kind !== expected.exactTarget.kind ||
+      item.exactTarget.variantId !== catalog[expected.exactTarget.variantId]
+    ) {
+      return yield* refused('expected the exact Current Variant');
+    }
+  } else if (
+    item.exactTarget !== undefined ||
+    !item.matches.some((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE')
+  ) {
+    return yield* refused('expected a title match without preselection');
+  }
+  return yield* Effect.void;
+});
+
+/** Bind the post-seed observation to the runtime transaction's Tenant and the locale of the requested slice. */
+export const discoveryCatalogBasis = (tenantId: string, value: Schema.Json) => {
+  const row = Option.getOrUndefined(decodeGuestSearchFenceRow(value));
+  if (row === undefined || Option.isNone(row.fence)) {
+    return Effect.fail(new Error('Discovery fixture: Catalog Guest fence unavailable'));
+  }
+  const basis = {
+    incarnation: row.incarnation,
+    inventoryEpoch: row.inventoryEpoch,
+    locale: facts.intent.languageTag,
+    schemaVersion: '1',
+    sourceEpoch: row.sourceEpoch,
+    tenantId,
+  };
+  return Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
+    Option.isSome(row.nextBoundary) ? { ...basis, nextBoundary: row.nextBoundary.value } : basis,
+  ).pipe(Effect.mapError(() => new Error('Discovery fixture: invalid Catalog Guest basis')));
+};
