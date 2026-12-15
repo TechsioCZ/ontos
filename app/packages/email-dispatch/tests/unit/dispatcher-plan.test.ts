@@ -286,6 +286,15 @@ describe('reminders in the name of the issuing company', () => {
         expect(yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000024' }, 'AKROS', {})).toBe(
           'ŠroubShop e-shop <eshop@sroubarna.demo>',
         );
+        const customer = { legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7' };
+        const legacySender = { AKROS_EMAIL_FROM: 'ŠroubShop <shop@example.test>' };
+        expect(yield* senderFor(customer, 'AKROS', legacySender)).toBe('AKROS e-shop <eshop@akros.demo>');
+        expect(
+          yield* senderFor(customer, 'AKROS', {
+            ...legacySender,
+            AKROS_CUSTOMER_ORDER_EMAIL_FROM: 'AKROS <orders@example.test>',
+          }),
+        ).toBe('AKROS <orders@example.test>');
         expect(
           yield* senderFor(reminder, 'Nájempark', { SIAMPARK_EMAIL_FROM: 'Nájempark <fakturace@najempark.demo>' }),
         ).toBe('Nájempark <fakturace@najempark.demo>');

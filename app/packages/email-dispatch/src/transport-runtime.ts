@@ -9,6 +9,7 @@ const orderEmailStorefrontUrl = Schema.Trim.check(Schema.isPattern(/^https?:\/\/
 
 /** Finite deployment settings shared by the dispatcher and its request adapters. */
 export const EmailEnvironmentSchema = Schema.Struct({
+  AKROS_CUSTOMER_ORDER_EMAIL_FROM: Schema.optional(Schema.String),
   AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: Schema.optional(orderEmailStorefrontUrl),
   AKROS_EMAIL_FROM: Schema.optional(Schema.String),
   AKROS_INQUIRY_EMAIL_TO: Schema.optional(Schema.String),
@@ -31,6 +32,7 @@ export type EmailEnvironmentInput = typeof EmailEnvironmentSchema.Encoded;
 const optionalString = (name: string) => Config.String(name).pipe(Config.option, Config.map(Option.getOrUndefined));
 
 export const emailSettings = Config.all({
+  AKROS_CUSTOMER_ORDER_EMAIL_FROM: optionalString('AKROS_CUSTOMER_ORDER_EMAIL_FROM'),
   AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: Config.schema(
     orderEmailStorefrontUrl,
     'AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL',
