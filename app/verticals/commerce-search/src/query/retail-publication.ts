@@ -79,50 +79,64 @@ const retailCustomer = ({
   },
 });
 
-/** Admit every published Product before any dictionary, matching or counting, then re-admit the same set at release. */
+/** Ask about the complete Catalog page, not just Guest matches. Core must see exactly the approved inventory. */
 export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeRetailPublication(
   admission: RetailAdmission,
   inventory: RetailInventory,
 ) {
   const { policyGeneration, population } = inventory;
-  const { pin, productRefs } = population;
+  const { indexedResourceIds, pin, productRefs } = population;
   const { activeGenerationKey, activeRevision, invalidationRevision } = pin;
-  const resourceIds = Object.freeze(productRefs.map(({ resourceId }) => resourceId));
-  const approvedIds = new Set(resourceIds);
-  const constraint: CoreSearchStructuredReadConstraint = Object.freeze({
-    activeGenerationKey,
-    activeRevision,
-    invalidationRevision,
-    resourceIds,
-  });
   const { context, disclose } = admission;
+  const publishedResourceIds = Object.freeze([...indexedResourceIds]);
+  const published = new Set(publishedResourceIds);
   const authorize = Effect.fnUntraced(function* authorize() {
     const answer = yield* disclose(productRefs).pipe(Effect.catch(unavailableCoreQuery));
     const now = yield* DateTime.now;
     if (
       answer.policyGeneration !== policyGeneration ||
+      !answer.approvedResourceIds.every((id) => published.has(id)) ||
       DateTime.isLessThan(now, context.evaluatedAt) ||
       !DateTime.isLessThan(now, context.nextApplicabilityBoundary) ||
       !DateTime.isLessThan(now, answer.validUntil)
     ) {
       return yield* unavailableCoreQuery();
     }
-    return DateTime.min(context.nextApplicabilityBoundary, answer.validUntil);
+    return {
+      resourceIds: Object.freeze([...answer.approvedResourceIds]),
+      validUntil: DateTime.min(context.nextApplicabilityBoundary, answer.validUntil),
+    };
   });
-  const validUntil = yield* authorize();
+  const { resourceIds, validUntil } = yield* authorize();
+  const approvedIds = new Set(resourceIds);
+  const constraint: CoreSearchStructuredReadConstraint = Object.freeze({
+    activeGenerationKey,
+    activeRevision,
+    invalidationRevision,
+    publishedResourceIds,
+    resourceIds,
+  });
   // Bind value data only. The first read has been frozen with a private copy marker, the second is fresh.
   const inventoryStamp = coreSearchStableDigest(inventory);
   const renew = Effect.fnUntraced(function* renew(refs: DiscoveryReleaseEvidence['productRefs']) {
     if (!refs.every((ref) => ref.tenantId === context.tenantId && approvedIds.has(ref.resourceId))) {
       return yield* unavailableCoreQuery();
     }
-    return DateTime.min(validUntil, yield* authorize());
+    const renewed = yield* authorize();
+    // Both responses are in Catalog order, including decisions for Products outside this page.
+    if (
+      renewed.resourceIds.length !== resourceIds.length ||
+      !renewed.resourceIds.every((id, i) => id === resourceIds[i])
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    return DateTime.min(validUntil, renewed.validUntil);
   });
   return {
     constraint,
     customer: retailCustomer(context),
     matches: (current: RetailInventory) => coreSearchStableDigest(current) === inventoryStamp,
     renew,
-    stamp: coreSearchStableDigest({ evidenceRef: context.evidenceRef, inventoryStamp }),
+    stamp: coreSearchStableDigest({ evidenceRef: context.evidenceRef, inventoryStamp, resourceIds }),
   };
 });

@@ -44,13 +44,21 @@ const guestRequest = exact({
 
 // Search pins its admitted selection. The evidence ref is an expectation, never a credential.
 const signedIn = SignedInStorefrontDiscoveryContextRequestSchema.fields;
+const isCanonicalId = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
+const signedProductRefs = productRefs.check(
+  Schema.makeFilter(
+    (refs) =>
+      refs.every(({ resourceId, tenantId }) => tenantId === refs[0]?.tenantId && isCanonicalId(resourceId)) ||
+      'Signed-in Product references must be canonical and belong to one Tenant',
+  ),
+);
 export const SignedInDiscoveryDisclosureRequestSchema = exact({
   channel: signedIn.channel,
   discoveryProof: signedIn.discoveryProof,
   evidenceRef: SignedInStorefrontDiscoveryContextSchema.fields.evidenceRef,
   languageTag: signedIn.languageTag,
   marketId: signedIn.marketId,
-  productRefs,
+  productRefs: signedProductRefs,
 });
 export type SignedInDiscoveryDisclosureRequest = typeof SignedInDiscoveryDisclosureRequestSchema.Type;
 export const DiscoveryDisclosureRequestSchema = Schema.Union([guestRequest, SignedInDiscoveryDisclosureRequestSchema]);
@@ -108,13 +116,16 @@ const disclosure = <Context extends Schema.Top>(context: Context) => ({
 });
 const sameRetailContext = Schema.toEquivalence(retailContext);
 const sameProduct = Schema.toEquivalence(productRef);
+const isSignedProductBatch = Schema.is(signedProductRefs);
 export const SignedInDiscoveryDisclosureResponseSchema = exact({
   ...disclosure(retailContext),
   admission: SignedInStorefrontDiscoveryContextSchema,
+  // Only persisted INELIGIBLE decisions. An omission is not an exclusion.
+  excludedProductRefs: Schema.Array(productRef),
   policyBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
   policyGeneration: Schema.String.check(Schema.isUUID()),
 }).check(
-  Schema.makeFilter(({ admission, context, inclusions, policyBoundary }) => {
+  Schema.makeFilter(({ admission, context, excludedProductRefs, inclusions, policyBoundary }) => {
     const { channelRef, commerceMarketRef, operationTime, sellingLegalEntityRef, storefrontRef, tenantId } =
       context.trustedContext;
     const { profileRef } = context.subject.subject;
@@ -133,6 +144,14 @@ export const SignedInDiscoveryDisclosureResponseSchema = exact({
     ) {
       return 'Disclosure must describe the admitted Retail subject and scope';
     }
+    const products = [...inclusions.map((item) => item.productRef), ...excludedProductRefs];
+    if (!isSignedProductBatch(products) || products.some((ref) => ref.tenantId !== tenantId)) {
+      return 'Inclusions and exclusions must partition one bounded, unique Product batch for the admitted Tenant';
+    }
+    const proofIds = inclusions.map((item) => item.coverage.proof.evidenceRef.resourceId);
+    if (!proofIds.every(isCanonicalId) || new Set(proofIds).size !== proofIds.length) {
+      return 'Each included Product requires its own persisted decision';
+    }
     return (
       inclusions.every((item) => {
         const { coverage } = item;
@@ -140,7 +159,6 @@ export const SignedInDiscoveryDisclosureResponseSchema = exact({
         return (
           sameRetailContext(context, item.context) &&
           sameRetailContext(context, coverage.context) &&
-          item.productRef.tenantId === tenantId &&
           sameProduct(item.productRef, coverage.productRef) &&
           evidenceRef.tenantId === tenantId
         );
@@ -149,6 +167,21 @@ export const SignedInDiscoveryDisclosureResponseSchema = exact({
   }),
 );
 export type SignedInDiscoveryDisclosureResponse = typeof SignedInDiscoveryDisclosureResponseSchema.Type;
+// The wire schema proves uniqueness and scope, but only the caller knows the requested batch.
+export const partitionsSignedInDiscoveryRequest = (
+  request: SignedInDiscoveryDisclosureRequest,
+  response: SignedInDiscoveryDisclosureResponse,
+): boolean => {
+  const remaining = new Set(request.productRefs.map(({ resourceId }) => resourceId));
+  const { tenantId } = response.admission;
+  return (
+    remaining.size === request.productRefs.length &&
+    request.productRefs.every((ref) => ref.tenantId === tenantId) &&
+    response.inclusions.every(({ productRef: ref }) => ref.tenantId === tenantId && remaining.delete(ref.resourceId)) &&
+    response.excludedProductRefs.every((ref) => ref.tenantId === tenantId && remaining.delete(ref.resourceId)) &&
+    remaining.size === 0
+  );
+};
 export const DiscoveryDisclosureResponseSchema = Schema.Union([
   guestContext.pipe(disclosure, exact),
   SignedInDiscoveryDisclosureResponseSchema,

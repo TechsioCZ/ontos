@@ -82,6 +82,7 @@ const product = (n: number): ProductRef => ({
   tenantId,
 });
 const products = [product(1), product(2)];
+const approvedResourceIds = products.map(({ resourceId }) => resourceId);
 const disclosure = (refs: readonly ProductRef[], admission = renewed) => {
   const context = {
     decisionPurpose: 'VISIBILITY',
@@ -112,6 +113,7 @@ const disclosure = (refs: readonly ProductRef[], admission = renewed) => {
   return Schema.decodeUnknownSync(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))({
     admission,
     context,
+    excludedProductRefs: [],
     inclusions: refs.map((productRef, index) => ({
       context,
       coverage: {
@@ -198,7 +200,11 @@ it.effect(
       expect(admission.context).toEqual(admitted);
       expect(Object.keys(admission)).toEqual(['context', 'disclose']);
       for (const productRefs of [batch, products]) {
-        expect(yield* admission.disclose(productRefs)).toEqual({ policyGeneration, validUntil: at(400) });
+        expect(yield* admission.disclose(productRefs)).toEqual({
+          approvedResourceIds: productRefs.map(({ resourceId }) => resourceId),
+          policyGeneration,
+          validUntil: at(400),
+        });
       }
       expect(steps).toEqual([
         { input: { ...tuple, ...selection, storefrontAppId, tenantId }, kind: 'call', name: 'signedIn' },
@@ -253,7 +259,33 @@ it.effect('never submits an empty, oversized, duplicate, foreign or noncanonical
   }),
 );
 
-it.effect('requires one matching inclusion per requested Product, never Guest, partial or substituted coverage', () =>
+it.effect('accepts explicit exclusions but never interprets missing disclosure as a denial', () =>
+  Effect.gen(function* verifyExclusions() {
+    yield* TestClock.setTime(epoch);
+    const mixed = { ...disclosure([product(2)]), excludedProductRefs: [product(1)] };
+    expect(yield* disclose(mixed)).toEqual({
+      approvedResourceIds: [product(2).resourceId],
+      policyGeneration,
+      validUntil: at(400),
+    });
+    expect(yield* disclose({ ...mixed, excludedProductRefs: products, inclusions: [] })).toEqual({
+      approvedResourceIds: [],
+      policyGeneration,
+      validUntil: at(400),
+    });
+    for (const excludedProductRefs of [
+      [],
+      [product(1), product(1)],
+      [product(2)],
+      [product(3)],
+      [{ ...product(1), tenantId: id(99) }],
+    ]) {
+      expect(yield* Effect.flip(disclose({ ...mixed, excludedProductRefs }))).toBeInstanceOf(QueryUnavailable);
+    }
+  }),
+);
+
+it.effect('requires one matching decision per requested Product, never Guest, partial or substituted coverage', () =>
   Effect.gen(function* refuseIncomplete() {
     yield* TestClock.setTime(epoch);
     const answer = disclosure(products);
@@ -272,9 +304,9 @@ it.effect('requires one matching inclusion per requested Product, never Guest, p
     });
     for (const response of [
       guest,
-      disclosure([]),
-      disclosure([product(1)]),
-      disclosure([product(1), product(1)]),
+      { ...answer, inclusions: [] },
+      { ...answer, inclusions: answer.inclusions.slice(0, 1) },
+      { ...answer, inclusions: [...answer.inclusions, ...answer.inclusions] },
       disclosure([product(1), product(3)]),
       disclosure([...products, product(3)]),
       {
@@ -317,9 +349,9 @@ it.effect('uses the earliest exclusive boundary and rejects a window that closes
   Effect.gen(function* boundaries() {
     yield* TestClock.setTime(epoch);
     const answer = disclosure(products, { ...renewed, nextApplicabilityBoundary: at(600) });
-    expect(yield* disclose(answer)).toEqual({ policyGeneration, validUntil: at(500) });
+    expect(yield* disclose(answer)).toEqual({ approvedResourceIds, policyGeneration, validUntil: at(500) });
     const scheduled = { ...answer, policyBoundary: at(100) };
-    expect(yield* disclose(scheduled)).toEqual({ policyGeneration, validUntil: at(100) });
+    expect(yield* disclose(scheduled)).toEqual({ approvedResourceIds, policyGeneration, validUntil: at(100) });
     const admission = yield* fixture({
       disclosure: () => TestClock.setTime(epoch + 100).pipe(Effect.andThen(ok(scheduled))),
     }).admit;

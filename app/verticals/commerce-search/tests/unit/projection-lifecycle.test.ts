@@ -606,6 +606,41 @@ it.effect('reconciles an acknowledged positive page after a lost stage reply', (
   }),
 );
 
+it.effect('resumes a pending legacy Guest page without claiming an indexed subset in its stored receipt', () =>
+  Effect.gen(function* verify() {
+    const { browse, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    const legacy = yield* Ref.updateAndGet(pages, (rows) =>
+      rows.map(({ cursorAfter: { indexedResourceIds: _ids, ...cursorAfter }, ...receipt }) => ({
+        ...receipt,
+        cursorAfter,
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    expect(yield* browse()).toEqual([productRef.resourceId]);
+    expect(yield* Ref.get(pages)).toEqual(legacy);
+  }),
+);
+
+it.effect('does not replay a pending receipt with a different same-count subset of the observed Products', () =>
+  Effect.gen(function* verify() {
+    const { attempts, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    yield* Ref.update(pages, (rows) =>
+      rows.map((receipt) => ({
+        ...receipt,
+        cursorAfter: { ...receipt.cursorAfter, indexedResourceIds: [otherProduct.resourceId] },
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(abandoned);
+    expect(yield* Ref.get(attempts)).toBe(1);
+  }),
+);
+
 const verifyEmpty = (mode: 'empty' | 'hidden') =>
   Effect.gen(function* verify() {
     const { attempts, browse, installPrevious, pages, ports, projectionStore, promotions, unit } = yield* setup(mode);
@@ -619,7 +654,9 @@ const verifyEmpty = (mode: 'empty' | 'hidden') =>
       documentCount: 0,
     });
     expect(yield* Ref.get(attempts)).toBe(0);
-    expect(yield* Ref.get(pages)).toHaveLength(mode === 'hidden' ? 2 : 1);
+    expect((yield* Ref.get(pages)).map(({ cursorAfter }) => cursorAfter.indexedResourceIds)).toEqual(
+      mode === 'hidden' ? [[], []] : [[]],
+    );
   });
 it.effect('activates empty inventory without Core pages', () => verifyEmpty('empty'));
 it.effect('advances past hidden Products without Core pages', () => verifyEmpty('hidden'));
@@ -709,7 +746,15 @@ it.effect('covers a positive untitled Product but serves only the positive candi
     const { browse, offered, pages, ports, run } = yield* setup('untitled');
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(offered)).toEqual([otherProduct.resourceId, productRef.resourceId]);
-    expect(yield* Ref.get(pages)).toMatchObject([{ documentCount: 1 }]);
+    expect(yield* Ref.get(pages)).toMatchObject([
+      {
+        cursorAfter: {
+          indexedResourceIds: [productRef.resourceId],
+          observations: [{ ref: otherProduct }, { ref: productRef }],
+        },
+        documentCount: 1,
+      },
+    ]);
     expect(yield* browse()).toEqual([productRef.resourceId]);
   }),
 );

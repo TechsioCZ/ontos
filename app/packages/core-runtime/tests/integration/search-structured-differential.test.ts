@@ -3,7 +3,11 @@ import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
-import { CoreSearchProjectionUnavailable, makeInMemoryCoreSearchProjectionStore } from '../../src/search/projection.ts';
+import {
+  CoreSearchProjectionInvalid,
+  CoreSearchProjectionUnavailable,
+  makeInMemoryCoreSearchProjectionStore,
+} from '../../src/search/projection.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -155,6 +159,7 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         activeGenerationKey: generationOne,
         activeRevision: '1',
         invalidationRevision: '0',
+        publishedResourceIds: [first, second],
         resourceIds: [second, first],
       };
       const page = yield* structuredStore.queryPage(request, scope, approved);
@@ -174,8 +179,29 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       ]);
 
       // The second resource is absent from the hits but contributes to the vocabulary and prospective counts.
+      const subset = { ...approved, resourceIds: [first] };
+      const restricted = yield* structuredStore.queryPage(request, scope, subset);
+      expect(restricted.counts).toEqual([{ facet: color, kind: 'terms', values: [{ count: 1, value: blue }] }]);
+      expect((yield* structuredStore.readFacetDictionary(dictionary, scope, subset)).entries).toEqual([entry(blue)]);
+      const empty = { ...approved, resourceIds: [] };
+      const none = yield* structuredStore.queryPage(request, scope, empty);
+      expect(none.hits).toEqual([]);
+      expect(none.total).toBe(0);
+      expect(none.counts).toEqual([{ facet: color, kind: 'terms', values: [] }]);
+      expect((yield* structuredStore.readFacetDictionary(dictionary, scope, empty)).entries).toEqual([]);
+      expect(
+        (yield* structuredStore.readFacetDictionary({ ...dictionary, binding: 'c'.repeat(64) }, scope, empty)).entries,
+      ).toBeNull();
+
+      const missingInventory = { ...approved };
+      Reflect.deleteProperty(missingInventory, 'publishedResourceIds');
       for (const constraint of [
-        { ...approved, resourceIds: [first] },
+        missingInventory,
+        { ...empty, publishedResourceIds: [] },
+        { ...subset, publishedResourceIds: [first] },
+        { ...approved, publishedResourceIds: [first, second, 'staged'] },
+        { ...approved, publishedResourceIds: [first, second, first] },
+        { ...approved, resourceIds: [''] },
         { ...approved, resourceIds: [first, second, 'staged'] },
         { ...approved, resourceIds: [first, 'staged'] },
         { ...approved, resourceIds: [first, first] },
@@ -187,6 +213,59 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         const dictionaryError = yield* Effect.flip(structuredStore.readFacetDictionary(dictionary, scope, constraint));
         expect(Schema.is(CoreSearchProjectionUnavailable)(pageError)).toBe(true);
         expect(Schema.is(CoreSearchProjectionUnavailable)(dictionaryError)).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect('limits public discovery before typo expansion, code matching and name pagination', () =>
+    Effect.gen(function* authorizedCorpus() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, postgres, product, requestOf, scope } = fixture;
+      const { projectionStore, structuredStore } = postgres;
+      const coded = (target: string, title: string) =>
+        product(target, title, {
+          codes: [{ kind: 'sku', state: 'current', target, value: 'AB-12' }],
+        });
+      // Six equally close, earlier terms exhaust the typo budget if the hidden row participates.
+      const active = generationOps(fixture, projectionStore, generationOne);
+      yield* active.begin('1');
+      yield* active.activate(
+        yield* active.stage([
+          coded('hidden', 'drzaa drzab drzac drzad drzae drzaf'),
+          coded('visible', 'drzak'),
+          product('anchor', 'Alpha'),
+        ]),
+      );
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        publishedResourceIds: ['visible', 'hidden', 'anchor'],
+        resourceIds: ['visible', 'anchor'],
+      };
+      const typo = requestOf({ lexical: lexicalOf('drzaj', { prefix: false, typo: true }) });
+      expect(ids(yield* structuredStore.queryPage(typo, scope))).toEqual(['hidden']);
+      expect(ids(yield* structuredStore.queryPage(typo, scope, approved))).toEqual(['visible']);
+      for (const prefix of [false, true]) {
+        const request = requestOf({ codes: { compatibility: 'strict', prefix, probes: [prefix ? 'AB-1' : 'AB-12'] } });
+        expect(ids(yield* structuredStore.queryPage(request, scope, approved))).toEqual(['visible']);
+      }
+      const browse = requestOf({ pageSize: 1 });
+      const first = yield* structuredStore.queryPage(browse, scope, approved);
+      expect(ids(first)).toEqual(['anchor']);
+      expect(first.total).toBe(2);
+      expect(first.next).toBeDefined();
+      if (first.next !== undefined) {
+        const continuation = { ...browse, after: first.next };
+        const last = yield* structuredStore.queryPage(continuation, scope, {
+          ...approved,
+          resourceIds: ['anchor', 'visible'],
+        });
+        expect(ids(last)).toEqual(['visible']);
+        expect(last.next).toBeUndefined();
+        const changed = { ...approved, resourceIds: ['anchor', 'hidden'] };
+        const error = yield* Effect.flip(structuredStore.queryPage(continuation, scope, changed));
+        expect(Schema.is(CoreSearchProjectionInvalid)(error)).toBe(true);
       }
     }),
   );

@@ -35,6 +35,8 @@ import {
   DiscoveryDisclosureRequestSchema,
   DiscoveryDisclosureResponseSchema,
   SignedInDiscoveryDisclosureRequestSchema,
+  SignedInDiscoveryDisclosureResponseSchema,
+  partitionsSignedInDiscoveryRequest,
 } from '@app/assortment-contracts/discovery-disclosure';
 import type {
   DiscoveryDisclosureRequest,
@@ -415,10 +417,21 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   ) {
     return yield* discoveryDisclosureUnavailable();
   }
-  const policy = policyBoundary === undefined ? { policyGeneration } : { policyBoundary, policyGeneration };
-  const payload = yield* Schema.decodeUnknownEffect(Schema.toType(DiscoveryDisclosureResponseSchema))(
-    'guestEvidence' in current ? result : { ...result, ...policy, admission: current },
-  ).pipe(Effect.mapError(discoveryDisclosureUnavailable));
+  if (isSignedInRequest(input)) {
+    const policy = policyBoundary === undefined ? { policyGeneration } : { policyBoundary, policyGeneration };
+    const signed = yield* Schema.decodeUnknownEffect(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))({
+      ...result,
+      ...policy,
+      admission: current,
+    }).pipe(Effect.mapError(discoveryDisclosureUnavailable));
+    if (!partitionsSignedInDiscoveryRequest(input, signed)) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    return readAnswer(signed, { resultCount: signed.inclusions.length });
+  }
+  const payload = yield* Schema.decodeUnknownEffect(Schema.toType(DiscoveryDisclosureResponseSchema))(result).pipe(
+    Effect.mapError(discoveryDisclosureUnavailable),
+  );
   return readAnswer(payload, { resultCount: payload.inclusions.length });
 });
 

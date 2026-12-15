@@ -1784,6 +1784,43 @@ describe('statement grammar', () => {
       ]),
     }),
   );
+  const approvedScope = { ...scope, approvedEntryIds: [entryId, entryId] };
+  const approvedPlan = planOf(
+    { ...textQuery, codes: { compatibility: 'strict', prefixes: [{ from: 'tr-0', to: 'tr-1' }], probes: ['TR-0'] } },
+    { scope: approvedScope },
+  );
+  const markers = structuredStaffVisibleKeysStatement({ scope: approvedScope }, [4], () => lexeme('f:4'));
+  const lookup = structuredTypoLookupStatement(approvedScope, [1n]);
+  it('drives constrained page, details and code probes from distinct approved entries only', () => {
+    const page = render(structuredPageStatement(approvedPlan));
+    expect(page.sql).not.toContain('structured_candidates');
+    expect(page.sql).not.toContain('structured_segment_candidates');
+    expect(page.sql).toContain('k.entry_id = any(');
+    expect(page.params.filter((value) => value === `{"${entryId}"}`)).toHaveLength(2);
+    const details = render(structuredPageDetailsStatement(approvedPlan, [anchorRowId]));
+    expect(details.params).not.toContain(`{"${anchorRowId}"}`);
+    expect(details.params.filter((value) => value === '{}')).toHaveLength(2);
+    const empty = planOf(browseQuery, {
+      scope: { ...scope, approvedEntryIds: [] },
+      window: windowOf({ matchedMembers: 0 }),
+    });
+    expect(structuredIsNameBrowse(empty)).toBe(false);
+    expect(render(structuredPageStatement(empty)).params).toContain('{}');
+  });
+  it('checks approved inline and segmented markers and computes local typo frequencies', () => {
+    const marker = render(markers);
+    expect(marker.sql).not.toContain('_candidates(');
+    expect(marker.sql).toContain('e.lex_full');
+    expect(marker.sql).toContain('s.lexemes');
+    const typo = render(lookup);
+    expect(typo.sql).toContain('unnest(e.typo_term_ids)');
+    expect(typo.sql).toContain('count(distinct e.entry_id)');
+    expect(typo.sql).toContain('t.delete_keys &&');
+    expect(typo.sql).not.toContain('t.doc_frequency');
+    for (const statement of [marker, typo]) {
+      expect(statement.params).toContain(`{"${entryId}"}`);
+    }
+  });
   const statements: readonly (readonly [string, SQL])[] = [
     ...plans.flatMap(([name, plan]): (readonly [string, SQL])[] => [
       [`page: ${name}`, structuredPageStatement(plan)],
@@ -1794,8 +1831,12 @@ describe('statement grammar', () => {
       'staff typo visible frequency',
       structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko', "o'neil"], [0]),
     ],
+    ['approved markers', markers],
+    ['approved typo lookup', lookup],
+    ['approved page', structuredPageStatement(approvedPlan)],
+    ['approved details', structuredPageDetailsStatement(approvedPlan, [anchorRowId])],
     ['public typo lookup', structuredTypoLookupStatement(scope, [1n])],
-    ['public resource coverage', structuredPublicResourcesStatement(scope, ['item,1', "o'neil"])],
+    ['public resource coverage', structuredPublicResourcesStatement(scope, ['item,1', "o'neil"], ["o'neil"])],
     [
       'staff visible keys',
       structuredStaffVisibleKeysStatement({ scope, visibility: staffVisibility }, [4, 5], (keyId) =>

@@ -394,11 +394,12 @@ Product listing only: no private visibility, B2B access or prices. Full Search a
    no other changes. Confirm only that diff. Check the new revision and an existing holder's effective
    access in **Proč?**.
 3. **Check the data.** Use an active Retail profile with the customer's active binding and current
-   `retail.profile.read`, a permitted Market and the matching seller and Storefront. The whole serving
-   generation must fit one complete Catalog publication page (1–30 Products), not just the requested
-   hits. Search checks public Assortment inclusion for every Product before matching or counting and
-   again before release. Missing, stale or partial coverage fails closed (`503 SEARCH_UNAVAILABLE`);
-   reducing `limit` cannot fix it.
+   `retail.profile.read`, a permitted Market and the matching seller and Storefront. Check the full Catalog receipt (one complete page of
+   1–30 observed Products, including those not indexed) and the serving generation’s exact indexed inventory.
+   Signed-in Assortment must prove public inclusion or exclusion for each observed Product. Every approved
+   Product must be indexed. Only approved IDs enter facets, matching, typo correction, ordering and pagination;
+   `[]` is valid only when all exclusions are proven. Missing inventory or evidence, an unindexed approval or
+   changed approval at release gives `503 SEARCH_UNAVAILABLE`. Reducing `limit` cannot fix it.
 4. **Verify two pages** from the backend. Use a query matching two Products, `limit: 1`, the client
    Bearer token, `Ontos-Channel: B2C`, the live portal cookie in `Ontos-Customer-Session` and
    `retail: { retailProfileId, marketId }` in the JSON question. Repeat with `nextCursor` as `cursor`,

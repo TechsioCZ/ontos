@@ -111,6 +111,8 @@ const product = (n: number): ProductRef => ({
 });
 // One hit on this page, one on the next page, one outside the entire matching result.
 const products = [product(11), product(12), product(13)];
+const indexedResourceIds = products.map(({ resourceId }) => resourceId);
+const hidden = product(30);
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 
 const activate = Effect.fnUntraced(function* activate() {
@@ -199,11 +201,15 @@ const activate = Effect.fnUntraced(function* activate() {
 });
 
 interface Scenario {
+  readonly approved?: readonly string[];
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
   readonly fence?: 'classification' | 'policy' | 'catch-up';
+  readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
   readonly identity?: 'other-subject' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
+  readonly renewed?: readonly string[];
+  readonly unfiltered?: boolean;
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -228,12 +234,6 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const now = yield* DateTime.now;
   const { generation, pin, profileFingerprint, projectionStore, structuredStore } = yield* activate();
   const { activeGenerationKey, activeRevision, invalidationRevision } = pin;
-  const constraint = {
-    activeGenerationKey,
-    activeRevision,
-    invalidationRevision,
-    resourceIds: products.map(({ resourceId }) => resourceId),
-  };
   const lane = {
     analyzerIdentity: 'none',
     attributeRoleBindings: {},
@@ -277,8 +277,26 @@ const fixture = Effect.fnUntraced(function* fixture() {
   );
   const memo = Context.get(services, StorefrontFastPathMemo);
   const initialMemo = yield* Ref.get(memo);
-  return ({ cursor, disclosure, fence, identity, inventory }: Scenario = {}) => {
+  return ({
+    approved = indexedResourceIds,
+    cursor,
+    disclosure,
+    fence,
+    hiddenProduct,
+    identity,
+    inventory,
+    renewed = approved,
+    unfiltered = false,
+  }: Scenario = {}) => {
+    const constraint = {
+      activeGenerationKey,
+      activeRevision,
+      invalidationRevision,
+      publishedResourceIds: indexedResourceIds,
+      resourceIds: approved,
+    };
     const events: string[] = [];
+    const observed = hiddenProduct === undefined ? products : [...products, hidden];
     const afterPage = () => events.includes('page');
     const read: ReleasedPopulationReader['read'] = (input) =>
       Effect.sync(() => {
@@ -294,8 +312,8 @@ const fixture = Effect.fnUntraced(function* fixture() {
         if (inventory === 'missing' || (afterPage() && inventory === 'withdrawn')) {
           return Option.none();
         }
-        const productRefs = afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(99)] : products;
-        return Option.some({ pin, productRefs });
+        const productRefs = afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(99)] : observed;
+        return Option.some({ indexedResourceIds, pin, productRefs });
       });
     const transactionServices: DiscoveryQueryServices = {
       configuration: {
@@ -350,7 +368,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     const disclose: RetailAdmission['disclose'] = Effect.fnUntraced(function* disclose(refs) {
       events.push('disclose');
       expect(standIn.steps.at(-1)?.kind).toBe('end');
-      expect(refs).toEqual(products);
+      expect(refs).toEqual(observed);
       if (disclosure === 'refused') {
         return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Retail disclosure denied' });
       }
@@ -359,13 +377,29 @@ const fixture = Effect.fnUntraced(function* fixture() {
       }
       if (disclosure === 'expires') {
         if (!afterPage()) {
-          return { policyGeneration, validUntil: DateTime.add(now, { milliseconds: 1 }) };
+          return {
+            approvedResourceIds: indexedResourceIds,
+            policyGeneration,
+            validUntil: DateTime.add(now, { milliseconds: 1 }),
+          };
         }
         // A later renewal must not extend the validity of the original decision.
         yield* TestClock.adjust(1);
       }
       const moved = disclosure === 'wrong-generation' || (afterPage() && disclosure === 'moved');
-      return { policyGeneration: moved ? id(27) : policyGeneration, validUntil: context.nextApplicabilityBoundary };
+      const includeHidden =
+        hiddenProduct === 'newly-included' || (afterPage() && hiddenProduct === 'changed-before-release');
+      let approvedResourceIds = afterPage() ? renewed : approved;
+      if (hiddenProduct === 'substituted') {
+        approvedResourceIds = [...indexedResourceIds.slice(0, 2), hidden.resourceId];
+      } else if (includeHidden) {
+        approvedResourceIds = [...indexedResourceIds, hidden.resourceId];
+      }
+      return {
+        approvedResourceIds,
+        policyGeneration: moved ? id(27) : policyGeneration,
+        validUntil: context.nextApplicabilityBoundary,
+      };
     });
     const store = CoreSearchStructuredStore.of({
       ...structuredStore,
@@ -382,7 +416,8 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return structuredStore.readFacetDictionary(...args);
         }),
     });
-    const request = cursor === undefined ? listing : { ...listing, cursor };
+    const query = unfiltered ? { ...listing, filters: {} } : listing;
+    const request = cursor === undefined ? query : { ...query, cursor };
     const options = { ...storefrontListingQueryOptions(request), requestedMarketId: context.marketId };
     const result = runProductListing(request, options, {
       call: standIn.call,
@@ -454,6 +489,9 @@ it.effect(
         state: 'results',
       });
       expect(terminal).not.toHaveProperty('products.next');
+      const narrowed = attempt({ approved: indexedResourceIds.slice(0, 2), cursor });
+      expect(yield* narrowed.result).toEqual({ state: 'restart_required' });
+      expect(narrowed.events).not.toContain('page');
       for (const identity of ['other-subject', 'new-evidence'] as const) {
         const foreign = attempt({ cursor, identity });
         expect(yield* foreign.result).toEqual({ state: 'restart_required' });
@@ -461,6 +499,63 @@ it.effect(
         expect(foreign.events).not.toContain('page');
       }
     }),
+);
+
+it.effect('filters before paging, totals and facets even when no indexed Product is approved', () =>
+  Effect.gen(function* checkSubset() {
+    const attempt = yield* fixture();
+    const narrowed = attempt({ approved: indexedResourceIds.slice(1), hiddenProduct: 'excluded' });
+    const page = yield* narrowed.result;
+    expectWholePopulation(narrowed.events);
+    expect(page).toMatchObject({
+      facets: { groups: [{ values: [{ count: 1, value: category }] }], state: 'ready' },
+      products: { hits: [{ identity: { productRef: products[1] } }], total: { kind: 'exact', value: 1 } },
+      state: 'results',
+    });
+    expect(page).not.toHaveProperty('products.next');
+    const empty = attempt({ approved: [], hiddenProduct: 'excluded', unfiltered: true });
+    const result = yield* empty.result;
+    expectWholePopulation(empty.events);
+    expect(result).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
+    expect(result).not.toHaveProperty('products.next');
+  }),
+);
+
+it.effect('rejects a changed off-page approval at renewal even within the same policy generation', () =>
+  Effect.gen(function* checkRenewal() {
+    const attempt = yield* fixture();
+    const changed = attempt({ renewed: indexedResourceIds.slice(0, 2) });
+    yield* expectUnavailable(changed);
+    expect(changed.events.filter((event) => event === 'disclose' || event === 'page')).toEqual([
+      'disclose',
+      'page',
+      'disclose',
+    ]);
+  }),
+);
+
+it.effect('checks excluded Products too and refuses an approved Product absent from the published generation', () =>
+  Effect.gen(function* checkMixedCatalog() {
+    const attempt = yield* fixture();
+    const mixed = attempt({ hiddenProduct: 'excluded' });
+    expect(yield* mixed.result).toMatchObject({
+      products: { hits: [{ identity: { productRef: products[0] } }], total: { kind: 'exact', value: 2 } },
+      state: 'results',
+    });
+    expectWholePopulation(mixed.events);
+    for (const hiddenProduct of ['newly-included', 'substituted'] as const) {
+      const refused = attempt({ hiddenProduct });
+      yield* expectUnavailable(refused);
+      expect(refused.events.filter((event) => event !== 'fence')).toEqual(['inventory', 'disclose']);
+    }
+    const changed = attempt({ hiddenProduct: 'changed-before-release' });
+    yield* expectUnavailable(changed);
+    expect(changed.events.filter((event) => event === 'disclose' || event === 'page')).toEqual([
+      'disclose',
+      'page',
+      'disclose',
+    ]);
+  }),
 );
 
 it.effect('does not open a dictionary or page without inventory and a fresh disclosure, even after success', () =>

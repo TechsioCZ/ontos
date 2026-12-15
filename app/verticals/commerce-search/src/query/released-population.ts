@@ -1,9 +1,7 @@
 import { GuestCoverageSealSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
-  CATALOG_SEARCH_REF_LIMIT,
   CatalogSearchBasisSchema,
   CatalogSearchIncarnationSchema,
-  CatalogSearchProductRefSchema,
   catalogSearchBasisStamp,
   sameCatalogSearchBasis,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
@@ -13,14 +11,14 @@ import type {
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CORE_SEARCH_EMPTY_GENERATION_DIGEST, coreSearchGenerationDigest } from '@app/core-runtime';
 import type { CoreSearchGenerationState, ScopedTransactionExecutor } from '@app/core-runtime';
-import { CoreSearchDigestSchema, CoreSearchPositiveBigintSchema } from '@app/core-runtime/search/structured/contracts';
+import { CoreSearchPositiveBigintSchema } from '@app/core-runtime/search/structured/contracts';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Equal, Option, Predicate, Schema } from 'effect';
 
 import { discoverySlices, sliceLanes, sliceRunPages, sliceRuns } from '../database/schema.ts';
 import { DiscoveryRevisionSchema, discoveryCoverageParseOptions } from '../projection/run/activation-proof.ts';
-import { ReceiptCursorSchema } from '../projection/run/checkpoint.ts';
+import { DiscoveryPageReceiptSchema } from '../projection/run/checkpoint.ts';
 import type { ServingLane } from './slice-directory.ts';
 
 interface ReleasedPopulationInput {
@@ -29,8 +27,10 @@ interface ReleasedPopulationInput {
   readonly lane: ServingLane;
 }
 
-/** A candidate inventory, not a grant. Core must prove the same active fence and exact ref set before matching. */
+/** A candidate inventory, not a grant. Core must prove the same active fence and exact indexed set before matching. */
 export interface ReleasedPopulation {
+  /** The ordered subset actually staged, not the Products included by Guest coverage. */
+  readonly indexedResourceIds: readonly string[];
   readonly pin: Pick<
     CoreSearchGenerationState,
     'activeGenerationKey' | 'activeRevision' | 'invalidationRevision' | 'rebuildVersion'
@@ -38,6 +38,7 @@ export interface ReleasedPopulation {
     readonly digest: string;
     readonly documentCount: number;
   };
+  /** Every Product observed on the exhausted Catalog page, including those without a document. */
   readonly productRefs: readonly CatalogSearchProductRef[];
 }
 
@@ -50,18 +51,7 @@ export interface ReleasedPopulationReader {
 type ReadTransaction = Pick<ScopedTransactionExecutor, 'scope' | 'select'>;
 const decodeBasis = Schema.decodeUnknownOption(CatalogSearchBasisSchema, discoveryCoverageParseOptions);
 const decodeSeal = Schema.decodeUnknownOption(GuestCoverageSealSchema, discoveryCoverageParseOptions);
-const ReleasedPageSchema = Schema.Struct({
-  cursorAfter: Schema.Struct({
-    ...ReceiptCursorSchema.fields,
-    observations: Schema.NonEmptyArray(
-      Schema.Struct({ ...ReceiptCursorSchema.fields.observations.value.fields, ref: CatalogSearchProductRefSchema }),
-    ).check(Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT)),
-  }),
-  documentCount: Schema.Int,
-  fingerprint: CoreSearchDigestSchema,
-  pageIndex: Schema.Literal(0),
-});
-const decodePage = Schema.decodeUnknownOption(ReleasedPageSchema, discoveryCoverageParseOptions);
+const decodePage = Schema.decodeUnknownOption(DiscoveryPageReceiptSchema, discoveryCoverageParseOptions);
 
 const current = ({ catalogBasis, generation, lane }: ReleasedPopulationInput, tenantId: string) =>
   lane.state === 'SERVING' &&
@@ -143,24 +133,21 @@ const candidates = (
 
 type Candidate = Effect.Success<ReturnType<typeof candidates>>[number];
 
-/** Catalog enumerates canonical Product IDs in strictly increasing order; the last one closes the interval. */
-const coversInventory = ({ cursorAfter, documentCount }: typeof ReleasedPageSchema.Type, basis: CatalogSearchBasis) => {
-  const { coverage, observations } = cursorAfter;
+/** Only an equal-count legacy receipt proves an index without recording its identities: every Product was staged. */
+const coversInventory = (
+  { cursorAfter, documentCount, pageIndex }: typeof DiscoveryPageReceiptSchema.Type,
+  basis: CatalogSearchBasis,
+) => {
+  const { coverage, indexedResourceIds, observations } = cursorAfter;
   const revision = `${basis.incarnation}:${basis.sourceEpoch}`;
   return (
+    pageIndex === 0 &&
+    documentCount > 0 &&
+    (indexedResourceIds !== undefined || observations.length === documentCount) &&
     Predicate.isTagged(coverage.interval, 'ROOT') &&
     Predicate.isTagged(coverage.position, 'SUFFIX_EXHAUSTED') &&
     sameCatalogSearchBasis(coverage.basis, basis) &&
-    coverage.interval.throughProductId === observations.at(-1)?.ref.resourceId &&
-    observations.length === documentCount &&
-    observations.every(({ ref, revision: observed }, index) => {
-      const previous = observations[index - 1];
-      return (
-        ref.tenantId === basis.tenantId &&
-        observed === revision &&
-        (previous === undefined || ref.resourceId > previous.ref.resourceId)
-      );
-    })
+    observations.every(({ revision: observed }) => observed === revision)
   );
 };
 
@@ -254,6 +241,7 @@ const inventory = (
   };
   return Equal.equals(row.ownerCursor, records)
     ? Option.some({
+        indexedResourceIds: page.cursorAfter.indexedResourceIds ?? observations.map(({ ref }) => ref.resourceId),
         pin: { activeGenerationKey, activeRevision, digest, documentCount, invalidationRevision, rebuildVersion },
         productRefs: observations.map(({ ref }) => ref),
       })

@@ -44,7 +44,6 @@ import { coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.t
 import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../foundation/contracts.ts';
 import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
 import {
-  CoreSearchFacetDictionaryRequestSchema,
   coreSearchStableJson,
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredStore,
@@ -65,6 +64,8 @@ import type { MorphologyLexicon } from './model.ts';
 import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
 import { readStructuredPage, verifyStructuredPublicResources } from './persistence-read.ts';
+import { decodeFacetRequest, snapshotStructuredReadConstraint } from './read-constraint.ts';
+import { readAuthorizedFacetManifest } from './authorized-manifest.ts';
 import { FacetManifestSchema, facetManifestEntries } from './facet-manifest.ts';
 import type { StructuredHitDocumentRow } from './persistence-read.ts';
 import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
@@ -176,7 +177,8 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
       Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
     ),
   );
-  const active = yield* readCoreSearchPublicFence(transaction, unit, includeFacets && constraint === undefined);
+  const dictionarySource = constraint === undefined ? 'manifest' : 'binding';
+  const active = yield* readCoreSearchPublicFence(transaction, unit, includeFacets ? dictionarySource : 'none');
   if (active === undefined || !coreSearchReadFenceOpen(active)) {
     return yield* unavailable();
   }
@@ -192,31 +194,29 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
     return yield* unavailable();
   }
-  if (constraint !== undefined) {
-    if (!matchesStructuredReadFence(constraint, active)) {
-      return yield* unavailable();
-    }
-    yield* verifyStructuredPublicResources(transaction, structuredScope.value, constraint.resourceIds);
-  }
-  // The manifest lives on the fence row. A constrained dictionary defers it within this same snapshot.
-  const published =
-    includeFacets && constraint !== undefined ? yield* readCoreSearchPublicFence(transaction, unit, true) : active;
-  if (published === undefined) {
+  if (constraint !== undefined && !matchesStructuredReadFence(constraint, active)) {
     return yield* unavailable();
   }
+  const authorized =
+    constraint === undefined
+      ? structuredScope.value
+      : yield* verifyStructuredPublicResources(transaction, structuredScope.value, constraint);
+  const manifest =
+    active.layout === null
+      ? active.manifest
+      : yield* readAuthorizedFacetManifest(transaction, authorized, active.layout);
   return {
     basis: {
       activeRevision: active.activeRevision.toString(),
       invalidationRevision: active.invalidationRevision.toString(),
       scopeId: structuredScope.value.scopeId,
     },
-    manifest: published.manifest,
-    structuredScope: structuredScope.value,
+    manifest,
+    structuredScope: authorized,
   };
 });
 
 const decodeManifest = Schema.decodeUnknownOption(FacetManifestSchema);
-const decodeFacetRequest = Schema.decodeUnknownEffect(CoreSearchFacetDictionaryRequestSchema, ERROR_ON_EXCESS);
 
 /**
  * The structured store over one database. A read takes the lexicon of a morphology profile from
@@ -255,8 +255,11 @@ export const makePostgresCoreSearchStructuredStore = (
 
   const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
     'CoreSearchStructuredStore.queryPagePostgres',
-  )(function* queryStructuredPage(input, scope, constraint) {
-    const request = yield* decodeRequest(input);
+  )(function* queryStructuredPage(input, scope, evidence) {
+    const [constraint, request] = yield* Effect.all(
+      [snapshotStructuredReadConstraint(evidence), decodeRequest(input)],
+      { concurrency: 1 },
+    );
     const { binding, lexicon } = yield* admit(request, scope);
     return yield* runOwnedTransaction(
       Effect.fnUntraced(function* pageTransaction(transaction: CoreTransaction) {
@@ -272,6 +275,7 @@ export const makePostgresCoreSearchStructuredStore = (
           binding,
           corpus: {
             activeRevision: basis.activeRevision,
+            approvedResourceIds: constraint?.resourceIds,
             decodeDocument: decodeHitDocument,
             invalidationRevision: basis.invalidationRevision,
             kind: 'public',
@@ -292,9 +296,10 @@ export const makePostgresCoreSearchStructuredStore = (
 
   const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
     'CoreSearchStructuredStore.readFacetDictionaryPostgres',
-  )(function* readFacetDictionary(input, scope, constraint) {
-    const request = yield* decodeFacetRequest(input).pipe(
-      Effect.catchTag('SchemaError', () => Effect.fail(invalid('Invalid facet dictionary request'))),
+  )(function* readFacetDictionary(input, scope, evidence) {
+    const [constraint, request] = yield* Effect.all(
+      [snapshotStructuredReadConstraint(evidence), decodeFacetRequest(input)],
+      { concurrency: 1 },
     );
     const { binding } = yield* admit(request, scope);
     return yield* runOwnedTransaction(

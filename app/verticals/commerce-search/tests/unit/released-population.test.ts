@@ -164,6 +164,12 @@ const { coverage } = cursorAfter;
 const { stage } = base;
 const first = observation(0);
 const last = observation(1);
+const withIndex = (source: typeof row, indexedResourceIds: readonly string[]) => ({
+  ...source,
+  page: { ...source.page, cursorAfter: { ...source.page.cursorAfter, indexedResourceIds } },
+});
+const indexed = [last.ref.resourceId, observation(3).ref.resourceId];
+const mixed = withIndex(activated(5, 2), indexed);
 const relations = defineRelations({});
 
 type Input = Parameters<ReleasedPopulationReader['read']>[0];
@@ -209,12 +215,13 @@ const read = Effect.fnUntraced(function* read(
   return yield* makeReleasedPopulationReader({ scope: installed, select: db.select.bind(db) }).read(input);
 });
 
-it.effect('reads the complete ordered inventory and its exact Core pins from one seller-scoped statement', () =>
+it.effect('reads a full legacy inventory and its exact Core pins from one seller-scoped statement', () =>
   Effect.gen(function* checkRoster() {
     const statements: Statement[] = [];
     const result = yield* read([row], request, scope, statements);
     expect(result).toEqual(
       Option.some({
+        indexedResourceIds: [first.ref.resourceId, last.ref.resourceId],
         pin: {
           activeGenerationKey,
           activeRevision: generation.activeRevision,
@@ -237,6 +244,24 @@ it.effect('reads the complete ordered inventory and its exact Core pins from one
     );
     expect(Option.getOrThrow(yield* read([activated(30)], withCount(30))).productRefs).toHaveLength(30);
     expect(Option.getOrThrow(yield* read([activated(1)], withCount(1))).productRefs).toHaveLength(1);
+  }),
+);
+
+it.effect('retains the entire Catalog inventory separately from the ordered Products actually staged', () =>
+  Effect.gen(function* checkMixed() {
+    const result = Option.getOrThrow(yield* read([mixed]));
+    expect(result.productRefs).toEqual(mixed.page.cursorAfter.observations.map(({ ref }) => ref));
+    expect(result.indexedResourceIds).toEqual(indexed);
+    expect(result.pin).toMatchObject({ digest, documentCount: 2 });
+    const single = withIndex(activated(30, 1), [observation(29).ref.resourceId]);
+    expect(Option.getOrThrow(yield* read([single], withCount(1))).indexedResourceIds).toEqual(
+      single.page.cursorAfter.indexedResourceIds,
+    );
+    const full = withIndex(
+      activated(30),
+      Array.from({ length: 30 }, (_, index) => observation(index).ref.resourceId),
+    );
+    expect(Option.getOrThrow(yield* read([full], withCount(30))).indexedResourceIds).toHaveLength(30);
   }),
 );
 
@@ -304,6 +329,38 @@ it.effect(
 
 const refuses = (rows: readonly StoredRow[]) =>
   read(rows).pipe(Effect.map((answer) => expect(answer).toEqual(Option.none())));
+
+it.effect('refuses missing, empty, unordered, duplicate, foreign or count-only evidence of a mixed index', () =>
+  Effect.gen(function* rejectBadIndexes() {
+    const source = activated(5, 2);
+    const { observations } = source.page.cursorAfter;
+    const foreign = { ...first, ref: { ...first.ref, tenantId: laneId } };
+    const cases = [
+      source,
+      withIndex(row, []),
+      withIndex(row, indexed),
+      withIndex(activated(31, 2), indexed),
+      withIndex(source, []),
+      withIndex(source, [first.ref.resourceId]),
+      withIndex(source, [first.ref.resourceId, ...indexed]),
+      withIndex(source, [last.ref.resourceId, last.ref.resourceId]),
+      withIndex(source, indexed.toReversed()),
+      withIndex(source, [first.ref.resourceId, observation(5).ref.resourceId]),
+      withIndex(source, [first.ref.resourceId, last.ref.resourceId.toUpperCase()]),
+      ...[
+        { indexedResourceIds: null },
+        { indexedResourceIds: [first.ref, last.ref] },
+        { observations: [foreign, ...observations.slice(1)] },
+        { observations: [{ ...first, revision: 'stale' }, ...observations.slice(1)] },
+      ].map((change) => ({
+        ...mixed,
+        page: { ...mixed.page, cursorAfter: { ...mixed.page.cursorAfter, ...change } },
+      })),
+    ];
+    yield* Effect.forEach(cases, (candidate) => refuses([candidate]), { discard: true });
+    expect(yield* read([withIndex(activated(1, 0), [])], withCount(0))).toEqual(Option.none());
+  }),
+);
 
 it.effect('refuses ambiguous or missing runs and pages, non-activations and non-ordinary write-ahead sections', () => {
   const noPage = { ...row, page: null };
@@ -381,8 +438,12 @@ it.effect('rejects a pending or divergent successor and any mismatch in the ackn
 
 it.effect('forwards the inventory constraint across the transaction boundary for facets and matching alike', () =>
   Effect.gen(function* checkConstraint() {
-    const input = Option.getOrThrow(yield* read([row]));
-    const constraint = { ...input.pin, resourceIds: input.productRefs.map(({ resourceId }) => resourceId) };
+    const input = Option.getOrThrow(yield* read([mixed]));
+    const constraint = {
+      ...input.pin,
+      publishedResourceIds: input.indexedResourceIds,
+      resourceIds: input.indexedResourceIds.slice(1),
+    };
     const seen: (CoreSearchStructuredReadConstraint | undefined)[] = [];
     const refused = new CoreSearchProjectionUnavailable({
       code: 'core_search_projection_unavailable',

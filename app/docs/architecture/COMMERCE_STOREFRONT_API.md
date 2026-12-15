@@ -1321,10 +1321,12 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
   session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
   header alone does not select Retail. Failed admission never retries as Guest.
-- **Disclosure.** Signed-in listing requires one complete published Catalog page (1–30 Products). Search
-  checks identified public inclusion for every Product before matching, counting or reading facets, pins
-  the exact set in Core and rechecks it before release. It rejects a partial roster or stale decision rather
-  than filtering the returned page. No protected Retail or B2B visibility or pricing follows from this proof.
+- **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
+  from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
+  observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.
+  Core checks the exact index and restricts facets, counts, matching, typo correction, ordering and cursors to
+  approved IDs; `[]` admits nothing. Search rechecks before release and fails closed on missing or mismatched
+  inventory, incomplete or stale evidence, or changed approval. This grants no private visibility, B2B access or prices.
 - **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
   body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
   and checks it with Search's published codec before any Search credential is taken: a question Search would refuse

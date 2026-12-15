@@ -1,6 +1,10 @@
 import {
   DiscoveryDisclosureRequestSchema,
   DiscoveryDisclosureResponseSchema,
+  MAX_DISCOVERY_DISCLOSURE_PRODUCTS,
+  SignedInDiscoveryDisclosureResponseSchema,
+  SignedInDiscoveryDisclosureRequestSchema,
+  partitionsSignedInDiscoveryRequest,
 } from '@app/assortment-contracts/discovery-disclosure';
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
@@ -65,7 +69,7 @@ const privateProduct = product(13);
 const tuple = { channel: 'B2C', languageTag: 'cs-CZ', marketId: id(8) } as const;
 const evidenceRef = `v1:${'a'.repeat(64)}`;
 const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(48)}`;
-const selection = { ...tuple, discoveryProof, evidenceRef, productRefs: [visible, denied, privateProduct] };
+const selection = { ...tuple, discoveryProof, evidenceRef, productRefs: [visible, denied] };
 const request = Schema.decodeUnknownSync(DiscoveryDisclosureRequestSchema)(selection);
 const admission: typeof SignedInStorefrontDiscoveryContextSchema.Encoded = {
   ...tuple,
@@ -130,6 +134,8 @@ it('pins the signed-in CCC operation and never decodes partial proof, identity o
     { ...guest, evidenceRef },
     { ...guest, retailProfileId: profileId },
     { ...selection, productRefs: [{ ...visible, principalId: admission.principalId }] },
+    { ...selection, productRefs: [visible, { ...denied, tenantId: id(97) }] },
+    { ...selection, productRefs: [visible, { ...visible, resourceId: visible.resourceId.toUpperCase() }] },
     { ...selection, principalId: admission.principalId },
     { ...selection, discoveryProof: 'made-up' },
     { ...selection, channel: 'B2B', counterpartyId: id(15) },
@@ -228,21 +234,20 @@ const observation = {
   observedAt: instant,
   productRef: visible,
 };
-const categoryRequest = Schema.decodeUnknownSync(DiscoveryDisclosureRequestSchema)({
-  ...selection,
-  productRefs: [visible],
-});
-
 interface Fixture {
+  readonly boundary?: 'CLOSED' | 'CONFLICT';
   readonly category?: 'CURRENT' | 'STALE';
-  readonly closed?: boolean;
   readonly first?: unknown;
   readonly guest?: boolean;
   readonly includeGroup?: boolean;
   readonly invalidated?: boolean;
   readonly legacyScope?: 'SHARED_MARKET' | 'SHARED_STOREFRONT' | 'SUBJECT' | 'GROUP' | 'BOUNDARY';
   readonly malformedDeny?: boolean;
+  readonly operationAt?: DateTime.Utc;
+  readonly ordinaryConflict?: boolean;
   readonly populationChanged?: boolean;
+  readonly productRefs?: readonly (typeof visible)[];
+  readonly proofFailure?: 'MISSING' | 'MALFORMED' | 'REUSED';
   readonly releaseAt?: DateTime.Utc;
   readonly scheduled?: DateTime.Utc;
   readonly scope?: OperationalScope;
@@ -294,6 +299,12 @@ const runRead = (fixture: Fixture = {}) => {
       Effect.sync(() => {
         if (sql.startsWith('insert into')) {
           persisted.push(params);
+          if (fixture.proofFailure !== undefined && params.includes('INELIGIBLE')) {
+            if (fixture.proofFailure === 'MISSING') {
+              return [];
+            }
+            return [{ decisionEvidenceId: fixture.proofFailure === 'REUSED' ? id(101) : 'not-an-evidence-id' }];
+          }
           return [{ decisionEvidenceId: id(100 + persisted.length) }];
         }
         if (sql.includes('!~')) {
@@ -315,9 +326,15 @@ const runRead = (fixture: Fixture = {}) => {
           if (fixture.category !== undefined) {
             return [categoryBoundary];
           }
-          return fixture.closed === true ? [emptyBoundary] : [];
+          if (fixture.boundary === 'CONFLICT') {
+            return [emptyBoundary, { ...emptyBoundary, boundaryId: id(73) }];
+          }
+          return fixture.boundary === 'CLOSED' ? [emptyBoundary] : [];
         }
         expect(sql).toContain('assortment_applicability_bindings');
+        if (fixture.ordinaryConflict === true) {
+          return [...rules, rule(90, denied, 'SUBJECT', 'ALLOW')];
+        }
         if (fixture.malformedDeny === true) {
           return [...rules, rule(90, { ...visible, resourceId: visible.resourceId.toUpperCase() }, 'SUBJECT', 'DENY')];
         }
@@ -351,7 +368,11 @@ const runRead = (fixture: Fixture = {}) => {
     );
   });
   const run = getReadRun(discoveryDisclosureRead);
-  const signedInRequest = fixture.category === undefined ? request : categoryRequest;
+  const productRefs = fixture.category === undefined ? fixture.productRefs : [visible];
+  const signedInRequest =
+    productRefs === undefined
+      ? request
+      : Schema.decodeUnknownSync(DiscoveryDisclosureRequestSchema)({ ...selection, productRefs });
   const input = fixture.guest === true ? guestRequest : signedInRequest;
   const read =
     run === undefined
@@ -402,14 +423,16 @@ const runRead = (fixture: Fixture = {}) => {
           transaction: (body) =>
             transaction().pipe(
               Effect.orDie,
-              Effect.flatMap((tx) => body({ transaction: tx }, { operationAt: at, sequence: 1 })),
+              Effect.flatMap((tx) =>
+                body({ transaction: tx }, { operationAt: fixture.operationAt ?? at, sequence: 1 }),
+              ),
             ),
         });
   const release = fixture.releaseAt ?? at;
   return { calls, persisted, read: TestClock.setTime(DateTime.toEpochMillis(release)).pipe(Effect.andThen(read)) };
 };
 
-it.effect('returns only public winners for the exact Retail profile, not a private ALLOW or a subject override', () =>
+it.effect('partitions SHARED winners and persisted Retail subject denials for the exact profile', () =>
   Effect.gen(function* check() {
     const { calls, persisted, read } = runRead();
     const { result } = yield* read;
@@ -423,6 +446,7 @@ it.effect('returns only public winners for the exact Retail profile, not a priva
           subject: { kind: 'RETAIL_CUSTOMER_PROFILE', profileRef: { resourceId: profileId } },
         },
       },
+      excludedProductRefs: [denied],
     });
     expect(result.inclusions[0]?.coverage).toMatchObject({
       context: result.context,
@@ -430,20 +454,85 @@ it.effect('returns only public winners for the exact Retail profile, not a priva
       state: 'ESTABLISHED',
     });
     expect(persisted).toHaveLength(2);
+    expect(persisted[0]).toContain('ELIGIBLE');
+    expect(persisted[1]).toContain('INELIGIBLE');
+    expect(persisted[1]).toContainEqual(expect.stringContaining(denied.resourceId));
     for (const value of [admission.principalId, admission.subject.bindingId, evidenceRef]) {
       expect(persisted[0]).toContainEqual(expect.stringContaining(value));
     }
     expect(persisted.flat()).not.toContainEqual(expect.stringContaining(discoveryProof));
     const encoded = yield* Schema.encodeEffect(DiscoveryDisclosureResponseSchema)(result);
     expect(encoded).not.toHaveProperty('discoveryProof');
+    expect(encoded).toHaveProperty('excludedProductRefs', [denied]);
     const decode = Schema.decodeUnknownOption(DiscoveryDisclosureResponseSchema);
     expect(Option.isSome(decode(encoded))).toBe(true);
     expect(Option.isNone(decode({ ...encoded, admission: { ...admission, marketId: id(42) } }))).toBe(true);
     expect(
       Option.isNone(
-        decode({ ...encoded, inclusions: encoded.inclusions.map((item) => ({ ...item, productRef: denied })) }),
+        decode({ ...encoded, inclusions: encoded.inclusions.map((item) => ({ ...item, productRef: privateProduct })) }),
       ),
     ).toBe(true);
+  }),
+);
+
+it.effect('rejects missing, overlapping, duplicate, foreign or over-budget signed Product decisions on the wire', () =>
+  Effect.gen(function* check() {
+    const { result } = yield* runRead().read;
+    const encoded = yield* Schema.encodeUnknownEffect(SignedInDiscoveryDisclosureResponseSchema)(result);
+    const decode = Schema.decodeUnknownOption(DiscoveryDisclosureResponseSchema);
+    const { admission: current, context, inclusions, policyGeneration } = encoded;
+    const missingExclusions = { admission: current, context, inclusions, policyGeneration };
+    const reusedProof = inclusions.map((item) => ({
+      ...item,
+      coverage: { ...item.coverage, productRef: privateProduct },
+      productRef: privateProduct,
+    }));
+    for (const invalid of [
+      missingExclusions,
+      { ...encoded, inclusions: [...inclusions, ...inclusions] },
+      { ...encoded, inclusions: [...inclusions, ...reusedProof] },
+      { ...encoded, inclusions: inclusions.map((item) => ({ ...item, coverage: { ...item.coverage, proof: {} } })) },
+      { ...encoded, excludedProductRefs: [visible] },
+      { ...encoded, excludedProductRefs: [denied, denied] },
+      { ...encoded, excludedProductRefs: [{ ...denied, resourceId: denied.resourceId.toUpperCase() }] },
+      { ...encoded, excludedProductRefs: [{ ...denied, tenantId: id(97) }], inclusions: [] },
+      { ...encoded, excludedProductRefs: [{ ...denied, resourceType: 'commerce.catalog.variant' }] },
+      { ...encoded, excludedProductRefs: [{ ...denied, reason: 'DENY' }] },
+      {
+        ...encoded,
+        excludedProductRefs: Array.from({ length: MAX_DISCOVERY_DISCLOSURE_PRODUCTS }, (_, i) => product(i + 100)),
+      },
+    ]) {
+      expect(Option.isNone(decode(invalid))).toBe(true);
+    }
+  }),
+);
+
+it.effect('checks the exact requested partition, not just the number of decisions', () =>
+  Effect.gen(function* check() {
+    const { result } = yield* runRead().read;
+    const signed = Schema.decodeUnknownSync(SignedInDiscoveryDisclosureRequestSchema)(selection);
+    const response = Schema.decodeUnknownSync(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))(result);
+    const other = Schema.decodeUnknownSync(SignedInDiscoveryDisclosureRequestSchema)({
+      ...selection,
+      productRefs: [privateProduct],
+    });
+    expect(partitionsSignedInDiscoveryRequest(signed, response)).toBe(true);
+    expect(partitionsSignedInDiscoveryRequest(signed, { ...response, excludedProductRefs: [] })).toBe(false);
+    expect(partitionsSignedInDiscoveryRequest(signed, { ...response, excludedProductRefs: other.productRefs })).toBe(
+      false,
+    );
+    expect(partitionsSignedInDiscoveryRequest(other, response)).toBe(false);
+  }),
+);
+
+it.effect('renews the admission even for an empty signed batch with no exclusions', () =>
+  Effect.gen(function* check() {
+    const { calls, persisted, read } = runRead({ productRefs: [] });
+    const { result } = yield* read;
+    expect(result).toMatchObject({ excludedProductRefs: [], inclusions: [] });
+    expect(calls).toEqual(['signedIn', 'signedIn']);
+    expect(persisted).toEqual([]);
   }),
 );
 
@@ -454,8 +543,15 @@ it.effect('keeps an expressly anonymous request anonymous and never reads identi
     expect(calls).toEqual(['guest', 'guest']);
     expect(result.context.subject.kind).toBe('GUEST_PURCHASE_CONTEXT');
     expect(result).not.toHaveProperty('admission');
+    expect(result).not.toHaveProperty('excludedProductRefs');
     expect(result).not.toHaveProperty('policyGeneration');
     expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual([visible]);
+    const encoded = yield* Schema.encodeEffect(DiscoveryDisclosureResponseSchema)(result);
+    expect(
+      Option.isNone(
+        Schema.decodeUnknownOption(DiscoveryDisclosureResponseSchema)({ ...encoded, excludedProductRefs: [] }),
+      ),
+    ).toBe(true);
   }),
 );
 
@@ -481,13 +577,18 @@ it.effect('observes and renews Catalog classifications required only by a Retail
     const { result } = yield* read;
     expect(calls).toEqual(['signedIn', 'classification', 'classification', 'signedIn']);
     expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual([visible]);
+    expect(result).toHaveProperty('excludedProductRefs', []);
   }),
 );
 
 it.effect('applies the exact closed Boundary before any SHARED allowance', () =>
   Effect.gen(function* check() {
-    const { result } = yield* runRead({ closed: true }).read;
+    const { persisted, read } = runRead({ boundary: 'CLOSED' });
+    const { result } = yield* read;
     expect(result.inclusions).toEqual([]);
+    expect(result).toHaveProperty('excludedProductRefs', [visible, denied]);
+    expect(persisted).toHaveLength(2);
+    expect(persisted.every((params) => params.includes('INELIGIBLE'))).toBe(true);
   }),
 );
 
@@ -515,6 +616,20 @@ it.effect('does not downgrade revoked admission after the exact policy evaluatio
 const changed = (fields: Partial<typeof admission>) => ({ ...admitted, context: { ...admission, ...fields } });
 const transition = DateTime.add(at, { seconds: 1 });
 const transitionIso = DateTime.formatIso(transition);
+const renewedAt = DateTime.add(transition, { seconds: 1 });
+const renewed = changed({ evaluatedAt: DateTime.formatIso(renewedAt) });
+it.effect('uses the policy transaction time between the first and renewed Retail admissions', () =>
+  Effect.gen(function* check() {
+    const { result } = yield* runRead({ operationAt: transition, releaseAt: renewedAt, second: renewed }).read;
+    const encoded = yield* Schema.encodeEffect(DiscoveryDisclosureResponseSchema)(result);
+    expect(encoded).toMatchObject({
+      admission: renewed.context,
+      context: { trustedContext: { operationTime: transitionIso } },
+      excludedProductRefs: [denied],
+    });
+  }),
+);
+
 it.effect('binds signed-in disclosure to both written and scheduled policy changes', () =>
   Effect.gen(function* policyWindow() {
     const { result } = yield* runRead({ scheduled: transition }).read;
@@ -529,6 +644,18 @@ it.effect.each([
   ['owner outage', { first: { outcome: 'UNAVAILABLE', retryable: true } }],
   ['stale expected evidence', { first: changed({ evidenceRef: `v1:${'f'.repeat(64)}` }) }],
   ['future admission', { first: changed({ evaluatedAt: transitionIso }) }],
+  [
+    'policy predating the first admission',
+    { first: changed({ evaluatedAt: transitionIso }), releaseAt: renewedAt, second: renewed },
+  ],
+  ['renewal predating the policy transaction', { operationAt: transition, releaseAt: renewedAt }],
+  ['private positive winner', { productRefs: [visible, denied, privateProduct] }],
+  ['missing policy', { productRefs: [visible, product(14)] }],
+  ['conflicting ordinary winners', { ordinaryConflict: true }],
+  ['conflicting closed Boundaries', { boundary: 'CONFLICT' }],
+  ['missing persisted denial proof', { proofFailure: 'MISSING' }],
+  ['same proof returned for an ALLOW and a DENY', { proofFailure: 'REUSED' }],
+  ['malformed persisted Boundary proof', { boundary: 'CLOSED', proofFailure: 'MALFORMED' }],
   ['stale Catalog classification', { category: 'STALE' }],
   ['mismatched Tenant', { first: changed({ tenantId: id(97) }) }],
   ['mismatched Storefront', { second: changed({ storefrontAppId: 'other-store' }) }],

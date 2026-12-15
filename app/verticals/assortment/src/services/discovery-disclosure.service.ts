@@ -8,6 +8,7 @@ import {
   assortmentChannels,
   canonicalAssortmentOwnerIdPattern,
   hasCanonicalAssortmentSelectorReference,
+  isCanonicalAssortmentOwnerId,
 } from '../../shared/domain/canonical-references.ts';
 import {
   AssortmentDecisionEvidenceSchema,
@@ -399,11 +400,11 @@ export const resolveDiscoveryVisibility = Effect.fn('AssortmentDiscovery.resolve
           ...commonEvidence,
           ...boundaryEvidence,
           factCurrentness: ownerCurrentness(facts, retail),
-          setCompleteness: boundaryCompleteness,
+          setCompleteness: [...boundaryCompleteness, ...completenessFromOwnerFacts(facts)],
         }),
       );
-      yield* unavailable(repository.persist({ decision: { evidence, outcome: 'INELIGIBLE' }, request }));
-      return { outcome: 'INELIGIBLE' } as const;
+      const proof = yield* unavailable(repository.persist({ decision: { evidence, outcome: 'INELIGIBLE' }, request }));
+      return { outcome: 'INELIGIBLE', proof } as const;
     }
     const set = yield* readOrdinaryDiscoverySet(transaction, scope, context, productRef);
     const input = yield* unavailable(
@@ -449,9 +450,7 @@ export const resolveDiscoveryVisibility = Effect.fn('AssortmentDiscovery.resolve
     const proof = yield* unavailable(
       repository.persist({ decision: { evidence, outcome: resolution.outcome }, request }),
     );
-    return resolution.outcome === 'ELIGIBLE'
-      ? ({ outcome: 'ELIGIBLE', proof } as const)
-      : ({ outcome: 'INELIGIBLE' } as const);
+    return { outcome: resolution.outcome, proof } as const;
   },
 );
 
@@ -462,10 +461,24 @@ export const produceDiscoveryDisclosure = Effect.fn('AssortmentDiscovery.disclos
   products: readonly { readonly facts: ProductFacts; readonly productRef: CatalogProductRef }[],
   retail?: SignedInStorefrontDiscoveryContext,
 ) {
+  const excludedProductRefs: CatalogProductRef[] = [];
+  const decisionIds = new Set<string>();
   const inclusions = yield* Effect.forEach(
     products,
     Effect.fnUntraced(function* project({ facts, productRef }: (typeof products)[number]) {
       const decision = yield* resolveDiscoveryVisibility(transaction, scope, context, productRef, facts, retail);
+      if (retail !== undefined) {
+        if (
+          decision.outcome === 'UNESTABLISHED' ||
+          !isCanonicalAssortmentOwnerId(decision.proof.evidenceRef.resourceId)
+        ) {
+          return yield* discoveryDisclosureUnavailable();
+        }
+        decisionIds.add(decision.proof.evidenceRef.resourceId);
+        if (decision.outcome === 'INELIGIBLE') {
+          excludedProductRefs.push(productRef);
+        }
+      }
       if (decision.outcome !== 'ELIGIBLE') {
         return [];
       }
@@ -479,5 +492,16 @@ export const produceDiscoveryDisclosure = Effect.fn('AssortmentDiscovery.disclos
     }),
     { concurrency: 1 },
   );
-  return { context, inclusions: inclusions.flat() };
+  const disclosure = { context, inclusions: inclusions.flat() };
+  if (retail === undefined) {
+    return disclosure;
+  }
+  // Every Product needs its own persisted decision. A failed projection is not an exclusion.
+  if (
+    decisionIds.size !== products.length ||
+    disclosure.inclusions.length + excludedProductRefs.length !== products.length
+  ) {
+    return yield* discoveryDisclosureUnavailable();
+  }
+  return { ...disclosure, excludedProductRefs };
 });

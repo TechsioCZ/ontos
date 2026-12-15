@@ -4,7 +4,11 @@ import type {
   GuestCoverageSeal,
   GuestCoverageSlice,
 } from '@app/assortment-contracts/guest-discovery-coverage';
-import { catalogSearchBasisStamp, sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  catalogSearchBasisStamp,
+  sameCatalogSearchBasis,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { catalogSearchSourceResponseMatchesRequest } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { CoreSearchProjectionUnavailable, coreSearchGenerationPageFingerprint } from '@app/core-runtime';
 import type {
@@ -34,7 +38,6 @@ import { discoveryProjectionUnit } from './registration.ts';
 import type { DiscoveryActivationRunEvidence } from './registration.ts';
 import type { RunState } from './run-state.ts';
 
-const pageLimit = 30;
 const begin = 'BEGIN';
 const page = 'PAGE';
 const seal = 'SEAL';
@@ -205,7 +208,7 @@ const prepareDocuments = Effect.fn('CommerceSearch.prepareDiscoveryDocuments')(f
 });
 
 const matchesCatalogScope = ({ basis, rows }: CatalogPage, { context, slice }: ClaimedDiscoveryRun) =>
-  basis.tenantId === context.tenantId && basis.locale === slice.languageTag && rows.length <= pageLimit;
+  basis.tenantId === context.tenantId && basis.locale === slice.languageTag && rows.length <= CATALOG_SEARCH_REF_LIMIT;
 
 const matchesOwnerPage = (response: StagedPage, buildId: string, pageOrdinal: number) =>
   response.buildId === buildId && response.pageOrdinal === pageOrdinal;
@@ -233,8 +236,8 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
   }
   const request =
     prior === undefined
-      ? ({ _tag: root, limit: pageLimit, locale: slice.languageTag } as const)
-      : ({ _tag: 'AFTER', ...prior.cursor, limit: pageLimit } as const);
+      ? ({ _tag: root, limit: CATALOG_SEARCH_REF_LIMIT, locale: slice.languageTag } as const)
+      : ({ _tag: 'AFTER', ...prior.cursor, limit: CATALOG_SEARCH_REF_LIMIT } as const);
   const answer = yield* owners.catalog(request);
   if (Predicate.isTagged(answer, restart)) {
     if (!matchesCatalogRestart(request, answer, run)) {
@@ -283,6 +286,7 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
     cursorAfter: {
       coverage: { basis, interval, position },
       fence,
+      indexedResourceIds: documents.map(({ ref }) => ref.resourceId),
       observations: discoveryPageObservations(basis, rows),
     },
     documentCount: documents.length,
@@ -328,6 +332,15 @@ interface StageCursor {
   readonly pending: DiscoveryPageReceipt | null;
   readonly progress: CoreSearchGenerationProgress;
 }
+
+/** A pending legacy page must still reproduce its entire receipt, including the exact document fingerprint. */
+const matchesPendingPage = (pending: DiscoveryPageReceipt, receipt: DiscoveryPageReceipt) => {
+  const { indexedResourceIds: _ids, ...legacyCursor } = receipt.cursorAfter;
+  const expected =
+    pending.cursorAfter.indexedResourceIds === undefined ? { ...receipt, cursorAfter: legacyCursor } : receipt;
+  return coreSearchStableJson(pending) === coreSearchStableJson(expected);
+};
+
 const stagePages = Effect.fn('CommerceSearch.stageDiscoveryPages')(function* stagePages(
   run: ClaimedDiscoveryRun,
   ports: DiscoveryRebuildPorts,
@@ -354,7 +367,7 @@ const stagePages = Effect.fn('CommerceSearch.stageDiscoveryPages')(function* sta
       if (recorded.length !== 1) {
         return yield* unavailable('Discovery page receipt was not written under the run lease');
       }
-    } else if (coreSearchStableJson(pending) !== coreSearchStableJson(receipt)) {
+    } else if (!matchesPendingPage(pending, receipt)) {
       return { ...state, outcome: restart } as const;
     }
     const written =
@@ -394,7 +407,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
   if (now >= proof.validUntil.epochMilliseconds) {
     return false;
   }
-  const fresh = yield* owners.catalog({ _tag: root, limit: pageLimit, locale: run.slice.languageTag });
+  const fresh = yield* owners.catalog({ _tag: root, limit: CATALOG_SEARCH_REF_LIMIT, locale: run.slice.languageTag });
   if (!Predicate.isTagged(fresh, page) || 'afterProductId' in fresh.interval || !matchesCatalogScope(fresh, run)) {
     return yield* unavailable('Cannot verify the current Catalog basis for discovery activation');
   }

@@ -416,17 +416,46 @@ describe('structured reads of the active generation', () => {
         activeGenerationKey: generationOne,
         activeRevision: '1',
         invalidationRevision: '0',
+        publishedResourceIds: ['p-phone', 'p-shelf', 'p-holder'],
         resourceIds: ['p-phone', 'p-shelf', 'p-holder'],
       };
       expect(ids(yield* queryPage(request, scope, approved))).toEqual(['p-phone']);
       expect(yield* readFacetDictionary(dictionary, scope, approved)).toEqual(
         yield* readFacetDictionary(dictionary, scope),
       );
+      const shelfOnly = { ...approved, resourceIds: ['p-shelf'] };
+      for (const hidden of [
+        request,
+        requestOf({ lexical: lexicalOf('phone'), order: relevance }),
+        requestOf({ codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } }),
+      ]) {
+        expect(ids(yield* queryPage(hidden, scope, shelfOnly))).toEqual([]);
+      }
+      const counted = yield* queryPage(
+        requestOf({ counts: [{ facet: 'color', kind: 'terms', limit: 10 }] }),
+        scope,
+        shelfOnly,
+      );
+      expect(counted.total).toBe(1);
+      expect(counted.counts).toEqual([{ facet: 'color', kind: 'terms', values: [{ count: 1, value: 'red' }] }]);
+      const { next } = yield* queryPage(requestOf({ pageSize: 1 }), scope, approved);
+      expect(next).toBeDefined();
+      if (next !== undefined) {
+        const continuation = requestOf({ after: next, pageSize: 1 });
+        expect(
+          yield* failureTag(queryPage(continuation, scope, { ...approved, resourceIds: ['p-holder', 'p-shelf'] })),
+        ).toBe(INVALID);
+        expect(
+          ids(yield* queryPage(continuation, scope, { ...approved, resourceIds: approved.resourceIds.toReversed() })),
+        ).toEqual(['p-phone']);
+      }
       for (const constraint of [
         { ...approved, activeGenerationKey: generationTwo },
         { ...approved, activeRevision: '2' },
         { ...approved, invalidationRevision: '1' },
-        { ...approved, resourceIds: ['p-phone'] },
+        { ...approved, publishedResourceIds: ['p-phone'], resourceIds: ['p-phone'] },
+        { ...approved, publishedResourceIds: ['p-phone', 'p-shelf', 'p-shelf'], resourceIds: [] },
+        { ...approved, publishedResourceIds: ['p-phone', 'p-shelf', 'extra'], resourceIds: [] },
         { ...approved, resourceIds: [...approved.resourceIds, 'extra'] },
         { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-Holder'] },
         { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-shelf'] },
@@ -441,7 +470,49 @@ describe('structured reads of the active generation', () => {
     }),
   );
 
-  it.effect('requires a nonempty approval of at most 30 resources even for an exact match', () =>
+  it.effect('publishes only approved facet metadata and preserves a known empty dictionary', () =>
+    Effect.gen(function* approvedDictionary() {
+      const binding = 'b'.repeat(64);
+      const search = yield* storesOf([
+        registrationOf({
+          structured: { facetDictionaryBinding: binding, lexicalScope: () => lexicalScope, profile: () => profile },
+        }),
+      ]);
+      const publishedResourceIds = ['red', 'blue'];
+      const facet = 'color';
+      const entry = (term: string) => ({ facet, payload: term, term });
+      yield* rebuild(
+        search,
+        generationOne,
+        publishedResourceIds.map((term) =>
+          product(term, term, {
+            facetDictionary: { binding, entries: [entry(term)] },
+            facets: [{ facet, values: [{ kind: 'term', value: term }] }],
+          }),
+        ),
+      );
+      for (const resourceIds of [['red'], []]) {
+        const constraint = {
+          activeGenerationKey: generationOne,
+          activeRevision: '1',
+          invalidationRevision: '0',
+          publishedResourceIds,
+          resourceIds,
+        };
+        const dictionary = yield* search.structuredStore.readFacetDictionary(
+          { binding, profileFingerprint, unit },
+          scope,
+          constraint,
+        );
+        expect(dictionary.entries).toEqual(resourceIds.map(entry));
+        const page = yield* search.structuredStore.queryPage(requestOf(), scope, constraint);
+        expect(ids(page)).toEqual(resourceIds);
+        expect(page.total).toBe(resourceIds.length);
+      }
+    }),
+  );
+
+  it.effect('requires a nonempty publication of at most 30 resources even for an exact match', () =>
     Effect.gen(function* boundedApproval() {
       for (const size of [0, 30, 31]) {
         const search = yield* stores();
@@ -460,6 +531,7 @@ describe('structured reads of the active generation', () => {
           activeGenerationKey: generationOne,
           activeRevision: '1',
           invalidationRevision: '0',
+          publishedResourceIds: resourceIds,
           resourceIds,
         });
         if (size === 30) {

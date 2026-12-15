@@ -1085,23 +1085,22 @@ export const CoreSearchFacetDictionaryRequestSchema = Schema.Struct({
 });
 
 /**
- * Trusted owner evidence, never part of a request or its binding. Both reads require the entire
- * active corpus to equal these 1–30 distinct resources at this fence, not just the matching hits.
+ * Trusted owner evidence, never part of the caller's request. Both reads must prove the exact
+ * active publication, then use only its independently approved subset (which may be empty).
  */
 export interface CoreSearchStructuredReadConstraint extends Pick<
   CoreSearchGenerationState,
   'activeGenerationKey' | 'activeRevision' | 'invalidationRevision'
 > {
+  readonly publishedResourceIds: readonly string[];
   readonly resourceIds: readonly string[];
 }
 
-const isApprovedResourceSet = Schema.is(
-  Schema.Array(structuredResourceId).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(30),
-    Schema.makeFilter(hasUniqueTexts),
-  ),
+export const CoreSearchStructuredReadResourceIdsSchema = Schema.Array(structuredResourceId).check(
+  Schema.isMaxLength(30),
+  Schema.makeFilter(hasUniqueTexts),
 );
+
 export const matchesStructuredReadFence = (
   constraint: CoreSearchStructuredReadConstraint,
   active: {
@@ -1110,10 +1109,9 @@ export const matchesStructuredReadFence = (
     readonly invalidationRevision: bigint | string;
   },
 ): boolean =>
-  constraint?.activeGenerationKey === active.activeGenerationKey &&
+  constraint.activeGenerationKey === active.activeGenerationKey &&
   constraint.activeRevision === active.activeRevision.toString() &&
-  constraint.invalidationRevision === active.invalidationRevision.toString() &&
-  isApprovedResourceSet(constraint.resourceIds);
+  constraint.invalidationRevision === active.invalidationRevision.toString();
 
 export interface CoreSearchStructuredStoreService {
   /**

@@ -22,6 +22,7 @@ type RetailFailure = InstanceType<typeof QueryUnavailable> | ReadPermissionDenie
 type RetailSelection = NonNullable<StorefrontProductSearchRequest['retail']>;
 
 export interface RetailDisclosure {
+  readonly approvedResourceIds: readonly string[];
   readonly policyGeneration: string;
   readonly validUntil: DateTime.Utc;
 }
@@ -76,7 +77,7 @@ const disclosureFor = (
     ) {
       return yield* unavailable();
     }
-    const remaining = new Set(productRefs.map(({ resourceId }) => resourceId));
+    const requestedIds = productRefs.map(({ resourceId }) => resourceId);
     const { channel, evidenceRef, languageTag, marketId } = admitted;
     const response = yield* call('disclosure', {
       channel,
@@ -87,16 +88,25 @@ const disclosureFor = (
       productRefs,
     }).pipe(Effect.flatMap(ownerAnswer));
 
-    // The signed schema checks IDENTIFIED context, tenant, Product and ESTABLISHED coverage on every inclusion.
-    // Assortment may omit a disallowed Product: that invalidates the entire set, including any aggregates over it.
-    const { admission, context, inclusions, policyBoundary, policyGeneration } = yield* readDisclosure(response).pipe(
-      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
-    );
+    // Missing evidence is not a denial. Require a disjoint decision for every observed Product,
+    // including those without a published document, before opening the dictionary.
+    const { admission, context, excludedProductRefs, inclusions, policyBoundary, policyGeneration } =
+      yield* readDisclosure(response).pipe(Effect.catchTag('SchemaError', () => Effect.fail(unavailable())));
     const { evaluatedAt, nextApplicabilityBoundary } = admission;
+    const remaining = new Set(requestedIds);
     if (
       !sameAdmission(admission, { ...admitted, evaluatedAt, nextApplicabilityBoundary }) ||
       DateTime.Order(context.trustedContext.operationTime, admitted.evaluatedAt) < 0 ||
-      !inclusions.every(({ productRef }) => remaining.delete(productRef.resourceId)) ||
+      !inclusions.every(({ productRef }) => remaining.delete(productRef.resourceId))
+    ) {
+      return yield* unavailable();
+    }
+    // Keep Catalog order regardless of the order in which the owner evaluated the Products.
+    const approvedResourceIds = requestedIds.filter((id) => !remaining.has(id));
+    if (
+      !excludedProductRefs.every(
+        ({ resourceId, tenantId }) => tenantId === admitted.tenantId && remaining.delete(resourceId),
+      ) ||
       remaining.size !== 0
     ) {
       return yield* unavailable();
@@ -107,7 +117,7 @@ const disclosureFor = (
     if (DateTime.Order(now, evaluatedAt) < 0 || DateTime.Order(now, validUntil) >= 0) {
       return yield* unavailable();
     }
-    return { policyGeneration, validUntil };
+    return { approvedResourceIds, policyGeneration, validUntil };
   });
 
 /** The relay is a storefront client, not the customer. Only CCC can bind the proof to a current public Retail subject. */
