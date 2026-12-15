@@ -98,9 +98,11 @@ const basis = (revisions: readonly object[], definitionRevision = 2) => {
 describe('Product Unit Package target basis', () => {
   it.effect('accepts the effective content revision while a successor is pending', () =>
     Effect.gen(function* acceptsEffective() {
-      const { reads, service } = basis([future, first]);
-      expect(yield* service.verify(payload(1).target, payload(1).expectedSources)).toBe('valid');
-      expect(reads).toEqual([packageDefinitions, packageContentRevisions, productVariants, products]);
+      for (const pointer of [1, 2]) {
+        const { reads, service } = basis([future, first], pointer);
+        expect(yield* service.verify(payload(1).target, payload(1).expectedSources)).toBe('valid');
+        expect(reads).toEqual([packageDefinitions, packageContentRevisions, productVariants, products]);
+      }
     }),
   );
 

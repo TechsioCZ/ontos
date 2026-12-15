@@ -1837,6 +1837,21 @@ it.effect('resumes the newer acknowledgment over a stale promotion intent and re
   }),
 );
 
+it.effect('requires a new build when a later invalidation overtakes a lost covered activation reply', () =>
+  Effect.gen(function* supersededPromotion() {
+    const world = yield* makeWorld;
+    const { commitKey, input, ports, record } = yield* makeStaging(world);
+    yield* commitKey;
+    record.loseActivationReplies = 2;
+    expect(yield* Effect.flip(catchUpDiscoveryLane(input, ports))).toMatchObject({ reason: 'Lost promotion reply' });
+    expect(yield* world.generation).toMatchObject({ activeGenerationKey: stagedKey, coveredInvalidationRevision: '1' });
+    yield* commitKey;
+    expect(isDiscoveryRebuild(yield* catchUpDiscoveryLane(input, ports))).toBe(true);
+    expect(record.promotions).toBe(2);
+    expect(yield* world.generation).toMatchObject({ coveredInvalidationRevision: '1', invalidationRevision: '2' });
+  }),
+);
+
 it.effect('replays a committed staging patch with a lost reply before admitting a distinct key', () =>
   Effect.gen(function* lostPatch() {
     const world = yield* makeWorld;

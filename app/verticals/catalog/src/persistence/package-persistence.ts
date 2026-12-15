@@ -2,7 +2,7 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CreatePackageDefinitionPayload } from '../../shared/actions/create-package-definition.ts';
@@ -45,6 +45,22 @@ export const resolveEffectiveRevision = (
     }
   }
   return effective === undefined ? { _tag: 'invalid' } : { _tag: 'resolved', revision: effective };
+};
+
+/** A scheduled successor can be durable before its definition pointer advances. Quantity pins effective content. */
+export const effectiveQuantityContent = (
+  revisions: readonly { readonly effectiveAt: Date; readonly revision: number }[],
+  pointer: number,
+  at: Date,
+) => {
+  if (pointer < 1 || (revisions.length !== pointer && revisions.length !== pointer + 1)) {
+    return null;
+  }
+  return Match.value(resolveEffectiveRevision(revisions, at)).pipe(
+    Match.tag('resolved', ({ revision }) => (revisions.length <= revision + 1 ? revision : null)),
+    Match.tag('invalid', () => null),
+    Match.exhaustive,
+  );
 };
 
 export class PackagePersistenceUnavailable extends Schema.TaggedError<PackagePersistenceUnavailable>()(

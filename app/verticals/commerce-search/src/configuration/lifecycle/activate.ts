@@ -1,5 +1,5 @@
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
+import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Option, Schema } from 'effect';
 
 import { ActivateTenantSearchConfigurationResultSchema } from '../../../shared/actions/activate-tenant-search-configuration.ts';
@@ -19,8 +19,8 @@ import {
   InvocationConflict,
   StaleValidation,
 } from './errors.ts';
-import { promoteConfigurationLane } from './lane-routines.ts';
-import type { ConfigurationLaneSlice } from './lane-routines.ts';
+import { promoteConfigurationLane, readConfigurationLaneInventory } from './lane-routines.ts';
+import type { ConfigurationLane, ConfigurationLaneInventoryRow, ConfigurationLaneSlice } from './lane-routines.ts';
 import type { ConfigurationCommandRecords, ConfigurationCommandSections } from './save.ts';
 
 const READINESS_CHANGED = 'Readiness changed since validation';
@@ -173,30 +173,58 @@ const replayCandidate = (
     }),
   );
 
-/** Switch every assessed slice to its assessed lane in slice order; only the target's scopes were assessed. */
-const promoteAssessedLanes = (routines: ScopedRoutineInvoker, { basis, inventory }: CandidateAssessment) =>
-  Effect.forEach(
-    basis.scopes
-      .flatMap(({ slices }) =>
-        slices.flatMap(({ lane, sliceId }) => (lane === undefined ? [] : [{ laneId: lane.laneId, sliceId }])),
-      )
-      .toSorted((left, right) => compareCoreSearchText(left.sliceId, right.sliceId)),
-    ({ laneId, sliceId }) => {
-      const slice = inventory.find((candidate) => candidate.sliceId === sliceId);
-      if (slice !== undefined && Option.contains(slice.servingLaneId, laneId)) {
-        return Effect.void;
-      }
-      const lane = slice?.lanes.find((candidate) => candidate.laneId === laneId);
-      if (lane === undefined) {
+const servesAssessedLane = (row: ConfigurationLaneInventoryRow, lane: ConfigurationLane) =>
+  row.slice_state === 'ACTIVE' &&
+  Option.contains(row.serving_lane_id, lane.laneId) &&
+  Option.contains(row.lane_id, lane.laneId) &&
+  Option.contains(row.lane_state, 'SERVING') &&
+  Option.contains(row.profile_fingerprint, lane.profileFingerprint) &&
+  Option.exists(
+    row.attribute_role_bindings,
+    (bindings) => coreSearchStableJson(bindings) === coreSearchStableJson(lane.attributeRoleBindings),
+  );
+
+/** Switch only the target's slices, in lock order, then check every assessed lane together. */
+const promoteAssessedLanes = Effect.fnUntraced(function* promoteAssessedLanes(
+  routines: ScopedRoutineInvoker,
+  { basis, inventory }: CandidateAssessment,
+) {
+  const bySlice = new Map(inventory.map((slice) => [slice.sliceId, slice]));
+  const targets = basis.scopes
+    .flatMap(({ slices }) => slices)
+    .toSorted((left, right) => compareCoreSearchText(left.sliceId, right.sliceId));
+  const expected = yield* Effect.forEach(
+    targets,
+    ({ lane, sliceId }) => {
+      const slice = bySlice.get(sliceId);
+      const selected = slice?.lanes.find((candidate) => candidate.laneId === lane?.laneId);
+      if (slice === undefined || selected === undefined) {
         return Effect.fail(stale(READINESS_CHANGED));
       }
-      return promoteConfigurationLane(routines, { attributeRoleBindings: lane.attributeRoleBindings, laneId }).pipe(
+      const entry = [sliceId, selected] as const;
+      if (Option.contains(slice.servingLaneId, selected.laneId)) {
+        return Effect.succeed(entry);
+      }
+      return promoteConfigurationLane(routines, selected).pipe(
         Effect.mapError(unavailable),
-        Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.void)),
+        Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.succeed(entry))),
       );
     },
-    { concurrency: 1, discard: true },
+    { concurrency: 1 },
   );
+
+  // The slice locks fence runner writes, not time. Inventory samples the clock after the last wait;
+  // an expired lane disappears from its rows even when the slice still points at it.
+  const current = yield* readConfigurationLaneInventory(routines).pipe(Effect.mapError(unavailable));
+  const pending = new Map(expected);
+  for (const row of current) {
+    const lane = pending.get(row.slice_id);
+    if (lane !== undefined && servesAssessedLane(row, lane)) {
+      pending.delete(row.slice_id);
+    }
+  }
+  return pending.size === 0 ? undefined : yield* stale(READINESS_CHANGED);
+});
 
 const activateCandidate = Effect.fn('CommerceSearch.activateConfiguration')(function* activateCandidate<E>(
   { assess, records, routines }: ActivationContext<E>,

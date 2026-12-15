@@ -787,7 +787,9 @@ interface PublishedMember {
   readonly member: CatalogSearchRecordedMember;
 }
 
-/** Attribute items store no actual language and no unit-revision binding on the axis path. */
+type MemberContext = PageContext & Pick<PageFacts['values'], 'measuredAxis'>;
+
+/** Text has no language evidence. Measurements require the effective owner source below. */
 const axisValue = ({ controlledRevision, value }: PrivateAxis['values'][number]) =>
   Match.value(value).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -803,12 +805,15 @@ const axisValue = ({ controlledRevision, value }: PrivateAxis['values'][number])
 
 /** An axis is published whole or not at all, and only by its own grant on this member. */
 const publishAxis = Effect.fn('Catalog.publishCatalogSearchAxis')(function* publishAxis(
-  context: PageContext,
+  context: MemberContext,
   member: PrivateMember,
   axis: PrivateAxis,
 ) {
-  const values = Option.all(axis.values.map(axisValue));
-  if (Option.isNone(values) || values.value.length === 0) {
+  const measured = axis.values.some(({ value }) => value.kind === 'MEASUREMENT')
+    ? context.measuredAxis(member, axis.selection)
+    : null;
+  const values = measured?.values ?? Option.getOrUndefined(Option.all(axis.values.map(axisValue)));
+  if (values === undefined || values.length === 0) {
     return [];
   }
   const { attributeDefinitionId, definitionRevision } = axis.selection;
@@ -828,9 +833,9 @@ const publishAxis = Effect.fn('Catalog.publishCatalogSearchAxis')(function* publ
           axis: {
             definitionRef: ref(attributeDefinitionType, attributeDefinitionId, context.tenantId),
             definitionRevision,
-            values: values.value.map((value) => ({ uses: decision.uses, value })),
+            values: values.map((value) => ({ uses: decision.uses, value })),
           },
-          expiries: decision.expiries,
+          expiries: [...decision.expiries, ...(measured?.expiries ?? [])],
           grant: { field: 'VARIANT_AXIS_VALUE', resourceId: attributeDefinitionId, uses: decision.uses },
         },
       ];
@@ -864,7 +869,7 @@ const localizedMemberFacts = (member: PrivateMember, usesFor: (field: string) =>
  * are attached later from their own readers.
  */
 const publishMember = Effect.fn('Catalog.publishCatalogSearchMember')(function* publishMember(
-  context: PageContext,
+  context: MemberContext,
   member: PrivateMember,
 ) {
   const decisions = yield* resolveCatalogSearchMemberGrants(
@@ -1052,7 +1057,7 @@ const familyCodes = (rows: FactRows): readonly FamilyCodeRow[] => [
   ...rows.gtins.map((row): FamilyCodeRow => ({ ...row, family: gtin })),
 ];
 
-const publishMembers = (context: PageContext, verifiedProducts: readonly MemberProduct[]) =>
+const publishMembers = (context: MemberContext, verifiedProducts: readonly MemberProduct[]) =>
   Effect.forEach(
     verifiedProducts.flatMap((entry) => (entry.status === verified ? [entry] : [])),
     (entry) =>
@@ -1141,14 +1146,9 @@ const assembleFacts = Effect.fn('Catalog.assembleCatalogSearchFacts')(function* 
   if (classification.public === undefined || memberAssembly.status !== verified) {
     return yield* inconsistent();
   }
-  const published = yield* publishMembers(context, memberAssembly.products);
-  const { codes, values } = yield* Effect.all(
-    {
-      codes: assembleCodes(context, rows, published),
-      values: assembleCatalogSearchValues(page, rows.values, profile).pipe(Effect.mapError(inconsistent)),
-    },
-    sequential,
-  );
+  const values = yield* assembleCatalogSearchValues(page, rows.values, profile).pipe(Effect.mapError(inconsistent));
+  const published = yield* publishMembers({ ...context, measuredAxis: values.measuredAxis }, memberAssembly.products);
+  const codes = yield* assembleCodes(context, rows, published);
   const facts: PageFacts = {
     basisCap,
     categories: classification.public,
@@ -1340,6 +1340,11 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
 ) {
   const allValues = [...parts.productValues, ...parts.variants.flatMap(({ effectiveValues }) => effectiveValues)];
   const measured = allValues.filter(({ value }) => value.kind === 'MEASUREMENT');
+  const measuredAxes = parts.variants.flatMap(({ axes, variantRef }) =>
+    axes.flatMap((axis) =>
+      axis.values.some(({ value }) => value.kind === 'MEASUREMENT') ? [{ axis, variantRef }] : [],
+    ),
+  );
   const allCodes = parts.variants.flatMap(({ codes }) => codes);
   const allPackages = parts.variants.flatMap(({ packages }) => packages);
   const brandFacts = parts.brand.claim.kind === unknownBrand ? [] : [parts.brand.claim];
@@ -1356,14 +1361,26 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
     },
     sequential,
   ).pipe(Effect.mapError(inconsistent));
+  const withAxes = (values: Schema.Json): Schema.Json =>
+    measuredAxes.length === 0 ? values : { measuredAxes, values };
   return yield* Effect.all(
     {
-      attributes: familyVector('attributes', sources.attributes, published.attributes, allValues.length),
+      attributes: familyVector(
+        'attributes',
+        sources.attributes,
+        withAxes(published.attributes),
+        allValues.length + measuredAxes.length,
+      ),
       brand: familyVector('brand', brandSource(parts.head), published.brand, brandFacts.length),
       classification: Effect.succeed(parts.categories.revision),
       codes: familyVector('codes', sources.codes, published.codes, allCodes.length),
       localized: Effect.succeed({ revision: parts.presentation.revision, state: present }),
-      measurementUnits: familyVector('measurementUnits', sources.units, published.measured, measured.length),
+      measurementUnits: familyVector(
+        'measurementUnits',
+        sources.units,
+        withAxes(published.measured),
+        measured.length + measuredAxes.length,
+      ),
       members: familyVector('members', sources.members, published.members, parts.variants.length),
       packages: familyVector('packages', sources.packages, published.packages, allPackages.length),
       product: Effect.succeed(parts.identity.revision),

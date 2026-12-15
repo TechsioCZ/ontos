@@ -100,9 +100,12 @@ import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-a
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
 import { GrantRetailPortalPermissionActionApi } from './apis/grant-retail-portal-permission-action.ts';
 import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
@@ -407,9 +410,12 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GrantRetailPortalPermissionActionApi
   | typeof GuestAttributionStatusApi
+  | typeof AssortmentRetailProfileCurrentApi
   | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
   | typeof GuestStorefrontDiscoveryContextApi
+  | typeof IssueStorefrontDiscoveryProofApi
+  | typeof SignedInStorefrontDiscoveryContextApi
   | typeof InvoiceRecipientResolutionApi
   | typeof MarketAffectedUseAssessmentApi
   | typeof MarketBootstrapPolicyCurrentApi
@@ -601,9 +607,12 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
   .addHttpApi(GrantRetailPortalPermissionActionApi)
   .addHttpApi(GuestAttributionStatusApi)
+  .addHttpApi(AssortmentRetailProfileCurrentApi)
   .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
+  .addHttpApi(IssueStorefrontDiscoveryProofApi)
+  .addHttpApi(SignedInStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)

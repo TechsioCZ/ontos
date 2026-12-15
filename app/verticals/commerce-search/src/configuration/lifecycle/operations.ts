@@ -26,7 +26,7 @@ import type { ActivateConfigurationInput, CandidateAssessment, ConfigurationCand
 import { collectConfigurationAssessmentInputs } from './assessment-inputs.ts';
 import { assessConfigurationReadiness } from './assessment.ts';
 import type { AssessConfigurationReadinessInput } from './assessment.ts';
-import { ReadinessBasisSchema } from './contracts.ts';
+import { PROFILE_GENERATION_REQUIRED, ReadinessBasisSchema } from './contracts.ts';
 import { ConfigurationPersistenceUnavailable, InvalidConfigurationWrite } from './errors.ts';
 import { ConfigurationJsonSchema, fingerprintConfigurationSection } from './fingerprint.ts';
 import { configurationLaneSlices, readConfigurationLaneInventory, requestConfigurationLane } from './lane-routines.ts';
@@ -234,6 +234,10 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
     allocateLaneId,
     assessment: { basis, laneRequests, verdict },
   } = yield* assessCandidate(context, candidate, collect);
+  // Only projection preparation can resolve a missing profile. Never enqueue work for a rejected policy.
+  if (verdict.problems.some((problem) => problem !== PROFILE_GENERATION_REQUIRED)) {
+    return { ...verdict, basis };
+  }
   yield* Effect.forEach(
     laneRequests,
     (request) =>

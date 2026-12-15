@@ -12,7 +12,7 @@ import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   ConfigurationScopeSchema,
@@ -313,7 +313,7 @@ const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(
          catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
          valid_from, valid_until, core_active_revision, core_invalidation_revision)
         values (${tenantId}, ${slice}, ${lane}, ${p1}, ${serving ? 'SERVING' : 'VERIFIED'}, '{}'::jsonb, ${stamp}, '{}'::jsonb, ${stamp},
-         ${stamp}, ${crypto.randomUUID()}, ${stamp}, ${stamp}, '2026-01-01'::timestamptz, '2099-01-01'::timestamptz, 1, 0)`;
+         ${stamp}, ${crypto.randomUUID()}, ${stamp}, ${stamp}, clock_timestamp(), clock_timestamp() + interval '1 week', 1, 0)`;
   if (serving) {
     yield* admin`update commerce_search.discovery_slices set serving_lane_id = ${lane}, state = 'ACTIVE'
           where tenant_id = ${tenantId} and slice_id = ${slice}`;
@@ -360,6 +360,29 @@ const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(fu
   } satisfies ConfigurationAssessmentInputs;
 });
 
+const sealCandidate = Effect.fn('CommerceSearch.sealCandidate')(function* sealCandidate(
+  client: PgClient.PgClient,
+  tenantId: string,
+  runner: string,
+  { bindings, lane, predecessor, seller }: { bindings: string; lane: string; predecessor: string; seller: string },
+) {
+  const run = crypto.randomUUID();
+  expect(
+    yield* client`select * from commerce_search.commerce_search_claim_runner_lease(
+      ${tenantId}, ${seller}, ${runner}, 60000)`,
+  ).toEqual([{ applied: true }]);
+  expect(
+    yield* client`select * from commerce_search.commerce_search_claim_slice_run(
+      ${tenantId}, ${seller}, ${lane}, ${run}, ${crypto.randomUUID()}, 1::bigint, ${runner}, 60000)`,
+  ).toEqual([{ runId: run }]);
+  expect(
+    yield* client`select * from commerce_search.commerce_search_seal_lane(
+      ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${crypto.randomUUID()},
+      ${stamp}, ${stamp}, ${stamp}, ${stamp}, clock_timestamp(), clock_timestamp() + interval '1 day',
+      ${stamp}, ${runner}, ${predecessor}::bigint, ${bindings}::jsonb, 1::bigint, 0::bigint, null::timestamptz)`,
+  ).toEqual([{ applied: true }]);
+});
+
 it.live('reads each persisted metric layout through tenant-wide lane inventory', () =>
   Effect.gen(function* persistedMetricLayouts() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -403,6 +426,129 @@ it.live('reads each persisted metric layout through tenant-wide lane inventory',
       ]),
     );
     expect(inventory).toHaveLength(2);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('requires current seals, rechecks a blocked promotion and lets the runner refresh each lane once', () =>
+  Effect.gen(function* configurationFreshness() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const observer = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* databaseFor(client);
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const storefront = 'freshness-store';
+    const profile = yield* defaultProfile;
+    const seller = crypto.randomUUID();
+    const otherSeller = crypto.randomUUID();
+    const serving = yield* seedConfigurationLane(admin, tenantId, seller, storefront, profile, true);
+    const verified = yield* seedConfigurationLane(admin, tenantId, otherSeller, storefront, profile, false);
+    const command = <A, E>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E>) =>
+      db.transaction((transaction) =>
+        boundedSession(client).pipe(
+          Effect.andThen(installOperationalScope(transaction, scope, fixtureEnrollment)),
+          Effect.flatMap((executor) => makeConfigurationCommands(executor, scope, crypto.randomUUID())),
+          Effect.flatMap(use),
+        ),
+      );
+    const target = { kind: 'TENANT' } as const;
+    const inputs = yield* assessmentInputs(tenantId, [storefront]);
+    const { revisionId } = yield* command((commands) =>
+      commands.saveSectionDraft({
+        actionInvocationId: crypto.randomUUID(),
+        edit: { options: [], section: 'OPTIONS' },
+        expectedDraftVersion: 0,
+        target,
+      }),
+    );
+    const validate = () =>
+      command((commands) =>
+        commands.validateRevision(
+          { actionInvocationId: crypto.randomUUID(), expectedGeneration: 0, revisionId, target },
+          inputs,
+        ),
+      );
+    const refresh = (lane: string, owner: string) =>
+      client.withTransaction(
+        client`select set_config('ontos.tenant_id', ${tenantId}, true),
+        set_config('ontos.legal_entity_id', ${owner}, true)`.pipe(
+          Effect.andThen(
+            sealCandidate(client, tenantId, 'freshness-runner', {
+              bindings: '{}',
+              lane,
+              predecessor: '0',
+              seller: owner,
+            }),
+          ),
+        ),
+      );
+    const blocked = { outcome: 'BLOCKED', problems: ['PROFILE_GENERATION_REQUIRED'] };
+    yield* admin`update commerce_search.slice_lanes set valid_from = clock_timestamp() + interval '1 day'
+      where tenant_id = ${tenantId} and lane_id = ${serving.lane}`;
+    expect(yield* validate()).toMatchObject(blocked);
+    yield* admin`update commerce_search.slice_lanes set valid_from = clock_timestamp() - interval '1 day',
+      valid_until = clock_timestamp() where tenant_id = ${tenantId} and lane_id = ${serving.lane}`;
+    expect(yield* validate()).toMatchObject(blocked);
+    // The existing serving lane is still the seller's in-place rebuild target, not a second request.
+    yield* refresh(serving.lane, seller);
+    const { outcome, validationId } = yield* validate();
+    expect(outcome).toBe('READY');
+
+    const blockerPid = yield* backend(admin);
+    const activationPid = yield* backend(client);
+    const held = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const blocker = yield* Effect.forkScoped(
+      admin.withTransaction(
+        Effect.gen(function* expireBeforePromotion() {
+          yield* admin`update commerce_search.slice_lanes set release_deadline = clock_timestamp()
+            where tenant_id = ${tenantId} and lane_id = ${verified.lane}`;
+          yield* Deferred.succeed(held, true);
+          yield* Deferred.await(release);
+        }),
+      ),
+    );
+    yield* Deferred.await(held);
+    const activation = yield* Effect.forkScoped(
+      Effect.flip(
+        command((commands) =>
+          commands.activateConfiguration(
+            {
+              actionInvocationId: crypto.randomUUID(),
+              expectedGeneration: 0,
+              operation: { kind: 'ACTIVATE', revisionId, validationId },
+              target,
+            },
+            inputs,
+          ),
+        ),
+      ),
+    );
+    // Inventory saw the old committed seal. The new deadline becomes visible while promotion waits on the lane.
+    yield* waitForBlock(observer, activationPid, blockerPid);
+    yield* Deferred.succeed(release, true);
+    yield* Fiber.join(blocker);
+    expect(yield* Fiber.join(activation)).toBeInstanceOf(StaleValidation);
+    expect(
+      yield* admin`select generation from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
+    ).toEqual([]);
+    expect(yield* validate()).toMatchObject(blocked);
+    expect(yield* validate()).toMatchObject(blocked);
+    const pending = yield* admin<{ lane: string; unsealed: boolean }>`select lane_id as lane,
+      coverage_set_id is null and core_active_revision is null and successor is null as unsealed
+      from commerce_search.slice_lanes where tenant_id = ${tenantId} and state = 'REQUESTED'`;
+    expect(pending).toEqual([{ lane: expect.any(String), unsealed: true }]);
+    const [replacement] = pending;
+    assert.isDefined(replacement);
+    expect(replacement.lane).not.toBe(verified.lane);
+    expect(
+      yield* admin`select state from commerce_search.slice_lanes where tenant_id = ${tenantId}
+      and lane_id = ${verified.lane}`,
+    ).toEqual([{ state: 'RETIRED' }]);
+    yield* refresh(replacement.lane, otherSeller);
+    expect((yield* validate()).outcome).toBe('READY');
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
@@ -517,27 +663,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
     const beforeActivation = yield* state;
     yield* Effect.forEach(
       prepared,
-      ({ bindings, lane, predecessor, seller: candidateSeller }) =>
-        inSellerSession(
-          candidateSeller,
-          Effect.gen(function* sealCandidate() {
-            const run = crypto.randomUUID();
-            expect(
-              yield* sellerClient`select * from commerce_search.commerce_search_claim_runner_lease(
-          ${tenantId}, ${candidateSeller}, ${runner}, 60000)`,
-            ).toEqual([{ applied: true }]);
-            expect(
-              yield* sellerClient`select * from commerce_search.commerce_search_claim_slice_run(
-          ${tenantId}, ${candidateSeller}, ${lane}, ${run}, ${crypto.randomUUID()}, 1::bigint, ${runner}, 60000)`,
-            ).toEqual([{ runId: run }]);
-            expect(
-              yield* sellerClient`select * from commerce_search.commerce_search_seal_lane(
-          ${tenantId}, ${candidateSeller}, ${lane}, '{}'::jsonb, ${crypto.randomUUID()},
-          ${stamp}, ${stamp}, ${stamp}, ${stamp}, '2026-01-01'::timestamptz, '2099-01-01'::timestamptz,
-          ${stamp}, ${runner}, ${predecessor}::bigint, ${bindings}::jsonb, 1::bigint, 0::bigint, null::timestamptz)`,
-            ).toEqual([{ applied: true }]);
-          }),
-        ),
+      (lane) => inSellerSession(lane.seller, sealCandidate(sellerClient, tenantId, runner, lane)),
       { discard: true },
     );
     const { outcome, validationId } = yield* validate();

@@ -2,10 +2,11 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import { Cause, Effect, Predicate } from 'effect';
 import { HttpServerError } from 'effect/http';
 
+import { channelDiagnosticContext } from './channel-telemetry.ts';
 import { ChannelRequestIdentity, annotateWithRequestIdentity } from './request-identity-seam.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
-const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
+export const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
   HttpServerError.isHttpServerError(failure) &&
   Predicate.isTagged(failure.reason, 'RequestParseError') &&
   failure.reason.reason === 'BodyTooLarge';
@@ -35,4 +36,7 @@ const answerDefect = Effect.fn('HttpErrorSeam.answerDefect')(function* answerCha
 export const sanitizeChannelDefect =
   (routeKey: ChannelRouteKey | 'unmatched') =>
   <Value, Failure, Requirements>(handler: Effect.Effect<Value, Failure, Requirements>) =>
-    handler.pipe(Effect.catchCauseIf(Cause.hasDies, (cause) => answerDefect(routeKey, cause)));
+    handler.pipe(
+      Effect.catchCauseIf(Cause.hasDies, (cause) => answerDefect(routeKey, cause)),
+      Effect.provideContext(channelDiagnosticContext(routeKey)),
+    );

@@ -601,6 +601,75 @@ it.live('requires the full definition binding to seal and replace a serving lane
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
+it.live('keeps the serving lane through stale seller promotions, then claims a clean replacement exactly once', () =>
+  Effect.gen(function* sellerLaneFreshness() {
+    const { admin, claim, finish, first, laneOperations, readLanes, readSlice, runner, seed, tenant } = yield* fixture;
+    const { lane: serving, run, seller, slice } = yield* seed(crypto.randomUUID());
+    const ops = laneOperations(first, seller);
+    const candidate = crypto.randomUUID();
+    const replacement = crypto.randomUUID();
+    const binding = bind(definitionA);
+    expect(yield* runner(first, seller, owner)).toEqual(applied);
+    expect(yield* claim(first, seller, serving, run, owner)).toEqual([{ runId: run }]);
+    expect(yield* ops.seal(serving, emptyBinding, owner, 0, 'original')).toEqual(applied);
+    expect(yield* finish(seller, run, owner)).toEqual(applied);
+    expect(yield* ops.promote(serving, emptyBinding)).toEqual(applied);
+    const active = yield* readSlice(seller, slice);
+
+    expect(yield* ops.request(slice, candidate, binding)).toEqual(applied);
+    expect(yield* claim(first, seller, candidate, candidate, owner)).toEqual([{ runId: candidate }]);
+    expect(yield* ops.seal(candidate, binding, owner, 0, 'candidate')).toEqual(applied);
+    expect(yield* finish(seller, candidate, owner)).toEqual(applied);
+    expect(yield* ops.request(slice, replacement, binding)).toEqual([]);
+    const refuse = Effect.gen(function* refuseStalePromotion() {
+      const before = yield* readLanes(seller, slice);
+      expect(yield* ops.promote(candidate, binding)).toEqual([]);
+      expect(yield* readLanes(seller, slice)).toEqual(before);
+      expect(yield* readSlice(seller, slice)).toEqual(active);
+    });
+    yield* admin`update commerce_search.slice_lanes set valid_from = clock_timestamp() + interval '1 day',
+      valid_until = clock_timestamp() + interval '2 days' where tenant_id = ${tenant} and lane_id = ${candidate}`;
+    yield* refuse;
+    yield* admin`update commerce_search.slice_lanes set valid_from = clock_timestamp() - interval '1 day',
+      valid_until = clock_timestamp(), release_deadline = clock_timestamp() + interval '1 day'
+      where tenant_id = ${tenant} and lane_id = ${candidate}`;
+    yield* refuse;
+
+    // The seal is current when promotion starts. Its release edge commits after the statement has blocked.
+    yield* admin`update commerce_search.slice_lanes set valid_until = clock_timestamp() + interval '2 days'
+      where tenant_id = ${tenant} and lane_id = ${candidate}`;
+    const [runtime] = yield* first<{ pid: number }>`select pg_backend_pid() as pid`;
+    const lock = admin`select 1 from commerce_search.slice_lanes
+      where tenant_id = ${tenant} and lane_id = ${candidate} for update`;
+    const expire = admin`update commerce_search.slice_lanes set release_deadline = clock_timestamp()
+      where tenant_id = ${tenant} and lane_id = ${candidate}`;
+    expect(yield* whileLocked(admin, runtime?.pid ?? 0, lock, ops.promote(candidate, binding), expire)).toEqual([]);
+    yield* refuse;
+    expect(yield* ops.request(slice, candidate, binding)).toEqual([]);
+    expect(yield* ops.request(slice, replacement, binding)).toEqual(applied);
+    expect(yield* ops.request(slice, crypto.randomUUID(), binding)).toEqual([]);
+    expect(yield* readSlice(seller, slice)).toEqual(active);
+    expect(yield* readLanes(seller, slice)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ lane: serving, state: 'SERVING' }),
+        expect.objectContaining({ lane: candidate, state: 'RETIRED' }),
+        expect.objectContaining({
+          activeRevision: null,
+          basis: null,
+          lane: replacement,
+          releaseDeadline: null,
+          revision: '0',
+          state: 'REQUESTED',
+        }),
+      ]),
+    );
+    expect(yield* claim(first, seller, replacement, replacement, owner)).toEqual([{ runId: replacement }]);
+    expect(yield* ops.seal(replacement, binding, owner, 0, 'replacement')).toEqual(applied);
+    expect(yield* ops.promote(replacement, binding)).toEqual(applied);
+    expect(yield* readSlice(seller, slice)).toEqual([{ lane: replacement, state: 'ACTIVE', version: '0' }]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
 it.live('denies a former runner and a stale revision independently when resealing a serving lane', () =>
   Effect.gen(function* verifySealOwnership() {
     const { admin, claim, finish, first, laneOperations, readLanes, readSlice, runner, second, seed, tenant } =

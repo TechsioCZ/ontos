@@ -564,6 +564,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     commands,
     fault,
     installPrevious,
+    inventory,
     lane,
     lostReply,
     offered,
@@ -608,6 +609,41 @@ it.effect('reconciles an acknowledged positive page after a lost stage reply', (
   }),
 );
 
+it.effect('resumes a pending legacy Guest page without claiming an indexed subset in its stored receipt', () =>
+  Effect.gen(function* verify() {
+    const { browse, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    const legacy = yield* Ref.updateAndGet(pages, (rows) =>
+      rows.map(({ cursorAfter: { indexedResourceIds: _ids, ...cursorAfter }, ...receipt }) => ({
+        ...receipt,
+        cursorAfter,
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    expect(yield* browse()).toEqual([productRef.resourceId]);
+    expect(yield* Ref.get(pages)).toEqual(legacy);
+  }),
+);
+
+it.effect('does not replay a pending receipt with a different same-count subset of the observed Products', () =>
+  Effect.gen(function* verify() {
+    const { attempts, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    yield* Ref.update(pages, (rows) =>
+      rows.map((receipt) => ({
+        ...receipt,
+        cursorAfter: { ...receipt.cursorAfter, indexedResourceIds: [otherProduct.resourceId] },
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(abandoned);
+    expect(yield* Ref.get(attempts)).toBe(1);
+  }),
+);
+
 const verifyEmpty = (mode: 'empty' | 'hidden') =>
   Effect.gen(function* verify() {
     const { attempts, browse, installPrevious, pages, ports, projectionStore, promotions, unit } = yield* setup(mode);
@@ -621,7 +657,9 @@ const verifyEmpty = (mode: 'empty' | 'hidden') =>
       documentCount: 0,
     });
     expect(yield* Ref.get(attempts)).toBe(0);
-    expect(yield* Ref.get(pages)).toHaveLength(mode === 'hidden' ? 2 : 1);
+    expect((yield* Ref.get(pages)).map(({ cursorAfter }) => cursorAfter.indexedResourceIds)).toEqual(
+      mode === 'hidden' ? [[], []] : [[]],
+    );
   });
 it.effect('activates empty inventory without Core pages', () => verifyEmpty('empty'));
 it.effect('advances past hidden Products without Core pages', () => verifyEmpty('hidden'));
@@ -711,7 +749,15 @@ it.effect('covers a positive untitled Product but serves only the positive candi
     const { browse, offered, pages, ports, run } = yield* setup('untitled');
     expect(yield* rebuildDiscoveryLane(run, ports)).toBe(active);
     expect(yield* Ref.get(offered)).toEqual([otherProduct.resourceId, productRef.resourceId]);
-    expect(yield* Ref.get(pages)).toMatchObject([{ documentCount: 1 }]);
+    expect(yield* Ref.get(pages)).toMatchObject([
+      {
+        cursorAfter: {
+          indexedResourceIds: [productRef.resourceId],
+          observations: [{ ref: otherProduct }, { ref: productRef }],
+        },
+        documentCount: 1,
+      },
+    ]);
     expect(yield* browse()).toEqual([productRef.resourceId]);
   }),
 );
@@ -1898,6 +1944,71 @@ it.effect('does not promote an incomplete nonterminal base after the serving fen
   verifyRejectedStage('moved-nonterminal'),
 );
 it.effect('keeps a rejected stage with unchanged fences retryable', () => verifyRejectedStage('unchanged'));
+
+const verifySupersededRun = (lost: 'stage' | 'publication') =>
+  Effect.gen(function* verify() {
+    const { browse, catalogBasis, fault, inventory, lane, pages, ports, projectionStore, run, unit } =
+      yield* setup('positive');
+    const statuses = yield* Ref.make<readonly string[]>([]);
+    const observed: DiscoveryRebuildPorts = {
+      ...ports,
+      state: {
+        ...ports.state,
+        finishRun: (input) =>
+          Ref.update(statuses, (values) => [...values, input.status]).pipe(
+            Effect.andThen(ports.state.finishRun(input)),
+          ),
+      },
+    };
+    if (lost === 'stage') {
+      yield* Ref.set(fault, 'after');
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, observed))).toEqual(crash);
+      yield* Ref.set(fault, 'none');
+    } else {
+      const state = { ...observed.state, sealLane: () => Effect.fail(lostSealReply) };
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, { ...observed, state }))).toEqual(lostSealReply);
+      expect(Option.isSome(yield* ports.readPublication(run))).toBe(true);
+    }
+    const { invalidationRevision } = yield* projectionStore.invalidate({ ...unit, changeKey: 'late-edit' }, context);
+    expect(yield* resumeDiscoveryRun(run, observed)).toBe(abandoned);
+    expect(yield* Ref.get(statuses)).toEqual([abandoned]);
+    expect((yield* Ref.get(lane)).history).toEqual([]);
+    expect((yield* projectionStore.readGenerationForWorker(unit, context)).coveredInvalidationRevision).toBe('0');
+
+    yield* Ref.set(catalogBasis, basisB2);
+    yield* Ref.set(inventory, 'empty');
+    yield* Ref.set(pages, []);
+    expect(yield* resumeDiscoveryRun(newClaim(run), observed)).toBe(active);
+    expect(yield* browse()).toEqual([]);
+    expect((yield* Ref.get(pages))[0]?.cursorAfter.coverage).toMatchObject({
+      basis: basisB2,
+      interval: { _tag: root },
+    });
+    expect((yield* Ref.get(lane)).history).toMatchObject([
+      { seal: { catalogBasis: basisB2, coreInvalidationRevision: invalidationRevision } },
+    ]);
+  });
+
+it.effect('abandons an invalidated terminal stage without a catch-up adapter and rebuilds from ROOT', () =>
+  verifySupersededRun('stage'),
+);
+it.effect('abandons an invalidated publication pin instead of retrying the old seal forever', () =>
+  verifySupersededRun('publication'),
+);
+
+it.effect('rejects a superseded replay without rewriting an already activated claim', () =>
+  Effect.gen(function* verify() {
+    const { ports, projectionStore, run, unit } = yield* setup('positive');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    yield* projectionStore.invalidate({ ...unit, changeKey: 'after-finish' }, context);
+    const replay: DiscoveryRebuildPorts = {
+      ...ports,
+      readClaimStatus: () => Effect.succeed(active),
+      state: { ...ports.state, finishRun: () => Effect.die('Rewrote a terminal claim') },
+    };
+    expect(isProjectionInvalid(yield* Effect.flip(resumeDiscoveryRun(run, replay)))).toBe(true);
+  }),
+);
 
 it.effect('admits only SQL bigint fences when resuming page receipts', () =>
   Effect.gen(function* verify() {

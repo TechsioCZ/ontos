@@ -186,9 +186,29 @@ it.effect('revocation between pages rechecks Current authorization and sends no 
     let decision: CurrentReadDecision = { kind: 'allowed', scopeRevision: 'scope:1' };
     const f = yield* fixture(undefined, { authorizeCurrent: () => Effect.succeed(decision) });
     const first = yield* f.readPage(request, f.context);
+    const resumed = nextRequest(first);
     decision = { kind: 'denied' };
-    expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({ kind: 'unavailable', reason: 'denied' });
+    expect(yield* f.readPage(resumed)).toEqual({ kind: 'unavailable', reason: 'denied' });
+    decision = { kind: 'allowed', scopeRevision: 'scope:1' };
+    expect(yield* f.readPage(resumed)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
     expect(f.invocations).toHaveLength(1);
+  }),
+);
+
+it.effect('a reused call name cannot forward a cursor to a different owner contract or requirement', () =>
+  Effect.gen(function* changedOwnerContract() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    const f = yield* fixture();
+    const { operation, requirementKey } = f.access.calls.records;
+    const changedSchema = { ...operation, provider: { ...operation.provider, schemaVersion: '2' } };
+    for (const records of [declaredCall(changedSchema, requirementKey), declaredCall(operation, 'search.other')]) {
+      const resumed = nextRequest(yield* f.readPage(request));
+      const outcome = yield* f.reader
+        .readPage(resumed)
+        .pipe(Effect.provideService(OwnerReadAccess, { ...f.access, calls: { records } }));
+      expect(outcome).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    }
+    expect(f.invocations.map(({ cursor }) => cursor)).toEqual([undefined, undefined]);
   }),
 );
 
@@ -198,8 +218,6 @@ it.effect(
     Effect.gen(function* coverageScenario5() {
       const { fixture, nextRequest, principal, request } = yield* fixtures;
       const f = yield* fixture();
-      const first = yield* f.readPage(request, f.context);
-      const resumed = nextRequest(first);
       const otherPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         ...principal,
         principalId: '00000000-0000-4000-8000-000000000009',
@@ -209,22 +227,23 @@ it.effect(
         legalEntityId: '00000000-0000-4000-8000-000000000008',
       });
       const changes: readonly [OwnerReadPageInput, OwnerReadContext][] = [
-        [{ ...resumed, predicate: { status: 'inactive' } }, f.context],
-        [{ ...resumed, sort: { direction: 'desc', key: 'id' } }, f.context],
-        [resumed, { ...f.context, consumer: 'commerce-search' }],
-        [resumed, { ...f.context, purpose: 'other-purpose' }],
-        [resumed, { ...f.context, configurationRevision: 'config:2' }],
-        [resumed, { ...f.context, scope: { ...otherPrincipal, correlationId: 'coverage:2' } }],
-        [resumed, { ...f.context, scope: { ...entityPrincipal, correlationId: 'coverage:2' } }],
+        [{ ...request, predicate: { status: 'inactive' } }, f.context],
+        [{ ...request, sort: { direction: 'desc', key: 'id' } }, f.context],
+        [request, { ...f.context, consumer: 'commerce-search' }],
+        [request, { ...f.context, purpose: 'other-purpose' }],
+        [request, { ...f.context, configurationRevision: 'config:2' }],
+        [request, { ...f.context, scope: { ...otherPrincipal, correlationId: 'coverage:2' } }],
+        [request, { ...f.context, scope: { ...entityPrincipal, correlationId: 'coverage:2' } }],
       ];
       for (const [input, context] of changes) {
-        expect(yield* f.readPage(input, context)).toEqual({
+        const { continuation } = nextRequest(yield* f.readPage(request));
+        expect(yield* f.readPage({ ...input, continuation }, context)).toEqual({
           kind: 'incomplete',
           next: { kind: 'restart' },
           rows: [],
         });
       }
-      expect(f.invocations).toHaveLength(1);
+      expect(f.invocations).toHaveLength(changes.length);
     }),
 );
 
@@ -290,7 +309,7 @@ it.effect('wrong predicate binding and rejected owner proof cannot certify compl
         coverage: { ...result.coverage, binding: { ...input.binding, predicateFingerprint: 'wrong' } },
       };
     });
-    expect((yield* f.readPage(request, f.context)).kind).toBe('incomplete');
+    expect(yield* f.readPage(request)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
     const rejected = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
       verifyCoverage: () => Effect.succeed('invalid'),
     });
@@ -373,9 +392,11 @@ it.effect('a supported authorized historical cut carries its real time instead o
       expect(result.coverage.binding.time.kind).toBe('at');
     }
     const otherTime = DateTime.makeUnsafe({ day: 1, hour: 11, month: 12, year: 2026 });
-    expect((yield* f.readPage({ ...request, time: { instant: otherTime, kind: 'at' } }, f.context)).kind).toBe(
-      'incomplete',
-    );
+    expect(yield* f.readPage({ ...request, time: { instant: otherTime, kind: 'at' } })).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [],
+    });
   }),
 );
 
@@ -437,6 +458,21 @@ it.effect('a changed authorization scope or revoked release gate cannot issue a 
   }),
 );
 
+it.effect('revocation during a rejected coverage check also blocks partial release', () =>
+  Effect.gen(function* revokedDuringProof() {
+    const { fixture, request } = yield* fixtures;
+    let decision: CurrentReadDecision = { kind: 'allowed', scopeRevision: 'scope:1' };
+    const f = yield* fixture(undefined, {
+      authorizeCurrent: () => Effect.succeed(decision),
+      verifyCoverage: () => {
+        decision = { kind: 'denied' };
+        return Effect.succeed('invalid');
+      },
+    });
+    expect(yield* f.readPage(request)).toEqual({ kind: 'unavailable', reason: 'denied' });
+  }),
+);
+
 it.effect('the owner verifier sees the accumulated authorized set, not just pagination metadata', () =>
   Effect.gen(function* coverageScenario17() {
     const { fixture, nextRequest, one, page, request } = yield* fixtures;
@@ -494,6 +530,25 @@ it.effect('a consumed receipt cannot replay retained owner evidence', () =>
     expect((yield* f.readPage(resumed)).kind).toBe('complete');
     expect(yield* f.readPage(resumed)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
     expect(f.invocations).toHaveLength(2);
+  }),
+);
+
+it.effect('closing the session during reauthorization prevents dispatch of the retained cursor', () =>
+  Effect.gen(function* closeDuringAuthorization() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    const scope = yield* Effect.acquireRelease(Scope.make(), (current) => Scope.close(current, Exit.void));
+    const f = yield* fixture().pipe(Scope.provide(scope));
+    const resumed = nextRequest(yield* f.readPage(request));
+    const policy: OwnerReadPolicy = {
+      ...f.access.policy,
+      authorizeCurrent: () =>
+        Scope.close(scope, Exit.void).pipe(Effect.as({ kind: 'allowed', scopeRevision: 'scope:1' } as const)),
+    };
+    const outcome = yield* f.reader
+      .readPage(resumed)
+      .pipe(Effect.provideService(OwnerReadAccess, { ...f.access, policy }));
+    expect(outcome).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(1);
   }),
 );
 

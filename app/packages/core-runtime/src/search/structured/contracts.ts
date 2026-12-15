@@ -15,6 +15,7 @@ import {
   STRUCTURED_MAX_MEMBERS,
 } from './model.ts';
 import type {
+  CoreSearchGenerationState,
   CoreSearchProjectionHit,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnavailableError,
@@ -1083,6 +1084,35 @@ export const CoreSearchFacetDictionaryRequestSchema = Schema.Struct({
   unit: CoreSearchProjectionUnitSchema,
 });
 
+/**
+ * Trusted owner evidence, never part of the caller's request. Both reads must prove the exact
+ * active publication, then use only its independently approved subset (which may be empty).
+ */
+export interface CoreSearchStructuredReadConstraint extends Pick<
+  CoreSearchGenerationState,
+  'activeGenerationKey' | 'activeRevision' | 'invalidationRevision'
+> {
+  readonly publishedResourceIds: readonly string[];
+  readonly resourceIds: readonly string[];
+}
+
+export const CoreSearchStructuredReadResourceIdsSchema = Schema.Array(structuredResourceId).check(
+  Schema.isMaxLength(30),
+  Schema.makeFilter(hasUniqueTexts),
+);
+
+export const matchesStructuredReadFence = (
+  constraint: CoreSearchStructuredReadConstraint,
+  active: {
+    readonly activeGenerationKey: string;
+    readonly activeRevision: bigint | string;
+    readonly invalidationRevision: bigint | string;
+  },
+): boolean =>
+  constraint.activeGenerationKey === active.activeGenerationKey &&
+  constraint.activeRevision === active.activeRevision.toString() &&
+  constraint.invalidationRevision === active.invalidationRevision.toString();
+
 export interface CoreSearchStructuredStoreService {
   /**
    * Reads one page of the active generation. A closed fence, a profile or analyzer mismatch is
@@ -1091,6 +1121,7 @@ export interface CoreSearchStructuredStoreService {
   readonly queryPage: (
     request: CoreSearchStructuredPageRequestInput,
     scope: OperationalScope,
+    constraint?: CoreSearchStructuredReadConstraint,
   ) => Effect.Effect<
     CoreSearchStructuredPage,
     CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError | LexicalFailure
@@ -1099,6 +1130,7 @@ export interface CoreSearchStructuredStoreService {
   readonly readFacetDictionary: (
     request: typeof CoreSearchFacetDictionaryRequestSchema.Encoded,
     scope: OperationalScope,
+    constraint?: CoreSearchStructuredReadConstraint,
   ) => Effect.Effect<
     {
       readonly basis: Omit<CoreSearchStructuredPageBasis, 'fingerprint'>;

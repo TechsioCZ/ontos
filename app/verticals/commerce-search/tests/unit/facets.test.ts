@@ -154,6 +154,37 @@ describe('owner-authorized facet mapping', () => {
     }),
   );
 
+  it.effect(
+    'H3-06 follows the Current subtree for a standalone Product without variants, codes or ERP correlation',
+    () =>
+      Effect.gen(function* reparent() {
+        const [oldBranch] = yield* compileDiscoveryFilters([categorySelection(ancestorRef)]);
+        const [newBranch] = yield* compileDiscoveryFilters([categorySelection(ancestorOnlyRef)]);
+        const [direct] = yield* compileDiscoveryFilters([categorySelection(categoryRef)]);
+        for (const [hierarchy, parent, uses, expected] of [
+          [2, ancestorRef, ['FACET'], [true, false, true]],
+          [3, ancestorOnlyRef, ['FACET'], [false, true, true]],
+          [4, ancestorOnlyRef, ['MATCH'], [false, false, true]],
+        ] as const) {
+          const revision = { assignments: 1, hierarchy };
+          const mapped = yield* mapAuthorizedFacetValues(
+            {
+              ...memberless,
+              categories: {
+                ancestors: [{ ancestorRef: parent, uses, viaDirectCategories: [categoryRef] }],
+                direct: memberless.categories.direct,
+                revision,
+              },
+              vector: { ...memberless.vector, classification: revision },
+            },
+            options,
+          );
+          expect(mapped.members).toEqual([]);
+          expect([oldBranch, newBranch, direct].map((filter) => matchesTerms(mapped.facets, filter))).toEqual(expected);
+        }
+      }),
+  );
+
   it.effect('axis overrides and descriptive opt-in are independent', () =>
     Effect.gen(function* verify() {
       const row = {

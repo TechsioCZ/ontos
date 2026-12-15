@@ -126,6 +126,7 @@ const currentSetSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
 });
 
 interface HandoffOptions {
+  readonly cutoff?: string;
   readonly equivalentSelectionKey?: string;
   readonly finiteValidity?: boolean;
   readonly ownerRevision?: string;
@@ -135,6 +136,7 @@ interface HandoffOptions {
 }
 
 const handoff = ({
+  cutoff,
   equivalentSelectionKey = 'commerce.catalog.pricing-purpose:shared',
   finiteValidity = true,
   ownerRevision = 'commerce.catalog.quantity:revision-7',
@@ -145,10 +147,11 @@ const handoff = ({
   const selectedPackage = exactSelection.packageOption;
   const targetRef = selectedPackage?.optionRef ?? exactSelection.variantRef;
   const contentRevision = packageMeaningRevision ?? selectedPackage?.contentRevision.revision;
+  const end = cutoff ?? (selectedPackage === undefined ? validThrough : '2026-09-28T12:10:00.000Z');
   const boundaryFields = finiteValidity
     ? {
-        completeness: { nextApplicabilityBoundary: validThrough },
-        evidence: { validUntil: validThrough },
+        completeness: { nextApplicabilityBoundary: end },
+        evidence: { validUntil: end },
       }
     : { completeness: {}, evidence: {} };
   const packageFields =
@@ -611,6 +614,63 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         retryable: true,
       });
       expectSchemaValid(result);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('keeps the original package cutoff on both exact assessments and aggregate evidence', () =>
+    Effect.gen(function* preservesPackageLease() {
+      const cutoff = '2026-09-28T12:03:00.000Z';
+      const prior = handoff({ cutoff, selection: packageSelection });
+      const fresh = handoff({ selection: packageSelection });
+      const result = yield* resolvePricingPurposeEquivalence(
+        request(packageSelection, [{ handoff: prior, occurrenceId: 'package' }]),
+        preparedInOrder(fresh, fresh),
+      );
+      const bounded = {
+        handoff: { completeness: { nextApplicabilityBoundary: cutoff }, evidence: { validUntil: cutoff } },
+      };
+      expect(result).toMatchObject({
+        assessments: [bounded, bounded],
+        currentness: { validThrough: cutoff },
+        currentnessEvidence: { validThrough: cutoff },
+        evidence: { validThrough: cutoff },
+        outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+      });
+      expectSchemaValid(result);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('refuses missing, inconsistent, expired or shortened package leases despite unchanged revisions', () =>
+    Effect.gen(function* rejectsUnprovenPackageLease() {
+      const fresh = handoff({ selection: packageSelection });
+      const missing = handoff({ finiteValidity: false, selection: packageSelection });
+      const short = handoff({ cutoff: '2026-09-28T12:03:00.000Z', selection: packageSelection });
+      const later = '2026-09-28T12:03:00.000Z';
+      const reread = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
+        ...fresh,
+        completeness: { ...fresh.completeness, observedAt: later },
+        evidence: {
+          ...fresh.evidence,
+          assessedAt: later,
+          membership: { ...fresh.evidence.membership, observedAt: later },
+        },
+      });
+      const inconsistent = { ...fresh, completeness: short.completeness };
+      for (const [prior, current, outcome] of [
+        [missing, fresh, 'CATALOG_EQUIVALENCE_STALE'],
+        [handoff({ cutoff: validThrough, selection: packageSelection }), fresh, 'CATALOG_EQUIVALENCE_STALE'],
+        [inconsistent, fresh, 'CATALOG_EQUIVALENCE_STALE'],
+        [short, reread, 'CATALOG_EQUIVALENCE_STALE'],
+        [fresh, short, 'CATALOG_EQUIVALENCE_STALE'],
+        [fresh, missing, 'CATALOG_EQUIVALENCE_UNVERIFIABLE'],
+      ] as const) {
+        const result = yield* resolvePricingPurposeEquivalence(
+          request(selection, [{ handoff: prior, occurrenceId: 'package' }]),
+          preparedInOrder(handoff(), current),
+        );
+        expect(result.outcome).toBe(outcome);
+        expectSchemaValid(result);
+      }
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

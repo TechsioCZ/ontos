@@ -1,6 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { SQL } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -1092,6 +1092,7 @@ describe('Catalog Selection package and Unit owner basis', () => {
       );
       expect(prior).toMatchObject({
         contentPath: [{ amount: '10', revision: 4 }],
+        pricingSchedule: { nextBoundary: DateTime.makeUnsafe(future.effectiveAt) },
         status: 'CURRENT',
       });
       const after = yield* catalogSelectionPackageUnitBasisForScope(
@@ -1179,6 +1180,37 @@ describe('Catalog Selection package and Unit owner basis', () => {
         reason: 'Configuration Current proof: CURRENT_DEFINITION_UNAVAILABLE',
         status: 'INDETERMINATE',
       });
+    }),
+  );
+
+  it.effect('bounds pricing by the earliest path successor and withholds proof for ambiguous lower history', () =>
+    Effect.gen(function* pathSchedule() {
+      const top = { ...content, lowerCount: '2', lowerPackageDefinitionId: lowerPackageId, lowerRevision: 1 };
+      const lower = { ...content, amount: '5', packageDefinitionId: lowerPackageId, revision: 1 };
+      const earlier = new Date('2026-09-17T12:00:00.000Z');
+      const nested = (effectiveAt: Date, currentRevision = 2) =>
+        read(
+          new Map<unknown, unknown>([
+            [packageDefinitions, [definition, { ...definition, currentRevision }]],
+            [
+              packageContentRevisions,
+              [
+                [...revisionsWith(top), { ...top, effectiveAt: successorAt, revision: 5 }],
+                [{ ...lower, effectiveAt, revision: 2 }, lower],
+              ],
+            ],
+          ]),
+        );
+      expect(yield* nested(earlier)).toMatchObject({ pricingSchedule: { nextBoundary: DateTime.makeUnsafe(earlier) } });
+      expect(yield* nested(now)).toMatchObject({ pricingSchedule: { nextBoundary: DateTime.makeUnsafe(successorAt) } });
+      // A pinned lower level remains valid at a successor's boundary before its pointer catches up.
+      expect(yield* nested(now, 1)).toMatchObject({
+        pricingSchedule: { nextBoundary: DateTime.makeUnsafe(successorAt) },
+      });
+      const ambiguous = yield* nested(lower.effectiveAt);
+      expect(ambiguous.status).toBe('CURRENT');
+      expect(ambiguous).not.toHaveProperty('pricingSchedule');
+      expect(yield* read()).toHaveProperty('pricingSchedule', {});
     }),
   );
 

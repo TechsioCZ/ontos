@@ -86,9 +86,12 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
@@ -279,6 +282,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'customer-profile-read-own': () => import('./src/api/customer-profile-self-service-client.ts'),
       'customer-profile-update-own': () => import('./src/api/customer-profile-self-service-client.ts'),
       // <generated-module-registration-apis>
+      'assortment-retail-profile-current': () =>
+        import('@app/commerce-customer-context-contracts/assortment-retail-profile-current/client'),
       'commerce-quantity-policy-current': () => import('./src/api/commerce-quantity-policy-current-client.ts'),
       'commerce-quantity-resolution': () => import('./src/api/commerce-quantity-resolution-client.ts'),
       'counterparty-access-invitation-read': () => import('./src/api/counterparty-access-invitation-read-client.ts'),
@@ -337,6 +342,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'guest-storefront-discovery-context': () =>
         import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
+      'issue-storefront-discovery-proof': () =>
+        import('@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client'),
       'market-affected-use-assessment': () =>
         import('@app/customer-market-retirement-contracts/market-affected-use-assessment/client'),
       'market-bootstrap-policy-current': () => import('./src/api/market-bootstrap-policy-current-client.ts'),
@@ -383,6 +390,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-detail': () => import('./src/api/saved-address-detail-client.ts'),
       'saved-address-list': () => import('./src/api/saved-address-list-client.ts'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
+      'signed-in-storefront-discovery-context': () =>
+        import('@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context/client'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
       'verify-effective-customer-group-membership-set-v1': () =>
@@ -474,9 +483,12 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerSourceRouteRead,
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
+    assortmentRetailProfileCurrentRead,
     guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,
+    issueStorefrontDiscoveryProofRead,
+    signedInStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,

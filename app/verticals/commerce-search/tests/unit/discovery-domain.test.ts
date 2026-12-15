@@ -5,7 +5,7 @@ import {
   DiscoveryProductHitSchema,
   DiscoveryProductHitsSchema,
   commerceSearchIdentityKey,
-  discoveryTargetHint,
+  discoveryExactTarget,
 } from '@app/commerce-search-contracts/domain/discovery-result';
 import {
   FacetGroupSchema,
@@ -16,7 +16,7 @@ import { MatchReasonSchema, memberMatchVariantRefs } from '@app/commerce-search-
 import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
 import {
   CommerceSearchCatalogTargetSchema,
-  TargetHintSchema,
+  ExactTargetSchema,
   commerceSearchCatalogTargetKey,
 } from '@app/commerce-search-contracts/domain/target-hint';
 import { StorefrontSuggestionsResponseSchema } from '@app/commerce-search-contracts/domain/storefront-search';
@@ -90,9 +90,9 @@ describe('one hit per Product', () => {
     const decoded = Schema.decodeUnknownSync(DiscoveryProductHitSchema, strict)({ ...hit, matchReasons });
     expect(decoded.matchReasons).toEqual(matchReasons);
     expect(new Set(memberMatchVariantRefs(decoded.matchReasons).map(({ resourceId }) => resourceId)).size).toBe(8);
-    expect(decoded.targetHint).toBeUndefined();
-    expect(discoveryTargetHint(decoded.matchReasons)).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons, targetHint: redVariant }))).toBe(true);
+    expect(decoded.exactTarget).toBeUndefined();
+    expect(discoveryExactTarget(decoded.matchReasons)).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons }))).toBe(true);
   });
 
   it('keeps two Variants that matched the same field by the same mechanism as two reasons', () => {
@@ -113,8 +113,8 @@ describe('one hit per Product', () => {
       matchReasons: [categoryMembership],
     });
     expect(decoded.matchReasons).toEqual([categoryMembership]);
-    expect(discoveryTargetHint(decoded.matchReasons)).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [categoryMembership], targetHint: redVariant }))).toBe(
+    expect(discoveryExactTarget(decoded.matchReasons)).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons: [categoryMembership] }))).toBe(
       true,
     );
     expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [categoryMembership, categoryMembership] }))).toBe(true);
@@ -158,9 +158,9 @@ describe('match reasons', () => {
     );
     for (const reason of [undisclosedCode, undisclosedText, undisclosedFilter]) {
       const reasons = [currentSku(redVariant), reason];
-      expect(discoveryTargetHint(reasons)).toBeUndefined();
+      expect(discoveryExactTarget(reasons)).toBeUndefined();
       expect(Result.isSuccess(decodeHit({ ...hit, matchReasons: reasons }))).toBe(true);
-      expect(Result.isFailure(decodeHit({ ...hit, matchReasons: reasons, targetHint: redVariant }))).toBe(true);
+      expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons: reasons }))).toBe(true);
       expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [reason, reason] }))).toBe(true);
     }
     expect(Result.isSuccess(decodeReason({ ...undisclosedCode, codeKind: 'gtin' }))).toBe(true);
@@ -177,12 +177,12 @@ describe('match reasons', () => {
     expect(Result.isFailure(decode({ ...attributeFilterOf(redVariantRef), level: 'member' }))).toBe(true);
   });
 
-  it('rejects a hint when default decoding encounters a second member witness with a UUID alias', () => {
+  it('rejects an exact target when default decoding encounters a second member witness with a UUID alias', () => {
     const decode = Schema.decodeUnknownResult(DiscoveryProductHitSchema);
     const canonicalRef = { ...blueVariantRef, resourceId: 'ab555555-5555-4555-8555-555555555555' };
     const variantRef = upperResource(canonicalRef);
     for (const reason of [{ ...axisMatchOf(variantRef), field: 'ATTRIBUTE' }, attributeFilterOf(variantRef)]) {
-      const input = { ...hit, matchReasons: [currentSku(redVariant), reason], targetHint: redVariant };
+      const input = { ...hit, exactTarget: redVariant, matchReasons: [currentSku(redVariant), reason] };
       expect(Result.isFailure(decode(input))).toBe(true);
       expect(Result.isSuccess(decode({ ...hit, matchReasons: [{ ...reason, variantRef: canonicalRef }] }))).toBe(true);
     }
@@ -194,7 +194,7 @@ describe('match reasons', () => {
     const variantTarget = { ...redVariant, variantRef: upperResource(redVariantRef) };
     const packageTarget = { ...cartonOption, packageDefinitionRef: upperResource(cartonRef) };
     const decodeTarget = Schema.decodeUnknownResult(CommerceSearchCatalogTargetSchema, strict);
-    const decodeHint = Schema.decodeUnknownResult(TargetHintSchema, strict);
+    const decodeExactTarget = Schema.decodeUnknownResult(ExactTargetSchema, strict);
     expect(
       Result.isFailure(decodeHit({ ...hit, identity: { ...identity, productRef: productTarget.productRef } })),
     ).toBe(true);
@@ -204,8 +204,8 @@ describe('match reasons', () => {
       ),
     ).toBe(true);
     expect(Result.isFailure(decodeTarget(productTarget))).toBe(true);
-    expect(Result.isFailure(decodeHint(variantTarget))).toBe(true);
-    expect(Result.isFailure(decodeHint(packageTarget))).toBe(true);
+    expect(Result.isFailure(decodeExactTarget(variantTarget))).toBe(true);
+    expect(Result.isFailure(decodeExactTarget(packageTarget))).toBe(true);
     expect(Result.isFailure(decodeReason(currentSku(variantTarget)))).toBe(true);
     expect(Result.isFailure(decodeReason({ ...historicalSku, originalTarget: packageTarget }))).toBe(true);
     expect(
@@ -214,10 +214,10 @@ describe('match reasons', () => {
     expect(Result.isFailure(decodeReason(attributeFilterOf({ ...redVariantRef, tenantId: upperTenantId })))).toBe(true);
   });
 
-  it('keeps a hit without public reasons but rejects an unsupported hint', () => {
+  it('keeps a hit without public reasons but rejects an unsupported exact target', () => {
     const unexplainedHit = { ...hit, matchReasons: [] };
     expect(Result.isSuccess(decodeHit(unexplainedHit))).toBe(true);
-    expect(Result.isFailure(decodeHit({ ...unexplainedHit, targetHint: redVariant }))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...unexplainedHit, exactTarget: redVariant }))).toBe(true);
 
     const response = { groups: [{ group: 'PRODUCTS', hits: [unexplainedHit] }], state: 'suggestions' };
     const decodeResponse = Schema.decodeUnknownSync(StorefrontSuggestionsResponseSchema, strict);
@@ -275,9 +275,9 @@ describe('match reasons', () => {
       ? true
       : false = true;
     expect([optionGtinIsAReason, packagingSkuIsAReason, variantGtinIsAReason]).toEqual([false, false, true]);
-    expect(discoveryTargetHint([{ codeKind: 'gtin', kind: 'current_code', target: redVariant }])).toEqual(redVariant);
+    expect(discoveryExactTarget([{ codeKind: 'gtin', kind: 'current_code', target: redVariant }])).toEqual(redVariant);
     expect(Result.isFailure(decodeReason(optionGtin))).toBe(true);
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [optionGtin], targetHint: cartonOption }))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: cartonOption, matchReasons: [optionGtin] }))).toBe(true);
     expect(Result.isSuccess(decodeReason({ codeKind: 'gtin', kind: 'current_code', target: redVariant }))).toBe(true);
   });
 
@@ -302,7 +302,7 @@ describe('match reasons', () => {
     expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [currentSku(redVariant), axisMatch] }))).toBe(true);
     expect(
       Result.isFailure(
-        decodeHit({ ...hit, matchReasons: [currentSku(redVariant), axisMatch], targetHint: redVariant }),
+        decodeHit({ ...hit, exactTarget: redVariant, matchReasons: [currentSku(redVariant), axisMatch] }),
       ),
     ).toBe(true);
     expect(Result.isFailure(Schema.decodeUnknownResult(MatchReasonSchema)(axisMatch))).toBe(true);
@@ -365,90 +365,92 @@ describe('match reasons', () => {
   it('rejects a Package Option whose packaging and Variant belong to different Tenants', () => {
     const mixed = { ...cartonOption, packageDefinitionRef: { ...cartonRef, tenantId: anotherTenant } };
     expect(Result.isFailure(Schema.decodeUnknownResult(CommerceSearchCatalogTargetSchema, strict)(mixed))).toBe(true);
-    expect(Result.isFailure(Schema.decodeUnknownResult(TargetHintSchema, strict)(mixed))).toBe(true);
+    expect(Result.isFailure(Schema.decodeUnknownResult(ExactTargetSchema, strict)(mixed))).toBe(true);
     expect(Result.isFailure(decodeReason({ codeKind: 'sku', kind: 'current_code', target: mixed }))).toBe(true);
-    expect(Result.isSuccess(Schema.decodeUnknownResult(TargetHintSchema, strict)(cartonOption))).toBe(true);
+    expect(Result.isSuccess(Schema.decodeUnknownResult(ExactTargetSchema, strict)(cartonOption))).toBe(true);
   });
 });
 
-describe('target hint', () => {
+describe('exact target', () => {
   it('gives the one Current Variant or selectable Package Option that every code match names', () => {
-    expect(discoveryTargetHint([titleMatch, currentSku(redVariant)])).toEqual(redVariant);
-    expect(discoveryTargetHint([currentSku(cartonOption)])).toEqual(cartonOption);
+    expect(discoveryExactTarget([titleMatch, currentSku(redVariant)])).toEqual(redVariant);
+    expect(discoveryExactTarget([currentSku(cartonOption)])).toEqual(cartonOption);
     expect(
-      Result.isSuccess(decodeHit({ ...hit, matchReasons: [currentSku(cartonOption)], targetHint: cartonOption })),
+      Result.isSuccess(decodeHit({ ...hit, exactTarget: cartonOption, matchReasons: [currentSku(cartonOption)] })),
     ).toBe(true);
   });
 
-  it('decodes a Product as a Catalog target but never as a hint', () => {
+  it('decodes a Product as a Catalog target but never as an exact target', () => {
     const productTarget = { kind: 'product', productRef } as const;
     const decoded = Schema.decodeUnknownSync(CommerceSearchCatalogTargetSchema, strict)(productTarget);
     expect(decoded).toEqual(productTarget);
     expect(commerceSearchCatalogTargetKey(decoded)).not.toBe(commerceSearchCatalogTargetKey(redVariant));
-    expect(Result.isFailure(Schema.decodeUnknownResult(TargetHintSchema, strict)(productTarget))).toBe(true);
-    expect(Result.isFailure(decodeHit({ ...hit, targetHint: productTarget }))).toBe(true);
+    expect(Result.isFailure(Schema.decodeUnknownResult(ExactTargetSchema, strict)(productTarget))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: productTarget }))).toBe(true);
   });
 
-  it('gives no hint when a text match names another Variant than the code', () => {
+  it('gives no exact target when a text match names another Variant than the code', () => {
     const matchReasons = [currentSku(redVariant), axisMatchOf(blueVariantRef)];
-    expect(discoveryTargetHint(matchReasons)).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons, targetHint: redVariant }))).toBe(true);
-    expect(discoveryTargetHint([currentSku(redVariant), axisMatchOf(redVariantRef)])).toEqual(redVariant);
-    expect(discoveryTargetHint([currentSku(cartonOption), axisMatchOf(redVariantRef)])).toEqual(cartonOption);
+    expect(discoveryExactTarget(matchReasons)).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons }))).toBe(true);
+    expect(discoveryExactTarget([currentSku(redVariant), axisMatchOf(redVariantRef)])).toEqual(redVariant);
+    expect(discoveryExactTarget([currentSku(cartonOption), axisMatchOf(redVariantRef)])).toEqual(cartonOption);
   });
 
-  it('gives no hint when only another Variant satisfies an applied filter', () => {
+  it('gives no exact target when only another Variant satisfies an applied filter', () => {
     const matchReasons = [currentSku(redVariant), attributeFilterOf(blueVariantRef)];
-    expect(discoveryTargetHint(matchReasons)).toBeUndefined();
+    expect(discoveryExactTarget(matchReasons)).toBeUndefined();
     expect(Result.isSuccess(decodeHit({ ...hit, matchReasons }))).toBe(true);
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons, targetHint: redVariant }))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons }))).toBe(true);
     expect(
-      discoveryTargetHint([
+      discoveryExactTarget([
         currentSku(redVariant),
         attributeFilterOf(redVariantRef),
         attributeFilterOf(blueVariantRef),
       ]),
     ).toBeUndefined();
-    expect(discoveryTargetHint([currentSku(cartonOption), attributeFilterOf(blueVariantRef)])).toBeUndefined();
+    expect(discoveryExactTarget([currentSku(cartonOption), attributeFilterOf(blueVariantRef)])).toBeUndefined();
   });
 
-  it('keeps the hint when the filter is satisfied by the same Variant or by the Product itself', () => {
+  it('keeps the exact target when the filter is satisfied by the same Variant or by the Product itself', () => {
     const sameVariant = [currentSku(redVariant), attributeFilterOf(redVariantRef)];
-    expect(discoveryTargetHint(sameVariant)).toEqual(redVariant);
-    expect(Result.isSuccess(decodeHit({ ...hit, matchReasons: sameVariant, targetHint: redVariant }))).toBe(true);
+    expect(discoveryExactTarget(sameVariant)).toEqual(redVariant);
+    expect(Result.isSuccess(decodeHit({ ...hit, exactTarget: redVariant, matchReasons: sameVariant }))).toBe(true);
     const productLevel = [currentSku(redVariant), attributeFilterOfProduct, categoryMembership];
-    expect(discoveryTargetHint(productLevel)).toEqual(redVariant);
-    expect(Result.isSuccess(decodeHit({ ...hit, matchReasons: productLevel, targetHint: redVariant }))).toBe(true);
+    expect(discoveryExactTarget(productLevel)).toEqual(redVariant);
+    expect(Result.isSuccess(decodeHit({ ...hit, exactTarget: redVariant, matchReasons: productLevel }))).toBe(true);
   });
 
-  it('gives no hint for a package-level GTIN', () => {
-    expect(discoveryTargetHint([packagingGtin])).toBeUndefined();
+  it('gives no exact target for a package-level GTIN', () => {
+    expect(discoveryExactTarget([packagingGtin])).toBeUndefined();
     expect(Result.isSuccess(decodeHit({ ...hit, matchReasons: [packagingGtin] }))).toBe(true);
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [packagingGtin], targetHint: cartonOption }))).toBe(true);
-    expect(Result.isFailure(Schema.decodeUnknownResult(TargetHintSchema, strict)(cartonPackaging))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: cartonOption, matchReasons: [packagingGtin] }))).toBe(
+      true,
+    );
+    expect(Result.isFailure(Schema.decodeUnknownResult(ExactTargetSchema, strict)(cartonPackaging))).toBe(true);
     expect(
       Result.isSuccess(Schema.decodeUnknownResult(CommerceSearchCatalogTargetSchema, strict)(cartonPackaging)),
     ).toBe(true);
   });
 
-  it('gives no hint when the code matches name different targets', () => {
+  it('gives no exact target when the code matches name different targets', () => {
     const matchReasons = [currentSku(redVariant), currentSku(blueVariant)];
-    expect(discoveryTargetHint(matchReasons)).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons, targetHint: redVariant }))).toBe(true);
-    expect(discoveryTargetHint([currentSku(redVariant), currentSku(cartonOption)])).toBeUndefined();
+    expect(discoveryExactTarget(matchReasons)).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons }))).toBe(true);
+    expect(discoveryExactTarget([currentSku(redVariant), currentSku(cartonOption)])).toBeUndefined();
   });
 
-  it('gives no hint for a historical target or a text match', () => {
-    expect(discoveryTargetHint([historicalSku])).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [historicalSku], targetHint: redVariant }))).toBe(true);
-    expect(discoveryTargetHint([titleMatch, axisMatchOf(redVariantRef)])).toBeUndefined();
-    expect(Result.isFailure(decodeHit({ ...hit, targetHint: redVariant }))).toBe(true);
-    expect(discoveryTargetHint([currentSku(blueVariant), historicalSku])).toBeUndefined();
+  it('gives no exact target for a historical target or a text match', () => {
+    expect(discoveryExactTarget([historicalSku])).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant, matchReasons: [historicalSku] }))).toBe(true);
+    expect(discoveryExactTarget([titleMatch, axisMatchOf(redVariantRef)])).toBeUndefined();
+    expect(Result.isFailure(decodeHit({ ...hit, exactTarget: redVariant }))).toBe(true);
+    expect(discoveryExactTarget([currentSku(blueVariant), historicalSku])).toBeUndefined();
   });
 
-  it('rejects a hint that differs from the matched target', () => {
+  it('rejects an exact target that differs from the matched target', () => {
     expect(
-      Result.isFailure(decodeHit({ ...hit, matchReasons: [currentSku(redVariant)], targetHint: blueVariant })),
+      Result.isFailure(decodeHit({ ...hit, exactTarget: blueVariant, matchReasons: [currentSku(redVariant)] })),
     ).toBe(true);
     expect(commerceSearchCatalogTargetKey(redVariant)).not.toBe(commerceSearchCatalogTargetKey(cartonOption));
   });

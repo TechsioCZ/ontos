@@ -1,6 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { CatalogSelection, CatalogSelectionRevision } from '@app/catalog-selection-contracts/catalog-selection';
@@ -22,7 +22,7 @@ import {
   variantUnitDivisibility,
 } from '../database/schema.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
-import { resolveEffectiveRevision } from './package-persistence.ts';
+import { effectiveQuantityContent } from './package-persistence.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -146,7 +146,7 @@ const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBa
     }
     const packageId = selection.packageOption?.optionRef.resourceId;
     if (packageId === undefined) {
-      return { pack: null, product, variant };
+      return { packageRevision: null, product, variant };
     }
     const [pack] = yield* transaction
       .select()
@@ -171,23 +171,18 @@ const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBa
       .where(
         and(eq(packageContentRevisions.tenantId, tenantId), eq(packageContentRevisions.packageDefinitionId, packageId)),
       );
-    if (revisions.length !== pack.currentRevision) {
-      return failure('INDETERMINATE', 'Package Content revision history is incomplete');
-    }
-    const effectiveRevision = Match.value(
-      resolveEffectiveRevision(revisions, DateTime.toDateUtc(yield* DateTime.now)),
-    ).pipe(
-      Match.tag('resolved', ({ revision }) => revision),
-      Match.tag('invalid', () => null),
-      Match.exhaustive,
+    const packageRevision = effectiveQuantityContent(
+      revisions,
+      pack.currentRevision,
+      DateTime.toDateUtc(yield* DateTime.now),
     );
-    if (effectiveRevision === null) {
+    if (packageRevision === null) {
       return failure('INDETERMINATE', 'Package Content has no unambiguous effective revision');
     }
-    if (selection.packageOption?.contentRevision.revision !== effectiveRevision) {
+    if (selection.packageOption?.contentRevision.revision !== packageRevision) {
       return failure('STALE', 'Selected Package Content is not Current');
     }
-    return { pack, product, variant };
+    return { packageRevision, product, variant };
   },
   Effect.mapError(unavailable),
 );
@@ -266,7 +261,7 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
     if ('status' in selectionBasis) {
       return selectionBasis;
     }
-    const { pack, product, variant } = selectionBasis;
+    const { packageRevision, product, variant } = selectionBasis;
     const packageId = selection.packageOption?.optionRef.resourceId;
     const targetId = packageId ?? variant.variantId;
     const unitBasis = yield* readUnitBasis(transaction, tenantId, targetId, packageId !== undefined);
@@ -278,7 +273,7 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
     const { expected } = input;
     if (
       changedCandidateSources(expected, {
-        packageDefinitionRevision: pack?.currentRevision,
+        packageDefinitionRevision: packageRevision ?? undefined,
         productRevision: product.currentRevision,
         targetDivisibilityRevision: target.currentRevision,
         unitRuleRevision: unit.currentRuleRevision,
@@ -332,11 +327,11 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
       revision: variant.currentRevision,
     }).pipe(Effect.mapError(unavailable));
     const packageSource =
-      pack === null || selection.packageOption === undefined
+      packageRevision === null || selection.packageOption === undefined
         ? undefined
         : yield* Schema.decodeEffect(CatalogSelectionRevisionSchema)({
             resourceRef: selection.packageOption.optionRef,
-            revision: pack.currentRevision,
+            revision: packageRevision,
           }).pipe(Effect.mapError(unavailable));
     const sources = {
       packageDefinition: packageSource,

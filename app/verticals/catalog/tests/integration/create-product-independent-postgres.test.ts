@@ -113,6 +113,7 @@ import { executeCreateProductWithAuthorization } from '../../src/api/create-prod
 import {
   catalogResultSnapshots,
   catalogSourceCorrelations,
+  productCategoryHierarchyRevisions,
   productRevisions,
   productVariantRevisions,
   productVariants,
@@ -363,6 +364,10 @@ it.live(
           .prepareOwner((transaction) =>
             Effect.all(
               {
+                classification: transaction
+                  .select()
+                  .from(productCategoryHierarchyRevisions)
+                  .where(eq(productCategoryHierarchyRevisions.tenantId, tenantId)),
                 products: transaction
                   .select()
                   .from(products)
@@ -399,6 +404,7 @@ it.live(
       expect(first.product).toMatchObject({ catalogReady: false, lifecycle: 'DRAFT' });
       expect(first.product.variants).toMatchObject([{ lifecycle: 'WORK_IN_PROGRESS' }]);
       const committed = yield* observe();
+      expect(committed.classification).toMatchObject([{ assignmentRevision: 0, hierarchyRevision: 0, tenantId }]);
       expect(committed.products).toHaveLength(1);
       expect(committed.variants).toHaveLength(1);
       expect(committed.revisions).toMatchObject([

@@ -1009,16 +1009,17 @@ const generationColumns = {
   ),
 };
 
-/** Only a dictionary request transfers the active vocabulary. Neither read transfers staged values. */
+/** A constrained dictionary needs the active layout pin but must never read the full vocabulary. */
 export const readCoreSearchPublicFence = Effect.fnUntraced(function* readCoreSearchPublicFence(
   transaction: CoreTransaction,
   unit: CoreSearchProjectionUnit,
-  includeFacets: boolean,
+  facets: 'manifest' | 'binding' | 'none',
 ) {
   const [row] = yield* transaction
     .select({
       ...generationColumns,
-      manifest: includeFacets ? activeManifest : sql<null>`null`,
+      layout: facets === 'binding' ? sql<string | null>`(${activeManifest})->>'binding'` : sql<null>`null`,
+      manifest: facets === 'manifest' ? activeManifest : sql<null>`null`,
     })
     .from(table)
     .where(unitPredicate(unit))

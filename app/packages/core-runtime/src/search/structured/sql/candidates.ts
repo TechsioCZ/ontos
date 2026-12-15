@@ -44,7 +44,7 @@ import { planTsQuerySegments, renderTsQuery, simplifyTsQuery, tsQueryExclusions 
  * array literal, so a statement has the same shape for any number of elements and no driver type
  * inference is involved.
  *
- * Population. A public slice reads every entry of its scope; its slice is its visibility
+ * Population. A public slice reads its approved entries when supplied; otherwise its scope is its visibility
  * partition. A staff corpus reads only the entries of authorized units in their serving epoch that
  * the unit's company coverage admits (a legal entity among its companies, or no legal entity when
  * the unit is admitted tenant-wide) and whose list-access columns the caller's predicate for that
@@ -70,6 +70,8 @@ import { planTsQuerySegments, renderTsQuery, simplifyTsQuery, tsQueryExclusions 
 
 /** The tenant and the allocated scope every structured statement is confined to. */
 export interface StructuredSqlScope {
+  /** Proven public entry IDs. Omit for the whole slice; an empty set admits nothing. */
+  readonly approvedEntryIds?: readonly string[];
   /** Decimal text of `core.search_structured_scopes.scope_id`. */
   readonly scopeId: string;
   readonly tenantId: string;
@@ -654,6 +656,30 @@ export interface StructuredPopulationSql {
 }
 
 /**
+ * The public resource index is unique on (tenant, scope, resource). With distinct published IDs,
+ * equal cardinality and membership of every entry prove equality. Read one extra key to detect
+ * an oversized corpus; neither unapproved ids nor document values leave the database.
+ */
+export const structuredPublicResourcesStatement = (
+  scope: StructuredSqlScope,
+  publishedResourceIds: readonly string[],
+  resourceIds: readonly string[],
+): SQL =>
+  sql`select count(*) = ${publishedResourceIds.length}::integer and bool_and(resource_id collate "C" = any(${structuredTextArray(publishedResourceIds)})) as approved,
+             coalesce(jsonb_agg(entry_id) filter (where resource_id collate "C" = any(${structuredTextArray(resourceIds)})), '[]'::jsonb) as approved_ids
+      from (select e.resource_id, e.entry_id from ${searchStructuredEntries} e
+            where ${structuredScopePredicate(scope, 'e')} and e.unit_id is null
+            limit ${publishedResourceIds.length + 1}::integer) corpus`;
+
+const populationIds = (scope: StructuredSqlScope, requested?: readonly string[]): readonly string[] | undefined => {
+  if (scope.approvedEntryIds === undefined) {
+    return requested;
+  }
+  const approved = new Set(scope.approvedEntryIds);
+  return requested === undefined ? [...approved] : [...new Set(requested)].filter((id) => approved.has(id));
+};
+
+/**
  * The visible population of the scope, restricted by `restriction` (a condition on `e`). A staff
  * entry is visible when it is in the serving epoch of its unit and an authorized unit of the same
  * identity, taken under the unit's current registration, covers its legal entity (or its absence)
@@ -663,10 +689,10 @@ export interface StructuredPopulationSql {
 export const structuredPopulationSql = (
   plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
   restriction: SQL,
-  entryIds?: readonly string[],
+  requested?: readonly string[],
 ): StructuredPopulationSql => {
   const { scope, visibility } = plan;
-  // In details, drive the population from the page keys, not a scan of all staff entries.
+  const entryIds = populationIds(scope, requested);
   const entries =
     entryIds === undefined
       ? sql`${searchStructuredEntries} e`
@@ -731,9 +757,12 @@ export const structuredCodePrefixSql = (alias: string, prefixes: readonly Struct
 export const structuredCodeProbesSql = (
   scope: StructuredSqlScope,
   codes: NonNullable<CompiledStructuredQuery['codes']>,
+  requested?: readonly string[],
 ): SQL => {
   const exact = structuredCodeExactSql('k', codes.probes);
-  const where = structuredScopePredicate(scope, 'k');
+  const scoped = structuredScopePredicate(scope, 'k');
+  const ids = scope.approvedEntryIds === undefined ? undefined : populationIds(scope, requested);
+  const where = ids === undefined ? scoped : sql`${scoped} and k.entry_id = any(${structuredUuidArray(ids)})`;
   if (codes.prefixes.length === 0) {
     return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist, false as pre from ${searchStructuredCodes} k where ${where} and ${exact} group by k.entry_id, k.member_ordinal`;
   }
@@ -781,6 +810,9 @@ export const structuredCandidatesSql = (
   plan: Pick<StructuredSqlPlan, 'compiled' | 'prefilter' | 'scope'>,
 ): SQL | undefined => {
   const { compiled, prefilter, scope } = plan;
+  if (scope.approvedEntryIds !== undefined) {
+    return undefined;
+  }
   const prefix = structuredScopePrefix(scope.scopeId);
   const parts: SQL[] = [];
   if (prefilter !== undefined && simplifyTsQuery(prefilter).kind !== KIND_FALSE) {
@@ -807,8 +839,14 @@ export const structuredCandidatesSql = (
  * Symmetric-delete lookup of `TypoCandidateSource` in a public slice: every term of the scope with
  * a positive document frequency that shares one of the delete keys. Columns: `term, doc_frequency`.
  */
-export const structuredTypoLookupStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL =>
-  sql`select t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
+export const structuredTypoLookupStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL => {
+  if (scope.approvedEntryIds !== undefined) {
+    const population = structuredPopulationSql({ scope }, SQL_TRUE);
+    const frequencies = sql`select x.term_id, count(distinct e.entry_id)::integer as doc_frequency from ${population.from} cross join lateral unnest(e.typo_term_ids) x(term_id) where ${population.where} group by x.term_id`;
+    return sql`select t.term, f.doc_frequency from (${frequencies}) f join ${searchStructuredTypoTerms} t on ${structuredScopePredicate(scope, 't')} and t.term_id = f.term_id where t.delete_keys && ${structuredBigintArray(keys)}`;
+  }
+  return sql`select t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
+};
 
 /**
  * Whether lexeme `lexeme` has a position of a visible weight class inside the span of a role of
@@ -894,11 +932,17 @@ export const structuredStaffVisibleKeysStatement = (
 ): SQL => {
   const { scope } = plan;
   const prefix = structuredScopePrefix(scope.scopeId);
+  const markers = sql`unnest(${structuredIntegerArray(keyIds)}, ${structuredTextArray(keyIds.map((keyId) => renderTsQuery(markerQuery(keyId), prefix)))}) r(key_id, query)`;
+  if (scope.approvedEntryIds !== undefined) {
+    const bounded = structuredPopulationSql(plan, SQL_TRUE);
+    const vectors = structuredFullTextTarget(scope, 'e', undefined, 'v').rows;
+    return sql`select r.key_id from ${markers} where exists (select 1 from ${bounded.from} cross join lateral (${vectors}) v where ${bounded.where} and v.stored @@ r.query::tsquery)`;
+  }
   const tenant = structuredTenantParam(scope);
   const scopeId = structuredScopeParam(scope);
   const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
   const carrying = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query::tsquery) c union select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query::tsquery) c`;
-  return sql`select r.key_id from unnest(${structuredIntegerArray(keyIds)}, ${structuredTextArray(keyIds.map((keyId) => renderTsQuery(markerQuery(keyId), prefix)))}) r(key_id, query) where exists (select 1 from (${carrying}) c where exists (select 1 from ${population.from} where ${population.where}))`;
+  return sql`select r.key_id from ${markers} where exists (select 1 from (${carrying}) c where exists (select 1 from ${population.from} where ${population.where}))`;
 };
 
 /** One dictionary key a request names: a term value (`valueKey`) or a numeric facet (`unitKey`). */

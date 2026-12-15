@@ -427,7 +427,7 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares the Guest, coverage and live decision calls of every storefront read, and no Category or Content call', () => {
+  it('declares Retail owner calls only for listings and no Category or Content call', () => {
     for (const [read, entrypointKey] of [
       [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
       [storefrontSearchRead, 'commerce.search.api.storefront-search'],
@@ -435,7 +435,11 @@ describe('storefront read calls', () => {
     ] as const) {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
-      expect(Object.keys(calls)).toEqual(['coverage', 'decideNow', 'guest']);
+      expect(Object.keys(calls)).toEqual(
+        read === storefrontProductSearchRead
+          ? ['coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
+          : ['coverage', 'decideNow', 'guest'],
+      );
       expect(calls).toEqual(discoveryQueryCalls(entrypointKey));
     }
   });
