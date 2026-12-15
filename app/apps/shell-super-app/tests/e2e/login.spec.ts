@@ -19,7 +19,7 @@ import {
 import { createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 
-const hydratedLoginForm = (page: Page) => page.locator('form[data-e2e-hydrated-login="true"]');
+const hydratedLoginForm = (page: Page) => page.locator('form[data-hydrated="true"]');
 
 // SSR already exposes a visible trigger. Zag's menu becomes interactive after its account action item
 // reports hydration and the matching content portal has moved to document.body.
@@ -43,33 +43,7 @@ const waitForInteractiveAccountMenu = async (page: Page) => {
 
 const gotoHydratedLogin = async (page: Page, language: 'cs' | 'en') => {
   await page.goto(`/${language}/login`);
-  await page.waitForFunction(() => {
-    const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(
-      (form) => form.querySelector('input[name="login"]') !== null,
-    );
-    let hydratedForm: HTMLFormElement | undefined;
-    for (const form of forms) {
-      if (Object.hasOwn(form.dataset, 'hydrated')) {
-        hydratedForm = form;
-      }
-    }
-    if (hydratedForm === undefined) {
-      return false;
-    }
-    for (const form of forms) {
-      delete form.dataset['e2eHydratedLogin'];
-    }
-    const hydratedSince = Number(hydratedForm.dataset['e2eHydratedSince']);
-    if (!Number.isFinite(hydratedSince)) {
-      hydratedForm.dataset['e2eHydratedSince'] = String(performance.now());
-      return false;
-    }
-    if (performance.now() - hydratedSince < 1000) {
-      return false;
-    }
-    hydratedForm.dataset['e2eHydratedLogin'] = 'true';
-    return true;
-  });
+  await expect(hydratedLoginForm(page).locator('input[name="login"]')).toBeEditable();
 };
 
 const login = async (page: Page, language: 'cs' | 'en', credentials: AuthenticationFixture['credentials']) => {
@@ -154,6 +128,32 @@ test('renders the exact anonymous English and Czech home states', async ({ page 
   };
   await expectAnonymousHome('en', 'Login');
   await expectAnonymousHome('cs', 'Přihlásit se');
+});
+
+test('hydrates the server-rendered login in place without moving the heading', async ({ page }) => {
+  const scripts = Promise.withResolvers<true>();
+  await page.route('**/*.js', async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto('/cs/login', { waitUntil: 'commit' });
+    const form = page.locator('form');
+    const heading = page.getByRole('heading', { level: 1 });
+    await expect(form.locator('input[name="login"]')).toBeVisible();
+    await expect(form.locator('input[type="password"]')).toBeVisible();
+    await expect(form.locator('button[type="submit"]')).toBeVisible();
+    await expect(form).not.toHaveAttribute('data-hydrated');
+    const controls = await form.locator('input, button').elementHandles();
+    const top = await heading.evaluate((node) => node.getBoundingClientRect().top);
+    scripts.resolve(true);
+    await expect(hydratedLoginForm(page).locator('input[name="login"]')).toBeEditable();
+    const connected = await Promise.all(controls.map((control) => control.evaluate((node) => node.isConnected)));
+    expect(connected).toEqual([true, true, true]);
+    expect(await heading.evaluate((node) => node.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  } finally {
+    scripts.resolve(true);
+  }
 });
 
 test('keeps English and Czech login pages free of authenticated dashboard chrome', async ({ page }) => {
@@ -897,13 +897,9 @@ test('keeps the login form keyboard- and mobile-usable', async ({ page }) => {
   const loginInput = form.getByRole('textbox', {
     name: /^Přihlašovací jméno \(povinné\)$/u,
   });
-  await expect(async () => {
-    await loginInput.fill('hydration-probe');
-    await form.getByRole('button', { name: 'Přihlásit se' }).click();
-    await expect(page.getByText('Zadejte heslo.')).toBeInViewport({
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 5000 });
+  await loginInput.fill('hydration-probe');
+  await form.getByRole('button', { name: 'Přihlásit se' }).click();
+  await expect(page.getByText('Zadejte heslo.')).toBeInViewport();
   await loginInput.clear();
   await loginInput.focus();
   await page.keyboard.press('Enter');

@@ -134,6 +134,7 @@ const LoginPage = () => {
               defaultValues={{ email: '', locale: language, password: '' }}
               form={loginForm}
               key={language}
+              method="post"
               translateMessage={(message) => t(message, { defaultValue: t(internalErrorMessageKey) })}
             >
               <loginForm.email
