@@ -105,16 +105,12 @@ jobs:
 
   lint-profile:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/oxlint-750745fe48'
-    name: Oxlint CPU and rule timings (${{ matrix.shard }}/3)
+    name: Oxlint worker scaling
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: .
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -129,39 +125,7 @@ jobs:
 
       - name: Install pinned dependencies
         uses: ./.github/actions/install-app
-      - name: Measure all pre-commit batches
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          printf 'lint-profile nproc=%s\n' "$(nproc)"
-          awk '/^MemTotal:/ {print "lint-profile mem_total_kib=" $2}' /proc/meminfo
-          # A parent cgroup can cap a runner even when its own limit is max.
-          group=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
-          dir=/sys/fs/cgroup${group%/}
-          while [[ "$dir" == /sys/fs/cgroup* ]]; do
-            if [[ -r "$dir/cpu.max" ]]; then
-              awk '{print "lint-profile cpu_quota_us=" $1 " period_us=" $2}' "$dir/cpu.max"
-            fi
-            if [[ -r "$dir/memory.max" ]]; then
-              awk '{print "lint-profile memory_max_bytes=" $1}' "$dir/memory.max"
-            fi
-            dir=${dir%/*}
-          done
-          bash app/scripts/ci/lint-shard-files.sh "$SHARD" >"$RUNNER_TEMP/hook-files"
-          /usr/bin/time -f 'lint-profile wall_s=%e user_s=%U system_s=%S peak_rss_kib=%M' \
-            mise exec --cd app -- bash scripts/ci/lint-files.sh <"$RUNNER_TEMP/hook-files" 2>&1 | tee "$RUNNER_TEMP/timing.log"
-          grep -q 'Relative.*Calls.*Source' "$RUNNER_TEMP/timing.log"
-      - name: Keep per-batch timing tables
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: oxlint-rules-${{ matrix.shard }}
-          path: ${{ runner.temp }}/timing.log
-          retention-days: 3
-          if-no-files-found: error
-      - name: Compare four and nine threads without profiling overhead
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+      - name: Measure Oxlint scaling on the installed workspace
         run: |
           cat >"$RUNNER_TEMP/probe.py" <<'PYTHON'
           import hashlib
@@ -208,38 +172,39 @@ jobs:
               files = sample('HEAD')
               if sys.platform != 'linux' or not shutil.which('pnpm') or not shutil.which('/usr/bin/time'):
                   sys.exit('Requires Linux, pnpm and GNU time')
-              with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
-                  target = Path(tmp) / 'app'
-                  with sp.Popen(['git', 'archive', 'HEAD', 'app'], stdout=sp.PIPE) as archive:
-                      sp.run(['tar', '-xf', '-', '-C', tmp], stdin=archive.stdout, check=True)
-                      if archive.wait():
-                          sys.exit('Archive failed')
-                  # Reuse the gate install, including package-local dependencies, not checkout sources.
-                  for folder, dirs, _ in os.walk(target):
-                      dest = Path(folder) / 'node_modules'
-                      source = Path.cwd() / dest.relative_to(tmp)
-                      if source.is_dir():
-                          dest.symlink_to(source, target_is_directory=True)
-                  original = {p: (target / p).read_bytes() for p in files}
-                  metrics = Path(tmp) / 'time'
-                  print('phase,threads,wall_s,user_s,system_s,max_rss_KiB', flush=True)
-                  for i, threads in enumerate([4, 9, 4, 9, 9, 4]):
-                      cmd = COMMAND.replace('--threads=9', f'--threads={threads}').split()
-                      sp.run(['/usr/bin/time', '-o', metrics, '-f', '%e,%U,%S,%M', *cmd, *files],
-                             cwd=target, check=True, env={**os.environ, 'LC_ALL': 'C'})
-                      if any((target / p).read_bytes() != data for p, data in original.items()):
-                          sys.exit('Invalid probe: --fix changed inputs; discard all measurements')
-                      phase = 'warmup' if i < 2 else f'pair{(i-2)//2+1}'
-                      print(f'{phase},{threads},{metrics.read_text().strip()}', flush=True)
-
+              target = Path.cwd() / 'app'
+              original = {p: (target / p).read_bytes() for p in files}
+              metrics = Path(os.environ['RUNNER_TEMP']) / 'time'
+              def clean():
+                  if any((target / p).read_bytes() != data for p, data in original.items()):
+                      sys.exit('Invalid probe: changed inputs')
+                  sp.run(['git', 'diff', '--exit-code', 'HEAD'], check=True)
+              clean()
+              print('phase,threads,wall_s,user_s,system_s,max_rss_KiB', flush=True)
+              for i, threads in enumerate([4, 9, 4, 9, 9, 4]):
+                  cmd = COMMAND.replace('--threads=9', f'--threads={threads}').split()
+                  sp.run(['/usr/bin/time', '-o', metrics, '-f', '%e,%U,%S,%M', *cmd, *files],
+                         cwd=target, check=True, env={**os.environ, 'LC_ALL': 'C'})
+                  clean()
+                  phase = 'warmup' if i < 2 else f'pair{(i-2)//2+1}'
+                  print(f'{phase},{threads},{metrics.read_text().strip()}', flush=True)
+              # Compare read-only parallel processes, never run concurrent fixers.
+              import time, resource
+              cmd = COMMAND.replace(' --fix', '').replace('--threads=9', '--threads=4').split()
+              for processes in [1, 2, 4, 4, 2, 1]:
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  start = time.monotonic()
+                  children = [sp.Popen([*cmd, *files[i::processes]], cwd=target) for i in range(processes)]
+                  rcs = [child.wait() for child in children]
+                  wall = time.monotonic()-start
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  cpu = after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime
+                  if any(rcs): sys.exit('Read-only lint failed')
+                  clean()
+                  print(f'readonly processes={processes} wall_s={wall:.3f} cpu_s={cpu:.3f}', flush=True)
 
           if __name__ == '__main__':
               os.chdir(git('rev-parse', '--show-toplevel'))
-              if sys.argv[1:] == ['--inspect']:
-                  sample(BASE)
-              elif sys.argv[1:] == ['--run']:
-                  probe()
-              else:
-                  sys.exit('Choose --inspect or --run')
+              probe()
           PYTHON
-          mise exec --cd app -- python3 "$RUNNER_TEMP/probe.py" --run
+          mise exec --cd app -- python3 "$RUNNER_TEMP/probe.py"
