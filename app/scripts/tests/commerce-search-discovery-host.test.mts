@@ -4,7 +4,10 @@ import { Effect } from 'effect';
 import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { discoveryExpectedFacts } from '../integration/support/commerce-search-discovery-expected.mts';
+import {
+  discoveryEnglish,
+  discoveryExpectedFacts,
+} from '../integration/support/commerce-search-discovery-expected.mts';
 import {
   discoveryCatalogBasis,
   verifyDiscoveryListing,
@@ -128,13 +131,15 @@ describe('Catalog Guest fence before enrollment', () => {
   const fence = { ...epochs, fence: { assignments: 2, hierarchy: 1 }, impacts: null, nextBoundary: null };
   it.effect('preserves bigint epochs and microsecond boundaries, omitting only an absent edge', () =>
     Effect.gen(function* preserved() {
-      const basis = { ...epochs, locale: intent.languageTag, schemaVersion: '1', tenantId };
-      expect(yield* discoveryCatalogBasis(tenantId, fence)).toStrictEqual(basis);
-      const nextBoundary = '2030-01-01T00:00:00.123456Z';
-      expect(yield* discoveryCatalogBasis(tenantId, { ...fence, nextBoundary })).toStrictEqual({
-        ...basis,
-        nextBoundary,
-      });
+      for (const locale of [intent.languageTag, discoveryEnglish.languageTag] as const) {
+        const basis = { ...epochs, locale, schemaVersion: '1', tenantId };
+        expect(yield* discoveryCatalogBasis(tenantId, fence, locale)).toStrictEqual(basis);
+        const nextBoundary = '2030-01-01T00:00:00.123456Z';
+        expect(yield* discoveryCatalogBasis(tenantId, { ...fence, nextBoundary }, locale)).toStrictEqual({
+          ...basis,
+          nextBoundary,
+        });
+      }
     }),
   );
   it.effect('refuses missing classification revisions, invalid epochs and malformed effective edges', () =>
@@ -145,7 +150,7 @@ describe('Catalog Guest fence before enrollment', () => {
         { ...fence, inventoryEpoch: '-1' },
         { ...fence, nextBoundary: 'soon' },
       ]) {
-        yield* Effect.flip(discoveryCatalogBasis(tenantId, row));
+        yield* Effect.flip(discoveryCatalogBasis(tenantId, row, intent.languageTag));
       }
     }),
   );

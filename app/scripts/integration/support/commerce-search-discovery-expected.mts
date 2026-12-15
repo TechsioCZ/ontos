@@ -64,3 +64,18 @@ export const discoveryPrivateFacts = Object.freeze({
   internalTitle: 'Redakčníkartotéka',
   privateAttribute: 'Privátníobklad',
 });
+
+/** The same owner identities have different localized titles, never a fallback to Czech. */
+export const discoveryEnglish = Object.freeze({
+  hiddenTitle: 'Highland mug - hidden',
+  languageTag: 'en-US',
+  permittedTitle: 'Highland mug - visible',
+  products: Object.freeze([
+    'Stoneware set white',
+    'Stoneware set blue',
+    'Stoneware set black',
+    'Stoneware set green',
+    'Stoneware set yellow',
+    'Stoneware set red',
+  ] as const),
+});

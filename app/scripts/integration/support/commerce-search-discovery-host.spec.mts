@@ -38,14 +38,18 @@ import {
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
-import { startDiscoveryCursor, verifyDiscoveryRevocation } from './commerce-search-discovery-cursor.mts';
+import {
+  startDiscoveryCursor,
+  verifyDiscoveryLocaleChange,
+  verifyDiscoveryRevocation,
+} from './commerce-search-discovery-cursor.mts';
 import { runDiscoveryDetail } from './commerce-search-discovery-detail.mts';
 import {
   runDiscoveryGroups,
   runDiscoveryProductsOnly,
   verifyDiscoveryPolicyIsolation,
 } from './commerce-search-discovery-groups.mts';
-import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage, verifyDiscoveryGtinAttribution } from './commerce-search-discovery-gtin-evidence.mts';
 import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
@@ -202,7 +206,7 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
 });
 
 /** Catalog's published read, through the runtime role and a Tenant-scoped transaction, before Search sees the request. */
-const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
+const observeCatalog = ({ runtime, scope, tenantId }: Host, locale: Parameters<typeof discoveryCatalogBasis>[2]) =>
   runtime.transaction((transaction) =>
     Effect.gen(function* observe() {
       yield* installOperationalScope(transaction, scope);
@@ -210,13 +214,45 @@ const observeCatalog = ({ runtime, scope, tenantId }: Host) =>
         sql`select ${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(null::bigint, null::uuid[]) as observation`,
         'objects',
       );
-      return yield* discoveryCatalogBasis(tenantId, row?.observation ?? null);
+      return yield* discoveryCatalogBasis(tenantId, row?.observation ?? null, locale);
     }),
   );
 
+const enrollSlice = Effect.fn('Discovery.enrollSlice')(function* enrollSlice(
+  host: Host,
+  slice: {
+    readonly languageTag: Parameters<typeof discoveryCatalogBasis>[2];
+    readonly marketId: string;
+    readonly storefrontAppId: string;
+  },
+) {
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, tenantId, worker } = host;
+  const expectedCatalogBasis = yield* observeCatalog(host, slice.languageTag);
+  const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind: 'ENROLL', ...slice });
+  const { requestId } = yield* runDiscoveryOwnerAction(
+    'request-search-projection-work',
+    RequestSearchProjectionWorkResultSchema,
+    executeRequestSearchProjectionWorkWithAuthorization(
+      payload,
+      Redacted.value(yield* host.signRequester),
+      randomUUID(),
+      { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
+    ),
+  );
+  return yield* runDiscoveryRunnerCycle({
+    ...worker,
+    ...slice,
+    admin,
+    expectedCatalogBasis,
+    legalEntityId,
+    requestId,
+    tenantId,
+  });
+});
+
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const host = yield* startDiscoveryHost();
-  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId, worker } = host;
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
   const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host);
   // Catalog must check Cart's complete open-selection population even for non-selectable packaging.
@@ -252,28 +288,13 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefrontAppId,
     storefrontRegistrationId,
   });
-  const expectedCatalogBasis = yield* observeCatalog(host);
+  // One seller owns both slices. Finish and stop each worker before starting another.
   const slice = { languageTag, marketId, storefrontAppId };
-  const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind: 'ENROLL', ...slice });
-  const { requestId } = yield* runDiscoveryOwnerAction(
-    'request-search-projection-work',
-    RequestSearchProjectionWorkResultSchema,
-    executeRequestSearchProjectionWorkWithAuthorization(
-      payload,
-      Redacted.value(yield* host.signRequester),
-      randomUUID(),
-      { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
-    ),
-  );
-  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
-    ...worker,
+  const { projectionRevision: englishProjectionRevision } = yield* enrollSlice(host, {
     ...slice,
-    admin,
-    expectedCatalogBasis,
-    legalEntityId,
-    requestId,
-    tenantId,
+    languageTag: discoveryEnglish.languageTag,
   });
+  const { projectionRevision } = yield* enrollSlice(host, slice);
   const { client, guestProof } = yield* runDiscoveryGuest({
     catalog,
     d24BaseUrl: ownerBaseUrl(edge),
@@ -306,6 +327,14 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     projectionRevision,
     tenantId,
   };
+  // Check that the first enrollment is still serving under the same seal after the second worker exited.
+  const attribution = { ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant };
+  const englishAttribution = verifyDiscoveryGtinAttribution({
+    ...attribution,
+    languageTag: discoveryEnglish.languageTag,
+    projectionRevision: englishProjectionRevision,
+  });
+  yield* englishAttribution;
   const gtinProof = yield* runDiscoveryPackage(gtin);
   const questionsProof = yield* runDiscoveryQuestions(groups);
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
@@ -335,6 +364,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly(groups);
+  const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision);
   const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
     ...configuration,
     configurationProof,
@@ -347,7 +377,8 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     refusedPolicyProof,
   });
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.
-  yield* verifyDiscoveryGtinAttribution({ ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant });
+  yield* verifyDiscoveryGtinAttribution(attribution);
+  yield* englishAttribution;
   // Replacing the Allow invalidates the search population. Do it only after every positive Search read.
   const detailProof = yield* runDiscoveryDetail({
     ...client,
@@ -366,9 +397,11 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     configurationProof,
     cursorProof,
     detailProof,
+    englishProjectionRevision,
     groupsProof,
     gtinProof,
     guestProof,
+    localeProof,
     policyIsolationProof,
     privateFactsProof,
     productsOnlyProof,

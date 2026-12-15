@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from 'effect';
 import { StorefrontProductSearchResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontProductSearchResults } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import type { discoveryEnglish } from './commerce-search-discovery-expected.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const decodeResponse = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResponseSchema), {
@@ -80,7 +81,11 @@ export const verifyDiscoveryListing = Effect.fn('Discovery.verifyListing')(funct
 });
 
 /** Bind the post-seed observation to the runtime transaction's Tenant and the locale of the requested slice. */
-export const discoveryCatalogBasis = (tenantId: string, value: Schema.Json) => {
+export const discoveryCatalogBasis = (
+  tenantId: string,
+  value: Schema.Json,
+  locale: typeof facts.intent.languageTag | typeof discoveryEnglish.languageTag,
+) => {
   const row = Option.getOrUndefined(decodeGuestSearchFenceRow(value));
   if (row === undefined || Option.isNone(row.fence)) {
     return Effect.fail(new Error('Discovery fixture: Catalog Guest fence unavailable'));
@@ -88,7 +93,7 @@ export const discoveryCatalogBasis = (tenantId: string, value: Schema.Json) => {
   const basis = {
     incarnation: row.incarnation,
     inventoryEpoch: row.inventoryEpoch,
-    locale: facts.intent.languageTag,
+    locale,
     schemaVersion: '1',
     sourceEpoch: row.sourceEpoch,
     tenantId,

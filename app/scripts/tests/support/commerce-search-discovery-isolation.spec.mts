@@ -7,12 +7,14 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import {
   startDiscoveryCursor,
+  verifyDiscoveryLocaleChange,
   verifyDiscoveryRevocation,
 } from '../../integration/support/commerce-search-discovery-cursor.mts';
 import { runDiscoveryPrivateFacts } from '../../integration/support/commerce-search-discovery-private-facts.mts';
 import { runDiscoveryStaffRefusal } from '../../integration/support/commerce-search-discovery-staff-refusal.mts';
 import { detailJourney } from './commerce-search-discovery-detail.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
+import { exactSku } from './commerce-search-discovery-retail.spec.mts';
 
 const ready = { items: [], state: 'ready' };
 const results = { categories: ready, content: ready, products: { items: [], total: 0 }, state: 'results' };
@@ -61,7 +63,21 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   );
   const restart = 'SEARCH_RESTART_REQUIRED';
   const denied = { items: [], sort: 'RELEVANCE', state: 'results' };
-  const pages = [page(0, 'h'), page(2, '1'), restart, restart, restart, page(0, '5'), restart, denied, denied] as const;
+  const pages = [
+    page(0, 'h'),
+    page(2, '1'),
+    restart,
+    restart,
+    restart,
+    page(0, '5'),
+    page(2, '6'),
+    restart,
+    { ...denied, total: 0 },
+    { ...denied, items: [{ ...exactSku, name: 'Highland mug - visible' }], total: 1 },
+    restart,
+    denied,
+    denied,
+  ] as const;
   let index = 0;
   const cursorClient = replies(() => {
     const response = pages[index];
@@ -73,7 +89,17 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   });
   const { afterActivation } = yield* startDiscoveryCursor(input).pipe(cursorClient);
   const cursorProof = yield* afterActivation(configurationProof).pipe(cursorClient);
+  const englishProjectionRevision = `${randomUUID()}:2:4:0`;
+  const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision).pipe(cursorClient);
   const detailProof = yield* detailJourney(projectionRevision).run;
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof).pipe(cursorClient);
-  return { cursorProof, detailProof, privateFactsProof, revocationProof, staffRefusalProof };
+  return {
+    cursorProof,
+    detailProof,
+    englishProjectionRevision,
+    localeProof,
+    privateFactsProof,
+    revocationProof,
+    staffRefusalProof,
+  };
 });

@@ -1349,6 +1349,7 @@ jobs:
           verify_discovery 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION' products-only-manifest.json h1-06-products-only.jsonl
           verify_discovery 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' detail-manifest.json h1-07.jsonl
           verify_discovery 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION' revoked-manifest.json h2-05-revoked.jsonl
+          verify_discovery 'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION' locale-changed-manifest.json h2-05-locale-changed.jsonl
           verify_discovery 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION' private-facts-manifest.json h2-06.jsonl
           verify_discovery 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION' staff-refusal-manifest.json h2-07.jsonl
           verify_discovery 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION' policy-isolation-manifest.json h2-08.jsonl
@@ -1382,7 +1383,9 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/detail-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h1-07.jsonl
             ${{ runner.temp }}/commerce-search-evidence/revoked-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/locale-changed-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-05-revoked.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h2-05-locale-changed.jsonl
             ${{ runner.temp }}/commerce-search-evidence/private-facts-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h2-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/staff-refusal-manifest.json

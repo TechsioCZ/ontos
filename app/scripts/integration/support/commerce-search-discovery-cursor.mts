@@ -9,7 +9,11 @@ import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryEnglish,
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+} from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
@@ -26,6 +30,7 @@ const verified = new WeakMap<
   object,
   {
     readonly catalog: WeakRef<Catalog>;
+    readonly checkLocale: (revision: string) => Effect.Effect<void, Error, HttpClient.HttpClient>;
     readonly checkRevocation: Effect.Effect<void, Error, HttpClient.HttpClient>;
     readonly configuration: DiscoveryConfigurationProof;
     readonly revision: string;
@@ -68,6 +73,31 @@ const results = Schema.decodeUnknownOption(StorefrontProductSearchResultsSchema,
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const failure = () => new Error('D24 Guest: invalid cursor exchange');
 
+const LocaleProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryLocaleProof'));
+export type DiscoveryLocaleProof = typeof LocaleProof.Type;
+const locales = new WeakMap<object, { readonly cursor: DiscoveryCursorProof; readonly revision: string }>();
+export const isDiscoveryLocaleProof = (
+  proof: typeof Schema.Unknown.Type,
+  cursor: DiscoveryCursorProof,
+  englishProjectionRevision: string,
+): boolean => {
+  const receipt = Schema.is(LocaleProof)(proof) ? locales.get(proof) : undefined;
+  return receipt?.cursor === cursor && receipt.revision === englishProjectionRevision;
+};
+export const verifyDiscoveryLocaleChange = Effect.fnUntraced(function* verifyDiscoveryLocaleChange(
+  cursor: DiscoveryCursorProof,
+  englishProjectionRevision: string,
+) {
+  const receipt = verified.get(cursor);
+  if (receipt === undefined || receipt.revision.split(':')[0] === englishProjectionRevision.split(':')[0]) {
+    return yield* Effect.fail(failure());
+  }
+  yield* receipt.checkLocale(englishProjectionRevision);
+  const proof = LocaleProof.make(Object.freeze({}));
+  locales.set(proof, { cursor, revision: englishProjectionRevision });
+  return proof;
+});
+
 export const verifyDiscoveryRevocation = Effect.fnUntraced(function* verifyDiscoveryRevocation(
   cursor: DiscoveryCursorProof,
   detail: DiscoveryDetailProof,
@@ -96,12 +126,29 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     catalog.hiddenVariant,
     projectionRevision,
     facts.intent.hiddenTitle,
+    discoveryEnglish.hiddenTitle,
   ]);
+  const leaks = (
+    locale: string,
+    fields: readonly string[],
+    headers: readonly string[],
+    next: Schema.Json | undefined,
+  ) => {
+    const forbidden =
+      locale === discoveryEnglish.languageTag
+        ? [...privateValues, facts.intent.permittedTitle, ...products]
+        : [...privateValues];
+    return (
+      (Schema.is(Schema.String)(next) && headers.some((value) => value.includes(next))) ||
+      forbidden.some((value) => fields.some((field) => field.includes(value)))
+    );
+  };
   const ask = Effect.fnUntraced(function* ask(
     text: string,
     status: 200 | 409,
     cursor?: string,
     pagination: { readonly limit?: number } = paginationLimit,
+    locale: string = facts.intent.languageTag,
   ) {
     const correlation = randomUUID();
     correlations.add(correlation);
@@ -109,7 +156,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     if (cursor !== undefined) {
       privateValues.add(cursor);
     }
-    const request = { ...pagination, locale: facts.intent.languageTag, query: text };
+    const request = { ...pagination, locale, query: text };
     const response = yield* HttpBody.json(cursor === undefined ? request : { ...request, cursor }).pipe(
       Effect.flatMap((body) =>
         HttpClient.post(`${input.d24BaseUrl}/storefront/v1/product-searches`, {
@@ -138,14 +185,13 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     const fields = [raw, normalized, ...Object.keys(headers), ...Object.values(headers)];
     if (
       response.status !== status ||
-      (Schema.is(Schema.String)(next) && Object.values(headers).some((value) => value.includes(next))) ||
       !isCorrelation(received) ||
       correlations.has(received) ||
       headers['cache-control'] !== 'no-store' ||
       headers['set-cookie'] !== undefined ||
       headers['www-authenticate'] !== undefined ||
       headers['content-type']?.split(';')[0] !== (status === 200 ? 'application/json' : 'application/problem+json') ||
-      [...privateValues].some((value) => fields.some((field) => field.includes(value)))
+      leaks(locale, fields, Object.values(headers), next)
     ) {
       return yield* Effect.fail(failure());
     }
@@ -195,11 +241,17 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     privateValues.add(answer.nextCursor);
     return { cursor: answer.nextCursor, ids };
   });
+  const continuePage = Effect.fnUntraced(function* continuePage(first: {
+    readonly cursor: string;
+    readonly ids: ReadonlySet<string>;
+  }) {
+    const second = yield* page(first.cursor);
+    if ([...second.ids].some((id) => first.ids.has(id))) {
+      yield* Effect.fail(failure());
+    }
+  });
   const first = yield* page();
-  const second = yield* page(first.cursor);
-  if ([...second.ids].some((id) => first.ids.has(id))) {
-    return yield* Effect.fail(failure());
-  }
+  yield* continuePage(first);
   // Change a full ciphertext sextet, never trailing padding bits or the envelope.
   const { cursor } = first;
   const start = cursor.lastIndexOf('.') + 1;
@@ -209,6 +261,27 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
   const afterActivation = Effect.fnUntraced(function* afterActivation(configuration: DiscoveryConfigurationProof) {
     yield* ask(query, 409, cursor);
     const fresh = yield* page();
+    const checkLocale = Effect.fnUntraced(function* checkLocale(revision: string) {
+      privateValues.add(revision);
+      yield* continuePage(fresh);
+      const locale = discoveryEnglish.languageTag;
+      yield* ask(query, 409, fresh.cursor, paginationLimit, locale);
+      const empty = yield* ask(query, 200, undefined, paginationLimit, locale);
+      if (!isDeepStrictEqual(empty, { items: [], sort: 'RELEVANCE', state: 'results', total: 0 })) {
+        yield* Effect.fail(failure());
+      }
+      const { codeMatches, exactTarget, query: sku } = facts.exactSku;
+      const localized = yield* ask(sku, 200, undefined, {}, locale);
+      const item = {
+        exactTarget: { kind: exactTarget.kind, variantId: catalog[exactTarget.variantId] },
+        matches: codeMatches,
+        name: discoveryEnglish.permittedTitle,
+        productId: catalog.permitted,
+      };
+      if (!isDeepStrictEqual(localized, { items: [item], sort: 'RELEVANCE', state: 'results', total: 1 })) {
+        yield* Effect.fail(failure());
+      }
+    });
     const checkRevocation = Effect.gen(function* checkRevocation() {
       privateValues.add(facts.title.query);
       privateValues.add(facts.exactSku.query);
@@ -223,6 +296,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     const proof = CursorProof.make(Object.freeze({}));
     verified.set(proof, {
       catalog: new WeakRef(catalog),
+      checkLocale,
       checkRevocation,
       configuration,
       revision: projectionRevision,

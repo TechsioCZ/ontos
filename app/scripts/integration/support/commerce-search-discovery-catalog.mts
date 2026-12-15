@@ -53,6 +53,7 @@ import {
   DiscoveryTenantIdSchema,
 } from '../../../verticals/catalog/shared/domain/discovery-field-use.ts';
 import {
+  discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
@@ -203,6 +204,7 @@ const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localiz
 const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   act: ReturnType<typeof catalogActions>,
   { initialVariantRevision, name, productRef, revision, variantRef }: Mug,
+  englishTitle: string,
 ) {
   const axes = yield* act('govern-variant-axes', GovernVariantAxesResultSchema, (...args) =>
     executeGovernVariantAxesWithAuthorization(
@@ -245,6 +247,7 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
     return yield* unexpected('confirm-variant-combination');
   }
   yield* localizeProduct(act, productRef, intent.languageTag, name);
+  yield* localizeProduct(act, productRef, discoveryEnglish.languageTag, englishTitle);
   const { changed, product } = yield* act('update-product', UpdateProductResultSchema, (...args) =>
     executeUpdateProductWithAuthorization(
       { expectedRevision: revision, productRef, reason, targetLifecycle: 'ACTIVE' },
@@ -374,8 +377,8 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
     return yield* Effect.fail(new Error('Discovery fixture needs four distinct Catalog identities'));
   }
   // Both localized Products must be candidates. Only Assortment decides which one a Guest can see.
-  const permittedSources = yield* activateMug(act, permitted);
-  yield* activateMug(act, hidden);
+  const permittedSources = yield* activateMug(act, permitted, discoveryEnglish.permittedTitle);
+  yield* activateMug(act, hidden, discoveryEnglish.hiddenTitle);
   yield* assignCurrentSku(act, permitted.variantRef, intent.permittedSku);
   yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
   return { catalog: ids, permittedSources };
@@ -483,7 +486,11 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   }
   for (const [index, product] of products.entries()) {
     const draft = index === 0 ? yield* setPrivateAttribute(act, product, definitionRef, generation) : product;
-    yield* activateMug(act, draft);
+    const englishTitle = discoveryEnglish.products[index];
+    if (englishTitle === undefined) {
+      return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));
+    }
+    yield* activateMug(act, draft, englishTitle);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
     }

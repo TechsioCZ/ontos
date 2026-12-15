@@ -12,6 +12,7 @@ import {
   discoveryPackageGtin,
 } from '../integration/support/commerce-search-discovery-catalog.mts';
 import {
+  discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
 } from '../integration/support/commerce-search-discovery-expected.mts';
@@ -98,6 +99,7 @@ const activation = (item: typeof permitted) =>
     ['govern-variant-axes', item.axes],
     ['confirm-variant-combination', item.confirmed],
     ['set-product-localized-facts', { changed: true, revision: 1 }],
+    ['set-product-localized-facts', { changed: true, revision: 1 }],
     ['update-product', item.active],
   ] as const;
 const receipts = [
@@ -149,59 +151,69 @@ const exerciseSeed = <A,>(
 const exercise = (override?: Override) => exerciseSeed(seedDiscoveryCatalog, receipts, override);
 
 describe('Guest Czech mug Catalog setup', () => {
-  it.effect('uses fresh tenant authorizations and activates both independently issued Products with Czech names', () =>
-    Effect.gen(function* seedProducts() {
-      const { calls, seed } = exercise();
-      const seeded = yield* seed;
-      expect(seeded.permittedSources).toStrictEqual(permittedSources);
-      expect(seeded.catalog).toStrictEqual({
-        hidden: hidden.productRef.resourceId,
-        hiddenVariant: hidden.variantRef.resourceId,
-        permitted: permitted.productRef.resourceId,
-        permittedVariant: permitted.variantRef.resourceId,
-      });
-      expect(calls.map(({ method, url }) => [method, url])).toEqual(
-        receipts.map(([action]) => ['POST', `https://fixture.invalid/catalog-api/catalog/actions/${action}`]),
-      );
-      for (const [index, { headers }] of calls.entries()) {
-        expect(headers.get('authorization')).toBe(`Bearer catalog-tenant-${index + 1}`);
-        expect(headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
-        expect(headers.has('x-action-intent')).toBe(false);
-      }
-      for (const name of ['idempotency-key', 'x-correlation-id']) {
-        const values = new Set(calls.map(({ headers }) => headers.get(name)));
-        expect(values.has(null)).toBe(false);
-        expect(values.size).toBe(calls.length);
-      }
-      for (const [index, item] of [permitted, hidden].entries()) {
-        expect(calls[index + 1]?.body).toStrictEqual({
-          classification: { kind: 'INDEPENDENT_PRODUCT' },
-          name: item.name,
-          reason,
+  it.effect(
+    'uses fresh tenant authorizations and activates both independently issued Products with Czech and English names',
+    () =>
+      Effect.gen(function* seedProducts() {
+        const { calls, seed } = exercise();
+        const seeded = yield* seed;
+        expect(seeded.permittedSources).toStrictEqual(permittedSources);
+        expect(seeded.catalog).toStrictEqual({
+          hidden: hidden.productRef.resourceId,
+          hiddenVariant: hidden.variantRef.resourceId,
+          permitted: permitted.productRef.resourceId,
+          permittedVariant: permitted.variantRef.resourceId,
         });
-        const start = 3 + index * 4;
-        const { productRef, variantRef } = item;
-        expect(calls[start]?.body).toMatchObject({
-          axes: [],
-          classification: { kind: 'AXIS_INITIALIZATION' },
-          expectedAxisRevision: 0,
-          productRef,
-        });
-        expect(calls[start + 1]?.body).toMatchObject({
-          expectedAxisRevision: item.axes.axisRevision,
-          expectedVariantRevision: item.created.initialVariantRevision,
-          productRef,
-          variantRef,
-        });
-        expect(calls[start + 2]?.body).toMatchObject({
-          expectedRevision: 0,
-          facts: { name: item.name },
-          locale: 'cs-CZ',
-          productRef,
-        });
-        expect(calls[start + 3]?.body).toMatchObject({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
-      }
-    }),
+        expect(calls.map(({ method, url }) => [method, url])).toEqual(
+          receipts.map(([action]) => ['POST', `https://fixture.invalid/catalog-api/catalog/actions/${action}`]),
+        );
+        for (const [index, { headers }] of calls.entries()) {
+          expect(headers.get('authorization')).toBe(`Bearer catalog-tenant-${index + 1}`);
+          expect(headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
+          expect(headers.has('x-action-intent')).toBe(false);
+        }
+        for (const name of ['idempotency-key', 'x-correlation-id']) {
+          const values = new Set(calls.map(({ headers }) => headers.get(name)));
+          expect(values.has(null)).toBe(false);
+          expect(values.size).toBe(calls.length);
+        }
+        for (const [index, item] of [permitted, hidden].entries()) {
+          expect(calls[index + 1]?.body).toStrictEqual({
+            classification: { kind: 'INDEPENDENT_PRODUCT' },
+            name: item.name,
+            reason,
+          });
+          const start = 3 + index * 5;
+          const { productRef, variantRef } = item;
+          expect(calls[start]?.body).toMatchObject({
+            axes: [],
+            classification: { kind: 'AXIS_INITIALIZATION' },
+            expectedAxisRevision: 0,
+            productRef,
+          });
+          expect(calls[start + 1]?.body).toMatchObject({
+            expectedAxisRevision: item.axes.axisRevision,
+            expectedVariantRevision: item.created.initialVariantRevision,
+            productRef,
+            variantRef,
+          });
+          expect(calls[start + 2]?.body).toMatchObject({
+            expectedRevision: 0,
+            facts: { name: item.name },
+            locale: 'cs-CZ',
+            productRef,
+          });
+          expect(calls[start + 3]?.body).toStrictEqual({
+            evidenceRefs,
+            expectedRevision: 0,
+            facts: { name: item === permitted ? discoveryEnglish.permittedTitle : discoveryEnglish.hiddenTitle },
+            locale: 'en-US',
+            productRef,
+            reason,
+          });
+          expect(calls[start + 4]?.body).toMatchObject({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
+        }
+      }),
   );
 
   it.effect('assigns the Current SKU only to the permitted Variant and grants lookup, explanation and navigation', () =>
@@ -266,10 +278,12 @@ describe('Guest Czech mug Catalog setup', () => {
     ['another Product’s axis revision', 3, hidden.axes],
     ['another Product’s confirmed Variant', 4, hidden.confirmed],
     ['a missing title change', 5, { changed: false, revision: 0 }],
-    ['the wrong Product on activation', 6, hidden.active],
-    ['a noninitial SKU revision', 11, { revision: 2 }],
-    ['a partial authority batch', 12, { changes: changes.slice(1) }],
-    ['duplicate grants', 12, { changes: changes.map(() => changes[0]) }],
+    ['an unchanged English title', 6, { changed: false, revision: 1 }],
+    ['a noninitial hidden English revision', 11, { changed: true, revision: 2 }],
+    ['the wrong Product on activation', 7, hidden.active],
+    ['a noninitial SKU revision', 13, { revision: 2 }],
+    ['a partial authority batch', 14, { changes: changes.slice(1) }],
+    ['duplicate grants', 14, { changes: changes.map(() => changes[0]) }],
   ] as const) {
     it.effect(`stops at ${label}`, () =>
       Effect.gen(function* rejectReceipt() {
@@ -302,11 +316,11 @@ describe('Guest Czech mug Catalog setup', () => {
         },
         { status: 409 },
       );
-      const { calls, seed } = exercise({ at: 11, reply });
+      const { calls, seed } = exercise({ at: 13, reply });
       expect((yield* Effect.flip(seed)).message).toBe(
         'Discovery fixture assign-sku: HTTP 409 (AssignSkuActionConflictProblem/sku_action_conflict)',
       );
-      expect(calls).toHaveLength(12);
+      expect(calls).toHaveLength(14);
     }),
   );
 });
@@ -370,19 +384,32 @@ describe('Guest Czech result limit', () => {
             values: [{ kind: 'TEXT', text: 'Privátníobklad' }],
           },
         ]);
-        expect(calls[14]?.body).toStrictEqual({
+        expect(calls[15]?.body).toStrictEqual({
           code: 'ARCHIVEX92741',
           evidenceRefs,
           expectedRevision: 0,
           reason,
           target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
         });
-        expect(calls[14]?.headers.get('authorization')).toBe('Bearer catalog-tenant-15');
+        expect(calls[15]?.headers.get('authorization')).toBe('Bearer catalog-tenant-16');
         for (const [index, { name, productRef: currentRef }] of products.entries()) {
           expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-          const start = products.length + 4 + index * 4 + (index === 0 ? 0 : 1);
-          expect(calls[start + 2]?.body).toMatchObject({ facts: { name }, locale: 'cs-CZ', productRef: currentRef });
-          expect(calls[start + 3]?.body).toMatchObject({
+          const start = products.length + 4 + index * 5 + (index === 0 ? 0 : 1);
+          expect(calls[start + 2]?.body).toMatchObject({
+            expectedRevision: 0,
+            facts: { name },
+            locale: 'cs-CZ',
+            productRef: currentRef,
+          });
+          expect(calls[start + 3]?.body).toStrictEqual({
+            evidenceRefs,
+            expectedRevision: 0,
+            facts: { name: discoveryEnglish.products[index] },
+            locale: 'en-US',
+            productRef: currentRef,
+            reason,
+          });
+          expect(calls[start + 4]?.body).toMatchObject({
             expectedRevision: index === 0 ? 2 : 1,
             productRef: currentRef,
             targetLifecycle: 'ACTIVE',
@@ -392,6 +419,7 @@ describe('Guest Czech result limit', () => {
   );
 
   for (const [label, at, body] of [
+    ['noninitial English title revision', 13, { changed: true, revision: 2 }],
     ['foreign type', 6, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
     ['stale assignment', 7, { ...assigned, revision: 1 }],
     ['unresolved Product', 7, { ...assigned, unresolvedProductRefs: [productRef] }],
@@ -413,11 +441,11 @@ describe('Guest Czech result limit', () => {
   it.effect('stops before activating the next control on a noninitial SKU receipt', () =>
     Effect.gen(function* rejectControlSku() {
       const { calls, seed } = exerciseSeed(seedLimits, replies, {
-        at: 14,
+        at: 15,
         reply: Response.json({ revision: 2 }),
       });
       expect((yield* Effect.flip(seed)).message).toBe('Discovery fixture assign-sku: unexpected owner receipt');
-      expect(calls).toHaveLength(15);
+      expect(calls).toHaveLength(16);
     }),
   );
 

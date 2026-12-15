@@ -37,7 +37,11 @@ import { ACTION_GATEWAY_AUDIENCE as assortment } from '../../../verticals/assort
 import { AssociateStorefrontResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/associate-storefront.ts';
 import { CreateMarketResultSchema } from '../../../verticals/commerce-market-catalog/shared/actions/create-market.ts';
 import { ACTION_GATEWAY_AUDIENCE as marketCatalog } from '../../../verticals/commerce-market-catalog/src/api/action-gateway.ts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryEnglish,
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+} from './commerce-search-discovery-expected.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 type PolicyOwner = typeof assortment | typeof marketCatalog;
@@ -108,7 +112,7 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         purpose: reason,
         reason,
         sellingLegalEntityRef,
-        supportedLocales: [languageTag],
+        supportedLocales: [languageTag, discoveryEnglish.languageTag],
       },
       ...(yield* invocation(marketCatalog, true)),
     ),

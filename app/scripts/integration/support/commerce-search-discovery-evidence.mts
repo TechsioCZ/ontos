@@ -27,7 +27,11 @@ import type {
 } from './commerce-search-discovery-groups.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryEnglish,
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+} from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
@@ -40,8 +44,16 @@ import {
   isDiscoveryStaffRefusalProof,
 } from './commerce-search-discovery-staff-refusal.mts';
 import type { DiscoveryStaffRefusalProof } from './commerce-search-discovery-staff-refusal.mts';
-import { isDiscoveryCursorProof, isDiscoveryRevocationProof } from './commerce-search-discovery-cursor.mts';
-import type { DiscoveryCursorProof, DiscoveryRevocationProof } from './commerce-search-discovery-cursor.mts';
+import {
+  isDiscoveryCursorProof,
+  isDiscoveryLocaleProof,
+  isDiscoveryRevocationProof,
+} from './commerce-search-discovery-cursor.mts';
+import type {
+  DiscoveryCursorProof,
+  DiscoveryLocaleProof,
+  DiscoveryRevocationProof,
+} from './commerce-search-discovery-cursor.mts';
 import { discoveryQuestionCounts, isDiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import { isDiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
@@ -59,6 +71,7 @@ export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSIT
 export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
 export const policyIsolationScenarioKey = 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION';
 export const cursorScenarioKey = 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION';
+export const localeChangedScenarioKey = 'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION';
 export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION';
 export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION';
 export const attributedGtinScenarioKey = 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION';
@@ -79,6 +92,7 @@ const scenarios = {
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
+  localeChanged: { ...isolation, key: localeChangedScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
   policyIsolation: { ...isolation, key: policyIsolationScenarioKey },
@@ -133,7 +147,12 @@ interface ProductsOnlyObservation {
   readonly groupsProof: DiscoveryGroupsProof;
   readonly productsOnlyProof: DiscoveryProductsOnlyProof;
 }
+interface LocaleObservation {
+  readonly englishProjectionRevision: string;
+  readonly localeProof: DiscoveryLocaleProof;
+}
 type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
+  LocaleObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
@@ -165,6 +184,11 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly groupsProof: DiscoveryGroupsProof;
         readonly scenario: 'cursor';
       }
+    | (ProductsOnlyObservation &
+        LocaleObservation & {
+          readonly cursorProof: DiscoveryCursorProof;
+          readonly scenario: 'localeChanged';
+        })
     | (ProductsOnlyObservation & {
         readonly cursorProof: DiscoveryCursorProof;
         readonly detailProof: DiscoveryDetailProof;
@@ -216,7 +240,7 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
     return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
   }
   const labels: string[] = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
-  if (scenario === 'revoked') {
+  if (scenario === 'revoked' || scenario === 'localeChanged') {
     labels.push(...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`));
   }
   if (scenario === 'blank') {
@@ -248,14 +272,19 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     return yield* rejected();
   }
   const entry = yield* decodeSearchEvidenceInventoryEntry(scenario.entry);
-  const { artifactRef, buildSha, composition, projectionRevision, runId } = input;
-  if (!artifactPath(artifactRef) || !servingRevision(projectionRevision)) {
+  const { artifactRef, buildSha, composition, runId } = input;
+  if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
+  const locale = input.scenario === 'localeChanged' ? discoveryEnglish.languageTag : facts.intent.languageTag;
+  const projectionRevision =
+    input.scenario === 'localeChanged'
+      ? `${facts.intent.languageTag}:${input.projectionRevision}:${locale}:${input.englishProjectionRevision}`
+      : input.projectionRevision;
   yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
   if (
     entry.fixtureId !== fixtureId ||
-    entry.scopedFixtureRefs.locale !== facts.intent.languageTag ||
+    entry.scopedFixtureRefs.locale !== locale ||
     entry.scopedFixtureRefs.subjectClass !== subject ||
     composition.modules.length !== owners.size ||
     composition.modules.some(({ deployment, moduleId }) => owners.get(deployment.appId) !== moduleId)
@@ -274,7 +303,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     input.scenario === 'policyIsolation' ||
     input.scenario === 'detail' ||
     input.scenario === 'cursor' ||
-    input.scenario === 'revoked'
+    input.scenario === 'revoked' ||
+    input.scenario === 'localeChanged'
       ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, composition.revision)
       : composition.revision;
   if (configRevision === null) {
@@ -323,6 +353,17 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
 ) {
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
+  }
+  if (input.scenario === 'localeChanged') {
+    if (
+      !servingRevision(input.englishProjectionRevision) ||
+      !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
+      !isDiscoveryLocaleProof(input.localeProof, input.cursorProof, input.englishProjectionRevision)
+    ) {
+      return yield* rejected();
+    }
+    // Valid Czech continuation, English replay refusal, empty Czech query and exact localized SKU.
+    return { caseCount: 4, observations: {} };
   }
   if (input.scenario === 'policyIsolation') {
     if (!isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)) {
@@ -479,6 +520,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
     ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
     ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
+    ['localeChanged', 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
     ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
     ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],
     ['policyIsolation', 'policy-isolation-manifest.json', 'h2-08.jsonl'],

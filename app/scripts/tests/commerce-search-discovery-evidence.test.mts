@@ -28,6 +28,7 @@ import {
   groupsScenarioKey,
   gtinScenarioKey,
   guestScenarioKey,
+  localeChangedScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   retailScenarioKey,
@@ -404,6 +405,68 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('admits only the English locale change bound to the activated Czech cursor and both projections', () =>
+    Effect.gen(function* localeChange() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h2-05-locale-changed.jsonl',
+        scenario: 'localeChanged' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), localeChangedScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION',
+      ]);
+      const projectionRevision = `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`;
+      expect(manifest.basis.projectionRevision).toBe(projectionRevision);
+      expect(row).toMatchObject({
+        caseCount: 4,
+        projectionRevision,
+        scopedFixtureRefs: { locale: 'en-US', subjectClass: 'guest' },
+      });
+      const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: 'h2-10.jsonl', scenario: 'cursor' });
+      expect(row.configRevision).toBe(cursor.row.configRevision);
+      expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs: manifest.fixtures[0]?.recordRefs });
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        ...Object.values(catalog),
+        ...groupFixture.limitProductIds,
+        'Highland mug - visible',
+        'Kameninová sada',
+        facts.exactSku.query,
+        'nextCursor',
+        'localeProof',
+        'cursorProof',
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+      for (const patch of [
+        { scopedFixtureRefs: { ...row.scopedFixtureRefs, locale: 'cs-CZ' } },
+        { projectionRevision: host.projectionRevision },
+        { projectionRevision: `cs-CZ:${host.projectionRevision}:en-US:${randomUUID()}:2:4:0` },
+        { configRevision: host.composition.revision },
+      ]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), localeChangedScenarioKey));
+      }
+      yield* Effect.flip(admit(manifest, JSON.stringify(row), revokedScenarioKey));
+      const other = yield* observations(basis);
+      for (const patch of [
+        { localeProof: { ...host.localeProof } },
+        { englishProjectionRevision: other.englishProjectionRevision, localeProof: other.localeProof },
+        { englishProjectionRevision: other.englishProjectionRevision },
+        { englishProjectionRevision: host.projectionRevision },
+        { projectionRevision: `${randomUUID()}:2:4:0` },
+        { configurationProof: other.configurationProof },
+        { cursorProof: other.cursorProof },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+    }),
+  );
+
   it.effect('admits each disclosure control only with matching positive controls and publication pins', () =>
     Effect.gen(function* isolation() {
       const basis = yield* input();
@@ -522,7 +585,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes the thirty-six proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 38 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -578,6 +641,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['defaultGroups', 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
         ['productsOnly', 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
         ['detail', 'detail-manifest.json', 'h1-07.jsonl'],
+        ['localeChanged', 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
         ['revoked', 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
         ['privateFacts', 'private-facts-manifest.json', 'h2-06.jsonl'],
         ['staffRefusal', 'staff-refusal-manifest.json', 'h2-07.jsonl'],

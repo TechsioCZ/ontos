@@ -181,7 +181,7 @@ describe('Guest Czech Mug owner policy', () => {
         lifecycle: 'ACTIVE',
         marketId: receipts.marketId,
         sellingLegalEntityRef,
-        supportedLocales: ['cs-CZ'],
+        supportedLocales: ['cs-CZ', 'en-US'],
       });
       expect(requests[1]?.body).toMatchObject({
         associationId: receipts.association.associationRef.resourceId,

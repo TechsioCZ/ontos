@@ -7,6 +7,8 @@ import { describe, expect, it } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import {
   isDiscoveryCursorProof,
+  isDiscoveryLocaleProof,
+  verifyDiscoveryLocaleChange,
   isDiscoveryRevocationProof,
   startDiscoveryCursor,
   verifyDiscoveryRevocation,
@@ -15,6 +17,10 @@ import { exercise } from './support/commerce-search-discovery-configuration.spec
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
 import { groupFixture, limitHits } from './support/commerce-search-discovery-groups.spec.mts';
 
+import { exactSku } from './support/commerce-search-discovery-retail.spec.mts';
+
+const englishRevision = randomUUID();
+const englishItem = { ...exactSku, name: 'Highland mug - visible' };
 const invalid = 'D24 Guest: invalid cursor exchange';
 const input = { ...groupFixture, projectionRevision: randomUUID() };
 const cursor = 'v1.fixture.0123456789abcdef.Abcd-ef_gh';
@@ -38,9 +44,25 @@ const page = (index: number) => ({
   state: 'results',
   total: 6,
 });
+const fresh = { ...question, cursor: `${cursor.slice(0, -1)}5` };
+const localizedRequests = [
+  ...requests.slice(0, 6),
+  fresh,
+  { ...fresh, locale: 'en-US' },
+  { ...question, locale: 'en-US' },
+  { locale: 'en-US', query: 'NATIVE-MUG-CS-001' },
+  ...requests.slice(6),
+];
+const localeResponses: readonly (Schema.JsonObject | undefined)[] = [
+  { ...page(6), items: page(1).items },
+  undefined,
+  { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
+  { items: [englishItem], sort: 'RELEVANCE', state: 'results', total: 1 },
+];
 const journey = (
   change?: (index: number, headers: Headers, body: Readonly<Record<string, Schema.Json>>) => Schema.JsonObject,
   unavailableAt?: number,
+  localized = false,
 ) => {
   let calls = 0;
   const client = HttpClient.make((request, url) =>
@@ -56,15 +78,19 @@ const journey = (
         Match.tag('Uint8Array', (value) => new TextDecoder().decode(value.body)),
         Match.orElse(() => ''),
       );
-      expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(raw)).toStrictEqual(requests[index]);
+      expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(raw)).toStrictEqual(
+        (localized ? localizedRequests : requests)[index],
+      );
       const id = randomUUID();
-      const refusal = (index >= 2 && index <= 4) || index === 6;
+      const refusal = (index >= 2 && index <= 4) || (localized ? index === 7 || index === 10 : index === 6);
       const headers = new Headers({
         'cache-control': 'no-store',
         'content-type': refusal ? 'application/problem+json' : 'application/json',
         'x-correlation-id': id,
       });
-      const success = index > 6 ? { items: [], sort: 'RELEVANCE', state: 'results' } : page(index);
+      const success =
+        (localized ? localeResponses[index - 6] : undefined) ??
+        (index > 6 ? { items: [], sort: 'RELEVANCE', state: 'results' } : page(index));
       const body = refusal ? yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, id) : success;
       const status = refusal ? 409 : 200;
       return HttpClientResponse.fromWeb(
@@ -85,11 +111,116 @@ const journey = (
     expect(calls).toBe(6);
     const revoke = (detail: Parameters<typeof verifyDiscoveryRevocation>[1]) =>
       verifyDiscoveryRevocation(proof, detail).pipe(provide);
-    return { configurationProof, count: () => calls, proof, revoke };
+    const locale = verifyDiscoveryLocaleChange(proof, englishRevision).pipe(provide);
+    return { configurationProof, count: () => calls, locale, proof, provide, revoke };
   });
 };
 
 describe('Guest discovery cursor', () => {
+  it.effect('binds the language switch to the exact cursor and revision without consuming denial', () =>
+    Effect.gen(function* verify() {
+      const { count, locale, proof, revoke } = yield* journey(undefined, undefined, true);
+      const other = yield* journey();
+      const receipt = yield* locale;
+      expect(count()).toBe(10);
+      expect(Reflect.ownKeys(receipt)).toStrictEqual([]);
+      expect(isDiscoveryLocaleProof(receipt, proof, englishRevision)).toBe(true);
+      expect(isDiscoveryLocaleProof({ ...receipt }, proof, englishRevision)).toBe(false);
+      expect(isDiscoveryLocaleProof(receipt, other.proof, englishRevision)).toBe(false);
+      expect(isDiscoveryLocaleProof(receipt, proof, randomUUID())).toBe(false);
+      yield* revoke(yield* detailJourney(input.projectionRevision).run);
+      expect(count()).toBe(13);
+    }),
+  );
+  it.effect('rejects forged cursors and identical lane identities before sending requests', () =>
+    Effect.gen(function* verify() {
+      const { count, proof, provide } = yield* journey();
+      yield* Effect.flip(verifyDiscoveryLocaleChange({ ...proof }, englishRevision).pipe(provide));
+      yield* Effect.flip(verifyDiscoveryLocaleChange(proof, input.projectionRevision).pipe(provide));
+      const sameLane = `${input.projectionRevision.split(':')[0]}:12:34:56`;
+      yield* Effect.flip(verifyDiscoveryLocaleChange(proof, sameLane).pipe(provide));
+      expect(count()).toBe(6);
+    }),
+  );
+  it.effect.each([6, 7, 8, 9])('requires the exact status for locale step %i', (step) =>
+    Effect.gen(function* verify() {
+      const { count, locale } = yield* journey(undefined, step, true);
+      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+      expect(count()).toBe(step + 1);
+    }),
+  );
+  it.effect.each([6, 7, 8, 9])('rejects excess fields in locale step %i', (step) =>
+    Effect.gen(function* verify() {
+      const { locale } = yield* journey(
+        (index, _, body) => (index === step ? { ...body, extra: true } : body),
+        undefined,
+        true,
+      );
+      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+    }),
+  );
+  it.effect.each(['overlap', 'conflict', 'total', 'fallback', 'target', 'match', 'product', 'title'])(
+    'rejects locale fault %s',
+    (fault) =>
+      Effect.gen(function* verify() {
+        const { locale } = yield* journey(
+          (index, _, body) => {
+            if (index === 6 && fault === 'overlap') {
+              return { ...body, items: page(5).items };
+            }
+            if (index === 7 && fault === 'conflict') {
+              return { ...body, code: 'CONFLICT' };
+            }
+            if (index === 8 && fault === 'total') {
+              return { ...body, total: 1 };
+            }
+            if (index === 8 && fault === 'fallback') {
+              return page(8);
+            }
+            if (index !== 9) {
+              return body;
+            }
+            if (fault === 'target') {
+              return {
+                ...body,
+                items: [{ ...englishItem, exactTarget: { kind: 'variant', variantId: randomUUID() } }],
+              };
+            }
+            if (fault === 'match') {
+              return { ...body, items: [{ ...englishItem, matches: [] }] };
+            }
+            if (fault === 'product') {
+              return { ...body, items: [{ ...englishItem, productId: randomUUID() }] };
+            }
+            return fault === 'title' ? { ...body, items: [exactSku] } : body;
+          },
+          undefined,
+          true,
+        );
+        expect((yield* Effect.flip(locale)).message).toBe(invalid);
+      }),
+  );
+  it.effect.each([
+    englishRevision,
+    input.projectionRevision,
+    input.catalog.hidden,
+    'Highland mug - hidden',
+    exactSku.name,
+  ])('rejects private English response headers for %s', (value) =>
+    Effect.gen(function* verify() {
+      const { locale } = yield* journey(
+        (index, headers, body) => {
+          if (index === 9) {
+            headers.set('x-debug', value);
+          }
+          return body;
+        },
+        undefined,
+        true,
+      );
+      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+    }),
+  );
   it.effect('binds two disjoint pages, three identical refusals and a fresh search to one activation', () =>
     Effect.gen(function* verify() {
       const { configurationProof, proof } = yield* journey();
