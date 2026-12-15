@@ -220,6 +220,7 @@ export const promotionResourceDescriptor = {
   key: 'commerce.promotion.promotion',
   label: 'Promotion',
   owningModuleId: 'commerce.promotion',
+  recordPage: { none: 'Promotion exposes an API without Shell pages for promotions.' },
 } as const satisfies OntosResourceType;
 
 /** One canonical public record; JSON transport encodes UTC instants through this schema. */

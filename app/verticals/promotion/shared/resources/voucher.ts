@@ -102,4 +102,5 @@ export const voucherResourceDescriptor = {
   key: 'commerce.promotion.voucher',
   label: 'Voucher',
   owningModuleId: 'commerce.promotion',
+  recordPage: { none: 'Promotion exposes an API without Shell pages for vouchers.' },
 } as const satisfies OntosResourceType;
