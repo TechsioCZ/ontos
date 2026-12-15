@@ -286,15 +286,13 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ),
     ),
     scope,
-    // Search configuration is tenant-scoped; Assortment bindings require the seller's staff session.
+    // Tenant actions use the operator’s self-key. Only Assortment bindings need the seller’s staff session.
     signBuyer: (audience: string, company: boolean) => {
-      if ((audience === 'assortment' && company) || (audience === searchAudience && !company)) {
-        return shell
-          .issueFixtureSetupGateway(audience === 'assortment' ? { audience, legalEntityId } : { audience })
-          .pipe(
-            Effect.mapError(() => unavailable(`${audience} staff authorization`)),
-            Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
-          );
+      if (audience === 'assortment' && company) {
+        return shell.issueFixtureSetupGateway({ audience, legalEntityId }).pipe(
+          Effect.mapError(() => unavailable(`${audience} staff authorization`)),
+          Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+        );
       }
       return sign(buyer.secret, audience, company);
     },
