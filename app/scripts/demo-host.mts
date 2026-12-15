@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Duration, Effect, Layer, Redacted, Schedule } from 'effect';
+import { Config, Duration, Effect, Layer, Option, Redacted, Schedule, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import topology from '../topology/reference-topology.json' with { type: 'json' };
@@ -8,9 +8,22 @@ import { encodeActiveApplicationCompositionSnapshot } from './active-application
 import { migrateDemo, publishDemo } from './demo-database.mts';
 import { demoOwnerFile } from './demo-owner.mts';
 import { demoHttpServer } from './demo-router.mts';
-import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-deployment.mjs';
+import {
+  readOutboxWorkerHostRelease,
+  readOutboxWorkerReleaseMembership,
+} from './generate-outbox-worker-deployment.mjs';
 import { observeHostedComposition } from './hosted-composition.mts';
+import {
+  GATEWAY_MODULE_API_KEY_VARIABLE,
+  ownerRuntimeConfiguration,
+  requestServiceHoldsModuleCredential,
+} from './ops/owner-runtime-configuration.mts';
 import { readDevelopmentPorts } from './topology-development-ports.mjs';
+
+class DemoProcessError extends Schema.TaggedError<DemoProcessError>()('DemoProcessError', {
+  code: Schema.Number,
+  processName: Schema.String,
+}) {}
 
 const shell = topology.shell.id;
 const worker = 'outbox-worker-host';
@@ -23,7 +36,6 @@ const settings = [
   'ONTOS_GATEWAY_ISSUER',
   'ONTOS_GATEWAY_PUBLIC_JWKS',
   'ONTOS_DOCUMENT_LINK_BASE_URL',
-  'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES',
   'ONTOS_GUEST_SESSION_LIFETIME',
 ];
 const ownerSettings = new Map([
@@ -37,8 +49,6 @@ const ownerSettings = new Map([
       'ONTOS_GATEWAY_PRIVATE_JWK',
       'ONTOS_GATEWAY_MODULE_BINDINGS',
       'ONTOS_STOREFRONT_TOKEN_LIMITS',
-      'ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS',
-      'MODERN_PUBLIC_SITE_URL',
     ],
   ],
   ['assortment', ['ASSORTMENT_DATABASE_URL']],
@@ -72,6 +82,11 @@ const ownerSettings = new Map([
     ],
   ],
 ]);
+const optionalSettings = new Map([
+  [shell, ['ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS', 'MODERN_PUBLIC_SITE_URL']],
+  ['privacy', ['ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES']],
+]);
+
 const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
   id: string,
   port: number,
@@ -80,6 +95,26 @@ const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
   const entries = yield* Effect.forEach([...settings, ...(ownerSettings.get(id) ?? [])], (key) =>
     Config.Redacted(key).pipe(Effect.map((value) => [key, Redacted.value(value)] as const)),
   );
+  const optional = new Map((optionalSettings.get(id) ?? []).map((key) => [key, key]));
+  const owner = ownerRuntimeConfiguration(id);
+  if (owner && requestServiceHoldsModuleCredential(owner)) {
+    optional.set(owner.moduleCredentialVariable, GATEWAY_MODULE_API_KEY_VARIABLE);
+  }
+  if (id === worker) {
+    const { host } = yield* readOutboxWorkerHostRelease(process.cwd());
+    for (const { ownerId } of host?.owners ?? []) {
+      const key = ownerRuntimeConfiguration(ownerId)?.moduleCredentialVariable;
+      if (key !== undefined) {
+        optional.set(key, key);
+      }
+    }
+  }
+  for (const [source, target] of optional) {
+    const value = yield* Config.option(Config.Redacted(source));
+    if (Option.isSome(value)) {
+      entries.push([target, Redacted.value(value.value)]);
+    }
+  }
   const unitPort = id === shell ? topology.shell.portEnv : `VERTICAL_${id.toUpperCase().replaceAll('-', '_')}_PORT`;
   const portName = id === worker ? 'OUTBOX_WORKER_HEALTH_PORT' : unitPort;
   return {
@@ -106,7 +141,7 @@ const start = Effect.fn('Demo.start')(function* start(id: string, port: number, 
       stdout: 'inherit',
     }),
   );
-  return handle.exitCode.pipe(Effect.flatMap((code) => Effect.fail(new Error(`${id} exited with ${String(code)}`))));
+  return handle.exitCode.pipe(Effect.flatMap((code) => Effect.fail(new DemoProcessError({ code, processName: id }))));
 });
 
 const program = Effect.gen(function* main() {
@@ -169,7 +204,7 @@ const program = Effect.gen(function* main() {
             }),
           );
           if (code !== 0) {
-            yield* Effect.fail(new Error(`${args[0]} failed`));
+            yield* Effect.fail(new DemoProcessError({ code, processName: args[0] ?? 'bootstrap' }));
           }
         }
       }),

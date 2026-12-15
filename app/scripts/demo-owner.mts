@@ -1,13 +1,14 @@
 import { Config, Effect, FileSystem, Redacted, Schema } from 'effect';
 import { stableUuid } from '../packages/core-runtime/src/access/catalog/stable-id.ts';
 
+const id = (kind: string) => stableUuid(`main-demo:${kind}`);
+
 /** Supply the existing non-production installer with one owner, never a shared demo account. */
 export const demoOwnerFile = Effect.gen(function* demoOwnerFile() {
   const fs = yield* FileSystem.FileSystem;
-  const origin = yield* Config.String('ONTOS_PUBLIC_ORIGIN');
-  const email = yield* Config.String('DEMO_OWNER_EMAIL');
+  // One fixed demo principal. Rotate its password, never rebind it to a new login on restart.
+  const email = 'owner@main-demo.example.com';
   const password = yield* Config.Redacted('DEMO_OWNER_PASSWORD');
-  const id = (kind: string) => stableUuid(`main-demo:${origin}:${kind}`);
   const account = {
     authBindingId: id('binding'),
     displayName: 'Demo Owner',

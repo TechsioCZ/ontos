@@ -36,7 +36,11 @@ zerops:
       healthCheck:
         exec:
           command: docker exec spicedb /usr/local/bin/grpc_health_probe -addr=localhost:50051 -tls -tls-ca-cert=/tls/grpc-cert.pem
-      start: sh app/scripts/run-zerops-spicedb.sh
+      # db18 has 50 slots. Leave 46 for the app, workers and database administration.
+      start: >-
+        sh app/scripts/run-zerops-spicedb.sh
+        --datastore-conn-pool-read-min-open=1 --datastore-conn-pool-read-max-open=2
+        --datastore-conn-pool-write-min-open=1 --datastore-conn-pool-write-max-open=2
 
   - setup: 'app'
     build:
@@ -62,6 +66,7 @@ zerops:
           --exclude='apps/*/dist' --exclude='apps/*/.output' --exclude='verticals/*/dist' --exclude='verticals/*/.output'
           --exclude='.cache' --exclude='.modern-js-*' --exclude='.env' --exclude='.env.*'
           .zerops/node .zerops/runtime .mise.toml apps module-federation.shared.ts node_modules package.json
+          tools/oxlint/anti-slop/effect/rules/registered-tooling-package-proof.ts
           packages patches pnpm-lock.yaml pnpm-workspace.yaml scripts topology tsconfig*.json verticals
       deployFiles:
         - 'app/demo.tar.zst'

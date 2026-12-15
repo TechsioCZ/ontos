@@ -1040,6 +1040,7 @@ export const CONSERVATIVE_FULL_DEPLOY_PATHS: ReadonlySet<string> = new Set([
   'scripts/ontos-mcp-contribution.mts',
   'scripts/generate-ontos-shell-runtime-contract.mts',
   'scripts/ontos-shell-runtime-contract.ts',
+  'scripts/application-artifact.mts',
   'scripts/application-migration-inventory.mts',
   'scripts/application-migration-plan.mts',
   'scripts/application-migration-publication.mts',
