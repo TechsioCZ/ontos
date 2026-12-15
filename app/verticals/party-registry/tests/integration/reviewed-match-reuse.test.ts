@@ -12,8 +12,7 @@ import { CorrectPartyFactPayloadSchema } from '../../shared/actions/correct-part
 import { partySourceEffectReceiptReadApiLive } from '../../api/party-source-effect-receipt-read-server.ts';
 import { executePartySourceEffectReceiptWithAuthorization } from '../../src/api/party-source-effect-receipt-client.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
-// @rstest-environment happy-dom
-// @rstest-environment-options {"url":"https://party.ontos.test"}
+// @rstest-environment node
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
