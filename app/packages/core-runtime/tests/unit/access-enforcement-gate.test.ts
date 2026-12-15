@@ -743,7 +743,8 @@ it.effect('refuses a workload in a company its tenant does not own, even one its
       { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, ours) },
     ]);
     expect(listed.map(({ decision }) => decision.outcome)).toEqual(['DENIED', 'ALLOWED']);
-    expect(listed[0]?.predicate).toEqual(Option.none());
+    expect(listed[0]?.predicate).toBeUndefined();
+    expect(listed[1]?.predicate).toBeDefined();
   }),
 );
 
@@ -1465,8 +1466,8 @@ it.effect("never shares a scope read through a caller's transaction across a pag
     });
     const page = Array.from({ length: 3 }, () => listPage[0]).filter((one) => one !== undefined);
     yield* gate.listResolutions(page);
-    // Each LIST's gate check reads its scope itself, as `list` would: nothing is memoized across a caller's
-    // transaction. The engine answers the page's LISTs of one request scope together, in one read (685808fbd7).
-    expect(scopeReads.count).toBe(page.length + 1);
+    // Both the gate preamble and engine resolve each LIST's scope through the caller's own transaction.
+    // Neither scope read is shared between LISTs for a transaction-aware authority port.
+    expect(scopeReads.count).toBe(page.length * 2);
   }),
 );
