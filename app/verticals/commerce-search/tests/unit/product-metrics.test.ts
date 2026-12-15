@@ -1,11 +1,12 @@
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
-import { Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
 import { compileDiscoveryFilters } from '../../src/facets/model.ts';
-import { compareProductPrice, resolveProductMetrics } from '../../src/facets/product-metrics.ts';
+import { orderProductPrices, resolveProductMetrics } from '../../src/facets/product-metrics.ts';
 import type { ProductMetricInput } from '../../src/facets/product-metrics.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
@@ -18,10 +19,11 @@ const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
 const productRef = ref('product', '1');
 const red = ref('variant', '2');
 const blue = ref('variant', '3');
-const unitRef = ref('unit', '4');
+const unitRef = ref('product-unit', '4');
 const definitionRef = ref('attribute-definition', '5');
 const optionRef = ref('package-definition', '6');
 const at = '2026-12-01T10:00:00.000Z';
+const atAdmission = TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
 const context = {
   claims: {
     customer: { kind: 'guest' },
@@ -53,7 +55,8 @@ const context = {
   quantity: '1',
   selectionBasis: 'single-unit',
   taxBasis: 'tax-included',
-  unit: { revision: 1, unitRef },
+  unitRef,
+  unitRuleRevision: 7,
 } as const satisfies ProductMetricInput['context'];
 const b2b = (digit: string) =>
   ({
@@ -118,22 +121,38 @@ const candidate = {
     publicFields: family,
   },
 } as const satisfies ProductMetricInput['candidate'];
-const redTarget = { selection: { productRef, variantRef: red }, variantRevision: 3 };
-const blueTarget = { selection: { productRef, variantRef: blue }, variantRevision: 3 };
+const quantityBasis = (targetRef: typeof red | typeof optionRef, targetDivisibilityRevision: number) => ({
+  targetDivisibilityRevision,
+  targetRef,
+  unitRef,
+  unitRuleRevision: context.unitRuleRevision,
+});
+const redTarget = {
+  quantityBasis: quantityBasis(red, 2),
+  selection: { productRef, variantRef: red },
+  variantRevision: 3,
+};
+const blueTarget = {
+  quantityBasis: quantityBasis(blue, 8),
+  selection: { productRef, variantRef: blue },
+  variantRevision: 3,
+};
 const optionTarget = {
   ...blueTarget,
   packageRoleRevision: 5,
+  quantityBasis: quantityBasis(optionRef, 9),
   selection: {
     ...blueTarget.selection,
     packageOption: { contentRevision: { resourceRef: optionRef, revision: 4 }, optionRef },
   },
 };
-const redPrice = { ...redTarget, amount: '100.00', context, evidenceRef: 'price-red' };
-const bluePrice = { ...blueTarget, amount: '500', context, evidenceRef: 'price-blue' };
+const redPrice = { ...redTarget, amount: '100.00', context, evidenceRef: 'price-red', observedAt: at };
+const bluePrice = { ...blueTarget, amount: '500', context, evidenceRef: 'price-blue', observedAt: at };
 const redAvailability = {
   ...redTarget,
   context,
   evidenceRef: 'availability-red',
+  observedAt: at,
   outcome: 'AVAILABLE',
   purpose: 'INFORMATIONAL',
 } as const;
@@ -174,31 +193,55 @@ const input = {
 } satisfies ProductMetricInput;
 const unknown = { kind: 'unknown' };
 
-const product = (digit: string, amounts: readonly string[], priceSort: 'PRICE_ASC' | 'PRICE_DESC') => {
+const product = (
+  digit: string,
+  amounts: readonly string[],
+  priceSort: 'PRICE_ASC' | 'PRICE_DESC',
+  basis: ProductMetricInput['context'] = context,
+) => {
   const refOfProduct = ref('product', digit);
-  const targets = evidence.selections.map((target) => ({
-    ...target,
-    selection: { ...target.selection, productRef: refOfProduct },
-  }));
-  return resolveProductMetrics({
+  const targets = evidence.selections.map((target) => {
+    const variantRef = {
+      ...target.selection.variantRef,
+      resourceId: `${digit}${target.selection.variantRef.resourceId.slice(1)}`,
+    };
+    return {
+      ...target,
+      quantityBasis: {
+        ...target.quantityBasis,
+        targetRef: variantRef,
+        unitRef: basis.unitRef,
+        unitRuleRevision: basis.unitRuleRevision,
+      },
+      selection: { productRef: refOfProduct, variantRef },
+    };
+  });
+  return {
     ...input,
     candidate: {
       ...candidate,
       productRef: refOfProduct,
-      variants: candidate.variants.map((row) => ({ ...row, productRef: refOfProduct })),
+      variants: targets.map(({ selection }, index) => ({
+        ...member(selection.variantRef, `variant-${index}`),
+        productRef: refOfProduct,
+      })),
     },
+    context: basis,
     evidence: {
       ...evidence,
       availability: [],
+      context: basis,
       prices: targets.flatMap((target, index) => {
         const amount = amounts[index];
-        return amount === undefined ? [] : [{ ...target, amount, context, evidenceRef: `price-${index}` }];
+        return amount === undefined
+          ? []
+          : [{ ...target, amount, context: basis, evidenceRef: `price-${index}`, observedAt: at }];
       }),
       productRef: refOfProduct,
       selections: targets,
     },
     priceSort,
-  });
+  } satisfies ProductMetricInput;
 };
 
 describe('owner-backed Product Search Price Metric', () => {
@@ -206,12 +249,13 @@ describe('owner-backed Product Search Price Metric', () => {
     'checks the inclusive range only after the minimum, retaining the exact winning selection and owner proof',
     () =>
       Effect.gen(function* verify() {
+        yield* atAdmission;
         const lower = yield* resolveProductMetrics({ ...input, priceRange: { max: '500', min: '150' } });
         expect(lower.matches).toBe(false);
         expect(lower.price).toEqual({
+          ...redTarget,
           evidenceRef: 'price-red',
           kind: 'known',
-          selection: redTarget.selection,
           value: '100',
         });
         const exact = '999999999999999999.000000000001';
@@ -237,25 +281,151 @@ describe('owner-backed Product Search Price Metric', () => {
 
   it.effect('uses the same minimum both ways, with a stable ProductRef tie-break and unknown last', () =>
     Effect.gen(function* verify() {
+      yield* atAdmission;
       for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
-        const products = yield* Effect.all([
+        const products = yield* orderProductPrices([
           product('9', [], sort),
           product('8', ['120'], sort),
           product('6', ['150', '200'], sort),
-          product('2', ['900', '100'], sort),
+          product('2', ['900', '100'], sort, { ...context, quantity: '1.00' }),
           product('5', ['150', '900'], sort),
         ]);
-        const ids = products
-          .toSorted((left, right) => compareProductPrice(left, right, sort))
-          .map(({ productRef: refOfProduct }) => refOfProduct.resourceId[0]);
+        const ids = products.map(({ productRef: refOfProduct }) => refOfProduct.resourceId[0]);
         expect(ids).toEqual(sort === 'PRICE_ASC' ? ['2', '5', '6', '8', '9'] : ['5', '6', '2', '8', '9']);
         expect(products.every(({ matches }) => matches)).toBe(true);
       }
     }),
   );
 
+  it.effect('refuses to order independently valid prices without one authorized comparison basis', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      const first = product('1', ['1', '2'], 'PRICE_ASC');
+      const second = product('2', ['3', '4'], 'PRICE_ASC');
+      for (const other of [
+        { ...second, options: productLevel },
+        { ...second, options: broad },
+        ...[
+          b2b('1'),
+          { ...context, marketId: 'other' },
+          { ...context, currency: 'EUR' },
+          { ...context, taxBasis: 'tax-excluded' },
+          { ...context, selectionBasis: 'other-owner-basis' },
+          { ...context, quantity: '10' },
+          { ...context, unitRef: ref('product-unit', '9') },
+          { ...context, unitRuleRevision: 8 },
+        ].map((basis) => product('2', ['3', '4'], 'PRICE_ASC', basis)),
+      ]) {
+        expect((yield* resolveProductMetrics(other)).price).toMatchObject({ kind: 'known', value: '3' });
+        expect(yield* Effect.flip(orderProductPrices([first, other]))).toMatchObject({
+          code: 'invalid_facet_owner_facts',
+        });
+      }
+    }),
+  );
+
+  it.effect('binds each decision to its own Variant, Product Unit rule and target divisibility revision', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      const valid = yield* resolveProductMetrics(input);
+      expect(valid).toMatchObject({
+        availability: { ...redTarget, kind: 'available' },
+        price: { ...redTarget, kind: 'known', value: '100' },
+      });
+      const basis = redTarget.quantityBasis;
+      for (const changed of [
+        { ...basis, targetRef: blue },
+        { ...basis, targetRef: ref('package-definition', '2') },
+        { ...basis, unitRef: ref('unit', '4') },
+        { ...basis, unitRef: ref('product-unit', '9') },
+        { ...basis, unitRuleRevision: 6 },
+      ]) {
+        // Even agreement between roster and both decisions cannot substitute the target or admitted Unit.
+        const result = yield* resolveProductMetrics({
+          ...input,
+          evidence: {
+            ...evidence,
+            availability: [blueAvailability, { ...redAvailability, quantityBasis: changed }],
+            prices: [bluePrice, { ...redPrice, quantityBasis: changed }],
+            selections: [blueTarget, { ...redTarget, quantityBasis: changed }],
+          },
+          priceRange: { min: '0' },
+        });
+        expect(result).toMatchObject({ availability: unknown, matches: false, price: unknown });
+      }
+      for (const changed of [
+        { ...basis, targetDivisibilityRevision: 1 },
+        { ...basis, unitRuleRevision: 6 },
+        blueTarget.quantityBasis,
+      ]) {
+        const stalePrice = yield* resolveProductMetrics({
+          ...input,
+          evidence: { ...evidence, prices: [bluePrice, { ...redPrice, quantityBasis: changed }] },
+        });
+        expect(stalePrice).toMatchObject({ availability: { kind: 'available' }, matches: true, price: unknown });
+        const staleAvailability = yield* resolveProductMetrics({
+          ...input,
+          evidence: { ...evidence, availability: [blueAvailability, { ...redAvailability, quantityBasis: changed }] },
+          requireAvailable: true,
+        });
+        expect(staleAvailability).toMatchObject({ availability: unknown, matches: false, price: unknown });
+      }
+    }),
+  );
+
+  it.effect(
+    'uses the trusted clock, not a replayed admission time, for inclusive observations and exclusive ends',
+    () =>
+      Effect.gen(function* verify() {
+        yield* atAdmission;
+        const edge = '2026-12-01T10:00:00.001Z';
+        const expiring = {
+          ...evidence,
+          availability: [blueAvailability, { ...redAvailability, nextApplicabilityBoundary: edge }],
+          prices: [bluePrice, { ...redPrice, nextApplicabilityBoundary: edge }],
+        };
+        expect(yield* resolveProductMetrics({ ...input, evidence: expiring })).toMatchObject({
+          availability: { kind: 'available' },
+          price: { kind: 'known' },
+        });
+        const future = {
+          ...evidence,
+          availability: [blueAvailability, { ...redAvailability, observedAt: edge }],
+          prices: [bluePrice, { ...redPrice, observedAt: edge }],
+        };
+        expect(yield* resolveProductMetrics({ ...input, evidence: future })).toMatchObject({
+          availability: unknown,
+          price: unknown,
+        });
+        yield* TestClock.adjust(1);
+        for (const request of [
+          { ...input, evidence: expiring },
+          { ...input, evidence: { ...evidence, completeness: { ...completeness, nextApplicabilityBoundary: edge } } },
+          { ...input, candidate: { ...candidate, validUntil: { at: edge, kind: 'BOUNDED' } as const } },
+        ]) {
+          expect(yield* resolveProductMetrics(request)).toMatchObject({
+            availability: unknown,
+            matches: true,
+            price: unknown,
+          });
+        }
+        const { claims } = context;
+        for (const storefront of [
+          { ...claims.storefront, effectiveAt: '2026-12-01T10:00:00.002Z' },
+          { ...claims.storefront, nextApplicabilityBoundary: edge },
+          { ...claims.storefront, effectiveInterval: { ...claims.storefront.effectiveInterval, effectiveTo: edge } },
+        ]) {
+          const staleScope = { ...context, claims: { ...claims, storefront } };
+          expect(yield* Effect.flip(resolveProductMetrics({ ...input, context: staleScope }))).toMatchObject({
+            code: 'invalid_facet_owner_facts',
+          });
+        }
+      }),
+  );
+
   it.effect('does not drop an unknown, mismatched, expired or duplicated target to make a partial minimum', () =>
     Effect.gen(function* verify() {
+      yield* atAdmission;
       for (const changed of [
         { ...evidence, prices: [] },
         { ...evidence, prices: [bluePrice] },
@@ -293,6 +463,7 @@ describe('owner-backed Product Search Price Metric', () => {
 
   it.effect('compares only one Current customer, market, commercial and quantity basis', () =>
     Effect.gen(function* verify() {
+      yield* atAdmission;
       const { claims } = context;
       const otherTenant = 'ac111111-1111-4111-8111-111111111111';
       for (const foreign of [
@@ -304,7 +475,7 @@ describe('owner-backed Product Search Price Metric', () => {
             storefront: { ...claims.storefront, tenantId: otherTenant },
             tenantId: otherTenant,
           },
-          unit: { revision: 1, unitRef: { ...unitRef, tenantId: otherTenant } },
+          unitRef: { ...unitRef, tenantId: otherTenant },
         },
         b2b('1'),
         { ...context, claims: { ...claims, storefront: { ...claims.storefront, storefrontAppId: 'other-shop' } } },
@@ -317,8 +488,8 @@ describe('owner-backed Product Search Price Metric', () => {
         { ...context, taxBasis: 'tax-excluded' },
         { ...context, selectionBasis: 'case' },
         { ...context, quantity: '10' },
-        { ...context, unit: { revision: 2, unitRef } },
-        { ...context, unit: { revision: 1, unitRef: ref('unit', '9') } },
+        { ...context, unitRuleRevision: 2 },
+        { ...context, unitRef: ref('product-unit', '9') },
         {
           ...context,
           claims: { ...claims, storefront: { ...claims.storefront, effectiveAt: '2026-12-02T10:00:00.000Z' } },
@@ -360,6 +531,7 @@ describe('owner-backed Product Search Price Metric', () => {
 describe('one coherent non-price cohort, two independent policy choices', () => {
   it.effect('joins mapped facet members, not sibling facts, and keeps broad exact evidence separate', () =>
     Effect.gen(function* verify() {
+      yield* atAdmission;
       const mapped = yield* mapAuthorizedFacetValues(candidate, {
         attributes: [],
         axes: [],
@@ -413,6 +585,7 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
     'narrows matching prices by positive Current availability before range, never the Product-level minimum',
     () =>
       Effect.gen(function* verify() {
+        yield* atAdmission;
         const changed = {
           ...evidence,
           availability: [
@@ -441,7 +614,8 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
 
   it.effect('checks the exact selectable Option and both revisions; a packaging level cannot supply a price', () =>
     Effect.gen(function* verify() {
-      const entry = { ...optionTarget, amount: '220', context, evidenceRef: 'option-price' };
+      yield* atAdmission;
+      const entry = { ...optionTarget, amount: '220', context, evidenceRef: 'option-price', observedAt: at };
       const option = {
         contentRevision: 4,
         definitionRef: optionRef,
@@ -464,7 +638,7 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
       } as const;
       const exactTargets = [{ kind: 'package_option', packageDefinitionRef: optionRef, variantRef: blue }] as const;
       expect(yield* resolveProductMetrics({ ...withOption, exactTargets })).toMatchObject({
-        price: { selection: optionTarget.selection, value: '220' },
+        price: { ...optionTarget, value: '220' },
       });
       expect(yield* resolveProductMetrics({ ...withOption, exactTargets, options: broad })).toMatchObject({
         price: { value: '100' },
@@ -474,6 +648,40 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
         matches: false,
         price: unknown,
       });
+      const offered = { ...redAvailability, ...optionTarget, evidenceRef: 'option-availability' };
+      const optionRequest = {
+        ...withOption,
+        evidence: { ...withOption.evidence, availability: [...evidence.availability, offered] },
+        exactTargets,
+        requireAvailable: true,
+      };
+      expect(yield* resolveProductMetrics(optionRequest)).toMatchObject({
+        availability: { ...optionTarget, kind: 'available' },
+        matches: true,
+        price: { ...optionTarget, value: '220' },
+      });
+      for (const changed of [
+        { ...optionTarget, quantityBasis: blueTarget.quantityBasis },
+        { ...optionTarget, packageRoleRevision: 4 },
+        { ...optionTarget, variantRevision: 2 },
+        {
+          ...optionTarget,
+          selection: {
+            ...optionTarget.selection,
+            packageOption: { contentRevision: { resourceRef: optionRef, revision: 3 }, optionRef },
+          },
+        },
+      ]) {
+        const stale = yield* resolveProductMetrics({
+          ...optionRequest,
+          evidence: {
+            ...optionRequest.evidence,
+            availability: [{ ...offered, ...changed }],
+            prices: [{ ...entry, ...changed }],
+          },
+        });
+        expect(stale).toMatchObject({ availability: unknown, matches: false, price: unknown });
+      }
       for (const changed of [
         { ...option, roleRevision: 4 },
         { ...option, contentRevision: 3 },
@@ -497,6 +705,7 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
 
   it.effect('fails required owner outages without a fallback and permits omission for unfiltered safe hits', () =>
     Effect.gen(function* verify() {
+      yield* atAdmission;
       const outage = { ...input, evidence: { kind: 'unavailable' } } as const;
       expect(yield* resolveProductMetrics(outage)).toMatchObject({
         availability: unknown,

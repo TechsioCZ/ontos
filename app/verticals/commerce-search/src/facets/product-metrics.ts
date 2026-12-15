@@ -5,11 +5,13 @@ import {
   compareCoreSearchDecimal,
   compareCoreSearchText,
 } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 
 import { memberPolicy } from '../query/variant-policy.ts';
 import { toCoreDecimal } from './decimal.ts';
 import {
+  beforeBoundary,
+  currentMetricScope,
   currentRoster,
   decodeMetricInput,
   indexCatalogTargets,
@@ -33,10 +35,15 @@ type PriceSort = NonNullable<MetricRequest['priceSort']>;
 const decisionsBySelection = <Decision extends Price | Availability>(
   context: MetricRequest['context'],
   decisions: readonly Decision[] | undefined,
+  now: DateTime.Utc,
 ) => {
   const index = new Map<string, Decision | undefined>();
   for (const decision of decisions ?? []) {
-    if (sameMetricContext(context, decision.context)) {
+    if (
+      sameMetricContext(context, decision.context) &&
+      !DateTime.isGreaterThan(DateTime.makeUnsafe(decision.observedAt), now) &&
+      beforeBoundary(now, decision.nextApplicabilityBoundary)
+    ) {
       const key = selectionKey(decision);
       // Two decisions for one selection do not prove which is Current.
       index.set(key, index.has(key) ? undefined : decision);
@@ -87,10 +94,21 @@ const matchingSelections = (
   };
 };
 
+const witnessOf = ({
+  evidenceRef,
+  packageRoleRevision,
+  quantityBasis,
+  selection,
+  variantRevision,
+}: Price | Availability): SelectionTarget & { readonly evidenceRef: string } => {
+  const witness = { evidenceRef, quantityBasis, selection, variantRevision };
+  return packageRoleRevision === undefined ? witness : { ...witness, packageRoleRevision };
+};
+
 const availabilityOf = (decisions: readonly (Availability | undefined)[]) => {
   const witness = decisions.find((decision) => decision?.outcome === 'AVAILABLE');
   if (witness !== undefined) {
-    return { evidenceRef: witness.evidenceRef, kind: 'available', selection: witness.selection } as const;
+    return { ...witnessOf(witness), kind: 'available' } as const;
   }
   return decisions.length > 0 && decisions.every((decision) => decision?.outcome === 'NOT_AVAILABLE')
     ? ({ kind: 'not_available' } as const)
@@ -113,14 +131,7 @@ const minimumPrice = (selections: readonly SelectionTarget[], prices: ReadonlyMa
       best = { decision, value };
     }
   }
-  return best === undefined
-    ? unknown
-    : ({
-        evidenceRef: best.decision.evidenceRef,
-        kind: 'known',
-        selection: best.decision.selection,
-        value: best.value,
-      } as const);
+  return best === undefined ? unknown : ({ ...witnessOf(best.decision), kind: 'known', value: best.value } as const);
 };
 
 const pricePredicate = Effect.fn('CommerceSearch.pricePredicate')(function* pricePredicate(
@@ -157,15 +168,7 @@ const requiredOwnerMissing = ({ evidence, priceRange, priceSort, requireAvailabl
   return (needsPrice && evidence.prices === undefined) || (requireAvailable && evidence.availability === undefined);
 };
 
-/**
- * A per-Product consumer, never a permission check, Price read or a page-local rerank. The caller
- * supplies the complete authorized non-price matches and the effective policy for this request.
- * Unavailable required families fail the request; unknown safe Products survive a permitted sort.
- */
-export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMetrics')(function* resolveProductMetrics(
-  input: ProductMetricInput,
-) {
-  const request = yield* decodeMetricInput(input).pipe(Effect.catchTag('SchemaError', unavailable));
+const resolveAt = Effect.fnUntraced(function* resolveAt(request: MetricRequest, now: DateTime.Utc) {
   const {
     candidate: { productRef },
     context,
@@ -175,11 +178,16 @@ export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMet
   } = request;
   const targets = indexCatalogTargets(request.candidate);
   const cohort = matchingSelections(request, targets);
-  if (cohort === null || productRef.tenantId !== context.claims.tenantId || requiredOwnerMissing(request)) {
+  if (
+    cohort === null ||
+    productRef.tenantId !== context.claims.tenantId ||
+    !currentMetricScope(context, now) ||
+    requiredOwnerMissing(request)
+  ) {
     return yield* unavailable();
   }
   const inRange = yield* pricePredicate(priceRange);
-  if (!cohort.matches || evidence.kind !== 'complete' || !currentRoster(request, evidence, targets)) {
+  if (!cohort.matches || evidence.kind !== 'complete' || !currentRoster(request, evidence, targets, now)) {
     return {
       availability: unknown,
       matches: cohort.matches && !requireAvailable && priceRange === undefined,
@@ -188,7 +196,7 @@ export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMet
     };
   }
   const selections = evidence.selections.filter(cohort.accepts);
-  const available = decisionsBySelection(context, evidence.availability);
+  const available = decisionsBySelection(context, evidence.availability, now);
   const outcomes = selections.map((target) => available.get(selectionKey(target)));
   const availability = availabilityOf(outcomes);
   // Product-level availability is existential: it does not narrow the Product-level minimum.
@@ -196,7 +204,7 @@ export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMet
     requireAvailable && cohort.matching
       ? selections.filter((_, index) => outcomes[index]?.outcome === 'AVAILABLE')
       : selections;
-  const price = minimumPrice(priced, decisionsBySelection(context, evidence.prices));
+  const price = minimumPrice(priced, decisionsBySelection(context, evidence.prices, now));
   return {
     availability,
     matches: inRange(price) && (!requireAvailable || availability.kind === 'available'),
@@ -205,10 +213,24 @@ export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMet
   };
 });
 
+const decodeRequest = (input: ProductMetricInput) =>
+  decodeMetricInput(input).pipe(Effect.catchTag('SchemaError', unavailable));
+
+/**
+ * A per-Product consumer, never a permission check or Price read. The caller supplies the complete
+ * authorized non-price matches and the effective policy. Missing required families fail the request.
+ */
+export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMetrics')(function* resolveProductMetrics(
+  input: ProductMetricInput,
+) {
+  const request = yield* decodeRequest(input);
+  return yield* resolveAt(request, yield* DateTime.now);
+});
+
 export type ProductMetrics = Effect.Success<ReturnType<typeof resolveProductMetrics>>;
 
 /** Within one admitted query only. Unknown is last and the public tie-break ascending in either direction. */
-export const compareProductPrice = (left: ProductMetrics, right: ProductMetrics, sort: PriceSort) => {
+const compareProductPrice = (left: ProductMetrics, right: ProductMetrics, sort: PriceSort) => {
   if (left.price.kind !== right.price.kind) {
     return left.price.kind === 'known' ? -1 : 1;
   }
@@ -220,3 +242,33 @@ export const compareProductPrice = (left: ProductMetrics, right: ProductMetrics,
   }
   return compareCoreSearchText(catalogSearchRefKey(left.productRef), catalogSearchRefKey(right.productRef));
 };
+
+/** Compare the full admitted cohort at one instant. Never expose a bare comparator for unrelated prices. */
+export const orderProductPrices = Effect.fn('CommerceSearch.orderProductPrices')(function* orderProductPrices(
+  inputs: readonly ProductMetricInput[],
+) {
+  const requests = yield* Effect.forEach(inputs, decodeRequest, { concurrency: 1 });
+  const [first] = requests;
+  if (first === undefined) {
+    return [];
+  }
+  const { context, options, priceSort, requireAvailable } = first;
+  if (
+    priceSort === undefined ||
+    requests.some(
+      (request) =>
+        !sameMetricContext(context, request.context) ||
+        request.options.priceAvailabilityPolicy !== options.priceAvailabilityPolicy ||
+        request.options.variantPolicy !== options.variantPolicy ||
+        request.requireAvailable !== requireAvailable ||
+        request.priceSort !== priceSort,
+    )
+  ) {
+    return yield* unavailable();
+  }
+  const now = yield* DateTime.now;
+  const products = yield* Effect.forEach(requests, (request) => resolveAt(request, now), { concurrency: 1 });
+  return products
+    .filter(({ matches }) => matches)
+    .toSorted((left, right) => compareProductPrice(left, right, priceSort));
+});

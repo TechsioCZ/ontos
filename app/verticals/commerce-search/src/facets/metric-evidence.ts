@@ -1,16 +1,19 @@
-import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
-import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import {
-  CatalogSearchUnitRevisionSchema,
-  catalogSearchRefKey,
-} from '@app/catalog-selection-contracts/catalog-search-member';
+  CatalogRevisionInstantSchema,
+  CatalogRevisionNumberSchema,
+} from '@app/catalog-selection-contracts/catalog-resource-reference';
+import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import { CatalogQuantityAmountSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
+import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { canonicalCoreSearchDecimal, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { DateTime, Schema } from 'effect';
 
-import { FacetDecimalSchema, compareFacetDecimals } from '@app/commerce-search-contracts/domain/facets';
+import { FacetDecimalSchema } from '@app/commerce-search-contracts/domain/facets';
 import { ExactTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { PriceAvailabilityPolicySchema, VariantPolicySchema } from '../../shared/configuration/policy.ts';
 import { CommerceSearchContextClaimsSchema } from '../../shared/domain/context.ts';
@@ -24,19 +27,27 @@ const MetricContextSchema = Schema.Struct({
   claims: CommerceSearchContextClaimsSchema,
   currency: reference,
   marketId: GuestStorefrontDiscoveryContextSchema.fields.marketId,
-  quantity: FacetDecimalSchema.check(Schema.makeFilter((value) => compareFacetDecimals(value, '0') > 0)),
+  quantity: CatalogQuantityAmountSchema,
+  /** The admitted comparison basis, not inferred from equal amounts or a shared Unit. */
   selectionBasis: reference,
   taxBasis: reference,
-  unit: CatalogSearchUnitRevisionSchema,
-}).check(Schema.makeFilter(({ claims, unit }) => claims.tenantId === unit.unitRef.tenantId));
+  unitRef: ProductUnitRefSchema,
+  unitRuleRevision: CatalogQuantityBasisSchema.fields.unitRuleRevision,
+}).check(Schema.makeFilter(({ claims, unitRef }) => claims.tenantId === unitRef.tenantId));
 
 const targetFields = {
   packageRoleRevision: Schema.optionalKey(CatalogRevisionNumberSchema),
+  quantityBasis: CatalogQuantityBasisSchema,
   selection: CatalogSelectionSchema,
   variantRevision: CatalogRevisionNumberSchema,
 };
+const observationFields = {
+  nextApplicabilityBoundary: Schema.optionalKey(CatalogRevisionInstantSchema),
+  observedAt: CatalogRevisionInstantSchema,
+};
 const decisionFields = {
   ...targetFields,
+  ...observationFields,
   context: MetricContextSchema,
   evidenceRef: reference,
 };
@@ -57,7 +68,10 @@ const CompleteEvidenceSchema = Schema.Struct({
     ),
   ),
   catalogDigest: catalog.docDigest,
-  completeness: OwnerVerifiableSetCompletenessEvidenceSchema,
+  completeness: Schema.Struct({
+    ...OwnerVerifiableSetCompletenessEvidenceSchema.fields,
+    ...observationFields,
+  }).pipe(Schema.decodeTo(OwnerVerifiableSetCompletenessEvidenceSchema)),
   context: MetricContextSchema,
   kind: Schema.Literal('complete'),
   prices: Schema.optionalKey(Schema.Array(Schema.Struct({ ...decisionFields, amount: FacetDecimalSchema }))),
@@ -107,8 +121,17 @@ export const sameMetricContext = (expected: Context, actual: Context) =>
     { ...actual, quantity: canonicalCoreSearchDecimal(actual.quantity) },
   );
 
-export const selectionKey = ({ packageRoleRevision, selection, variantRevision }: SelectionTarget) =>
-  coreSearchStableJson([selection, variantRevision, packageRoleRevision ?? null]);
+export const selectionKey = ({ packageRoleRevision, quantityBasis, selection, variantRevision }: SelectionTarget) =>
+  coreSearchStableJson([selection, variantRevision, packageRoleRevision ?? null, quantityBasis]);
+
+export const beforeBoundary = (now: DateTime.Utc, boundary: string | undefined) =>
+  boundary === undefined || DateTime.isLessThan(now, DateTime.makeUnsafe(boundary));
+
+/** The Storefront was Current at admission. Its own timestamp cannot keep that admission alive. */
+export const currentMetricScope = ({ claims: { storefront } }: Context, now: DateTime.Utc) =>
+  !DateTime.isLessThan(now, DateTime.makeUnsafe(storefront.effectiveAt)) &&
+  beforeBoundary(now, storefront.effectiveInterval.effectiveTo) &&
+  beforeBoundary(now, storefront.nextApplicabilityBoundary);
 
 /** Same Variant identities as mapAuthorizedFacetValues; a packaging-only level has no entry. */
 export const indexCatalogTargets = (candidate: MetricRequest['candidate']) => {
@@ -138,9 +161,9 @@ export const currentRoster = (
   { candidate, context, expectedPredicateRef }: MetricRequest,
   evidence: Evidence,
   { options, variants }: ReturnType<typeof indexCatalogTargets>,
+  now: DateTime.Utc,
 ) => {
   const { completeness, receipt, selections } = evidence;
-  const at = DateTime.makeUnsafe(context.claims.storefront.effectiveAt);
   const boundary = completeness.nextApplicabilityBoundary;
   if (
     evidence.catalogDigest !== candidate.docDigest ||
@@ -149,14 +172,14 @@ export const currentRoster = (
     completeness.scope.predicateRef !== expectedPredicateRef ||
     receipt.ownerRevision !== completeness.ownerRevision ||
     receipt.selectionCount !== selections.length ||
-    DateTime.isGreaterThan(completeness.observedAt, at) ||
-    (boundary !== undefined && !DateTime.isLessThan(at, boundary)) ||
-    (candidate.validUntil.kind === 'BOUNDED' && !DateTime.isLessThan(at, DateTime.makeUnsafe(candidate.validUntil.at)))
+    DateTime.isGreaterThan(completeness.observedAt, now) ||
+    (boundary !== undefined && !DateTime.isLessThan(now, boundary)) ||
+    (candidate.validUntil.kind === 'BOUNDED' && !beforeBoundary(now, candidate.validUntil.at))
   ) {
     return false;
   }
   const seen = new Set<string>();
-  return selections.every(({ packageRoleRevision, selection, variantRevision }) => {
+  return selections.every(({ packageRoleRevision, quantityBasis, selection, variantRevision }) => {
     const { configuration, packageOption, productRef, setComposition, variantRef } = selection;
     const variantKey = catalogSearchRefKey(variantRef);
     const key = packageOption === undefined ? variantKey : catalogSearchRefKey(packageOption.optionRef);
@@ -165,6 +188,9 @@ export const currentRoster = (
       setComposition !== undefined ||
       seen.has(key) ||
       catalogSearchRefKey(productRef) !== catalogSearchRefKey(candidate.productRef) ||
+      catalogSearchRefKey(quantityBasis.targetRef) !== key ||
+      catalogSearchRefKey(quantityBasis.unitRef) !== catalogSearchRefKey(context.unitRef) ||
+      quantityBasis.unitRuleRevision !== context.unitRuleRevision ||
       variants.get(variantKey) !== variantRevision
     ) {
       return false;
