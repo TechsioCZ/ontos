@@ -44,6 +44,22 @@ export const preparedApprovalVerifier = Effect.fn('PreparedOrderApprovalBindingR
   },
 );
 
+/** The retained identity must cover Pricing and the buyer's commit, not just one HTTP exchange.
+ * Customer Context admits at most 30 seconds; Order still checks every earlier proof expiry under lock. */
+export const preparedApprovalWindow = Effect.fnUntraced(function* preparedApprovalWindow(expiresAt: DateTime.Utc) {
+  const observedAt = yield* DateTime.now;
+  const validUntil = DateTime.min(DateTime.add(observedAt, { seconds: 30 }), expiresAt);
+  if (!DateTime.isGreaterThan(validUntil, observedAt)) {
+    return yield* new ReadPolicyDenied({
+      code: 'read_policy_denied',
+      httpStatus: 409,
+      policyReasonCode: 'prepared_order_approval_expired',
+      reason: 'The retained Order proposal has expired',
+    });
+  }
+  return { observedAt, validUntil };
+});
+
 type VerifiedPersistence = Effect.Effect<
   OrderCommitmentPersistence,
   Effect.Error<ReturnType<typeof preparedApprovalVerifier>>
@@ -74,18 +90,7 @@ const preparedApprovalServices = (verifiedPersistence: VerifiedPersistence) =>
           reason: 'Approval revalidation must match the exact retained Order purchase',
         });
       }
-      const observedAt = yield* DateTime.now;
-      const validUntil = DateTime.makeUnsafe(
-        Math.min(DateTime.toEpochMillis(observedAt) + 5000, DateTime.toEpochMillis(state.bundle.proposal.expiresAt)),
-      );
-      if (!DateTime.isGreaterThan(validUntil, observedAt)) {
-        return yield* new ReadPolicyDenied({
-          code: 'read_policy_denied',
-          httpStatus: 409,
-          policyReasonCode: 'prepared_order_approval_expired',
-          reason: 'The retained Order proposal has expired',
-        });
-      }
+      const { observedAt, validUntil } = yield* preparedApprovalWindow(state.bundle.proposal.expiresAt);
       // This attests only retained preparation identity. CCC independently
       // evaluates current approval eligibility; no cross-owner call occurs here.
       return {
