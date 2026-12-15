@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect';
 
-import { searchEvidenceRowKey } from './schema.mts';
+import { SearchEvidenceOwnerContractVersionsSchema, searchEvidenceRowKey } from './schema.mts';
 import type {
   SearchEvidenceFixtureManifest,
   SearchEvidenceInventoryEntry,
@@ -36,14 +36,14 @@ export interface SearchEvidenceBasis {
 }
 
 /**
- * One selected inventory entry as the trusted run manifest states it: the artifacts this run produced
- * for exactly this scenario at its boundary, and the conditional features the effective configuration
- * disables in exactly this scenario's scope. Neither is shared with a sibling scenario of the same run.
+ * The trusted manifest pins artifacts, owner contracts and disabled features per scenario. An
+ * unexecuted scenario doesn't need owner versions; a reported execution may never supply its own pins.
  */
 export interface SearchEvidenceSelectedScenario {
   readonly artifactRefs: readonly string[];
   readonly disabledFeatures: readonly { readonly feature: string; readonly justificationRef: string }[];
   readonly entry: SearchEvidenceInventoryEntry;
+  readonly ownerContractVersions?: typeof SearchEvidenceOwnerContractVersionsSchema.Type;
 }
 
 /**
@@ -97,8 +97,14 @@ const duplicatesOf = (keys: readonly string[]): readonly string[] => [
 const fixtureKey = (fixture: { readonly fixtureId: string; readonly fixtureRevision: string }): string =>
   `${fixture.fixtureId}@${fixture.fixtureRevision}`;
 
+const sameContracts = Schema.toEquivalence(SearchEvidenceOwnerContractVersionsSchema);
+
 /** The row describes the scenario exactly as the inventory does: same fixture, scope, route and expectation. */
-const sameFixture = ({ row, scenario: { entry } }: ReportedRow): boolean =>
+const sameFixture = (
+  { row, scenario: { entry } }: ReportedRow,
+  approved: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean =>
+  ((row.status !== passStatus && row.status !== failStatus) || approved.has(fixtureKey(row))) &&
   row.expectedRef === entry.expectedRef &&
   row.fixtureId === entry.fixtureId &&
   row.fixtureRevision === entry.fixtureRevision &&
@@ -118,7 +124,10 @@ const sameBasis = ({ row, scenario }: ReportedRow, basis: SearchEvidenceBasis): 
   row.runId === basis.runId &&
   row.configRevision === basis.configRevision &&
   ((row.status !== passStatus && row.status !== failStatus) ||
-    (row.projectionRevision === basis.projectionRevision && scenario.artifactRefs.includes(row.artifactRef)));
+    (row.projectionRevision === basis.projectionRevision &&
+      scenario.artifactRefs.includes(row.artifactRef) &&
+      scenario.ownerContractVersions !== undefined &&
+      sameContracts(scenario.ownerContractVersions, row.ownerContractVersions)));
 
 /** N/A stands only for the feature the inventory names, and only while it is disabled in this scenario's own scope. */
 const applicabilityHolds = ({ row, scenario }: ReportedRow): boolean =>
@@ -144,7 +153,9 @@ const observationsAreSafe = (
   const approved = recordRefs.get(fixtureKey(entry));
   return (
     fixtureRecordRefs.every((recordRef) => approved?.has(recordRef) === true) &&
-    (outcomeCode === undefined || entry.outcomeCodes.includes(outcomeCode))
+    (outcomeCode === undefined
+      ? row.status === failStatus || entry.outcomeCodes.length === 0
+      : entry.outcomeCodes.includes(outcomeCode))
   );
 };
 
@@ -183,17 +194,15 @@ const admit = (selection: SearchEvidenceSelection): Effect.Effect<AdmittedEviden
     const scenario = selected.get(key);
     return scenario === undefined ? [] : [{ key, row, scenario }];
   });
-  const fixtures = [...selection.fixtures];
   const recordRefs = new Map(
-    fixtures.map((fixture) => {
-      const key = fixtureKey(fixture);
-      const revisions = fixtures.filter((other) => fixtureKey(other) === key);
-      return [key, new Set(revisions.flatMap((revision) => revision.recordRefs))];
-    }),
+    selection.fixtures.map((fixture) => [fixtureKey(fixture), new Set(fixture.recordRefs)] as const),
   );
+  if (recordRefs.size !== selection.fixtures.length) {
+    return fail(new SearchEvidenceRejected({ keys: [], reason: 'FIXTURE_MISMATCH' }));
+  }
   const rejection =
     refusedBy(reported, 'OBLIGATION_MISMATCH', ({ row, scenario }) => row.obligation === scenario.entry.obligation) ??
-    refusedBy(reported, 'FIXTURE_MISMATCH', sameFixture) ??
+    refusedBy(reported, 'FIXTURE_MISMATCH', (reportedRow) => sameFixture(reportedRow, recordRefs)) ??
     refusedBy(reported, 'STALE_ARTIFACT', (reportedRow) => sameBasis(reportedRow, selection.basis)) ??
     refusedBy(reported, 'INAPPLICABLE_CLAIM_REFUSED', applicabilityHolds) ??
     refusedBy(reported, 'UNDECLARED_REASON', reasonIsDeclared) ??

@@ -76,6 +76,7 @@ const summaryLine = Schema.decodeUnknownEffect(
 );
 const visibleProduct = 'visible-product';
 const artifactRef = 'artifacts/native/h1-guest.jsonl';
+const ownerContractVersions = { assortment: 'v1' };
 const basis = {
   configRevision: 'guest-config-1',
   projectionRevision: 'generation-1',
@@ -106,6 +107,7 @@ const unitTests = 'tests/unit';
 const commerceDirectory = 'verticals/commerce-search';
 const coreDirectory = 'packages/core-runtime';
 const lexicalFile = 'lexical-plan.test.ts';
+const queryGroupsFile = 'query-groups.test.ts';
 const lexicalReference = 'commerce/#1708/H5-R03/reference/UNIT_REFERENCE';
 const blankReference = 'commerce/#1707/H4-01/reference/UNIT_REFERENCE';
 const subjectChange = 'commerce/#1705/H2-05/d24-subject-changed/NATIVE_COMPOSITION';
@@ -125,6 +127,7 @@ const proofFixture = (
     readonly outcomeCode?: string | undefined;
     readonly recordRef?: string;
     readonly reportedKey?: string;
+    readonly reportedVersions?: Readonly<Record<string, string>>;
     readonly scope?: (typeof entries)[number]['scopedFixtureRefs'];
     readonly status?: typeof pass | typeof fail;
   } = {},
@@ -153,21 +156,19 @@ const proofFixture = (
         },
       ],
       inventoryRevision: options.inventoryRevision ?? searchAcceptanceInventoryRevision,
-      scenarios: { [key]: { artifactRefs: [artifactRef], disabledFeatures: [] } },
+      scenarios: { [key]: { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions } },
     };
-    const observedSafeFields = {
-      fixtureRecordRefs: [options.recordRef ?? visibleProduct],
-      httpStatus: 200,
-      outcomeCode: options.outcomeCode,
-      total: 1,
-    };
+    const observedSafeFields =
+      options.outcomeCode === undefined
+        ? { fixtureRecordRefs: [options.recordRef ?? visibleProduct], httpStatus: 200, total: 1 }
+        : { outcomeCode: options.outcomeCode };
     const executed = {
       ...identity,
       ...runBasis,
       artifactRef: options.artifact ?? artifactRef,
       caseCount: 1,
       observedSafeFields,
-      ownerContractVersions: { assortment: 'v1' },
+      ownerContractVersions: options.reportedVersions ?? ownerContractVersions,
       scopedFixtureRefs: options.scope ?? identity.scopedFixtureRefs,
     };
     const row =
@@ -376,6 +377,24 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('refuses stale owner versions and a typed D24 PASS without its observed outcome before emitting rows', () =>
+    runWithNode(
+      Effect.gen(function* inspectNativeClaims() {
+        const stale = yield* proofFixture(h1Guest, { reportedVersions: { assortment: 'v0' } });
+        const missing = yield* proofFixture('commerce/#1707/H4-03/d24/NATIVE_COMPOSITION');
+        for (const [fixture, reason] of [
+          [stale, 'STALE_ARTIFACT'],
+          [missing, 'UNSAFE_OBSERVATION'],
+        ] as const) {
+          const result = yield* invoke(fixture.args);
+          expect(result.status).toBe(1);
+          expect(result.stdout).toBe('');
+          expect(result.stderr).toContain(reason);
+        }
+      }),
+    ),
+  );
+
   it.effect('selects the J provider blocker and rejects an H-only manifest', () =>
     runWithNode(
       Effect.gen(function* inspectCombinedInventory() {
@@ -520,6 +539,34 @@ describe('Search acceptance evidence runner', () => {
         const accepted = yield* commerce.run(imported);
         expect(accepted.exitCode).toBe(0);
         expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
+      }),
+    ),
+  );
+
+  it.effect('requires the actual code probe and target release files only for the corresponding reference cases', () =>
+    runWithNode(
+      Effect.gen(function* inspectCodeProducers() {
+        const commerce = yield* discoveryFixture(commerceDirectory, 'unit');
+        yield* commerce.configure([]);
+        yield* commerce.write(facetsFile);
+        const result = yield* commerce.run({ ...defaultOptions, commerce: true, native: true, proof: true });
+        for (const [issue, id, producer] of [
+          [1704, 'H1-03', queryGroupsFile],
+          [1704, 'H1-04', queryGroupsFile],
+          [1706, 'H3-01', lexicalFile],
+          [1706, 'H3-02', queryGroupsFile],
+          [1706, 'H3-03', queryGroupsFile],
+        ] as const) {
+          const prefix = `commerce/#${issue}/${id}`;
+          const reference = scenarioRow(result, `${prefix}/reference/UNIT_REFERENCE`);
+          expect(reference).toMatchObject({ reasonCode: missingFile, status: blocked });
+          expect(reference?.status === blocked ? reference.unblocksWhen : '').toContain(producer);
+          expect(scenarioRow(result, `${prefix}/d24/NATIVE_COMPOSITION`)).toMatchObject({
+            reasonCode: missingEvidence,
+            status: notRun,
+          });
+        }
+        yield* checkProducer(commerce, 'commerce/#1704/H1-03/reference/UNIT_REFERENCE', queryGroupsFile);
       }),
     ),
   );

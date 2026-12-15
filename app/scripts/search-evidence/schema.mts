@@ -48,6 +48,9 @@ const FixtureId = Identifier.pipe(Schema.brand('SearchEvidenceFixtureId'));
 const ScenarioId = Identifier.pipe(Schema.brand('SearchEvidenceScenarioId'));
 const BuildSha = Schema.String.check(Schema.isPattern(/^(?:[a-f\d]{40}|[a-f\d]{64})$/u));
 export const SearchEvidenceRunIdSchema = Identifier.pipe(Schema.brand('SearchEvidenceRunId'));
+export const SearchEvidenceOwnerContractVersionsSchema = Schema.Record(Identifier, Identifier).check(
+  Schema.isMinProperties(1),
+);
 
 export const SearchEvidenceScopedFixtureRefsSchema = Schema.Struct({
   legalEntity: Schema.optionalKey(Identifier),
@@ -147,17 +150,17 @@ const runFields = {
 /** What an executed assertion ran against. */
 const executionFields = {
   artifactRef: Text,
-  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema,
-  ownerContractVersions: Schema.Record(Identifier, Identifier),
+  ownerContractVersions: SearchEvidenceOwnerContractVersionsSchema,
   projectionRevision: Identifier,
 } as const;
 
-/** The named assertion executed with a nonzero case count and matched. */
+/** A passing assertion must have observed something. A failed attempt can time out before any answer. */
 const PassRowSchema = Schema.Struct({
   ...scenarioFields,
   ...runFields,
   ...executionFields,
   caseCount: AttemptedCaseCount,
+  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema.check(Schema.isMinProperties(1)),
   status: Schema.Literal(passStatus),
 }).annotate(strict);
 
@@ -167,6 +170,7 @@ const FailRowSchema = Schema.Struct({
   ...runFields,
   ...executionFields,
   caseCount: AttemptedCaseCount,
+  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema,
   reasonCode: Code,
   status: Schema.Literal(failStatus),
 }).annotate(strict);

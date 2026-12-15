@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v3';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v4';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -143,7 +143,9 @@ export const coreSqlFiles = [
 ];
 const businessOracle = 'search-structured-business-cases.test.ts';
 const lexicalCase = 'H3-LEXICAL';
+const lexicalPlanTest = 'lexical-plan.test.ts';
 const lexiconTest = 'lexicon.test.ts';
+const queryGroupsTest = 'query-groups.test.ts';
 const queryOutcomeTest = 'query-outcome.test.ts';
 const facetsTest = 'facets.test.ts';
 const policyTest = 'configuration-policy.test.ts';
@@ -239,13 +241,33 @@ const commerceCases = (
   );
 
 const targets: readonly Case[] = [
-  ['H1-03', 'Current exact SKU returns one Product with its unique usable Variant or Package hint.'],
-  ['H1-04', 'GTIN retains the attributed packaging level without fabricating Option or Quantity.'],
+  [
+    'H1-03',
+    'Current exact SKU returns one Product with its unique usable Variant or Package hint.',
+    { proofFiles: [queryGroupsTest] },
+  ],
+  [
+    'H1-04',
+    'GTIN retains the attributed packaging level without fabricating Option or Quantity.',
+    { proofFiles: [queryGroupsTest] },
+  ],
 ];
 const h3: readonly Case[] = [
-  ['H3-01', 'Catalog SKU normalization preserves internal punctuation and leading zeroes; no fuzzy identity.'],
-  ['H3-02', 'Only attributed GTIN identifies an exact packaging target, with no fabricated Option.'],
-  ['H3-03', 'Historical code retains original attribution, with no successor or ambiguous preselection.'],
+  [
+    'H3-01',
+    'Catalog SKU normalization preserves internal punctuation and leading zeroes; no fuzzy identity.',
+    { proofFiles: [lexicalPlanTest] },
+  ],
+  [
+    'H3-02',
+    'Only attributed GTIN identifies an exact packaging target, with no fabricated Option.',
+    { proofFiles: [queryGroupsTest] },
+  ],
+  [
+    'H3-03',
+    'Historical code retains original attribution, with no successor or ambiguous preselection.',
+    { proofFiles: [queryGroupsTest] },
+  ],
   ['H3-04', 'One Product has distinct safe matches and only one compatible usable Current preselection.'],
   [
     'H3-05',
@@ -304,7 +326,7 @@ const relevance: readonly Case[] = [
   [
     'H5-R03',
     'CS lexical slots, prefixes, CS-MORPH, active synonym and bounded typo remain distinct.',
-    { proofFiles: ['lexical-plan.test.ts'] },
+    { proofFiles: [lexicalPlanTest] },
   ],
   [
     'H5-R04',

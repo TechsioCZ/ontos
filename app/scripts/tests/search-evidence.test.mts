@@ -206,6 +206,7 @@ const selectionOf = (inventory: readonly EntryInput[], inputs: readonly Evidence
           artifactRefs: proven.artifactRefsOf(declared),
           disabledFeatures: proven.disabledFeaturesOf(declared),
           entry,
+          ownerContractVersions: { catalog: 'v3' },
         };
       }),
     })),
@@ -381,6 +382,40 @@ describe('Search evidence roll-up', () => {
         [observing(exactSku, { fixtureRecordRefs: [otherListedRecord], outcomeCode: completeOutcome })],
       );
       expect(status).toBe(pass);
+    }),
+  );
+
+  it.effect('requires a single approved fixture revision even when no record references are observed', () =>
+    Effect.gen(function* requireFixture() {
+      const selection = yield* selectionOf(
+        [exactSku],
+        [observing(exactSku, { outcomeCode: completeOutcome })],
+        manifest,
+      );
+      const other = selection.fixtures.map((fixture) => ({ ...fixture, recordRefs: ['unapproved'] }));
+      for (const approved of [[], [...selection.fixtures, ...other]]) {
+        const rejected = yield* rollUpEvidence({ ...selection, fixtures: approved }).pipe(Effect.flip);
+        expect(rejected.reason).toBe('FIXTURE_MISMATCH');
+      }
+      const missing = yield* selectionOf([exactSku], [notRun(exactSku)], manifest);
+      expect((yield* rollUpEvidence({ ...missing, fixtures: [] })).status).toBe(notRunStatus);
+    }),
+  );
+
+  it.effect('requires the exact owner contracts pinned for each executed scenario, not its sibling’s', () =>
+    Effect.gen(function* requireContracts() {
+      const selection = yield* selectionOf([guestOpen, exactSku], [passed(guestOpen), failed(exactSku)], manifest);
+      for (const pins of [undefined, { catalog: 'v2' }, { assortment: 'v3' }, { assortment: 'v1', catalog: 'v3' }]) {
+        const scenarios = selection.scenarios.map((selected) => {
+          if (selected.entry.scenarioId !== exactSku.scenarioId) {
+            return selected;
+          }
+          const { ownerContractVersions: _versions, ...unpinned } = selected;
+          return pins === undefined ? unpinned : { ...unpinned, ownerContractVersions: pins };
+        });
+        const rejection = yield* rollUpEvidence({ ...selection, scenarios }).pipe(Effect.flip);
+        expect(rejection).toMatchObject({ keys: [searchEvidenceRowKey(exactSku)], reason: 'STALE_ARTIFACT' });
+      }
     }),
   );
 
@@ -575,16 +610,19 @@ describe('Search evidence row schema', () => {
     }),
   );
 
-  it.effect('PASS needs a nonzero case count and BLOCKED a named owner and unblock test', () =>
+  it.effect('requires owner versions, a real observation for PASS and a named prerequisite for BLOCKED', () =>
     Effect.gen(function* missingFacts() {
       const refusals = yield* refusalsOf([
+        { ...passed(exactSku), ownerContractVersions: {} },
+        { ...failed(exactSku), ownerContractVersions: {} },
+        { ...passed(exactSku), observedSafeFields: {} },
         { ...passed(exactSku), caseCount: 0 },
         without(blocked(guestOpen), 'dependencyOwner'),
         { ...blocked(guestOpen), dependencyOwner: blank },
         { ...blocked(guestOpen), unblocksWhen: blank },
         without(notRun(exactSku), 'runId'),
       ]);
-      expect(refusals).toEqual([refused, refused, refused, refused, refused]);
+      expect(refusals).toEqual(Array.from({ length: 8 }, () => refused));
     }),
   );
 

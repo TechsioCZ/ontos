@@ -33,7 +33,7 @@ const observe = (entry: Entry, reported: Entry = entry, outcomeCode?: string) =>
       ...basis,
       artifactRef,
       caseCount: 1,
-      observedSafeFields: outcomeCode === undefined ? {} : { outcomeCode },
+      observedSafeFields: outcomeCode === undefined ? { total: 1 } : { outcomeCode },
       ownerContractVersions: { fixture: 'v1' },
       status: 'PASS',
     }).pipe(Effect.orDie);
@@ -47,7 +47,14 @@ const observe = (entry: Entry, reported: Entry = entry, outcomeCode?: string) =>
       basis,
       fixtures: [fixture],
       rows: [row],
-      scenarios: [{ artifactRefs: [artifactRef], disabledFeatures: [], entry: selected }],
+      scenarios: [
+        {
+          artifactRefs: [artifactRef],
+          disabledFeatures: [],
+          entry: selected,
+          ownerContractVersions: { fixture: 'v1' },
+        },
+      ],
     });
   });
 
@@ -103,6 +110,7 @@ const verifyOutcome = (consumer: string, scenarioId: string, codes: readonly str
   Effect.gen(function* verifyReportedOutcome() {
     const entry = yield* scenarioFor(consumer, scenarioId);
     expect(entry.outcomeCodes).toEqual(codes);
+    expect((yield* observe(entry).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
     yield* Effect.forEach(
       codes,
       (code) => observe(entry, entry, code).pipe(Effect.map((result) => expect(result.passed).toBe(1))),

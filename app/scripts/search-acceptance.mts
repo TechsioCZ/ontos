@@ -37,20 +37,16 @@ import { acceptanceInventoryJRevision, acceptanceScenariosJ } from './search-evi
 import { rollUpEvidence } from './search-evidence/rollup.mts';
 import type { SearchEvidenceSelectedScenario } from './search-evidence/rollup.mts';
 import {
-  decodeSearchEvidenceFixtureManifest,
   decodeSearchEvidenceInventoryEntry,
   decodeSearchEvidenceLine,
   decodeSearchEvidenceRow,
   SearchEvidenceFixtureManifestSchema,
+  SearchEvidenceOwnerContractVersionsSchema,
   SearchEvidenceRowSchema,
   SearchEvidenceRunIdSchema,
   searchEvidenceRowKey,
 } from './search-evidence/schema.mts';
-import type {
-  SearchEvidenceFixtureManifest,
-  SearchEvidenceRow,
-  SearchEvidenceStatus,
-} from './search-evidence/schema.mts';
+import type { SearchEvidenceRow, SearchEvidenceStatus } from './search-evidence/schema.mts';
 
 export interface SearchSuite {
   readonly directory: string;
@@ -170,6 +166,7 @@ const proofManifestSchema = Schema.fromJsonString(
             justificationRef: Schema.String,
           }).annotate(strict),
         ),
+        ownerContractVersions: Schema.optionalKey(SearchEvidenceOwnerContractVersionsSchema),
       }).annotate(strict),
     ),
   }).annotate(strict),
@@ -297,27 +294,11 @@ const loadProof = (manifestPath: string, evidencePath: string) =>
       Effect.flatMap(Schema.decodeUnknownEffect(proofManifestSchema, strict.parseOptions)),
       Effect.mapError(() => new SearchAcceptanceRejected({ message: 'Invalid or missing trusted run manifest.' })),
     );
-    const fixtures = yield* Effect.forEach((fixture: SearchEvidenceFixtureManifest) =>
-      decodeSearchEvidenceFixtureManifest(fixture),
-    )(manifest.fixtures);
-    const fixtureKeys = fixtures.map(({ fixtureId, fixtureRevision }) => `${fixtureId}@${fixtureRevision}`);
-    if (new Set(fixtureKeys).size !== fixtureKeys.length) {
-      return yield* reject('Duplicate fixture manifests.');
-    }
     const input = yield* fs.readFileString(evidencePath);
     const lines = input.trimEnd().split(/\r?\n/u);
     const rows =
       input.length === 0 ? [] : yield* Effect.forEach((line: string) => decodeSearchEvidenceLine(line))(lines);
-    if (
-      rows.some(
-        (row) =>
-          (row.status === passStatus || row.status === failStatus) &&
-          !fixtureKeys.includes(`${row.fixtureId}@${row.fixtureRevision}`),
-      )
-    ) {
-      return yield* reject('Executed scenario is missing its approved fixture manifest.');
-    }
-    return { ...manifest, fixtures, rows };
+    return { ...manifest, rows };
   });
 
 // A non-executed row has no projection claim, even when it shares a run's basis.
@@ -485,7 +466,7 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
     }
     const scenarios: readonly SearchEvidenceSelectedScenario[] = selected.map(({ entry }) => {
       const scenario = proof?.scenarios[searchEvidenceRowKey(entry)];
-      return { artifactRefs: scenario?.artifactRefs ?? [], disabledFeatures: scenario?.disabledFeatures ?? [], entry };
+      return { ...(scenario ?? { artifactRefs: [], disabledFeatures: [] }), entry };
     });
     const ingested = proof?.rows ?? [];
     yield* rollUpEvidence({ basis, fixtures: proof?.fixtures ?? [], rows: ingested, scenarios }).pipe(
@@ -561,7 +542,7 @@ const cli = Command.make(
     integration: Flag.Boolean('integration').pipe(Flag.withDefault(false)),
     manifest: Flag.String('manifest').pipe(
       Flag.withDescription(
-        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts',
+        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts and owner contract versions',
       ),
       Flag.optional,
     ),
