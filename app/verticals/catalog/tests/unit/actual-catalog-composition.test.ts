@@ -1,14 +1,17 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { fileURLToPath } from 'node:url';
 import { resolveUiKitShare, UI_KIT_PACKAGE } from '../../../../module-federation.shared.ts';
-import { Effect, Layer, Stream } from 'effect';
+import { Effect, Layer, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  CatalogSourceDeliveryUnitSchema,
   catalogSourceObservationProcess,
   deriveActualCatalogCompositionSnapshot,
 } from '../support/actual-catalog-composition.fixture.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
+import topology from '../../../../topology/reference-topology.json' with { type: 'json' };
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })(
   'native Catalog observation process',
@@ -37,6 +40,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
       'derives the complete owner composition from genuine source declarations',
       () =>
         Effect.gen(function* completeSourceComposition() {
+          const owner = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({
+              deliveryUnit: CatalogSourceDeliveryUnitSchema,
+            }),
+          )(topology.verticals.find(({ id }) => id === ultramodernDeliveryUnit.appId));
+          const sourceIdentity = resolveUltramodernReleaseIdentity({
+            generationBuildMarker: owner.deliveryUnit.buildMarker,
+            unitId: owner.deliveryUnit.unitId,
+            workspaceRoot: fileURLToPath(new URL('../../../../', import.meta.url)),
+          });
           const snapshot = yield* deriveActualCatalogCompositionSnapshot(
             fileURLToPath(new URL('../../../../', import.meta.url)),
           );
@@ -45,7 +58,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
           );
           expect(catalog?.deployment).toEqual({
             appId: ultramodernDeliveryUnit.appId,
-            buildMarker: ultramodernDeliveryUnit.buildMarker,
+            buildMarker: sourceIdentity.buildMarker,
           });
           expect(catalog?.contractDocument).toContain('commerce.catalog');
           expect(snapshot.composition.shell.sharedSingletons.length).toBeGreaterThan(0);

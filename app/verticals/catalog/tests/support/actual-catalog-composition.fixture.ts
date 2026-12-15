@@ -1,5 +1,6 @@
 import { ActiveApplicationCompositionSnapshotSchema, OntosModuleDeploymentContractSchema } from '@app/core-runtime';
 import { NodeHttpServer } from '@effect/platform-node';
+import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { Config, Context, Effect, FileSystem, Layer, Schema, Stream } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -11,6 +12,11 @@ class ActualCatalogCompositionUnavailable extends Schema.TaggedError<ActualCatal
   { cause: Schema.optionalKey(Schema.Defect()), stage: Schema.String },
 ) {}
 const unavailable = (stage: string, cause?: unknown) => new ActualCatalogCompositionUnavailable({ cause, stage });
+const DeliveryUnitIdSchema = Schema.String.pipe(Schema.brand('DeliveryUnitId'));
+export const CatalogSourceDeliveryUnitSchema = Schema.Struct({
+  buildMarker: Schema.String,
+  unitId: DeliveryUnitIdSchema,
+});
 /** Stream source to Node so full owner contracts never become an OS-limited argv entry. */
 export const catalogSourceObservationProcess = (
   program: string,
@@ -102,7 +108,11 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
       Schema.Struct({
         shell: Schema.Struct({ moduleFederation: boundarySchema }),
         verticals: Schema.Array(
-          Schema.Struct({ id: Schema.String, moduleFederation: Schema.optionalKey(boundarySchema) }),
+          Schema.Struct({
+            deliveryUnit: CatalogSourceDeliveryUnitSchema,
+            id: Schema.String,
+            moduleFederation: Schema.optionalKey(boundarySchema),
+          }),
         ),
       }),
     ),
@@ -112,6 +122,17 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
   if (owners.length !== 1 || owner?.moduleFederation === undefined) {
     return yield* unavailable('owner-component');
   }
+  // Source declarations have a release identity bound to a clean Git revision. The uncompiled
+  // generated owner artifact carries its workspace generation marker, not that release marker.
+  const ownerSourceIdentity = yield* Effect.try({
+    catch: (cause) => unavailable('owner-source-identity', cause),
+    try: () =>
+      resolveUltramodernReleaseIdentity({
+        generationBuildMarker: owner.deliveryUnit.buildMarker,
+        unitId: owner.deliveryUnit.unitId,
+        workspaceRoot: appRoot,
+      }),
+  });
   // Same declared exposure extraction as the existing module-contract emitter; no component function is serialized.
   const configuration = yield* fs.readFileString(`${appRoot}/verticals/catalog/module-federation.config.ts`);
   const exposurePattern =
@@ -255,10 +276,10 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
   const selected = snapshot.composition.modules.find(({ moduleId }) => moduleId === contract.manifest.module.id);
   if (
     selected?.deployment.appId !== ultramodernDeliveryUnit.appId ||
-    selected.deployment.buildMarker !== ultramodernDeliveryUnit.buildMarker ||
+    selected.deployment.buildMarker !== ownerSourceIdentity.buildMarker ||
     selected.contractDocument !== contractDocument
   ) {
-    return yield* unavailable('same-running-owner-identity');
+    return yield* unavailable('same-source-owner-identity');
   }
   return snapshot;
 });
