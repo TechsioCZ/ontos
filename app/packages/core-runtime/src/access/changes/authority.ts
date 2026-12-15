@@ -255,17 +255,6 @@ export const configureBasisFor = (
   at: Date,
 ): AccessConfigureBasis | undefined => bases.find((basis) => basisCoversKey(basis, scope, capabilityKey, at));
 
-/** The delegation a basis relies on, or undefined when that delegation has lapsed (D10). */
-export const liveDelegation = (basis: AccessConfigureBasis, at: Date): Delegation | null =>
-  Match.value(basis).pipe(
-    Match.tags({
-      DelegatedManager: ({ delegation }) => (delegationIsLive(delegation, at) ? delegation : null),
-      Owner: () => null,
-      ScopeAdmin: () => null,
-    }),
-    Match.exhaustive,
-  );
-
 /** A role lives in exactly one context: tenant-wide, or one legal entity (O7). */
 export const roleInScope = (scope: AccessScope, role: Role): boolean =>
   Match.value(scope).pipe(
