@@ -150,6 +150,18 @@ const filtersOf = Effect.fnUntraced(function* filtersOf(
 /** No explicit term list: only positive buckets from Core's lifted, coherent paths are eligible. The
  * count order must not depend on database row order: it also enters the continuation fingerprint. */
 const countsOf = (facets: ReadonlyMap<string, LaneFacet>): DiscoveryListingTerms['counts'] => {
+  // The lane has one key per role, but the storefront has only one key per definition.
+  // Even identical buckets cannot tell a caller which role a selection would filter.
+  const definitions = new Set<string>();
+  for (const { key } of facets.values()) {
+    if ('definitionRef' in key) {
+      const { resourceId } = key.definitionRef;
+      if (definitions.has(resourceId)) {
+        return unavailableCounts;
+      }
+      definitions.add(resourceId);
+    }
+  }
   const ordered = [...facets].toSorted(
     ([a, left], [b, right]) => left.order - right.order || compareCoreSearchText(a, b),
   );
@@ -198,8 +210,9 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
     filters: yield* filtersOf(filters, facets, policy.scope.tenantId),
     metricFilters: [],
   };
-  const facetValues = count
-    ? [...facets.values()].flatMap(({ key, values }) => [...values.values()].map((value) => ({ key, value })))
-    : [];
+  const facetValues =
+    count && listingTerms.counts !== unavailableCounts
+      ? [...facets.values()].flatMap(({ key, values }) => [...values.values()].map((value) => ({ key, value })))
+      : [];
   return { facetValues, listingTerms, scopeId: basis.scopeId };
 });

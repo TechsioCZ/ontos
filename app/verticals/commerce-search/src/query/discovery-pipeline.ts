@@ -48,7 +48,7 @@ import { CursorKeyring } from './cursor-keyring.ts';
 import { DiscoveryReadStores } from './lane-store.ts';
 import type { ReadLaneFacets, resolveLaneListing } from './listing-facets.ts';
 import type { ActiveCursorKeyring } from './cursor-keyring.ts';
-import { openDiscoveryCursor, sealDiscoveryCursor } from './cursor.ts';
+import { authenticateDiscoveryCursor, sealDiscoveryCursor } from './cursor.ts';
 import type { CursorBindingInput } from './cursor.ts';
 import { RestartRequired } from './errors.ts';
 import { planLexical } from './lexical-plan.ts';
@@ -519,6 +519,7 @@ const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
   proof: VerifiedDiscoveryRelease,
   page: CoreSearchStructuredPage,
   binding: CursorBindingInput,
+  requestDigest: string,
   keyring: Option.Option<ActiveCursorKeyring>,
   unavailable: (cause?: unknown) => ReturnType<typeof queryUnavailable>,
 ) {
@@ -526,7 +527,7 @@ const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
   const validUntil = earlier(earlier(lane.validUntil, proof.validUntil), lane.releaseDeadline ?? lane.validUntil);
   return cursor === undefined || Option.isNone(keyring)
     ? undefined
-    : yield* sealDiscoveryCursor({ binding, cursor, validUntil }).pipe(
+    : yield* sealDiscoveryCursor({ binding, cursor, requestDigest, validUntil }).pipe(
         Effect.provideContext(Context.make(CursorKeyring, keyring.value)),
         Effect.catch(unavailable),
       );
@@ -908,41 +909,15 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   ).pipe(Effect.catchTag('QueryUnsupported', unavailable));
   const stores = yield* DiscoveryReadStores;
   const [lexicalPlan, store] = yield* Effect.all([lexical, stores.forLane(structured)], { concurrency: 1 });
-  const { facetValues, scopeId, terms } = yield* resolveBoundTerms(
-    initialTerms,
-    store.readFacetDictionary,
-    unit,
-    identity,
-    context,
-  );
   const configGeneration = String(configuration.generation);
   const { lexiconRevision } = configuration;
   const sealDigest = coreSearchStableDigest({ seal: seal.digest, sealRevision: String(lane.sealRevision) });
-  const plan: BuildCoreQueryInput = {
-    ...terms,
-    binding: { configGeneration, laneId: lane.laneId, lexiconRevision, sealDigest },
-    group,
-    include,
-    intent,
-    lexicalPlan,
-    merchandising: configuration.merchandising,
-    now: DateTime.toUtc(readAt),
-    pageSize,
-    policy: { options: configuration.options, scope: configuration.scope },
-    profileFingerprint: lane.profileFingerprint,
-    unit,
-  };
-  const request = yield* buildCoreQuery(plan);
-  if (request.pageSize > 24) {
-    return yield* invalidCoreQuery();
-  }
   const { cursor: token, ...canonicalIntent } = emitContinuation ? intent : { ...intent, cursor: null };
-  const requestDigest = coreSearchStableDigest(request);
   const binding = (
     basis: Pick<CoreSearchStructuredPageBasis, 'activeRevision' | 'invalidationRevision'>,
   ): CursorBindingInput => ({
     group: 'product',
-    intent: { intentDigest: coreSearchStableDigest(canonicalIntent), requestDigest },
+    intent: { intentDigest: coreSearchStableDigest(canonicalIntent) },
     laneId: lane.laneId,
     languageTag: guest.languageTag,
     operation: cursorOperation[intent.kind],
@@ -968,21 +943,49 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   });
   const keyring = emitContinuation ? yield* Effect.serviceOption(CursorKeyring) : Option.none();
   const continuation = Predicate.isNotNullish(token);
-  const after = yield* continuation
+  // A replacement may no longer list the selected value. Authenticate before consulting its dictionary.
+  const open = yield* continuation
     ? Effect.gen(function* openContinuation() {
         if (Option.isNone(keyring)) {
           return yield* new RestartRequired();
         }
         const projection = yield* CoreSearchProjectionStore;
         const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
-        return yield* openDiscoveryCursor({ binding: binding(generation), token }).pipe(
+        return yield* authenticateDiscoveryCursor({ binding: binding(generation), token }).pipe(
           Effect.provideContext(Context.make(CursorKeyring, keyring.value)),
         );
       })
     : Effect.void;
+  const { facetValues, scopeId, terms } = yield* resolveBoundTerms(
+    initialTerms,
+    store.readFacetDictionary,
+    unit,
+    identity,
+    context,
+  );
+  const plan: BuildCoreQueryInput = {
+    ...terms,
+    binding: { configGeneration, laneId: lane.laneId, lexiconRevision, sealDigest },
+    group,
+    include,
+    intent,
+    lexicalPlan,
+    merchandising: configuration.merchandising,
+    now: DateTime.toUtc(readAt),
+    pageSize,
+    policy: { options: configuration.options, scope: configuration.scope },
+    profileFingerprint: lane.profileFingerprint,
+    unit,
+  };
+  const request = yield* buildCoreQuery(plan);
+  if (request.pageSize > 24) {
+    return yield* invalidCoreQuery();
+  }
+  const requestDigest = coreSearchStableDigest(request);
+  const pageRequest = open === undefined ? request : { ...request, after: yield* open(requestDigest) };
   const completeInput = yield* bindCompleteInput(plan, request, scope);
   const slots = request.lexical?.request.slots ?? [];
-  const page = yield* store.queryPage(after === undefined ? request : { ...request, after }, scope).pipe(
+  const page = yield* store.queryPage(pageRequest, scope).pipe(
     Effect.catchTags({
       CoreSearchProjectionInvalid: () =>
         continuation ? Effect.fail(new RestartRequired()) : Effect.fail(invalidCoreQuery()),
@@ -1018,7 +1021,15 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   );
   const next =
     proof.rejectedProductRefs === undefined
-      ? yield* releaseContinuation(discovery, proof, released.page, binding(released.page.basis), keyring, unavailable)
+      ? yield* releaseContinuation(
+          discovery,
+          proof,
+          released.page,
+          binding(released.page.basis),
+          requestDigest,
+          keyring,
+          unavailable,
+        )
       : undefined;
   if (!proof.allowsReleaseAt(yield* DateTime.now)) {
     return yield* unavailable();

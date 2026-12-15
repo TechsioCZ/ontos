@@ -27,8 +27,10 @@ import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
+import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { runStorefrontProductSearch } from '../../src/api/storefront-product-search.read.ts';
 import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { BUSINESS_DEFAULTS_VERSION } from '../../src/configuration/policy/defaults.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { decodeLaneWork, resolveLaneDescriptor } from '../../src/projection/lane-build/descriptor.ts';
@@ -115,7 +117,17 @@ const variants = (productRef: ReturnType<typeof catalogRef<'product'>>, index: n
       },
     ],
     codes: [],
-    effectiveValues: [],
+    effectiveValues: [
+      {
+        definitionRef: colorAxis,
+        definitionRevision: 1,
+        scope: 'B2C_GUEST_DISCOVERY',
+        sourceLevel: 'VARIANT',
+        sourceRevision: 1,
+        uses: ['FACET'],
+        value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: red.text },
+      },
+    ],
     identityUses: ['DISPLAY'],
     lifecycle: 'ACTIVE',
     packages: [],
@@ -171,10 +183,20 @@ const catalogRow = (categoryRef: (typeof categories)[number], index: number, wit
   };
 };
 
-const buildIndex = Effect.fnUntraced(function* buildIndex(legacy: boolean, withAxes: boolean) {
+const emptySection = { layers: [], schemaVersion: 1 } as const;
+const buildIndex = Effect.fnUntraced(function* buildIndex(
+  legacy: boolean,
+  withAxes: boolean,
+  patch?: SearchOptionsPatch,
+) {
+  const options =
+    patch === undefined ? emptySection : ({ layers: [{ kind: 'TENANT', options: patch }], schemaVersion: 1 } as const);
   const work = yield* decodeLaneWork({
-    activeGeneration: 0,
-    configuration: null,
+    activeGeneration: Number(patch !== undefined),
+    configuration:
+      patch === undefined
+        ? null
+        : { businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION, options, revisionId: 'options' },
     slices: [
       {
         lanes: [],
@@ -278,7 +300,7 @@ const buildIndex = Effect.fnUntraced(function* buildIndex(legacy: boolean, withA
     worker,
   );
   const publication = yield* memory.projectionStore.readGeneration(unit, scope);
-  return { descriptor, memory, publication, unit, worker };
+  return { descriptor, memory, options, publication, unit, worker };
 });
 
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
@@ -289,17 +311,19 @@ const keyring = cursorKeyringLayer({
 const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline({
   catchingUp = false,
   legacy = false,
+  patch,
   withAxes = false,
 }: {
   readonly catchingUp?: boolean;
   readonly legacy?: boolean;
+  readonly patch?: SearchOptionsPatch;
   readonly withAxes?: boolean;
 } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
   const until = DateTime.add(now, { minutes: 1 });
-  const index = yield* buildIndex(legacy, withAxes).pipe(Effect.provide(CommerceSearchCapabilitiesLive));
-  const { descriptor, memory, publication } = index;
+  const index = yield* buildIndex(legacy, withAxes, patch).pipe(Effect.provide(CommerceSearchCapabilitiesLive));
+  const { descriptor, memory, options, publication } = index;
   const guest = yield* Schema.decodeUnknownEffect(
     GuestStorefrontDiscoveryContextSchema,
     strict,
@@ -355,11 +379,16 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline({
     operationAt: now,
     services: () => ({
       configuration: {
-        loadActive: () => Effect.succeed(Option.none()),
-        loadHead: () => Effect.succeed({ activeGeneration: 0 }),
+        loadActive: () =>
+          Effect.succeed(
+            patch === undefined
+              ? Option.none()
+              : Option.some({ generation: descriptor.configurationGeneration, revisionId: 'options' }),
+          ),
+        loadHead: () => Effect.succeed({ activeGeneration: descriptor.configurationGeneration }),
         loadRetirements: () => Effect.succeed([]),
-        loadRevision: () => Effect.die('No active revision'),
-        loadSections: () => Effect.die('No active revision'),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () => Effect.succeed({ lexicon: emptySection, merchandising: emptySection, options }),
       },
       directory: {
         lookup: () =>
@@ -463,6 +492,33 @@ describe('storefront listing facets and filters', () => {
     Effect.gen(function* hiddenBrandFilter() {
       const pipeline = yield* storefrontPipeline();
       const filters = { brands: [catalogRef('brand', '9')] };
+      const failure = yield* Effect.flip(pipeline.read({ ...tableQuery, filters }));
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
+  it.effect('keeps Products but refuses ambiguous facets and filters when an axis is also descriptive', () =>
+    Effect.gen(function* ambiguousFacetRoles() {
+      const pipeline = yield* storefrontPipeline({
+        patch: {
+          facetSelections: [
+            { enabled: true, key: { definitionRef: colorAxis, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
+          ],
+        },
+        withAxes: true,
+      });
+      const listing = { ...tableQuery, facets: 'include' } as const;
+      const { result } = yield* pipeline.read(listing);
+      expect(result).toMatchObject({
+        facets: { state: 'unavailable' },
+        products: { hits: [expect.anything(), expect.anything()], total: { value: 2 } },
+        state: 'results',
+      });
+      expect(result).not.toHaveProperty('facets.groups');
+      // The second Product has only red in both roles. Equal counts still cannot identify the role.
+      const selected = yield* pipeline.read({ ...listing, filters: { categories: [categories[1]] } });
+      expect(selected.result).toMatchObject({ facets: { state: 'unavailable' }, products: { total: { value: 1 } } });
+      const filters = { attributes: [{ definitionRef: colorAxis, values: [red] }] };
       const failure = yield* Effect.flip(pipeline.read({ ...tableQuery, filters }));
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
     }),
