@@ -14,6 +14,8 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import { discoveryMaximumPolicyRevision, maximumPolicyCaseCount } from './commerce-search-discovery-maximum.mts';
+import type { DiscoveryMaximumPolicyProof } from './commerce-search-discovery-maximum.mts';
 import { discoveryFieldsetRevision } from './commerce-search-discovery-fieldset.mts';
 import type { DiscoveryFieldsetProof } from './commerce-search-discovery-fieldset.mts';
 import { isDiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
@@ -150,6 +152,7 @@ export const facetRelevanceScenarioKey = 'commerce/#1708/H5-R06/d24/NATIVE_COMPO
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
+export const maximumScenarioKey = 'commerce/#1708/H5-F05/d24/NATIVE_COMPOSITION';
 export const readAuditScenarioKey = 'commerce/#1709/H6-01/native-sinks/NATIVE_COMPOSITION';
 export const diagnosticsScenarioKey = 'commerce/#1709/H6-04/native-sinks/NATIVE_COMPOSITION';
 export const rebuildScenarioKey = 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION';
@@ -192,6 +195,7 @@ const scenarios = {
   inventory: { ...outcomes, key: inventoryScenarioKey },
   localeChanged: { ...isolation, key: localeChangedScenarioKey },
   loss: { ...correctness, key: lossScenarioKey },
+  maximum: { ...correctness, key: maximumScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
   order: { ...outcomes, key: orderScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
@@ -325,6 +329,7 @@ type DiscoveryJourney = TenantObservation &
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
     readonly lexicalProof: DiscoveryLexicalProof;
+    readonly maximumPolicyProof: DiscoveryMaximumPolicyProof;
     readonly omissionProof: DiscoveryOmissionProof;
     readonly orderProof: DiscoveryOrderProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
@@ -455,6 +460,12 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
           | { readonly scenario: 'configuredMembership' }
           | { readonly scenario: 'defaultMembership' }
         ))
+    | (RelevanceObservation &
+        BrowseObservation &
+        DualMatchObservation &
+        Pick<DiscoveryJourney, 'composition' | 'groupsProof' | 'tenants' | 'questionsProof' | 'maximumPolicyProof'> & {
+          readonly scenario: 'maximum';
+        })
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | (InventoryObservation & { readonly scenario: 'inventory' })
@@ -530,6 +541,10 @@ const tenantLabels = [
   'sharedApp',
 ];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
+  [
+    'maximum',
+    [...subtreeLabels, 'redVariant', 'redSku', 'gtinVariant', 'variantGtin', 'maximumPolicy', 'restoredDefaults'],
+  ],
   ['readAudit', ['guestTitle', 'guestSku', 'edgeRecords', 'noSearchHistory']],
   ['diagnostics', ['authorizedOperator', 'deniedOperator', 'czechLane', 'englishLane']],
   ['rebuild', ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff']],
@@ -674,6 +689,9 @@ const usesCompatibilityProof = (input: DiscoveryAnswers) =>
   input.scenario === 'facetRelevance' ||
   input.scenario === 'retry';
 
+const usesCursorProof = (input: DiscoveryAnswers) =>
+  input.scenario === 'cursor' || input.scenario === 'revoked' || input.scenario === 'order';
+
 const fieldsetConfiguration = (input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' }>) => {
   const first = discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision);
   const second = discoveryFieldsetRevision(input.fieldsetProof, input);
@@ -684,6 +702,9 @@ const isMembershipAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership';
 
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
+  if (input.scenario === 'maximum') {
+    return discoveryMaximumPolicyRevision(input.maximumPolicyProof, input);
+  }
   if (input.scenario === 'fieldset') {
     return fieldsetConfiguration(input);
   }
@@ -704,9 +725,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     input.scenario === 'unavailable' ||
     input.scenario === 'policyIsolation' ||
     input.scenario === 'detail' ||
-    input.scenario === 'cursor' ||
-    input.scenario === 'revoked' ||
-    input.scenario === 'order' ||
+    usesCursorProof(input) ||
     input.scenario === 'partialOmission' ||
     input.scenario === 'allOmitted' ||
     usesCompatibilityProof(input) ||
@@ -1139,6 +1158,12 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
     }
     return { caseCount: 6, observations: {} };
   }
+  if (input.scenario === 'maximum') {
+    if (discoveryMaximumPolicyRevision(input.maximumPolicyProof, input) === null) {
+      return yield* rejected();
+    }
+    return { caseCount: maximumPolicyCaseCount, observations: {} };
+  }
   if (input.scenario === 'defaultGroups' || input.scenario === 'groups') {
     // Defaults: all three queries on both routes. Current opens: two queries on both, two GETs and one refusal.
     return { caseCount: input.scenario === 'defaultGroups' ? 6 : 7, observations: {} };
@@ -1377,6 +1402,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+    [{ scenario: 'maximum' }, 'maximum-manifest.json', 'h5-f05.jsonl'],
     [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
     [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
     [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],

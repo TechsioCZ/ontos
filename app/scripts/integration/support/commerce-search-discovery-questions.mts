@@ -139,6 +139,7 @@ const cases = [
       ({ answer: 'variantGtin', category: null, group: 'relevance', query: discoveryVariantGtin, route }) as const,
   ),
 ];
+export const discoveryQuestionCaseCount = cases.length;
 type Question = (typeof cases)[number];
 const count = (group: Question['group']) => cases.filter((question) => question.group === group).length;
 export const discoveryQuestionCounts = Object.freeze({

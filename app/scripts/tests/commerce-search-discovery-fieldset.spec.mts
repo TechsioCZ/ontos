@@ -49,7 +49,15 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
   const bodies = [
     {
       expectedDraftVersion: 0,
-      options: [{ ...target, options: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } }],
+      options: [
+        {
+          ...target,
+          options: {
+            fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
+            priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+          },
+        },
+      ],
       target,
     },
     { expectedGeneration: 0, revisionId, target },

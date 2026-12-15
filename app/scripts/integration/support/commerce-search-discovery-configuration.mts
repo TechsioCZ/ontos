@@ -20,7 +20,7 @@ import { executeValidateSearchConfigurationWithAuthorization } from '../../../ve
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import { expectDiscoveryBlockedActivation, runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
-interface DiscoveryConfigurationAccess {
+export interface DiscoveryConfigurationAccess {
   readonly compositionRevision: string;
   readonly groupsProof: DiscoveryGroupsProof;
   readonly ownerBaseUrl: (appId: 'commerce-search') => string | URL;
@@ -50,20 +50,8 @@ export const discoveryContentFieldRevision = (
 
 const ConfigurationProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryConfigurationProof'));
 export type DiscoveryConfigurationProof = typeof ConfigurationProof.Type;
-const receipts = new WeakMap<
-  object,
-  {
-    readonly compositionRevision: string;
-    readonly groupsProof: DiscoveryGroupsProof;
-    readonly optionsRevisionId: string;
-    readonly revision: string;
-    readonly revisionId: string;
-    readonly storefrontAppId: string;
-    readonly tenantId: string;
-    readonly validationId: string;
-  }
->();
-
+type Receipt = ContentScope & Prior & { readonly groupsProof: DiscoveryGroupsProof; readonly revision: string };
+const receipts = new WeakMap<object, Receipt>();
 export const isDiscoveryActivationFor = (proof: DiscoveryConfigurationProof, groupsProof: DiscoveryGroupsProof) => {
   const receipt = receipts.get(proof);
   return receipt !== undefined && receipt.groupsProof === groupsProof;
@@ -100,22 +88,54 @@ const productsOnly = {
   priceAvailabilityPolicy: 'PRODUCT_LEVEL',
   variantPolicy: 'BROAD_PRODUCT',
 } as const;
-const initialOptions = {
-  contentField: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] },
+// Listing price is not installed. Restore the lexical defaults without requiring price metrics.
+const lexicalDefaults = {
+  autocompleteEnabled: true,
+  autocompleteLimits: { categories: 2, content: 2, products: 5 },
+  classWeights: { A: 1000, B: 400, C: 200, D: 100 },
+  fullSearch: { categories: true, content: true, products: true },
+  morphologyEnabled: true,
+  priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+  semanticEnabled: false,
+  synonymsEnabled: true,
+  tierOrder: ['exact_title', 'direct', 'morphology', 'synonym', 'typo', 'historical_code', 'semantic_only'],
+  typoBudgets: { long: 2, medium: 1 },
+  typoEnabled: true,
+  variantPolicy: 'STRICT_COMPATIBILITY',
+  wordPrefixEnabled: true,
+} as const;
+const policies = {
+  contentField: {
+    fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
+    priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+  },
+  defaults: lexicalDefaults,
+  maximum: {
+    ...lexicalDefaults,
+    autocompleteLimits: { categories: 2, content: 2, products: 24 },
+    classWeights: { A: 1000, B: 1000, C: 1000, D: 1000 },
+    variantPolicy: 'BROAD_PRODUCT',
+  },
   productsOnly,
 } as const;
+const generations = { contentField: 0, defaults: 1, maximum: 0, private: 3, productsOnly: 2 } as const;
+interface Prior {
+  readonly activationId: string;
+  readonly optionsRevisionId: string;
+  readonly revisionId: string;
+  readonly validationId: string;
+}
+type ReadyDraft =
+  | { readonly policy: 'contentField' | 'maximum'; readonly prior?: never }
+  | { readonly policy: 'defaults' | 'productsOnly'; readonly prior: Prior };
 const publish = 'activate-storefront-search-configuration';
 const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   input: ActivationAccess,
   draft:
-    | { readonly generation: 0; readonly policy: keyof typeof initialOptions }
-    | {
-        readonly definitionRef: AttributeDefinitionRef;
-        readonly generation: 1;
-        readonly priorRevisions: readonly string[];
-      },
+    | ReadyDraft
+    | { readonly definitionRef: AttributeDefinitionRef; readonly policy: 'private'; readonly prior: Prior },
 ) {
-  const { generation } = draft;
+  const generation = generations[draft.policy];
   const tenantId = yield* Schema.decodeUnknownEffect(StorefrontRegistryTenantIdSchema)(input.tenantId);
   const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
   const target = { kind: 'STOREFRONT', storefrontAppId } as const;
@@ -131,7 +151,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       { baseUrl, compositionRevision, idempotencyKey: randomUUID() },
     ] as const;
   });
-  const expectedDraftVersion = generation === 0 ? 0 : 2;
+  const expectedDraftVersion = draft.policy === 'private' ? 4 : generation;
   const save = 'save-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
@@ -143,9 +163,8 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
           {
             ...target,
             options:
-              draft.generation === 0
-                ? initialOptions[draft.policy]
-                : {
+              draft.policy === 'private'
+                ? {
                     ...productsOnly,
                     fields: [
                       {
@@ -155,7 +174,8 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
                         weightClass: 'C',
                       },
                     ],
-                  },
+                  }
+                : policies[draft.policy],
           },
         ],
         target,
@@ -165,12 +185,13 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   );
   if (
     saved.draftVersion !== expectedDraftVersion + 1 ||
-    (draft.generation === 1 && draft.priorRevisions.includes(saved.revisionId))
+    draft.prior?.revisionId === saved.revisionId ||
+    draft.prior?.optionsRevisionId === saved.revisionId
   ) {
     return yield* unexpected(save);
   }
   let { revisionId } = saved;
-  if (draft.generation === 0 && draft.policy === 'productsOnly') {
+  if (draft.policy === 'productsOnly') {
     const lexicon = 'save-search-lexicon-draft';
     const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)([
       {
@@ -215,7 +236,11 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
         ...(yield* credentials(lexicon)),
       ),
     );
-    if (edited.draftVersion !== 2 || edited.revisionId === saved.revisionId) {
+    if (
+      edited.draftVersion !== saved.draftVersion + 1 ||
+      edited.revisionId === draft.prior.revisionId ||
+      edited.revisionId === saved.revisionId
+    ) {
       return yield* unexpected(lexicon);
     }
     ({ revisionId } = edited);
@@ -229,7 +254,11 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
       ...(yield* credentials(validate)),
     ),
   );
-  if (validation.observedGeneration !== generation || validation.revisionId !== revisionId) {
+  if (
+    validation.validationId === draft.prior?.validationId ||
+    validation.observedGeneration !== generation ||
+    validation.revisionId !== revisionId
+  ) {
     return yield* unexpected(validate);
   }
   const invoke = Effect.fnUntraced(function* invoke() {
@@ -253,12 +282,9 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   };
 });
 
-const activateInitial = Effect.fnUntraced(function* activateInitial(
-  input: ActivationAccess,
-  policy: keyof typeof initialOptions,
-) {
+const activateReady = Effect.fnUntraced(function* activateReady(input: ActivationAccess, draft: ReadyDraft) {
   const { compositionRevision, invoke, optionsRevisionId, revisionId, storefrontAppId, tenantId, validation } =
-    yield* prepareDraft(input, { generation: 0, policy });
+    yield* prepareDraft(input, draft);
   if (validation.outcome !== 'READY') {
     return yield* unexpected(validate);
   }
@@ -267,7 +293,11 @@ const activateInitial = Effect.fnUntraced(function* activateInitial(
     ActivateStorefrontSearchConfigurationResultSchema,
     invoke(),
   );
-  if (activation.generation !== 1 || activation.revisionId !== revisionId) {
+  if (
+    activation.activationId === draft.prior?.activationId ||
+    activation.generation !== generations[draft.policy] + 1 ||
+    activation.revisionId !== revisionId
+  ) {
     return yield* unexpected(publish);
   }
   // Pin the activated setting without putting owner IDs or a raw receipt in an acceptance artifact.
@@ -285,6 +315,7 @@ const activateInitial = Effect.fnUntraced(function* activateInitial(
     )
     .digest('hex');
   return {
+    activationId: activation.activationId,
     compositionRevision,
     optionsRevisionId,
     revision,
@@ -298,16 +329,76 @@ const activateInitial = Effect.fnUntraced(function* activateInitial(
 export const activateDiscoveryContentField = Effect.fn('Discovery.activateContentField')(function* activateContent(
   input: ActivationAccess,
 ) {
-  const { compositionRevision, revision, storefrontAppId, tenantId } = yield* activateInitial(input, 'contentField');
+  const { compositionRevision, revision, storefrontAppId, tenantId } = yield* activateReady(input, {
+    policy: 'contentField',
+  });
   const proof = ContentActivation.make(Object.freeze({}));
   contentReceipts.set(proof, { compositionRevision, revision, storefrontAppId, tenantId });
   return proof;
 });
 
-export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProductsOnly')(function* activate(
+const Maximum = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryMaximumActivation'));
+const Restored = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRestoredActivation'));
+export type DiscoveryMaximumActivation = typeof Maximum.Type;
+export type DiscoveryRestoredActivation = typeof Restored.Type;
+const maxima = new WeakMap<object, Receipt>();
+const restorations = new WeakMap<object, Receipt & { readonly maximumProof: DiscoveryMaximumActivation }>();
+const matches = (receipt: Receipt, groupsProof: DiscoveryGroupsProof, scope: ContentScope) =>
+  receipt.groupsProof === groupsProof &&
+  receipt.tenantId === scope.tenantId &&
+  receipt.storefrontAppId === scope.storefrontAppId &&
+  receipt.compositionRevision === scope.compositionRevision;
+
+export const discoveryMaximumRevision = (
+  maximumProof: typeof Schema.Unknown.Type,
+  restoredProof: typeof Schema.Unknown.Type,
+  groupsProof: DiscoveryGroupsProof,
+  scope: ContentScope,
+): string | null => {
+  const maximum = Schema.is(Maximum)(maximumProof) ? maxima.get(maximumProof) : undefined;
+  const restored = Schema.is(Restored)(restoredProof) ? restorations.get(restoredProof) : undefined;
+  if (
+    !maximum ||
+    !restored ||
+    restored.maximumProof !== maximumProof ||
+    !matches(maximum, groupsProof, scope) ||
+    !matches(restored, groupsProof, scope)
+  ) {
+    return null;
+  }
+  return createHash('sha256').update(maximum.revision).update(restored.revision).digest('hex');
+};
+
+export const activateDiscoveryMaximum = Effect.fn('Discovery.activateMaximum')(function* activateMaximum(
   input: DiscoveryConfigurationAccess,
 ) {
-  const receipt = yield* activateInitial(input, 'productsOnly');
+  const receipt = yield* activateReady(input, { policy: 'maximum' });
+  const proof = Maximum.make(Object.freeze({}));
+  maxima.set(proof, { ...receipt, groupsProof: input.groupsProof });
+  return proof;
+});
+
+export const restoreDiscoveryDefaults = Effect.fn('Discovery.restoreDefaults')(function* restoreDefaults(
+  input: DiscoveryConfigurationAccess & { readonly maximumProof: DiscoveryMaximumActivation },
+) {
+  const prior = maxima.get(input.maximumProof);
+  if (!prior || !matches(prior, input.groupsProof, input)) {
+    return yield* unexpected('restoration prerequisites');
+  }
+  const receipt = yield* activateReady(input, { policy: 'defaults', prior });
+  const proof = Restored.make(Object.freeze({}));
+  restorations.set(proof, { ...receipt, groupsProof: input.groupsProof, maximumProof: input.maximumProof });
+  return proof;
+});
+
+export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProductsOnly')(function* activate(
+  input: DiscoveryConfigurationAccess & { readonly restoredProof: DiscoveryRestoredActivation },
+) {
+  const prior = restorations.get(input.restoredProof);
+  if (!prior || !matches(prior, input.groupsProof, input)) {
+    return yield* unexpected('products-only prerequisites');
+  }
+  const receipt = yield* activateReady(input, { policy: 'productsOnly', prior });
   const proof = ConfigurationProof.make(Object.freeze({}));
   receipts.set(proof, { ...receipt, groupsProof: input.groupsProof });
   return proof;
@@ -346,11 +437,10 @@ export const rejectDiscoveryPrivatePolicy = Effect.fn('Discovery.rejectPrivatePo
   }
   const { invoke, validation } = yield* prepareDraft(input, {
     definitionRef,
-    generation: 1,
-    priorRevisions: [active.optionsRevisionId, active.revisionId],
+    policy: 'private',
+    prior: active,
   });
   if (
-    validation.validationId === active.validationId ||
     validation.outcome !== 'BLOCKED' ||
     validation.problems.length !== 2 ||
     validation.problems[0] !== 'CATALOG_USE_NOT_GRANTED' ||

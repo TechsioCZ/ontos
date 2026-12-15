@@ -72,6 +72,7 @@ import { interruptDiscoveryReplacement } from './commerce-search-discovery-barri
 import { runDiscoveryInterruption } from './commerce-search-discovery-interruption.mts';
 import { startDiscoveryInventory } from './commerce-search-discovery-inventory.mts';
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
+import { verifyDiscoveryMaximum } from './commerce-search-discovery-maximum.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryGuestVisibility, observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
@@ -649,7 +650,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     publication: yield* startDiscoveryPublication(access),
   });
   const gtinProof = yield* runDiscoveryPackage(gtin);
-  const questionsProof = yield* runDiscoveryQuestions({
+  const repeatQuestions = runDiscoveryQuestions({
     ...groups,
     admin,
     dualVariantId,
@@ -660,6 +661,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefrontAppId,
     tenantId,
   });
+  const questionsProof = yield* repeatQuestions;
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
   const retailProof = yield* runDiscoveryRetail({
     ...client,
@@ -693,7 +695,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefront: other.storefront,
   });
   yield* other.verify;
-  // B keeps the PAGE published. Only the searchable field changes, before either tenant opens a cursor.
+  // B keeps the PAGE published. Disable title matching before either tenant opens a cursor.
   const fieldsetProof = yield* verifyDiscoveryFieldset({
     ...client,
     activate: other.activate,
@@ -733,6 +735,21 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     });
     return [first, second] as const;
   });
+  const finishCompatibility = yield* startDiscoveryCompatibility({ ...groups, axis, groupsProof });
+  // Restore lexical defaults before issuing cursors for the later products-only transition.
+  const configuration = { ...access, groupsProof, storefrontAppId };
+  const { maximumPolicyProof, restoredProof } = yield* verifyDiscoveryMaximum({
+    ...groups,
+    axis,
+    composition: host.composition,
+    configuration,
+    dualVariantId,
+    groupsProof,
+    gtinVariantId,
+    questionsProof,
+    repeatQuestions,
+    tenants,
+  });
   const finishTenants = yield* startDiscoveryTenants({
     ...groups,
     englishProjectionRevision,
@@ -741,11 +758,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     secondBearer,
     tenants,
   });
-  const finishCompatibility = yield* startDiscoveryCompatibility({ ...groups, axis, groupsProof });
   const cursor = yield* startDiscoveryCursor({ ...groups, axis });
-  const configuration = { ...access, groupsProof, storefrontAppId };
   const finishLexical = yield* startDiscoveryLexical({ ...groups, englishProjectionRevision, groupsProof });
-  const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
+  const configurationProof = yield* activateDiscoveryProductsOnly({ ...configuration, restoredProof });
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
@@ -897,6 +912,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     limitProductIds,
     localeProof,
     lossProof,
+    maximumPolicyProof,
     omissionProof,
     orderProof,
     policyIsolationProof,

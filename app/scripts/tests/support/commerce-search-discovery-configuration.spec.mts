@@ -11,6 +11,8 @@ import {
 
 import { AttributeDefinitionRefSchema } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
 import {
+  activateDiscoveryMaximum,
+  restoreDiscoveryDefaults,
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from '../../integration/support/commerce-search-discovery-configuration.mts';
@@ -23,14 +25,38 @@ export const revisionId = randomUUID();
 export const validationId = randomUUID();
 export const privateRevisionId = randomUUID();
 export const privateValidationId = randomUUID();
+export const maximumRevisionId = randomUUID();
+export const restoredRevisionId = randomUUID();
+export const maximumValidationId = randomUUID();
+export const restoredValidationId = randomUUID();
 const replies = [
-  { draftVersion: 1, revisionId: optionsRevisionId },
-  { draftVersion: 2, revisionId },
-  { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
-  { activationId: randomUUID(), generation: 1, revisionId },
-  { draftVersion: 3, revisionId: privateRevisionId },
+  { draftVersion: 1, revisionId: maximumRevisionId },
+  {
+    observedGeneration: 0,
+    outcome: 'READY',
+    problems: [],
+    revisionId: maximumRevisionId,
+    validationId: maximumValidationId,
+    warnings: [],
+  },
+  { activationId: randomUUID(), generation: 1, revisionId: maximumRevisionId },
+  { draftVersion: 2, revisionId: restoredRevisionId },
   {
     observedGeneration: 1,
+    outcome: 'READY',
+    problems: [],
+    revisionId: restoredRevisionId,
+    validationId: restoredValidationId,
+    warnings: [],
+  },
+  { activationId: randomUUID(), generation: 2, revisionId: restoredRevisionId },
+  { draftVersion: 3, revisionId: optionsRevisionId },
+  { draftVersion: 4, revisionId },
+  { observedGeneration: 2, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
+  { activationId: randomUUID(), generation: 3, revisionId },
+  { draftVersion: 5, revisionId: privateRevisionId },
+  {
+    observedGeneration: 3,
     outcome: 'BLOCKED',
     problems: ['CATALOG_USE_NOT_GRANTED', 'PROFILE_GENERATION_REQUIRED'],
     revisionId: privateRevisionId,
@@ -64,7 +90,7 @@ const fixture = (
     const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
     calls.push({ body, headers: request.headers, url: request.url });
     const reply = replies[index];
-    const status = index === 6 ? 409 : 200;
+    const status = index === 12 ? 409 : 200;
     if (override?.at === index) {
       return Response.json(override.status === undefined ? { ...reply, ...override.patch } : override.patch, {
         status: override.status ?? status,
@@ -91,11 +117,19 @@ const fixture = (
       storefrontAppId: appId,
       tenantId,
     };
-    const configurationProof = yield* activateDiscoveryProductsOnly(access).pipe(
+    const maximumProof = yield* activateDiscoveryMaximum(access).pipe(
       Effect.provide(discoveryOwnerActionLayer),
       provideFetch,
     );
-    return { access, configurationProof, groupsProof };
+    const restoredProof = yield* restoreDiscoveryDefaults({ ...access, maximumProof }).pipe(
+      Effect.provide(discoveryOwnerActionLayer),
+      provideFetch,
+    );
+    const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, restoredProof }).pipe(
+      Effect.provide(discoveryOwnerActionLayer),
+      provideFetch,
+    );
+    return { access, configurationProof, groupsProof, maximumProof, restoredProof };
   });
   const products = ({ configurationProof, groupsProof }: Effect.Success<typeof activate>) =>
     runDiscoveryProductsOnly({ ...input, configurationProof, groupsProof }).pipe(
@@ -103,6 +137,8 @@ const fixture = (
     );
   return { activate, calls, input, products, provideFetch, tenantId };
 };
+
+export const maximumFetch = () => fixture().provideFetch;
 
 export const exerciseActivation = (projectionRevision: string) =>
   fixture(undefined, storefrontAppId, compositionRevision, projectionRevision).activate;
