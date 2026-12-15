@@ -723,4 +723,6 @@ it.live(
         expect(yield* readJournal()).toEqual(firstJournal);
       }),
     ).pipe(Effect.provide(freshNativeServices)),
+  // Cold core migration, two full Inventory CLI passes and schema verification share this deadline.
+  120_000,
 );
