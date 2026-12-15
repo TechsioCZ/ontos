@@ -38,6 +38,22 @@ import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-mo
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import type { OntosSearchGovernedResult, OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import {
+  ORDER_CODE,
+  ORDER_READ,
+  PARTY_NAME,
+  PARTY_READ,
+  PRIVATE_TERM,
+  VISIBLE_PARTY,
+  deniedParty,
+  orderEntries,
+  orders,
+  parties,
+  staffAnswers,
+  staffContracts,
+  visibleParty,
+  writeBuyers,
+} from '../fixtures/ontos-search.ts';
 import { shellTestScope } from '../support/access-decision-double.ts';
 
 /*
@@ -1417,7 +1433,11 @@ type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecis
 /** The runtime's own answer to an aborted transaction is a retryable unavailable read. */
 const unavailableRead = () => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'aborted' });
 
-const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
+const fastWorld = (
+  store: InMemoryCoreSearchStaffCorpus,
+  revision: string,
+  catalog: OntosSearchAdmissionDependencies['catalog'] = installedCatalog,
+) => {
   const evidence: StaffSearchEvidenceRow[] = [];
   const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1 };
   const access: Pick<AccessDecisionService, 'listMany'> = {
@@ -1429,7 +1449,7 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
   };
   const admission = makeOntosSearchAdmission({
     access,
-    catalog: installedCatalog,
+    catalog,
     moduleStates: allActive,
     release: ontosSearchRelease,
   });
@@ -1556,6 +1576,72 @@ it.effect('an access write is honored by the very next search: a revoked or remo
     const suggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
     expect(resultsOf(suggestions)).toEqual([]);
   }),
+);
+
+it.effect(
+  'governed discovery and typeahead rank an exact code before related Orders and forget revoked buyer names',
+  () =>
+    Effect.gen(function* governedBuyerRanking() {
+      const snapshot = yield* makeCompositionSnapshot(staffContracts);
+      const catalog = makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
+      const slots: Slots = new Map([
+        [orders.unit.moduleId, [orders]],
+        [parties.unit.moduleId, [parties]],
+      ]);
+      const store = yield* corpusOf(
+        slots,
+        [orders.unit, parties.unit],
+        [],
+        [
+          ...orderEntries(firstEntity).map((write) => ({ write, writer: orders.unit.writerModuleKey })),
+          { write: visibleParty(firstEntity), writer: parties.unit.writerModuleKey },
+        ],
+      );
+      const writer = store.writer(parties.unit.writerModuleKey);
+      yield* writeBuyers(writer, tenantWide);
+      const world = fastWorld(store, snapshot.composition.revision, catalog);
+      const grants = {
+        [ORDER_READ]: { outcome: 'ALLOWED' },
+        [PARTY_READ]: { outcome: 'ALLOWED', predicate: predicateOf(recordKeys(VISIBLE_PARTY)) },
+      } as const;
+      world.state.answers = grants;
+      const answers = (query: string) =>
+        Effect.gen(function* bothPurposes() {
+          const hints = yield* world.search({ purpose: 'suggestions', query });
+          const page = yield* world.search({ query });
+          return { hints, page };
+        });
+      const baseline = yield* answers(ORDER_CODE);
+      expect(baseline).toEqual(staffAnswers(tenantId, false));
+
+      world.state.answers = { ...grants, [PARTY_NAME]: { outcome: 'ALLOWED' } };
+      world.state.generation += 1;
+      const named = yield* answers(ORDER_CODE);
+      expect(named).toEqual(staffAnswers(tenantId, true));
+      // Same tenant, company and readable Party unit. Only the row predicate excludes this buyer.
+      expect((yield* writer.write(deniedParty(firstEntity), tenantWide)).applied).toBe(true);
+      expect(yield* answers(ORDER_CODE)).toEqual(named);
+      expect(yield* answers(PRIVATE_TERM)).toEqual({
+        hints: { suggestions: [] },
+        page: { partial: false, reports: [], results: [], total: 0 },
+      });
+
+      // Revocation keeps the list and the Orders readable. The first call back is a warm typeahead.
+      world.state.answers = grants;
+      world.state.generation += 1;
+      const settled = world.state.evidence.length;
+      expect(yield* answers(ORDER_CODE)).toEqual(baseline);
+      expect(world.state.evidence.slice(settled).map(({ resultCount }) => resultCount)).toEqual([2]);
+
+      // Control: the private term does match both the buyer and its Order once the row is admitted.
+      world.state.answers = { ...grants, [PARTY_NAME]: { outcome: 'ALLOWED' }, [PARTY_READ]: { outcome: 'ALLOWED' } };
+      world.state.generation += 1;
+      const admitted = yield* answers(PRIVATE_TERM);
+      expect(admitted.page).toMatchObject({
+        results: [{ ref: { resourceId: 'party-private' } }, { ref: { resourceId: 'order-denied-buyer' } }],
+        total: 2,
+      });
+    }),
 );
 
 it.effect('an admission decided in another company than the session saved is never kept for it', () =>
