@@ -27,17 +27,16 @@ import {
 } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import { catalogSearchMemberStatements } from './catalog-search-member-facts.ts';
-import type { CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
+import type { CatalogSearchMemberPage, CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
 import { readDiscoveryPublicProfile } from './discovery-field-authority.ts';
 
 const active = 'ACTIVE';
 const display = 'DISPLAY';
 const variantIdentity = 'VARIANT_IDENTITY';
 const packageRole = 'PACKAGE_ROLE';
-type Page = Parameters<typeof catalogSearchMemberStatements>[0];
 
 /** A Product with no members still needs an active head. Count the two populations independently of assembly. */
-const headStatement = ({ productIds, tenantId }: Page) => sql`
+const headStatement = ({ productIds, tenantId }: CatalogSearchMemberPage) => sql`
   select p.product_id as "productId", p.current_revision as revision,
     count(distinct v.variant_id) as "variantCount", count(d.package_definition_id) as "packageCount"
   from ${products} p
@@ -62,7 +61,7 @@ const GrantSchema = Schema.Struct({
 });
 
 /** Only exact member DISPLAY heads. Apply the interval at database precision before projecting to milliseconds. */
-const grantStatement = ({ asOf, productIds, tenantId }: Page) => {
+const grantStatement = ({ asOf, productIds, tenantId }: CatalogSearchMemberPage) => {
   const at = sql`${DateTime.formatIso(asOf)}::timestamptz`;
   return sql`
     select g.grant_id as "grantId", g."use", r.state, r.revision,
@@ -82,7 +81,7 @@ const grantStatement = ({ asOf, productIds, tenantId }: Page) => {
 
 export const readSelectionRows = Effect.fn('Catalog.readSearchSelectionRows')(function* readSelectionRows(
   executor: CatalogSearchBasisExecutor,
-  page: Page,
+  page: CatalogSearchMemberPage,
   basis: CatalogSearchBasis,
 ) {
   const statements = catalogSearchMemberStatements(page);

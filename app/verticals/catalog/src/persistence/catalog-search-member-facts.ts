@@ -65,7 +65,7 @@ const packageType = 'commerce.catalog.package-definition';
 const attributeDefinitionType = 'commerce.catalog.attribute-definition';
 const productUnitType = 'commerce.catalog.product-unit';
 
-interface MemberPage {
+export interface CatalogSearchMemberPage {
   readonly asOf: DateTime.Utc;
   readonly locale: string;
   readonly productIds: readonly string[];
@@ -73,7 +73,7 @@ interface MemberPage {
 }
 
 /** A fixed number of bounded statements for one already-admitted owner page. */
-export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenantId }: MemberPage) => {
+export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenantId }: CatalogSearchMemberPage) => {
   const at = sql`${DateTime.formatIso(asOf)}::timestamptz`;
   const snapshotValues = sql`snapshot.value_snapshot -> 'values'`;
   const snapshotAmount = sql`(${snapshotValues}) -> i.ordinal -> 'amount'`;
@@ -605,7 +605,7 @@ const memberFacts = (
   sets: ReadonlyMap<string, readonly ValueRow[]>,
   localeRows: readonly LocalizedRow[],
   packages: readonly PackageRow[],
-  page: MemberPage,
+  page: CatalogSearchMemberPage,
 ) => {
   if (!member.complete || member.axisRevision !== basis.revision || !validRevision(member.revision)) {
     return null;
@@ -652,7 +652,7 @@ const memberFacts = (
 };
 
 /** Private Catalog facts only. No raw fact is authority to publish a field or target. */
-export const assembleCatalogSearchMembers = (page: MemberPage, rows: CatalogSearchMemberRows) => {
+export const assembleCatalogSearchMembers = (page: CatalogSearchMemberPage, rows: CatalogSearchMemberRows) => {
   const scope = new Set(page.productIds);
   const families = [
     rows.allowances,
