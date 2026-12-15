@@ -31,6 +31,7 @@ import { DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'e
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { Statement } from 'effect/sql';
+import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -49,12 +50,14 @@ import {
 } from '../../src/persistence/catalog-search-currentness.ts';
 import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
+import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
 import { observeGuestClassificationFence } from '../../src/persistence/guest-product-classification.ts';
 import { localizedFactsReadsForScope } from '../../src/persistence/localized-facts-reads.ts';
 import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
 import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 // Runtime-role PostgreSQL proof of the Catalog build reader: every owner read runs on the scoped
 // executor of `ontos_runtime`; fixtures are written by the administrator of an isolated, schema-only
@@ -98,7 +101,9 @@ type Executor = ScopedTransactionExecutor;
 // ---------------------------------------------------------------------------------------------
 // Isolated database
 
-const setup = Effect.fn('CatalogSearchSourcePostgres.setup')(function* setup() {
+const setup = Effect.fn('CatalogSearchSourcePostgres.setup')(function* setup(
+  beforeInitialFence?: (admin: Client) => Effect.Effect<void, SqlError>,
+) {
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     mode: 'empty',
     purpose: 'implementation-1692-catalog-product-inventory',
@@ -110,10 +115,22 @@ const setup = Effect.fn('CatalogSearchSourcePostgres.setup')(function* setup() {
       Effect.provideService(Reactivity.Reactivity, reactivity),
     );
   const admin = yield* connect(isolated.connections.admin.connectionString);
-  const statements = readMigrationFiles(migrations)
-    .flatMap(({ sql: migration }) => migration)
-    .filter((statement) => statement.trim().length > 0);
-  yield* admin.withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), inOrder));
+  const files = readMigrationFiles(migrations);
+  const migrate = (batch: typeof files) => {
+    const statements = batch
+      .flatMap(({ sql: migration }) => migration)
+      .filter((statement) => statement.trim().length > 0);
+    return admin.withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), inOrder));
+  };
+  if (beforeInitialFence !== undefined) {
+    const initial = files.findIndex(({ name }) => name.endsWith('_initial-classification-fence'));
+    if (initial === -1) {
+      return yield* Effect.die('Missing Catalog initial classification fence migration');
+    }
+    yield* migrate(files.splice(0, initial));
+    yield* beforeInitialFence(admin);
+  }
+  yield* migrate(files);
   yield* Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(admin, entry), inOrder);
   const runtimeClient = yield* connect(isolated.connections.runtime.connectionString);
   const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
@@ -732,6 +749,14 @@ it.live(
       expect(yield* dropsSince(beforeApproval)).toEqual([]);
 
       const subtree = [direct, descendant].toSorted();
+      const beforeRename = yield* basis;
+      const rename = admin.unsafe(
+        `update catalog.product_categories set name = 'Renamed', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, parent],
+      );
+      yield* admin.withTransaction(Effect.all([rename, bumpHierarchy], inOrder));
+      expect(yield* dropsSince(beforeRename)).toEqual(subtree);
       const beforeChild = yield* basis;
       yield* addGrant(admin, tenant, categoryGrant(child));
       expect(yield* dropsSince(beforeChild)).toEqual([descendant]);
@@ -1966,9 +1991,18 @@ it.live(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Case 11: no classification fence
+// Case 11: the first attested Product establishes a real classification fence.
 
-const readUnfenced = (effectiveAt: DateTime.Utc, product: string) => (executor: Executor) =>
+const recordCreation = (client: Client, tenant: string, product: string) =>
+  client.unsafe(
+    `insert into catalog.product_revisions
+      (tenant_id, product_id, revision, change_kind, lifecycle_state, evidence_refs, action_invocation_id, acting_principal_id)
+     select tenant_id, product_id, 1, 'CREATED', 'DRAFT', array[]::text[], created_by_action_invocation_id, created_by_principal_id
+     from catalog.products where tenant_id = $1 and product_id = $2`,
+    [tenant, product],
+  );
+
+const readClassification = (effectiveAt: DateTime.Utc, product: string) => (executor: Executor) =>
   Effect.all(
     {
       observe: classify(executor, {
@@ -1982,25 +2016,87 @@ const readUnfenced = (effectiveAt: DateTime.Utc, product: string) => (executor: 
   );
 
 it.live(
-  'answers UNAVAILABLE, never an empty classification, for a Tenant with Products and no classification fence',
+  'requires creation evidence for the initial pair, shared across sellers until the first Category write',
   () =>
     Effect.gen(function* missingFence() {
-      const { admin, principalId, runtime } = yield* setup();
+      const { admin, principalId, runtime, runtimeClient } = yield* setup();
       const tenant = yield* uuid;
       const product = yield* uuid;
       yield* addTitledProduct(admin, tenant, product, 'Unfenced product');
-      const scope = scopeFor(tenant, principalId);
-      const reads = readUnfenced(yield* DateTime.now, product);
+      const scope = { ...scopeFor(tenant, principalId), legalEntityId: yield* uuid };
+      const otherSeller = { ...scope, legalEntityId: yield* uuid };
+      const reads = readClassification(yield* DateTime.now, product);
       const unfenced = yield* inTenant(runtime, scope, reads);
       expect([answerOf(unfenced.observe), answerOf(unfenced.root)]).toEqual(['unavailable', 'unavailable']);
-      yield* addClassificationFence(admin, tenant);
+      yield* runtimeClient.withTransaction(
+        defineScope(runtimeClient, tenant).pipe(Effect.andThen(recordCreation(runtimeClient, tenant, product))),
+      );
       const fenced = yield* inTenant(runtime, scope, reads);
-      expect(publicCategories(candidateOf(pageOf(fenced.root).rows[0]).categories)).toEqual({
+      const page = pageOf(fenced.root);
+      expect(publicCategories(candidateOf(page.rows[0]).categories)).toEqual({
         ancestors: [],
         direct: [],
-        revision: { assignments: 1, hierarchy: 1 },
+        revision: { assignments: 0, hierarchy: 0 },
       });
       expect(observedOf(fenced.observe)).toMatchObject([{ facts: { directCategories: [] } }]);
+      const guest = inTenant(runtime, otherSeller, (tx) => observeGuestClassificationFence(tx, page.basis));
+      expect(yield* guest).toEqual({ classificationBasis: 'assignments:0;hierarchy:0', searchBasis: 'CURRENT' });
+
+      const creation = {
+        actionInvocationId: yield* uuid,
+        categoryId: yield* uuid,
+        name: 'First category',
+        principalId,
+        reason: 'First classification change',
+        tenantId: tenant,
+      };
+      const created = yield* inTenant(runtime, scope, (tx) =>
+        categoryPersistenceForScope(tx, scope).pipe(
+          Effect.flatMap((categories) => categories.createCategory(creation)),
+          withUnrecordedStaffWrites,
+        ),
+      );
+      expect(created).toMatchObject({ changed: true, hierarchyRevision: 1 });
+      expect(yield* guest).toEqual({ classificationBasis: 'assignments:0;hierarchy:1', searchBasis: 'STALE' });
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'backfills only attested Catalogs without Categories and leaves inconsistent or unknown Tenants unfenced',
+  () =>
+    Effect.gen(function* classificationBackfill() {
+      const [tenant, broken, unknownTenant, product, category, orphan] = yield* Effect.all([
+        uuid,
+        uuid,
+        uuid,
+        uuid,
+        uuid,
+        uuid,
+      ]);
+      const { admin, principalId, runtime } = yield* setup((client) =>
+        Effect.all(
+          [
+            addTitledProduct(client, tenant, product, 'Legacy product'),
+            recordCreation(client, tenant, product),
+            addCategory(client, broken, category, null),
+            addProduct(client, broken, orphan, active),
+            recordCreation(client, broken, orphan),
+          ],
+          inOrder,
+        ),
+      );
+      const fence = (id: string) =>
+        inTenant(runtime, scopeFor(id, principalId), (tx) => classify(tx, { _tag: 'OBSERVE_FENCE' }));
+      const migrated = yield* fence(tenant);
+      expect(answerOf(migrated)).toBe('fence observed');
+      expect(migrated).toMatchObject({ classificationBasis: 'assignments:0;hierarchy:0' });
+      expect(answerOf(yield* fence(unknownTenant))).toBe('unavailable');
+      expect(answerOf(yield* fence(broken))).toBe('unavailable');
+      const second = yield* uuid;
+      yield* addProduct(admin, broken, second, active);
+      yield* recordCreation(admin, broken, second);
+      expect(answerOf(yield* fence(broken))).toBe('unavailable');
     }).pipe(Effect.provide(services)),
   heavy,
 );
