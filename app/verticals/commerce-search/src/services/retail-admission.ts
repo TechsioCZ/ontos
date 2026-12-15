@@ -8,6 +8,7 @@ import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-
 import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { StorefrontProductSearchRequest } from '@app/commerce-search-contracts/storefront-product-search';
 import { ReadPermissionDenied } from '@app/core-runtime';
+import { readVerifiedStorefrontSearchRead } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -116,7 +117,13 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
   { call, scope }: RetailRunContext,
 ): Effect.fn.Return<RetailAdmission, RetailFailure> {
   const relay = storefrontEdgeRelay(scope);
-  if (relay === undefined || scope.authBindingId === undefined || scope.impersonatedByPrincipalId !== undefined) {
+  // A reusable search assertion is Guest-only, even on first use with a matching correlation.
+  if (
+    relay === undefined ||
+    scope.authBindingId === undefined ||
+    scope.impersonatedByPrincipalId !== undefined ||
+    readVerifiedStorefrontSearchRead(scope) !== undefined
+  ) {
     return yield* denied();
   }
   const [language] = Intl.getCanonicalLocales(languageTag);

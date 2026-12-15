@@ -6,19 +6,23 @@ import {
 import type { DiscoveryDisclosureResponse } from '@app/assortment-contracts/discovery-disclosure';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import {
+  GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
   guestDiscoveryOwner,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { trustStorefrontSearchReadPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInAnswers } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Schema } from 'effect';
+import { STOREFRONT_SEARCH_READ_TTL_SECONDS } from '@app/shared-contracts';
+import { DateTime, Effect, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
-import { retailQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryQueryCalls, retailQueryCalls } from '../../src/requirements/query-calls.ts';
+import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
 import { admitStorefrontRetail } from '../../src/services/retail-admission.ts';
 
 const epoch = 1_800_000_000_000;
@@ -42,6 +46,10 @@ const trusted = trustVerifiedGatewayPrincipalContext(client, 'a'.repeat(64), und
   appId: 'commerce-storefront-api',
   buildMarker: 'retail-test',
   principalId: id(6),
+});
+const guestScope = trustStorefrontSearchReadPrincipalContext(trusted, {
+  expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
+  jti: id(13),
 });
 const selection = { discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`, marketId: id(7) };
 const tuple = { channel: 'B2C', languageTag: 'cs-CZ', marketId: selection.marketId } as const;
@@ -137,6 +145,42 @@ const fixture = (answers: ExecutionStandInAnswers<typeof retailQueryCalls> = {})
 };
 const disclose = (response: DiscoveryDisclosureResponse) =>
   fixture({ disclosure: () => ok(response) }).admit.pipe(Effect.flatMap((admission) => admission.disclose(products)));
+
+const expectGuestScopeRefused = Effect.gen(function* refuseGuestAssertion() {
+  const { call, steps } = fixture();
+  const outcome = yield* Effect.result(admitStorefrontRetail('cs-CZ', selection, { call, scope: guestScope }));
+  expect(steps).toHaveLength(0);
+  expect(Result.isFailure(outcome) && outcome.failure).toBeInstanceOf(ReadPermissionDenied);
+});
+
+it.effect('refuses a reusable Guest assertion on first use even with the same correlation as a Retail relay', () =>
+  Effect.andThen(TestClock.setTime(epoch), expectGuestScopeRefused),
+);
+
+it.effect('refuses Retail before any owner call when Core reuses a successfully admitted Guest scope', () =>
+  Effect.gen(function* refuseWarmGuest() {
+    yield* TestClock.setTime(epoch);
+    const guest = Schema.decodeUnknownSync(Schema.toType(GuestStorefrontDiscoveryContextSchema))({
+      ...tuple,
+      evaluatedAt: at(0),
+      guestEvidence: {
+        evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, admitted.evidenceRef),
+        ownerModuleId: guestDiscoveryOwner,
+      },
+      sellingLegalEntityId,
+      storefrontAppId,
+      subject: { kind: 'GUEST', subjectRef: admitted.evidenceRef },
+      tenantId,
+    });
+    const listing = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
+      answers: { guest: () => ok({ context: guest, outcome: 'ADMITTED' }) },
+      operationAt: at(0),
+      services: () => ({}),
+    });
+    expect(yield* admitStorefrontGuest('cs-CZ', { call: listing.call, scope: guestScope })).toEqual(guest);
+    yield* Effect.andThen(TestClock.setTime(epoch + 100), expectGuestScopeRefused);
+  }),
+);
 
 it.effect(
   'admits only a signed storefront relay, binds both owner calls to one canonical tuple and rechecks every time',
