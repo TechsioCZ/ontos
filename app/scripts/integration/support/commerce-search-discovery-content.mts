@@ -168,7 +168,17 @@ const publicationActions = (access: DiscoveryContentAccess) => {
       yield* unexpected('withdraw-publication');
     }
   });
-  return { publish, saveDraft, select, withdraw };
+  const publishSelected = Effect.fnUntraced(function* publishSelected(
+    kind: 'PAGE' | 'ARTICLE',
+    title: string,
+    useKey: string,
+    internalName: string = title,
+  ) {
+    const published = yield* publish(kind, title, internalName);
+    yield* select(published, useKey);
+    return { ...published.unit, useKey };
+  });
+  return { publish, publishSelected, saveDraft, select, withdraw };
 };
 
 export interface DiscoveryPublication {
@@ -199,31 +209,25 @@ export const startDiscoveryPublication = Effect.fn('Discovery.startPublication')
   } satisfies DiscoveryPublication;
 });
 
+const guideTitle = 'Horní hrnek průvodce';
+const guideUseKey = 'discovery-mug-guide';
+
+export const seedDiscoverySecondPage = Effect.fn('Discovery.seedSecondPage')(function* seedSecondPage(
+  access: DiscoveryContentAccess,
+) {
+  return yield* publicationActions(access).publishSelected('PAGE', guideTitle, guideUseKey);
+});
+
 export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function* seedContent(
   access: DiscoveryContentAccess,
 ) {
-  const { publish, saveDraft, select: changeSelection } = publicationActions(access);
-  const select = Effect.fnUntraced(function* select(
-    kind: 'PAGE' | 'ARTICLE',
-    title: string,
-    useKey: string,
-    internalName: string = title,
-  ) {
-    const published = yield* publish(kind, title, internalName);
-    yield* changeSelection(published, useKey);
-    return { ...published.unit, useKey };
-  });
-  const page = yield* select(
-    'PAGE',
-    'Horní hrnek průvodce',
-    'discovery-mug-guide',
-    discoveryPrivateFacts.internalTitle,
-  );
+  const { publish, publishSelected, saveDraft } = publicationActions(access);
+  const page = yield* publishSelected('PAGE', guideTitle, guideUseKey, discoveryPrivateFacts.internalTitle);
   const draftRevisionId = yield* saveDraft(page, discoveryPrivateFacts.draftTitle);
-  const article = yield* select('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
+  const article = yield* publishSelected('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
   const { unit: hidden } = yield* publish('PAGE', 'Horní hrnek tajný');
   const limits = yield* Effect.all(
-    discoveryLimitCorpus.content.map(({ title, useKey }) => select('PAGE', title, useKey)),
+    discoveryLimitCorpus.content.map(({ title, useKey }) => publishSelected('PAGE', title, useKey)),
   );
   const units = [page, article, hidden, ...limits];
   for (const field of ['contentId', 'variantId', 'revisionId'] as const) {

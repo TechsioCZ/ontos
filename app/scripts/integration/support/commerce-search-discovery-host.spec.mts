@@ -38,11 +38,17 @@ import {
   seedDiscoverySecondCatalog,
 } from './commerce-search-discovery-catalog.mts';
 import {
+  activateDiscoveryContentField,
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
 import { startDiscoveryCompatibility } from './commerce-search-discovery-compatibility.mts';
-import { seedDiscoveryContent, startDiscoveryPublication } from './commerce-search-discovery-content.mts';
+import { verifyDiscoveryFieldset } from './commerce-search-discovery-fieldset.mts';
+import {
+  seedDiscoveryContent,
+  seedDiscoverySecondPage,
+  startDiscoveryPublication,
+} from './commerce-search-discovery-content.mts';
 import {
   startDiscoveryCursor,
   startDiscoveryOrder,
@@ -349,6 +355,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
   yield* initializePopulation(host);
   const { productIds, variantIds } = yield* seedDiscoverySecondCatalog(access);
+  const secondPage = yield* seedDiscoverySecondPage(access);
   const { commercialScope, marketId, suspendMarket } = yield* seedDiscoverySecondPolicy({
     ...access,
     legalEntityId,
@@ -378,6 +385,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   const cs = yield* publish(languageTag);
   const en = yield* publish(discoveryEnglish.languageTag);
   return {
+    activate: activateDiscoveryContentField({ ...access, storefrontAppId }),
     commercialScope,
     principalId: host.staffPrincipalId,
     second: {
@@ -391,6 +399,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
       tenantId,
       variantIds,
     },
+    secondPage,
     // Suspend through the owner only after the last Guest read, then fence B without retiring its slices.
     interrupt: Effect.gen(function* interrupt() {
       yield* host.grantRecoveryAccess;
@@ -684,6 +693,21 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     storefront: other.storefront,
   });
   yield* other.verify;
+  // B keeps the PAGE published. Only the searchable field changes, before either tenant opens a cursor.
+  const fieldsetProof = yield* verifyDiscoveryFieldset({
+    ...client,
+    activate: other.activate,
+    catalog,
+    composition: host.composition,
+    englishProjectionRevision,
+    groupsProof,
+    page: content.page,
+    projectionRevision,
+    secondBearer,
+    secondPage: other.secondPage,
+    tenants,
+  });
+  yield* verifyUnaffected;
   const observeGuestVisibility = Effect.gen(function* observeVisibility() {
     const first = yield* observeDiscoveryGuestVisibility({
       ...tenants.first,
@@ -861,6 +885,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     diagnosticsProof,
     dualVariantId,
     englishProjectionRevision,
+    fieldsetProof,
     groupsProof,
     gtinProof,
     gtinVariantId,

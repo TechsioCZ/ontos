@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Effect, Redacted } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  activateDiscoveryContentField,
+  discoveryContentFieldRevision,
   discoveryConfigurationRevision,
   isDiscoveryRefusedPolicyProof,
 } from '../integration/support/commerce-search-discovery-configuration.mts';
+import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 import {
   compositionRevision,
   exercise,
@@ -205,6 +209,84 @@ describe('Private discovery policy refusal', () => {
         yield* Effect.flip(run);
         expect(calls.length).toBeLessThanOrEqual(override.at === 6 ? 7 : 6);
         expect(calls.length).toBeGreaterThan(override.at);
+      }
+    }),
+  );
+});
+
+const contentScope = { compositionRevision, storefrontAppId, tenantId: randomUUID() };
+const exerciseContent = (override?: { at: number; patch: object }) => {
+  const replies = [
+    { draftVersion: 1, revisionId },
+    { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
+    { activationId: randomUUID(), generation: 1, revisionId },
+  ];
+  const calls: Request[] = [];
+  const run = activateDiscoveryContentField({
+    ...contentScope,
+    ownerBaseUrl: () => 'https://fixture.invalid',
+    signBuyer: (audience, legalEntity) =>
+      Effect.succeed(Redacted.make(`Bearer ${audience}-${String(legalEntity)}-${calls.length}`)),
+  }).pipe(
+    Effect.provide(discoveryOwnerActionLayer),
+    Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+      const index = calls.length;
+      calls.push(new Request(input, init));
+      return Promise.resolve(
+        Response.json(override?.at === index ? { ...replies[index], ...override.patch } : replies[index]),
+      );
+    }),
+  );
+  return { calls, run };
+};
+
+describe('Content title discovery configuration', () => {
+  it.effect('changes only the title field and binds the activation to one deployment and storefront', () =>
+    Effect.gen(function* verifyContent() {
+      const { calls, run } = exerciseContent();
+      const proof = yield* run;
+      expect(discoveryContentFieldRevision(proof, contentScope)).toMatch(/^[a-f0-9]{64}$/u);
+      expect(Reflect.ownKeys(proof)).toStrictEqual([]);
+      expect(discoveryContentFieldRevision({ ...proof }, contentScope)).toBeNull();
+      for (const key of Object.keys(contentScope)) {
+        expect(discoveryContentFieldRevision(proof, { ...contentScope, [key]: 'other' })).toBeNull();
+      }
+      expect(calls.map(({ url }) => new URL(url).pathname.split('/').at(-1))).toStrictEqual([
+        'save-search-configuration-draft',
+        'validate-search-configuration',
+        'activate-storefront-search-configuration',
+      ]);
+      for (const [index, request] of calls.entries()) {
+        expect(request.headers.get('authorization')).toBe(`Bearer commerce-search-false-${index}`);
+        expect(request.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
+      }
+      const bodies = yield* Effect.promise(() => Promise.all(calls.map((request) => request.json())));
+      expect(bodies).toStrictEqual([
+        {
+          expectedDraftVersion: 0,
+          options: [{ ...target, options: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } }],
+          target,
+        },
+        { expectedGeneration: 0, revisionId, target },
+        { expectedGeneration: 0, operation: { kind: 'ACTIVATE', revisionId, validationId }, storefrontAppId },
+      ]);
+    }),
+  );
+  it.effect('stops at the first stale, blocked or mismatched content receipt', () =>
+    Effect.gen(function* rejectContent() {
+      for (const [at, patch] of [
+        [0, { draftVersion: 2 }],
+        [0, { extra: true }],
+        [1, { observedGeneration: 1 }],
+        [1, { outcome: 'BLOCKED', problems: ['NO_ACTIVE_SLICE'] }],
+        [1, { revisionId: randomUUID() }],
+        [2, { generation: 2 }],
+        [2, { revisionId: randomUUID() }],
+        [2, { activationId: null }],
+      ] as const) {
+        const { calls, run } = exerciseContent({ at, patch });
+        yield* Effect.flip(run);
+        expect(calls).toHaveLength(at + 1);
       }
     }),
   );

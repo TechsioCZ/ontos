@@ -29,6 +29,25 @@ interface DiscoveryConfigurationAccess {
   readonly tenantId: string;
 }
 
+type ActivationAccess = Omit<DiscoveryConfigurationAccess, 'groupsProof'>;
+type ContentScope = Pick<ActivationAccess, 'tenantId' | 'storefrontAppId' | 'compositionRevision'>;
+const ContentActivation = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryContentFieldActivation'));
+export type DiscoveryContentFieldActivation = typeof ContentActivation.Type;
+const contentReceipts = new WeakMap<object, ContentScope & { readonly revision: string }>();
+
+export const discoveryContentFieldRevision = (
+  proof: typeof Schema.Unknown.Type,
+  scope: ContentScope,
+): string | null => {
+  const receipt = Schema.is(ContentActivation)(proof) ? contentReceipts.get(proof) : undefined;
+  return receipt !== undefined &&
+    receipt.tenantId === scope.tenantId &&
+    receipt.storefrontAppId === scope.storefrontAppId &&
+    receipt.compositionRevision === scope.compositionRevision
+    ? receipt.revision
+    : null;
+};
+
 const ConfigurationProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryConfigurationProof'));
 export type DiscoveryConfigurationProof = typeof ConfigurationProof.Type;
 const receipts = new WeakMap<
@@ -81,11 +100,15 @@ const productsOnly = {
   priceAvailabilityPolicy: 'PRODUCT_LEVEL',
   variantPolicy: 'BROAD_PRODUCT',
 } as const;
+const initialOptions = {
+  contentField: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] },
+  productsOnly,
+} as const;
 const publish = 'activate-storefront-search-configuration';
 const prepareDraft = Effect.fnUntraced(function* prepareDraft(
-  input: DiscoveryConfigurationAccess,
+  input: ActivationAccess,
   draft:
-    | { readonly generation: 0 }
+    | { readonly generation: 0; readonly policy: keyof typeof initialOptions }
     | {
         readonly definitionRef: AttributeDefinitionRef;
         readonly generation: 1;
@@ -121,7 +144,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
             ...target,
             options:
               draft.generation === 0
-                ? productsOnly
+                ? initialOptions[draft.policy]
                 : {
                     ...productsOnly,
                     fields: [
@@ -147,7 +170,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
     return yield* unexpected(save);
   }
   let { revisionId } = saved;
-  if (generation === 0) {
+  if (draft.generation === 0 && draft.policy === 'productsOnly') {
     const lexicon = 'save-search-lexicon-draft';
     const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)([
       {
@@ -230,11 +253,12 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   };
 });
 
-export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProductsOnly')(function* activate(
-  input: DiscoveryConfigurationAccess,
+const activateInitial = Effect.fnUntraced(function* activateInitial(
+  input: ActivationAccess,
+  policy: keyof typeof initialOptions,
 ) {
   const { compositionRevision, invoke, optionsRevisionId, revisionId, storefrontAppId, tenantId, validation } =
-    yield* prepareDraft(input, { generation: 0 });
+    yield* prepareDraft(input, { generation: 0, policy });
   if (validation.outcome !== 'READY') {
     return yield* unexpected(validate);
   }
@@ -246,7 +270,6 @@ export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProduc
   if (activation.generation !== 1 || activation.revisionId !== revisionId) {
     return yield* unexpected(publish);
   }
-  const proof = ConfigurationProof.make(Object.freeze({}));
   // Pin the activated setting without putting owner IDs or a raw receipt in an acceptance artifact.
   const revision = createHash('sha256')
     .update(
@@ -261,16 +284,32 @@ export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProduc
       ].join(':'),
     )
     .digest('hex');
-  receipts.set(proof, {
+  return {
     compositionRevision,
-    groupsProof: input.groupsProof,
     optionsRevisionId,
     revision,
     revisionId,
     storefrontAppId,
     tenantId,
     validationId: validation.validationId,
-  });
+  };
+});
+
+export const activateDiscoveryContentField = Effect.fn('Discovery.activateContentField')(function* activateContent(
+  input: ActivationAccess,
+) {
+  const { compositionRevision, revision, storefrontAppId, tenantId } = yield* activateInitial(input, 'contentField');
+  const proof = ContentActivation.make(Object.freeze({}));
+  contentReceipts.set(proof, { compositionRevision, revision, storefrontAppId, tenantId });
+  return proof;
+});
+
+export const activateDiscoveryProductsOnly = Effect.fn('Discovery.activateProductsOnly')(function* activate(
+  input: DiscoveryConfigurationAccess,
+) {
+  const receipt = yield* activateInitial(input, 'productsOnly');
+  const proof = ConfigurationProof.make(Object.freeze({}));
+  receipts.set(proof, { ...receipt, groupsProof: input.groupsProof });
   return proof;
 });
 

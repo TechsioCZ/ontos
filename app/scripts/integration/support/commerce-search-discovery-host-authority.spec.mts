@@ -36,7 +36,7 @@ import {
 } from './symmy-c14-customer-native-authority.mts';
 import { encodeProductComposition } from './symmy-c14-product-runtime.mts';
 
-const guestCapabilities = [
+const sharedStaffCapabilities = [
   'core.identity.managed-api-key.bind',
   'core.identity.self-api-key.bind',
   'core.identity.system-workload-enrollment.change',
@@ -60,13 +60,18 @@ const guestCapabilities = [
   'commerce.assortment.applicability-binding.create',
   'commerce.assortment.applicability-binding.customer-subject',
   'commerce.assortment.applicability-binding.policy-detail',
-];
-const capabilityKeys = [
-  ...guestCapabilities,
+  'commerce.content.content.create',
+  'commerce.content.variant.create',
+  'commerce.content.revision.save',
+  'commerce.content.publication.publish',
+  'commerce.content.selection.change',
   'commerce.search.search-configuration-draft.save',
   'commerce.search.search-configuration.validate',
-  'commerce.search.search-lexicon-draft.save',
   'commerce.search.storefront-search-configuration.activate',
+];
+const capabilityKeys = [
+  ...sharedStaffCapabilities,
+  'commerce.search.search-lexicon-draft.save',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',
   'commerce.catalog.product-type.create',
@@ -85,11 +90,6 @@ const capabilityKeys = [
   'commerce.catalog.package-definition.create',
   'commerce.catalog.package-definition.activate',
   'commerce.catalog.gtin.confirm',
-  'commerce.content.content.create',
-  'commerce.content.variant.create',
-  'commerce.content.revision.save',
-  'commerce.content.publication.publish',
-  'commerce.content.selection.change',
   'commerce.assortment.rule-revision.create',
   'commerce.content.publication.withdraw',
   'commerce.assortment.applicability-binding.replace',
@@ -223,7 +223,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     } as const;
     yield* grantTestTenantRoleAccess({
       ...roleTarget,
-      holders: [{ capabilityKeys: primary ? capabilityKeys : guestCapabilities, principalId }],
+      holders: [{ capabilityKeys: primary ? capabilityKeys : sharedStaffCapabilities, principalId }],
     });
     if (primary) {
       yield* grantTestTenantRoleAccess({

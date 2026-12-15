@@ -81,6 +81,10 @@ const samePublication = (observation: GroupObservation | undefined, catalog: Cat
   observation?.catalog.deref() === catalog && observation.projectionRevision === revision;
 export const isDiscoveryGroupsProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) =>
   Schema.is(GroupsProof)(proof) && samePublication(enabled.get(proof), catalog, revision);
+export const isDiscoveryGroupPage = (proof: DiscoveryGroupsProof, page: GroupsInput['content']['page']) => {
+  const selected = enabled.get(proof)?.corpus.publications[0];
+  return selected?.contentId === page.contentId && selected.useKey === page.useKey;
+};
 export const isDiscoveryProductsOnlyProof = (proof: typeof Schema.Unknown.Type, catalog: Catalog, revision: string) =>
   Schema.is(ProductsOnlyProof)(proof) && samePublication(productsOnly.get(proof), catalog, revision);
 

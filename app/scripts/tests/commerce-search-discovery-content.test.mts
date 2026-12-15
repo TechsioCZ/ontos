@@ -6,6 +6,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   seedDiscoveryContent,
+  seedDiscoverySecondPage,
   startDiscoveryPublication,
 } from '../integration/support/commerce-search-discovery-content.mts';
 import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
@@ -99,9 +100,34 @@ const exercise = (
   };
   const run = <A, E>(effect: Effect.Effect<A, E>) =>
     effect.pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
-  return { calls, run, seed: run(seedDiscoveryContent(access)), start: run(startDiscoveryPublication(access)) };
+  return {
+    calls,
+    run,
+    second: run(seedDiscoverySecondPage(access)),
+    seed: run(seedDiscoveryContent(access)),
+    start: run(startDiscoveryPublication(access)),
+  };
 };
 describe('Guest Czech mug Content setup', () => {
+  const secondPage = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide');
+  it.effect('publishes and selects only the second tenant guide without a successor draft', () =>
+    Effect.gen(function* secondGuide() {
+      const { calls, second } = exercise(undefined, secondPage.steps);
+      expect(yield* second).toStrictEqual(secondPage.expected);
+      expect(calls.map(({ body, url }) => ({ body, url }))).toStrictEqual(
+        secondPage.steps.map(({ action, body }) => ({
+          body,
+          url: `https://fixture.invalid/content-api/content/actions/${action}`,
+        })),
+      );
+    }),
+  );
+  it.effect('rejects a second tenant selection that does not advance publication', () =>
+    Effect.gen(function* staleSelection() {
+      const { second } = exercise({ at: 4, patch: { changePosition: 1 } }, secondPage.steps);
+      expect((yield* Effect.flip(second)).message).toContain('Discovery fixture change-selection:');
+    }),
+  );
   it.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
     Effect.gen(function* verify() {
       const { calls, seed } = exercise();

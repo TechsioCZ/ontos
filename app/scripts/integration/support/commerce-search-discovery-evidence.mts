@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { buildApplicationCompositionCatalog } from '@app/core-runtime';
 import type { ApplicationComposition } from '@app/core-runtime';
 import { Config, Effect, FileSystem, Option, Path, Schema } from 'effect';
@@ -13,6 +14,8 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import { discoveryFieldsetRevision } from './commerce-search-discovery-fieldset.mts';
+import type { DiscoveryFieldsetProof } from './commerce-search-discovery-fieldset.mts';
 import { isDiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
 import type { DiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
@@ -125,6 +128,7 @@ export const facetsScenarioKey = 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION';
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const publicationScenarioKey = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
 export const compatibilityScenarioKey = 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION';
+export const fieldsetScenarioKey = 'commerce/#1706/H3-11/d24/NATIVE_COMPOSITION';
 export const czechSlotsScenarioKey = 'commerce/#1706/H3-LEXICAL/d24-cs/NATIVE_COMPOSITION';
 export const englishSlotsScenarioKey = 'commerce/#1706/H3-LEXICAL/d24-en/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
@@ -176,6 +180,7 @@ const scenarios = {
   englishSlots: { ...correctness, key: englishSlotsScenarioKey },
   facetRelevance: { ...correctness, key: facetRelevanceScenarioKey },
   facets: { ...correctness, key: facetsScenarioKey },
+  fieldset: { ...correctness, key: fieldsetScenarioKey },
   foreignContext: { ...ownerJourney, key: foreignContextScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
@@ -316,6 +321,7 @@ type DiscoveryJourney = TenantObservation &
     readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
     readonly diagnosticsProof: DiscoveryDiagnosticsProof;
+    readonly fieldsetProof: DiscoveryFieldsetProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
     readonly lexicalProof: DiscoveryLexicalProof;
@@ -422,6 +428,11 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
                 | { readonly scenario: 'guestA' }
                 | { readonly scenario: 'guestB' }
                 | (CompatibilityObservation & { readonly scenario: 'foreignContext' })
+                | (CompatibilityObservation &
+                    RankingObservation & {
+                      readonly fieldsetProof: DiscoveryFieldsetProof;
+                      readonly scenario: 'fieldset';
+                    })
                 | (RelevanceObservation &
                     Pick<
                       DiscoveryJourney,
@@ -538,6 +549,22 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['englishSlots', englishLabels],
   ['facetRelevance', [...new Set([...facetLabels, ...subtreeLabels])]],
   ['facets', facetLabels],
+  [
+    'fieldset',
+    [
+      'selectedPage',
+      'secondPage',
+      'sharedApp',
+      'secondProduct1',
+      'setProduct6',
+      'colorAxis',
+      'sizeAxis',
+      'capacityAxis',
+      'rankProduct2',
+      'rankProduct3',
+      'rankingRule',
+    ],
+  ],
   ['interruption', ['permitted', 'permittedVariant', 'interruptedStage', 'resumedGeneration']],
   ['inventory', ['rankProduct1', 'knownVariant', 'revokedSku', 'inventoryProduct', 'inventoryVariant', 'newSku']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
@@ -632,6 +659,7 @@ const isTenantAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'tenantB' ||
   isGuestTenantAnswer(input) ||
   input.scenario === 'foreignContext' ||
+  input.scenario === 'fieldset' ||
   input.scenario === 'safeRelevance';
 
 const isLexicalAnswer = (input: DiscoveryAnswers) =>
@@ -646,8 +674,20 @@ const usesCompatibilityProof = (input: DiscoveryAnswers) =>
   input.scenario === 'facetRelevance' ||
   input.scenario === 'retry';
 
+const fieldsetConfiguration = (input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' }>) => {
+  const first = discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision);
+  const second = discoveryFieldsetRevision(input.fieldsetProof, input);
+  return first === null || second === null ? null : createHash('sha256').update(`a:${first}:b:${second}`).digest('hex');
+};
+
+const isMembershipAnswer = (input: DiscoveryAnswers) =>
+  input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership';
+
 const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
-  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
+  if (input.scenario === 'fieldset') {
+    return fieldsetConfiguration(input);
+  }
+  if (isMembershipAnswer(input)) {
     const activated = discoveryConfigurationRevision(
       input.configurationProof,
       input.groupsProof,
@@ -910,7 +950,7 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
     }
     return { caseCount: 6, observations: { httpStatus: 200, total: 6 } };
   }
-  if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
+  if (isMembershipAnswer(input)) {
     if (!isDiscoveryMembershipProof(input)) {
       return yield* rejected();
     }
@@ -997,12 +1037,20 @@ const verifyTenantAnswers = Effect.fnUntraced(function* verifyTenantAnswers(
   if (input.scenario === 'safeRelevance') {
     return yield* verifySafeRelevance(input);
   }
-  if (input.scenario === 'foreignContext') {
+  if (input.scenario === 'foreignContext' || input.scenario === 'fieldset') {
     if (
       !isDiscoveryCompatibilityProof(input.compatibilityProof, input) ||
       !isDiscoveryPolicyIsolationProof(input.policyIsolationProof, input)
     ) {
       return yield* rejected();
+    }
+    if (input.scenario === 'fieldset') {
+      if (!isDiscoveryMembershipProof(input) || !isDiscoveryRankingProof(input.rankingProof, input)) {
+        return yield* rejected();
+      }
+      // Tenant probes (36), B field and publication controls (10), both sets of facets (20),
+      // explicit ordering and ties (6), and paired Full/Suggest bounds before and after A (12).
+      return { caseCount: 84, observations: {} };
     }
     // Both tenants before and after the same activation: 36 isolation and cursor probes,
     // plus browse, compatible SKU and conflicting SKU under each matching policy.
@@ -1020,12 +1068,7 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   if (isTenantAnswer(input)) {
     return yield* verifyTenantAnswers(input);
   }
-  if (
-    input.scenario === 'ranking' ||
-    isLexicalAnswer(input) ||
-    input.scenario === 'defaultMembership' ||
-    input.scenario === 'configuredMembership'
-  ) {
+  if (input.scenario === 'ranking' || isLexicalAnswer(input) || isMembershipAnswer(input)) {
     return yield* verifyRelevanceAnswers(input);
   }
   if (usesCompatibilityProof(input)) {
@@ -1312,6 +1355,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
     [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
     [{ scenario: 'compatibility' }, 'compatibility-manifest.json', 'h3-08.jsonl'],
+    [{ scenario: 'fieldset' }, 'fieldset-manifest.json', 'h3-11.jsonl'],
     [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
     [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
     [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
