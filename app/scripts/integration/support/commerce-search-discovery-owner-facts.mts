@@ -1,8 +1,9 @@
 import { constVoid } from 'effect/Function';
 
-import { Effect, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
+import { HttpClientResponse } from 'effect/http';
 import type { HttpApiGroup } from 'effect/http-api';
-import { HttpApi, HttpApiSchema } from 'effect/http-api';
+import { HttpApi, HttpApiMiddleware, HttpApiSchema } from 'effect/http-api';
 
 import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
@@ -16,40 +17,48 @@ import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/c
 import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
+import { RequestSearchProjectionWorkActionApi } from '../../../verticals/commerce-search/shared/apis/request-search-projection-work-action.ts';
+import { RegisterStorefrontApplicationActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-application-action.ts';
+import { RegisterStorefrontClientBindingActionApi } from '../../../verticals/storefront-registry/shared/apis/register-storefront-client-binding-action.ts';
 
-const declaredErrors = <Id extends string, Groups extends HttpApiGroup.Constraint>(
+const actionContract = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
 ) => {
-  const schemas = new Map<number, readonly Schema.Top[]>();
+  const errorsByStatus = new Map<number, readonly Schema.Top[]>();
+  const observers: HttpApiMiddleware.AnyService[] = [];
   HttpApi.reflect(api, {
-    onEndpoint: ({ errors }) => {
+    onEndpoint: ({ errors, middleware }) => {
+      observers.push(...middleware);
       for (const [status, contracts] of errors) {
-        schemas.set(status, contracts);
+        errorsByStatus.set(status, contracts);
       }
     },
     onGroup: constVoid,
   });
-  return schemas;
+  return { errorsByStatus, observers };
 };
 const actionApis = {
-  'assign-sku': declaredErrors(AssignSkuActionApi),
-  'associate-storefront': declaredErrors(AssociateStorefrontActionApi),
-  'confirm-variant-combination': declaredErrors(ConfirmVariantCombinationActionApi),
-  'create-applicability-binding': declaredErrors(CreateApplicabilityBindingActionApi),
-  'create-market': declaredErrors(CreateMarketActionApi),
-  'create-product': declaredErrors(CreateProductActionApi),
-  'create-product-category': declaredErrors(CreateProductCategoryActionApi),
-  'create-rule': declaredErrors(CreateRuleActionApi),
-  'govern-discovery-authority': declaredErrors(GovernDiscoveryAuthorityActionApi),
-  'govern-variant-axes': declaredErrors(GovernVariantAxesActionApi),
-  'set-product-localized-facts': declaredErrors(SetProductLocalizedFactsActionApi),
-  'update-product': declaredErrors(UpdateProductActionApi),
+  'assign-sku': actionContract(AssignSkuActionApi),
+  'associate-storefront': actionContract(AssociateStorefrontActionApi),
+  'confirm-variant-combination': actionContract(ConfirmVariantCombinationActionApi),
+  'create-applicability-binding': actionContract(CreateApplicabilityBindingActionApi),
+  'create-market': actionContract(CreateMarketActionApi),
+  'create-product': actionContract(CreateProductActionApi),
+  'create-product-category': actionContract(CreateProductCategoryActionApi),
+  'create-rule': actionContract(CreateRuleActionApi),
+  'govern-discovery-authority': actionContract(GovernDiscoveryAuthorityActionApi),
+  'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
+  'register-storefront-application': actionContract(RegisterStorefrontApplicationActionApi),
+  'register-storefront-client-binding': actionContract(RegisterStorefrontClientBindingActionApi),
+  'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
+  'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
+  'update-product': actionContract(UpdateProductActionApi),
 };
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });
 const decodeProblemFields = Schema.decodeUnknownOption(Schema.fromJsonString(problemFields));
 
 export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
-  action: keyof typeof actionApis | 'request-search-projection-work',
+  action: keyof typeof actionApis,
   response: Response,
   schema: Schema.Codec<A, I, RD, RE>,
 ) =>
@@ -66,8 +75,8 @@ export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
     }
     let category = 'unknown problem';
     const fields = decodeProblemFields(text);
-    if (action !== 'request-search-projection-work' && Option.isSome(fields)) {
-      const recognized = actionApis[action].get(response.status)?.some((error) => {
+    if (Option.isSome(fields)) {
+      const recognized = actionApis[action].errorsByStatus.get(response.status)?.some((error) => {
         const body = HttpApiSchema.isWithHeaders(error) ? error.schema : error;
         return Option.isSome(
           Schema.decodeUnknownOption(Schema.fromJsonString(Schema.toEncoded(body)), {
@@ -80,4 +89,53 @@ export const decodeDiscoveryOwnerResponse = <A, I, RD, RE>(
       }
     }
     return yield* Effect.fail(failure(category));
+  });
+
+type Action = keyof typeof actionApis;
+const currentAction = Context.Reference<{ readonly action: Action; readonly replies: Response[] } | null>(
+  'discovery-fixture/current-action',
+  { defaultValue: () => null },
+);
+
+/** A generated client may strip excess fields. Keep its original response local to the invoking fiber. */
+const observeAction = (action: string, middleware: HttpApiMiddleware.AnyService) =>
+  HttpApiMiddleware.layerClient(middleware, ({ next: execute, request }) =>
+    Effect.gen(function* observe() {
+      const capture = yield* currentAction;
+      const response = yield* execute(request);
+      const wire = HttpClientResponse.toWeb(response);
+      if (capture?.action === action && Option.isSome(wire) && !wire.value.redirected) {
+        capture.replies.push(wire.value.clone());
+      }
+      return response;
+    }),
+  );
+
+export const discoveryOwnerActionLayer = Layer.mergeAll(
+  Layer.empty,
+  ...Object.entries(actionApis).flatMap(([action, { observers }]) =>
+    observers.map((middleware) => observeAction(action, middleware)),
+  ),
+);
+
+export const runDiscoveryOwnerAction = <A, I>(
+  action: Action,
+  schema: Schema.Codec<A, I>,
+  invocationEffect: Effect.Effect<unknown, unknown>,
+) =>
+  Effect.gen(function* runAction() {
+    const replies: Response[] = [];
+    const result = yield* invocationEffect.pipe(
+      Effect.updateService(currentAction, () => ({ action, replies })),
+      Effect.result,
+    );
+    const [wire] = replies;
+    if (wire === undefined || replies.length !== 1) {
+      return yield* Effect.fail(new Error(`Discovery fixture ${action}: transport or contract failure`));
+    }
+    const receipt = yield* decodeDiscoveryOwnerResponse(action, wire, schema);
+    if (Result.isFailure(result) || wire.status !== 200) {
+      return yield* Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));
+    }
+    return receipt;
   });
