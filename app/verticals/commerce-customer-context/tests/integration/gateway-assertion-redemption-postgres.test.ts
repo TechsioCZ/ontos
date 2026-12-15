@@ -10,6 +10,7 @@ import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
+import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { decodeSupportedGatewayContextClaims } from '@app/shared-contracts';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Reactivity } from 'effect/reactivity';
@@ -18,6 +19,7 @@ import { decodeJwt, SignJWT } from 'jose';
 import { defineRelations, eq, sql } from 'drizzle-orm';
 import {
   Config,
+  ConfigProvider,
   Context,
   Deferred,
   Effect,
@@ -32,7 +34,7 @@ import {
   Stream,
 } from 'effect';
 import { ChildProcess } from 'effect/process';
-import { expect, it, rs } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import { gatewayAssertionRedemptions } from '../../src/database/schema.ts';
@@ -167,8 +169,6 @@ it.live('serves an authorized owner Read through the unchanged default API and r
       const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, snapshot.composition.revision);
       const realm = yield* makeCounterpartyInvitationRealm(fixture);
       const gateway = yield* makeAcceptanceGatewayIssuer('https://ccc-default-redemption.ontos.test', 'ccc-redemption');
-      rs.stubEnv('ONTOS_GATEWAY_ISSUER', gateway.issuer);
-      rs.stubEnv('ONTOS_GATEWAY_PUBLIC_JWKS', JSON.stringify({ keys: [gateway.publicJwk] }));
       // The default API reads its active composition over its actual fetch transport from a loopback
       // source owned by this case's scope.
       const snapshotDocument = yield* Schema.encodeEffect(
@@ -180,14 +180,14 @@ it.live('serves an authorized owner Read through the unchanged default API and r
         Effect.succeed(HttpServerResponse.text(snapshotDocument, { contentType: 'application/json' })),
       );
       const sourceAddress = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
-      rs.stubEnv(
-        'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL',
-        `http://127.0.0.1:${sourceAddress.port}/active-composition`,
-      );
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          rs.unstubAllEnvs();
+      // Database setup can already have captured the runner's gateway settings in Effect's default provider.
+      const deployment = ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({
+          ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `http://127.0.0.1:${sourceAddress.port}/active-composition`,
+          ONTOS_GATEWAY_ISSUER: gateway.issuer,
+          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [gateway.publicJwk] }),
         }),
+        { asPrimary: true },
       );
       yield* fixture.admin.execute(
         sql`insert into commerce_customer_context.counterparty_commerce_access_grants
@@ -195,7 +195,10 @@ it.live('serves an authorized owner Read through the unchanged default API and r
       values (${realm.tenantId}::uuid, ${realm.legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid, 'ACTIVE', 'counterparty.access.read', ${realm.recipientPrincipalId}::uuid, 1, ${randomUUID()}::uuid, ${realm.inviterPrincipalId}::uuid)`,
         'objects',
       );
-      const runtime = defaultApi.createHandler();
+      const runtime = defineEffectBff({
+        ...defaultApi,
+        layer: defaultApi.layer.pipe(Layer.provide(deployment)),
+      }).createHandler();
       yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
       const principal = {
         authBindingId: realm.recipientAuthBindingId,
