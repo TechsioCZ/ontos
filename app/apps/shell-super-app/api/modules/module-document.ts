@@ -44,14 +44,12 @@ export const readOwnerPage = (html: string, appId: string, buildMarker: string, 
     ({ attribs }) => attribs['data-app-id'] === appId && attribs['data-build-marker'] === buildMarker,
     parseDocument(html).children,
   );
-  const page =
-    root &&
-    DomUtils.findOne(
-      ({ attribs, name }) => name === 'section' && attribs['data-modern-mf-expose'] === expose,
-      root.children,
-    );
+  const page = DomUtils.findOne(
+    ({ attribs, name }) => name === 'section' && attribs['data-modern-mf-expose'] === expose,
+    root?.children ?? [],
+  );
   return Schema.decodeUnknownEffect(ModuleElementSchema, { onExcessProperty: 'error' })(
-    page ? toElement(page, 0) : undefined,
+    page === null ? undefined : toElement(page, 0),
   );
 };
 
@@ -69,7 +67,7 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
       (item) =>
         String(item.entrypoint.entrypointKey) === target.entrypointKey && item.expose === target.federation.expose,
     );
-  if (!owner || !page || owner.deployment.appId !== target.appId) {
+  if (owner === undefined || page === undefined || owner.deployment.appId !== target.appId) {
     return yield* new ModuleDocumentUnavailable();
   }
   const path = page.routePath
