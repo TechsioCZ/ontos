@@ -2350,7 +2350,7 @@ describe('commerce discovery groups', () => {
         .provide(runCompleteListingPage(brandOnlyQuery, expanded.listingOptions, expanded.context))
         .pipe(Effect.provide(commerceCompleteListingPlannerLayer));
       expectUnavailable(yield* Effect.flip(read));
-      expect(expanded.requests).toHaveLength(1);
+      expect(expanded.requests).toHaveLength(0);
     }),
   );
 
@@ -2480,6 +2480,25 @@ describe('storefront fast path', () => {
     policyMoved: { policyEpoch: '2' },
     stale: { stale: true },
   } as const;
+
+  it.effect('refuses an enabled semantic policy before releasing lexical-only results or counts', () =>
+    Effect.gen(function* checkSemanticPolicy() {
+      for (const membershipMode of ['EXPAND', 'RANK_ONLY'] as const) {
+        const selected = yield* fixture({
+          patch: { autocompleteLimits: { products: 0 }, membershipMode, semanticEnabled: true },
+          states: { ...groupStates, 'semantic.rerank': installed, 'semantic.text-embedding': installed },
+        });
+        const memo = yield* makeMemo;
+        for (const operation of Object.values(operations)) {
+          for (const cache of [undefined, memo]) {
+            const result = yield* answer(selected, operation, cache);
+            expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+          }
+        }
+        expect(selected.requests).toHaveLength(0);
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
 
   it.effect('answers exactly what the full release check answers, on the same fixtures', () =>
     Effect.forEach(

@@ -39,10 +39,11 @@ export const resolveMembershipMode = (
   capabilities: CommerceSearchCapabilityStates,
   adapterInstalled: boolean,
 ) => {
-  if (!options.semanticEnabled || !adapterInstalled) {
+  if (!options.semanticEnabled) {
     return { kind: 'lexical-only', mode: rankOnly, paths: [lexical] } as const;
   }
   if (
+    !adapterInstalled ||
     capabilities['semantic.text-embedding'].kind !== 'installed' ||
     (options.membershipMode === rankOnly && capabilities['semantic.rerank'].kind !== 'installed')
   ) {
