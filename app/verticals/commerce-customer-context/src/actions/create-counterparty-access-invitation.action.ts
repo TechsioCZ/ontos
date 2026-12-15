@@ -4,7 +4,6 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Option } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import {
   CreateCounterpartyAccessInvitationPayloadSchema,
   CreateCounterpartyAccessInvitationResultSchema,
@@ -12,27 +11,21 @@ import {
 import type { CreateCounterpartyAccessInvitationPayload } from '../../shared/actions/create-counterparty-access-invitation.ts';
 import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../../shared/domain/access-contract.ts';
 import { CounterpartyAccessDomainErrorSchema } from '../../shared/domain/access-port.ts';
-import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
-import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
 import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
-import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
-import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
-import { CREATE_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
+  missingInvitationPreparation,
+  prepareCreateInvitationServices,
+  validateInvitationOperation,
+} from './invitation-contact-preflight.ts';
+import type { CreateInvitationServices as Services } from './invitation-contact-preflight.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
   deniedAccessAuditEvidence,
   principalRefFromContext,
   recordAccessRead,
-  requireAccessLegalEntity,
-  requireAccessScope,
 } from './access-action-support.ts';
-import {
-  invitationDeliveryRequestedPayload,
-  invitationMessageContactOf,
-  recordInvitationMessageNotDeliverable,
-  validateInvitationIntent,
-} from './invitation-action-support.ts';
+import { invitationDeliveryRequestedPayload, invitationMessageContactOf } from './invitation-action-support.ts';
 import {
   CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxPayloadSchema as AccessInvitationCreatedEventSchema,
   createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxMessage as createInvitationCreatedOutboxMessage,
@@ -44,40 +37,13 @@ const domainEvents = {
   'commerce.customer-context.counterparty-access-invitation-created.v1': AccessInvitationCreatedEventSchema,
 } as const;
 
-interface Services {
-  readonly create: CounterpartyAccessPortService['createInvitation'];
-  readonly recordMessageNotDeliverable: (input: {
-    readonly invitationId: string;
-    readonly proofReference: string;
-  }) => ReturnType<typeof recordInvitationMessageNotDeliverable>;
-  readonly requireReadableContact: RequireReadableInvitationContact;
-}
-
 const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* handleCreate(
   payload: CreateCounterpartyAccessInvitationPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
-  const actor = principalRefFromContext(context.scope);
-  const legalEntityId = yield* requireAccessLegalEntity(context.scope);
-  yield* validateInvitationIntent(payload);
+  const { actor, legalEntityId } = yield* validateInvitationOperation({ kind: 'CREATE', payload }, context.scope);
+  // Only compare the exact prepared question here. A non-messageable binding still stops only the message.
   const contactPoint = invitationMessageContactOf(payload);
-  yield* Effect.forEach(
-    payload.intendedPermissions,
-    (permission) =>
-      requireAccessScope({
-        counterpartyRef: payload.counterpartyRef,
-        grantor: 'customer',
-        permission,
-        principalRefs: [actor],
-        reason: payload.reason,
-        scope: payload.scope,
-        tenantId: context.scope.tenantId,
-      }),
-    { concurrency: 15, discard: true },
-  );
-  // asked only once the inviter may invite here at all, and before anything is written; a binding no message can be
-  // sent to is no message contact, so there is nothing to ask (AD-2): no rule is asked, the strictest is recorded and
-  // the message stops anyway
   const contactRule = Option.isSome(contactPoint)
     ? yield* context.services.requireReadableContact({
         contactPoint: contactPoint.value,
@@ -205,18 +171,8 @@ export const createCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  Effect.fn('CreateCounterpartyAccessInvitationAction.createCounterpartyAccessInvitationAction')(
-    function* createInvitationServices(transaction, scope) {
-      const crypto = yield* SecureRandom.SecureRandom;
-      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
-      return {
-        create: port.createInvitation,
-        recordMessageNotDeliverable: (input: { readonly invitationId: string; readonly proofReference: string }) =>
-          recordInvitationMessageNotDeliverable(transaction, input),
-        requireReadableContact: invitationContactAccessForScope(scope, crypto, CREATE_INVITATION_CONTACT_REQUIREMENTS),
-      };
-    },
-  ),
+  missingInvitationPreparation,
+  { prepareServices: prepareCreateInvitationServices },
 );
 
 export { CreateCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/create-counterparty-access-invitation.ts';
