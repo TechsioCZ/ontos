@@ -219,6 +219,50 @@ it('recognizes real provenance comments after import sorting and rejects string 
   expect(hasGeneratedSourceHeader(header.replace('search-provider', 'report'), header)).toBe(false);
 });
 
+it.live('accepts LF and CRLF action boundary headers while refusing missing or forged provenance', () =>
+  Effect.gen(function* actionBoundaryLineEndings() {
+    const root = yield* makeFixture();
+    yield* writeGovernedModuleApi(root);
+    const trees = yield* Effect.all(['verticals', 'packages'].map((folder) => readPricingSourceTree(root, folder)));
+    const packages = yield* readPricingSourceTree(path.resolve(import.meta.dirname, '../..'), 'packages');
+    const sources = new Map([...packages, ...trees.flat()]);
+    const shared = `${INVENTORY_VERTICAL_PATH}/shared/api.ts`;
+    const diagnostics: string[] = [];
+    expect(
+      hasCompleteGeneratedModuleApiSeam(sources, shared, INVENTORY_DEPLOYMENT_ID, diagnostics),
+      diagnostics.join('\n'),
+    ).toBe(true);
+    for (const file of ['api/auth/action-principal.ts', 'src/api/action-gateway.ts']) {
+      const target = `${INVENTORY_VERTICAL_PATH}/${file}`;
+      const original = sources.get(target) ?? '';
+      const lf = original.replaceAll('\r\n', '\n');
+      const header = lf.slice(0, lf.indexOf('\n') + 1);
+      expect(header).toContain('MicroVertical Action Boundary v1');
+      for (const candidate of [lf, lf.replaceAll('\n', '\r\n')]) {
+        const changed = new Map(sources).set(target, candidate);
+        const problems: string[] = [];
+        expect(
+          hasCompleteGeneratedModuleApiSeam(changed, shared, INVENTORY_DEPLOYMENT_ID, problems),
+          `${file}: ${problems.join('\n')}`,
+        ).toBe(true);
+      }
+      for (const candidate of [
+        lf.slice(header.length),
+        lf.replace(header, header.replace('v1', 'v2')),
+        `const decoy = ${JSON.stringify(header)};\n${lf.slice(header.length)}`,
+        `// unrelated first line\n${lf}`,
+        lf.replace(/from '@app\/[^']+'/u, "from './counterfeit-boundary.ts'"),
+      ]) {
+        expect(candidate).not.toBe(lf);
+        expect(
+          hasCompleteGeneratedModuleApiSeam(new Map(sources).set(target, candidate), shared, INVENTORY_DEPLOYMENT_ID),
+          file,
+        ).toBe(false);
+      }
+    }
+  }),
+);
+
 it.effect('governed clients retain every boundary check across formatter trailing-comma choices', () =>
   Effect.sync(() => {
     const expectation = {
