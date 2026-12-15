@@ -296,6 +296,8 @@ it.live('typing in the search bar shows caller-visible suggestions without unsup
     expect(screen.queryByRole('link', { name: 'Unit 1' })).toBeNull();
     expect(screen.getByRole('list', { name: 'Suggestions' })).toBeTruthy();
     expect(screen.getByText('stock-item')).toBeTruthy();
+    yield* Effect.promise(() => user.keyboard('{Escape}'));
+    expect(screen.queryByRole('list', { name: 'Suggestions' })).toBeNull();
     expect(sent(bff, 'suggestions').at(-1)).toEqual({
       acceptLanguage: 'en',
       body: { compositionRevision, purpose: 'suggestions', query: 'Uni' },

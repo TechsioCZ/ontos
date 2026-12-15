@@ -570,7 +570,9 @@
         "label": "Navigace přehledu"
       },
       "sidebar": {
-        "label": "Postranní panel přehledu"
+        "close": "Zavřít navigaci",
+        "label": "Postranní panel přehledu",
+        "toggle": "Přepnout navigaci"
       },
       "tenant": {
         "accessibleLabel": "Aktuální tenant",
