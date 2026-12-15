@@ -471,15 +471,13 @@ const readStringProperties = (source: string, propertyName: string): ReadonlySet
   return values;
 };
 
-const callsIdentifier = (source: string, identifier: string): boolean => {
-  const tokens = tokenize(source);
-  return tokens.some(
+const callsIdentifier = (tokens: readonly SourceToken[], identifier: string): boolean =>
+  tokens.some(
     (token, index) =>
       token.kind === SyntaxKind.Identifier &&
       token.value === identifier &&
       tokens[index + 1]?.kind === SyntaxKind.OpenParenToken,
   );
-};
 
 const containsIdentifier = (source: string, identifiers: ReadonlySet<string>): boolean =>
   tokenize(source).some((token) => token.kind === SyntaxKind.Identifier && identifiers.has(token.value));
@@ -496,8 +494,7 @@ const isModuleSpecifierPosition = (tokens: readonly SourceToken[], index: number
   );
 };
 
-const readImportedModuleSpecifiers = (source: string): readonly string[] => {
-  const tokens = tokenize(source);
+const readImportedModuleSpecifiers = (tokens: readonly SourceToken[]): readonly string[] => {
   const specifiers: string[] = [];
   for (const [index, token] of tokens.entries()) {
     if (token.kind !== SyntaxKind.StringLiteral) {
@@ -2602,7 +2599,7 @@ const isApprovedCompositionClient = (
   if (module.mutations.length > 0) {
     return false;
   }
-  for (const dependency of readImportedModuleSpecifiers(state.sourceMap.get(target) ?? '')) {
+  for (const dependency of readImportedModuleSpecifiers(tokenize(state.sourceMap.get(target) ?? ''))) {
     const resolved = ownershipDeclarationTarget(state, target, dependency);
     if (resolved !== undefined && privateImplementationPath.test(resolved)) {
       return false;
@@ -2792,7 +2789,7 @@ const hasValidOwnerClientImports = (
   aggregate: SourceModule,
   appId: string,
 ): boolean => {
-  const dependencies = readImportedModuleSpecifiers(state.sourceMap.get(target) ?? '');
+  const dependencies = readImportedModuleSpecifiers(tokenize(state.sourceMap.get(target) ?? ''));
   const imports = aggregate.file.program.body.flatMap((statement) =>
     statement.type === 'ImportDeclaration' ? [statement] : [],
   );
@@ -4038,7 +4035,7 @@ const foreignPrivateOrigin = (
   if (reexports.length === 0 || reexports.length !== module.file.program.body.length) {
     return target;
   }
-  for (const specifier of readImportedModuleSpecifiers(source)) {
+  for (const specifier of readImportedModuleSpecifiers(tokenize(source))) {
     const next = ownershipDeclarationTarget(state, target, specifier);
     if (next === undefined) {
       return target;
@@ -4594,14 +4591,14 @@ const validateVerticalSource = (
     }
   });
 
-const validatePrivateHandlerAccess = (file: string, source: string) =>
+const validatePrivateHandlerAccess = (file: string, tokens: readonly SourceToken[]) =>
   Effect.gen(function* validatePrivateHandlerAccessEffect() {
     const unauthorizedActionHandler =
-      callsIdentifier(source, 'getActionHandler') &&
+      callsIdentifier(tokens, 'getActionHandler') &&
       file !== 'packages/core-runtime/src/actions/runtime.ts' &&
       file !== 'packages/core-runtime/src/actions/definition.ts';
     const unauthorizedWorkerHandler =
-      callsIdentifier(source, 'getOutboxWorkerHandler') &&
+      callsIdentifier(tokens, 'getOutboxWorkerHandler') &&
       file !== 'packages/core-runtime/src/outbox/runtime.ts' &&
       file !== 'packages/core-runtime/src/outbox/definition.ts';
     if (unauthorizedActionHandler || unauthorizedWorkerHandler) {
@@ -4665,9 +4662,8 @@ const validateCoreExports = (file: string, source: string) =>
 const federationRuntimeMetadata = '@module-federation/runtime/package.json';
 
 // Static module sources name inert JSON; call arguments must close before a computed suffix.
-const hasOnlyExactFederationMetadataReferences = (source: string): boolean => {
-  const tokens = tokenize(source);
-  return tokens.every(
+const hasOnlyExactFederationMetadataReferences = (tokens: readonly SourceToken[]): boolean =>
+  tokens.every(
     (token, index) =>
       token.kind !== SyntaxKind.StringLiteral ||
       token.value !== federationRuntimeMetadata ||
@@ -4677,19 +4673,23 @@ const hasOnlyExactFederationMetadataReferences = (source: string): boolean => {
       (tokenKindAt(tokens, index - 1) === SyntaxKind.OpenParenToken &&
         tokenKindAt(tokens, index + 1) === SyntaxKind.CloseParenToken),
   );
-};
 
-const validateGeneralSource = (file: string, source: string, importedModuleSpecifiers: readonly string[]) =>
+const validateGeneralSource = (
+  file: string,
+  source: string,
+  tokens: readonly SourceToken[],
+  importedModuleSpecifiers: readonly string[],
+) =>
   Effect.gen(function* validateGeneralSourceEffect() {
     const importsFederationRuntime = importedModuleSpecifiers.some(
       (specifier) =>
-        (specifier !== federationRuntimeMetadata || !hasOnlyExactFederationMetadataReferences(source)) &&
+        (specifier !== federationRuntimeMetadata || !hasOnlyExactFederationMetadataReferences(tokens)) &&
         /^@module-federation\/(?:runtime(?:-core|-tools)?|enhanced\/runtime|modern-js-v3\/runtime|bridge-react)(?:\/|$)/u.test(
           specifier,
         ),
     );
     const loadsRemote = ['loadRemote', 'preloadRemote', 'registerRemotes'].some((operation) =>
-      callsIdentifier(source, operation),
+      callsIdentifier(tokens, operation),
     );
     if (!APPROVED_REMOTE_EDGES.has(file) && (loadsRemote || importsFederationRuntime)) {
       yield* fail(
@@ -4700,7 +4700,7 @@ const validateGeneralSource = (file: string, source: string, importedModuleSpeci
     if (importedModuleSpecifiers.some((specifier) => /\/(?:remote|exposes)\//u.test(specifier))) {
       yield* fail(file, 'eager remote implementation imports are forbidden; pass a lazy thunk to the gateway');
     }
-    yield* validatePrivateHandlerAccess(file, source);
+    yield* validatePrivateHandlerAccess(file, tokens);
     yield* validatePackageExports(file, source);
     yield* validateRegistrationSlots(file, source);
     yield* validateCoreExports(file, source);
@@ -4882,13 +4882,14 @@ const validateProductionSource = (state: BoundaryCheckState, file: string, sourc
       yield* requireGeneratedWorkerEntrypoint(file, source);
     }
     yield* validateRouteSource(state, file, source);
-    const importedModuleSpecifiers = readImportedModuleSpecifiers(source);
+    const tokens = tokenize(source);
+    const importedModuleSpecifiers = readImportedModuleSpecifiers(tokens);
     if (SOURCE_EXTENSIONS.has(nodePath.extname(file))) {
       yield* validateResolvedOwnerImports(state, file, importedModuleSpecifiers);
       yield* validatePackageReadDependencies(state, file, importedModuleSpecifiers);
     }
     yield* validateVerticalSource(state, file, source, importedModuleSpecifiers);
-    yield* validateGeneralSource(file, source, importedModuleSpecifiers);
+    yield* validateGeneralSource(file, source, tokens, importedModuleSpecifiers);
     yield* appendInventoryEntries(state, file, source);
     yield* appendBusinessPermissionInventoryEntry(state, file, source);
   });
@@ -4920,7 +4921,7 @@ const validateManifestImports = (
   Effect.gen(function* validateManifestImportsEffect() {
     const manifestDirectory = path.dirname(normalizedFile);
     const manifestImports = new Set(
-      readImportedModuleSpecifiers(sourceOrEmpty(state.sourceMap, normalizedFile)).flatMap((specifier) => {
+      readImportedModuleSpecifiers(tokenize(sourceOrEmpty(state.sourceMap, normalizedFile))).flatMap((specifier) => {
         if (!specifier.startsWith('./')) {
           return [];
         }
@@ -5200,7 +5201,7 @@ const checkModuleEntrypointBoundariesEffect = (workspaceRoot: string) =>
       if (supportedFile && productionFile) {
         yield* validateProductionSource(state, file, source);
       } else if (productionFile && COMMONJS_EXTENSIONS.has(path.extname(file))) {
-        yield* validatePackageReadDependencies(state, file, readImportedModuleSpecifiers(source));
+        yield* validatePackageReadDependencies(state, file, readImportedModuleSpecifiers(tokenize(source)));
       }
     }
     for (const problem of packageReadProblems(sourceMap, state.owners)) {
