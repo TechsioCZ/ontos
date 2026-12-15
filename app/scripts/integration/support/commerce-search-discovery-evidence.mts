@@ -48,6 +48,8 @@ import { discoveryLexicalCounts, isDiscoveryLexicalProof } from './commerce-sear
 import type { DiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
 import { isDiscoveryLossProof } from './commerce-search-discovery-loss.mts';
 import type { DiscoveryLossProof } from './commerce-search-discovery-loss.mts';
+import { isDiscoveryDiagnosticsProof } from './commerce-search-discovery-diagnostics.mts';
+import type { DiscoveryDiagnosticsProof } from './commerce-search-discovery-diagnostics.mts';
 import { isDiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
 import type { DiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
@@ -133,6 +135,7 @@ export const facetRelevanceScenarioKey = 'commerce/#1708/H5-R06/d24/NATIVE_COMPO
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
+export const diagnosticsScenarioKey = 'commerce/#1709/H6-04/native-sinks/NATIVE_COMPOSITION';
 export const rebuildScenarioKey = 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -150,6 +153,7 @@ const scenarios = {
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
   defaultMembership: { ...correctness, key: defaultMembershipScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
+  diagnostics: { fixtureId: 'd24-operations', key: diagnosticsScenarioKey, subject: 'operator' },
   dualMatch: { ...correctness, key: dualMatchScenarioKey },
   empty: { ...outcomes, key: emptyScenarioKey },
   englishLexical: { ...correctness, key: englishLexicalScenarioKey },
@@ -277,6 +281,7 @@ type DiscoveryJourney = TenantObservation &
   ProductsOnlyObservation & {
     readonly cursorProof: DiscoveryCursorProof;
     readonly detailProof: DiscoveryDetailProof;
+    readonly diagnosticsProof: DiscoveryDiagnosticsProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
     readonly lexicalProof: DiscoveryLexicalProof;
@@ -394,6 +399,13 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | (InventoryObservation & { readonly scenario: 'inventory' })
     | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
+    | {
+        readonly composition: ApplicationComposition;
+        readonly diagnosticsProof: DiscoveryDiagnosticsProof;
+        readonly englishProjectionRevision: string;
+        readonly scenario: 'diagnostics';
+        readonly tenants: DiscoveryTenantPair;
+      }
     | (LossObservation & {
         readonly composition: ApplicationComposition;
         readonly rebuildProof: DiscoveryRebuildProof;
@@ -429,6 +441,7 @@ const tenantLabels = [
   'sharedApp',
 ];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
+  ['diagnostics', ['authorizedOperator', 'deniedOperator', 'czechLane', 'englishLane']],
   ['rebuild', ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff']],
   ['tenantA', tenantLabels],
   ['tenantB', tenantLabels],
@@ -564,6 +577,7 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   }
   if (
     isLexicalAnswer(input) ||
+    input.scenario === 'diagnostics' ||
     input.scenario === 'localeChanged' ||
     input.scenario === 'publication' ||
     input.scenario === 'retry'
@@ -596,9 +610,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  if (isTenantAnswer(input) || input.scenario === 'rebuild') {
-    const suffix =
-      input.scenario === 'rebuild' || input.scenario === 'tenantA' || input.scenario === 'guestA' ? 'a' : 'b';
+  if (isTenantAnswer(input) || input.scenario === 'rebuild' || input.scenario === 'diagnostics') {
+    const suffix = input.scenario === 'tenantB' || input.scenario === 'guestB' ? 'b' : 'a';
     const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
     if (
       tenant !== `synthetic-tenant-${suffix}` ||
@@ -934,6 +947,15 @@ const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
     // Known and late SKUs: exact/absent before pause, both unavailable, then absent/exact after recovery.
     return { caseCount: 6, observations: { httpStatus: 503 } };
   }
+  if (input.scenario === 'diagnostics') {
+    if (
+      !servingRevision(input.englishProjectionRevision) ||
+      !isDiscoveryDiagnosticsProof(input.diagnosticsProof, input)
+    ) {
+      return yield* rejected();
+    }
+    return { caseCount: 3, observations: {} };
+  }
   if (input.scenario === 'rebuild') {
     if (
       !isDiscoveryLossProof(
@@ -981,6 +1003,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     input.scenario === 'inventory' ||
     input.scenario === 'loss' ||
     input.scenario === 'rebuild' ||
+    input.scenario === 'diagnostics' ||
     input.scenario === 'packaging' ||
     input.scenario === 'retail'
   ) {
@@ -1092,6 +1115,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+    [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
     [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {

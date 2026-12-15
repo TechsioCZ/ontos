@@ -57,6 +57,7 @@ import {
   verifyDiscoveryPolicyIsolation,
 } from './commerce-search-discovery-groups.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
+import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
 import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
@@ -373,6 +374,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
       tenantId,
       variantIds,
     },
+    signDenied: signBuyer(search, true),
     storefront,
     verify: cs.verify.pipe(Effect.andThen(en.verify)),
   };
@@ -516,6 +518,15 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     projectionRevision,
     tenantId,
     variantId: catalog.permittedVariant,
+  });
+  const diagnosticsProof = yield* runDiscoveryDiagnostics({
+    baseUrl: ownerBaseUrl(search),
+    composition: host.composition,
+    englishProjectionRevision,
+    projectionRevision,
+    signDenied: other.signDenied,
+    signOperator: signBuyer(search, true),
+    tenants,
   });
   const { client, guestProof } = yield* finishGuest(projectionRevision);
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
@@ -709,6 +720,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     configurationProof,
     cursorProof,
     detailProof,
+    diagnosticsProof,
     dualVariantId,
     englishProjectionRevision,
     groupsProof,

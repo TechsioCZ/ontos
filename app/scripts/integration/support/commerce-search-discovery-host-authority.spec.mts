@@ -230,6 +230,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         ...roleTarget,
         assignmentScope: 'companies',
         holders: [
+          { capabilityKeys: ['commerce.search.search-projection-status.read'], principalId },
           {
             capabilityKeys: ['commerce.customer-context.issue-storefront-discovery-proof.read'],
             principalId: retail.principalId,
