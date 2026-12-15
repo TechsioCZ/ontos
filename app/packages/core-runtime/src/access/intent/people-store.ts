@@ -822,14 +822,25 @@ const persistPeopleChange = Effect.fn('AccessPeopleStore.persistPeopleChange')(f
   transaction: CoreTransaction,
   scope: OperationalScope,
   writes: readonly PeopleIntentWrite[],
+  expectedCurrentId?: CatalogSnapshotId,
 ) {
   const roleIds = assignedRoleIds(writes);
   // Acquire the catalog lock before Role locks, matching the Role writer's lock order.
-  if (roleIds.length > 0) {
+  if (roleIds.length > 0 || expectedCurrentId !== undefined) {
     yield* transaction.execute(
       sql`select pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`,
       'objects',
     );
+  }
+  if (expectedCurrentId !== undefined) {
+    const [head] = yield* transaction
+      .select({ id: accessCatalogSnapshots.catalogSnapshotId })
+      .from(accessCatalogSnapshots)
+      .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+      .limit(1);
+    if (head?.id !== expectedCurrentId) {
+      return yield* intentConflict('access_intent_record_conflict', 'The reviewed delegation release changed');
+    }
   }
   yield* lockRoles(transaction, { mode: 'share', roleIds, tenantId: scope.tenantId });
   yield* Effect.forEach(writes, (write) => applyWrite(transaction, scope, write), {
@@ -839,9 +850,11 @@ const persistPeopleChange = Effect.fn('AccessPeopleStore.persistPeopleChange')(f
   if (roleIds.length > 0) {
     yield* requireCompatibleAssignments(transaction, scope);
   }
+  return yield* Effect.void;
 });
 
 export interface ApplyPeopleChangeInput {
+  readonly expectedCurrentId?: CatalogSnapshotId;
   readonly writes: readonly PeopleIntentWrite[];
 }
 
@@ -978,7 +991,7 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
 
   const applyPeopleChange: AccessPeopleStoreService['applyPeopleChange'] = Effect.fn(
     'AccessPeopleStore.applyPeopleChange',
-  )(function* applyPeopleChangeEffect(scope: OperationalScope, { writes }: ApplyPeopleChangeInput) {
+  )(function* applyPeopleChangeEffect(scope: OperationalScope, { expectedCurrentId, writes }: ApplyPeopleChangeInput) {
     const issue = writeIssue(scope, writes);
     if (issue !== null) {
       return yield* intentConflict('access_intent_scope_mismatch', issue);
@@ -987,7 +1000,7 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
       return yield* Effect.void;
     }
     return yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-      persistPeopleChange(transaction, scope, writes),
+      persistPeopleChange(transaction, scope, writes, expectedCurrentId),
     );
   });
 

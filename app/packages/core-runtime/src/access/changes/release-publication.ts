@@ -4,7 +4,12 @@ import { publicationScope } from './publication-scope.ts';
 import type { AccessCatalogModule } from '../../authorization/access-declaration.ts';
 import { releaseRefusal } from '../catalog/errors.ts';
 import type { AccessCatalogReleaseError } from '../catalog/errors.ts';
-import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../catalog/release.ts';
+import {
+  buildAccessCatalogRelease,
+  catalogReleaseDigest,
+  catalogReleaseId,
+  verifiedRelease,
+} from '../catalog/release.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
 import { withOptional } from '../decision/optional.ts';
 import { owedReleases, requireCompleteHandoff } from './handoff.ts';
@@ -229,7 +234,10 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   const items = yield* Effect.forEach(steps, (step) => itemsOfRelease({ ...step, releasesById, tenant, tenantId }), {
     concurrency: 1,
   });
-  return yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));
+  const count = yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));
+  const persisted = yield* publication.loadTenant(tenantId);
+  yield* requireCompleteHandoff(persisted, tenantId, persisted.installedModuleKeys, releases);
+  return count;
 });
 
 /** Why the compiler would refuse the tenant once the successor is the newest declaration, if it would. */
@@ -268,6 +276,12 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       };
       return empty;
     }
+    if (!verifiedRelease(current, releases.at(-2))) {
+      return yield* releaseRefusal(
+        'access_catalog_release_snapshot_refused',
+        'Published catalog identity does not match its stored entries',
+      );
+    }
     const [tenantIds, planned] = yield* Effect.all(
       [publication.loadTenantIds().pipe(Effect.mapError(storeRefusal)), planSuccessor(input, releases, current)],
       { concurrency: 2 },
@@ -297,7 +311,10 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       const checked: AccessReleaseReport = {
         catalogSnapshotId: current.id,
         frozen,
-        incompleteTenants: tenantIds.filter((_, index) => { const result = pending[index]; return result === undefined || Result.isFailure(result); }),
+        incompleteTenants: tenantIds.filter((_, index) => {
+          const result = pending[index];
+          return result === undefined || Result.isFailure(result);
+        }),
         outcome: planned.outcome === 'published' ? 'publication_required' : planned.outcome,
         recordedItems: 0,
         tenants: tenantIds.length,
@@ -332,6 +349,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const expected = successor ?? current;
     if (
       head?.id !== expected.id ||
+      !verifiedRelease(head, history.at(-2)) ||
       head.digest !== expected.digest ||
       catalogReleaseDigest(head.entries) !== catalogReleaseDigest(expected.entries)
     ) {
@@ -355,7 +373,10 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const report: AccessReleaseReport = {
       catalogSnapshotId: head.id,
       frozen,
-      incompleteTenants: recipients.filter((_, index) => { const result = recorded[index]; return result === undefined || Result.isFailure(result); }),
+      incompleteTenants: recipients.filter((_, index) => {
+        const result = recorded[index];
+        return result === undefined || Result.isFailure(result);
+      }),
       outcome: planned.outcome,
       recordedItems: recorded.reduce((total, result) => total + (Result.isSuccess(result) ? result.success : 0), 0),
       tenants: recipients.length,

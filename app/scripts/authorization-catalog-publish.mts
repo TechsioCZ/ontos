@@ -188,7 +188,7 @@ const command = Command.make(
       }
       if (report.incompleteTenants.length > 0) {
         return yield* refuse(
-          `Catalog release verified. Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
+          `${check ? 'Checked the current release only. No candidate was published.' : 'Catalog release verified.'} Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
         );
       }
       if (report.unpublished.length > 0) {

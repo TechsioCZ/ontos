@@ -50,7 +50,10 @@ const LINE_SEPARATOR = '\n';
  * One entry as exactly the fields the model stores, in a fixed order. Lineage is part of a release
  * (D11), so a rename or a split changes the digest and therefore the release identity.
  */
-const entryLine = (entry: CatalogSnapshotEntry): string =>
+const EncodingSchema = Schema.Literals(['canonical', 'ordered', 'beforeFields']);
+type Encoding = typeof EncodingSchema.Type;
+
+const entryLine = (entry: CatalogSnapshotEntry, encoding: Encoding): string =>
   [
     entry.key,
     entry.kind,
@@ -58,21 +61,29 @@ const entryLine = (entry: CatalogSnapshotEntry): string =>
     entry.risk,
     entry.placement.group,
     entry.placement.level,
-    entry.modes.join(','),
-    entry.selectors.join(','),
+    (encoding === 'canonical' ? entry.modes.toSorted(compareText) : entry.modes).join(','),
+    (encoding === 'canonical' ? entry.selectors.toSorted(compareText) : entry.selectors).join(','),
     entry.ephemeral === true ? 'ephemeral' : '',
     entry.fieldClass ?? '',
     entry.amountInput ?? '',
     entry.parentKey ?? '',
-    [...(entry.fields ?? [])].toSorted(compareText).join(','),
+    ...(encoding === 'beforeFields' ? [] : [[...(entry.fields ?? [])].toSorted(compareText).join(',')]),
     [...(entry.lineage?.renamedFrom ?? [])].toSorted(compareText).join(','),
     entry.lineage?.splitFrom ?? '',
     ...(entry.meaningVersion === undefined ? [] : [entry.meaningVersion]),
   ].join(FIELD_SEPARATOR);
 
 /** The canonical text of a release: what its digest is computed over, and nothing else. */
+const encodedLines = (entries: readonly CatalogSnapshotEntry[], encoding: Encoding): readonly string[] =>
+  [...entries].toSorted((left, right) => compareText(left.key, right.key)).map((entry) => entryLine(entry, encoding));
+
 export const catalogReleaseLines = (entries: readonly CatalogSnapshotEntry[]): readonly string[] =>
-  [...entries].toSorted((left, right) => compareText(left.key, right.key)).map(entryLine);
+  encodedLines(entries, 'canonical');
+
+const digestOfLines = (lines: readonly string[], supersedes?: CatalogDigest): CatalogDigest => {
+  const identity = supersedes === undefined ? lines : [...lines, `supersedes${FIELD_SEPARATOR}${supersedes}`];
+  return CatalogDigestSchema.make(Hex.encode(sha256(utf8ToBytes(identity.join(LINE_SEPARATOR)))));
+};
 
 /**
  * The release identity: SHA-256 over the canonical text of its entries. Content that returns to an
@@ -81,11 +92,7 @@ export const catalogReleaseLines = (entries: readonly CatalogSnapshotEntry[]): r
 export const catalogReleaseDigest = (
   entries: readonly CatalogSnapshotEntry[],
   supersedes?: CatalogDigest,
-): CatalogDigest => {
-  const lines = catalogReleaseLines(entries);
-  const identity = supersedes === undefined ? lines : [...lines, `supersedes${FIELD_SEPARATOR}${supersedes}`];
-  return CatalogDigestSchema.make(Hex.encode(sha256(utf8ToBytes(identity.join(LINE_SEPARATOR)))));
-};
+): CatalogDigest => digestOfLines(catalogReleaseLines(entries), supersedes);
 
 /**
  * The release identifier is its digest, so the same content is the same release. A retried
@@ -93,6 +100,28 @@ export const catalogReleaseDigest = (
  */
 export const catalogReleaseId = (digest: CatalogDigest): CatalogSnapshotId =>
   CatalogSnapshotIdSchema.make(stableUuid(`ontos.access.catalog-release:${digest}`));
+
+// Compare the persisted identity with the actual rows, including both immutable historical
+// encodings. Never drop a modern path or meaning marker to make a legacy digest fit.
+export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnapshot): boolean => {
+  if (release.id !== catalogReleaseId(release.digest)) {
+    return false;
+  }
+  const matches = (encoding: Encoding) => {
+    const lines = encodedLines(release.entries, encoding);
+    return (
+      digestOfLines(lines) === release.digest ||
+      (previous !== undefined &&
+        encoding !== 'beforeFields' &&
+        digestOfLines(lines, previous.digest) === release.digest)
+    );
+  };
+  return (
+    matches('canonical') ||
+    (release.entries.every((entry) => entry.meaningVersion === undefined) &&
+      (matches('ordered') || (release.entries.every((entry) => entry.fields === undefined) && matches('beforeFields'))))
+  );
+};
 
 const publishedInputs = (input: BuildAccessCatalogReleaseInput): readonly PublishedDescriptorInput[] => {
   const descriptors: PublishedDescriptorInput[] = [];

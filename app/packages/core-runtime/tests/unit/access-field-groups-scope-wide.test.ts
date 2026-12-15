@@ -1,3 +1,4 @@
+import { governedFieldGroups } from '../../src/access/enforcement/released-field-paths.ts';
 import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -264,6 +265,23 @@ const authorize = (input: {
     (authorization) => ({ asked: gate.askedDecisions, authorization }),
   );
 };
+
+it.effect('refuses pending writes even if the actor holds the group key', () =>
+  Effect.gen(function* pendingFieldWrite() {
+    const accessDecision = makeTestAccessDecision({ answers: {}, defaultAnswer: { outcome: 'ALLOWED' } });
+    const authorization = yield* authorizeDeclaredFieldWrites({
+      accessDecision,
+      declaration: decodedActionDeclaration([]),
+      groups: governedFieldGroups(ACTION_KEY, writeGroups([writeGroup()]), []),
+      legalEntityScope: 'optional',
+      now,
+      payload: { derived: { purchasePrice: 1 } },
+      scope,
+    });
+    expect(authorization.outcome).toBe('denied');
+    expect(accessDecision.askedDecisions).toHaveLength(0);
+  }),
+);
 
 it.effect('refuses a payload that writes a governed field the caller may not write (R5a-3, O74)', () =>
   Effect.gen(function* refusesGovernedWrite() {

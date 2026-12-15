@@ -1083,11 +1083,14 @@ export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges
       }
     }
   }
+  const undone = new Set<string>(
+    decisionRows.flatMap((row) => (row.undoesDecisionId === null ? [] : [row.undoesDecisionId])),
+  );
   const acceptedSlots = new Map<string, ReadonlySet<string>>();
   const history = revisionRows.toReversed();
   for (const row of revisionRows) {
     const slots = row.cellsJson.flatMap((cell: StoredRoleCell) =>
-      cell.acceptedDecision === undefined ? [] : [cellSlotKey(cell)],
+      cell.acceptedDecision === undefined || undone.has(cell.acceptedDecision) ? [] : [cellSlotKey(cell)],
     );
     if (slots.length > 0) {
       acceptedSlots.set(row.roleRevisionId, new Set(slots));

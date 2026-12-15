@@ -321,6 +321,7 @@
         "suggestedRoles": "Suggested roles",
         "affectedHolders": "Affected holders",
         "roleRevision": "Role revision",
+        "historyRoleRevision": "{{role}} · Role revision {{revision}}",
         "addedCells": "Cells added",
         "removedCells": "Cells removed",
         "noRoleChanges": "This decision changes no role revisions.",

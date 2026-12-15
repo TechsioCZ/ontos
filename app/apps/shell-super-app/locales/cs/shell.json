@@ -323,6 +323,7 @@
         "suggestedRoles": "Doporučené role",
         "affectedHolders": "Dotčení držitelé",
         "roleRevision": "Revize role",
+        "historyRoleRevision": "{{role}} · Revize role {{revision}}",
         "addedCells": "Přidané buňky",
         "removedCells": "Odebrané buňky",
         "noRoleChanges": "Toto rozhodnutí nemění žádné revize rolí.",

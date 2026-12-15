@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { Context, Effect } from 'effect';
 
 import { AccessKeySchema } from '../../authorization/access-declaration.ts';
@@ -6,8 +6,9 @@ import type { AccessFieldGroup } from '../../authorization/access-declaration.ts
 import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
 import type { CoreDbExecutor } from '../../db/types.ts';
 import type { CatalogSnapshotEntry } from '../model.ts';
-import { accessDecisionUnavailable } from '../decision/errors.ts';
-import type { AccessDecisionUnavailable } from '../decision/errors.ts';
+import { accessDecisionUnavailable, AccessDecisionUnavailable } from '../decision/errors.ts';
+import { decisionReason } from '../decision/contract.ts';
+import type { AccessDecision } from '../decision/contract.ts';
 
 /*
  * What field redaction governs follows the PUBLISHED release, never the deploy alone (T1-2).
@@ -28,8 +29,24 @@ export type ReleasedFieldEntry = Pick<
   'fieldClass' | 'fields' | 'key' | 'kind' | 'modes' | 'parentKey' | 'placement' | 'risk'
 >;
 
-/** The key suffix of a group that holds paths the deploy and the release disagree on; no one is granted it. */
-export const PENDING_FIELD_GROUP_SUFFIX = '.pending-release';
+// Internal metadata survives the per-path and per-class object spreads. No owner key
+// is reserved, extended, or interpreted as evidence that a path is pending.
+const pendingRelease = Symbol('pendingRelease');
+export const isPendingFieldGroup = (group: AccessFieldGroup): boolean => pendingRelease in group;
+
+export const pendingFieldDecision: AccessDecision = {
+  evidence: [],
+  outcome: 'DENIED',
+  reasons: [decisionReason('deny.insufficient_grant')],
+  selectors: [],
+};
+
+/** This parent's legacy publication cannot be interpreted. Other parents remain usable. */
+export const unknownReleasedFieldPaths = (): AccessDecisionUnavailable =>
+  new AccessDecisionUnavailable({
+    reason: 'Historical field paths are unknown for this parent',
+    unknownFieldMapping: true,
+  });
 
 /** A group the release still names under this parent and the deploy no longer declares: its paths stay dark. */
 const deletedGroup = (entry: ReleasedFieldEntry): readonly AccessFieldGroup[] => {
@@ -41,9 +58,10 @@ const deletedGroup = (entry: ReleasedFieldEntry): readonly AccessFieldGroup[] =>
     Object.freeze({
       fieldClass: fieldClass ?? 'unclassified',
       fields,
-      key: AccessKeySchema.make(`${entry.key}${PENDING_FIELD_GROUP_SUFFIX}`),
+      key: AccessKeySchema.make(entry.key),
       kind,
       modes,
+      [pendingRelease]: true,
       placement,
       risk,
       selectors: [],
@@ -71,7 +89,7 @@ const governedGroup = (group: AccessFieldGroup, named: readonly string[]): reado
         Object.freeze({
           ...group,
           fields: Object.freeze(pending),
-          key: AccessKeySchema.make(`${group.key}${PENDING_FIELD_GROUP_SUFFIX}`),
+          [pendingRelease]: true,
         }),
       ];
 };
@@ -79,8 +97,8 @@ const governedGroup = (group: AccessFieldGroup, named: readonly string[]): reado
 /**
  * The groups to govern: each declared group with the paths the published release also governs, and each
  * group of this parent the release names and the code deleted. A group the release knows keeps back, for
- * every caller, a path the code added and the release does not name: the pending paths move to a group
- * nobody holds, so a new field is dark until a release lists it and the tenant has been told.
+ * every caller, a path the code added and the release does not name. Pending paths are denied
+ * independently of any grant the caller might have on the same key.
  */
 export const governedFieldGroups = (
   parentKey: string,
@@ -122,13 +140,34 @@ export class ReleasedFieldPaths extends Context.Service<ReleasedFieldPaths, Rele
 const readUnavailable = (cause?: unknown): AccessDecisionUnavailable =>
   accessDecisionUnavailable('The published field groups could not be read', cause);
 
+// Follow parent renames backwards even after a later publication drops its lineage.
+// Each step moves to strictly older snapshots, so a newly reused predecessor key
+// cannot impose its future fields on the successor. This only preserves restrictions:
+// an earlier parent never supplies a live grant for a successor's field group.
+const historicalParent = (parentKey: string) => sql`
+  (${accessCatalogEntries.catalogSnapshotId}, ${accessCatalogEntries.entryJson}->>'parentKey') in (
+    with recursive releases as (
+      select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
+      from ${accessCatalogSnapshots}
+    ), parents(parent_key, before_position) as (
+      select ${parentKey}::text, null::bigint
+      union
+      select jsonb_array_elements_text(declaration.entry_json->'lineage'->'renamedFrom'), publication.position
+      from parents
+      join ${accessCatalogEntries} as declaration on declaration.capability_key = parents.parent_key
+      join releases as publication using (catalog_snapshot_id)
+      where parents.before_position is null or publication.position < parents.before_position
+    )
+    select releases.catalog_snapshot_id, parents.parent_key
+    from releases join parents on parents.before_position is null or releases.position < parents.before_position
+  )`;
+
 /** The groups to govern under this declaration, read through this executor; a release is global, so no scope is installed. */
 export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function* governByReleaseEffect(
   executor: Pick<CoreDbExecutor, 'select'>,
   parentKey: string,
   groups: readonly AccessFieldGroup[],
 ) {
-  const keys = groups.map(({ key }) => key);
   // The left join keeps the newest release visible even if it removed every group of
   // this parent. A single statement gives current and historical paths one read point.
   const rows = yield* executor
@@ -138,10 +177,7 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
       accessCatalogEntries,
       and(
         eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
-        or(
-          inArray(accessCatalogEntries.capabilityKey, keys),
-          sql`${accessCatalogEntries.entryJson}->>'parentKey' = ${parentKey}`,
-        ),
+        historicalParent(parentKey),
       ),
     )
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
@@ -155,11 +191,11 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
   const covered = new Set(governed.flatMap(({ fields }) => fields));
   const historical: AccessFieldGroup[] = [];
   // The paths on R2 cannot prove which paths the same key governed on R1.
-  if (rows.some(({ entry }) => entry?.parentKey === parentKey && entry.fields === undefined)) {
-    return yield* readUnavailable();
+  if (rows.some(({ entry }) => entry !== null && entry.fields === undefined)) {
+    return yield* unknownReleasedFieldPaths();
   }
   for (const { entry } of rows) {
-    if (entry?.parentKey !== parentKey) {
+    if (entry === null) {
       continue;
     }
     const retired = entry.fields?.filter((path) => !covered.has(path)) ?? [];

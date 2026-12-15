@@ -126,6 +126,7 @@ const otherRoleBRevision = makeRoleRevision({ cells: [payCell(1)], id: ids.roleR
 interface ServiceFixture {
   /** The acting person's configure bases, as the tenant intent loader answers them. */
   readonly bases?: readonly AccessConfigureBasis[];
+  readonly changedMeaning?: boolean;
   readonly delegations?: readonly Delegation[];
   /** Roles of the tenant nobody in the fixture holds. */
   readonly roles?: AccessPeopleIntent['roles'];
@@ -151,7 +152,23 @@ const serviceOver = (holdings: readonly ReturnType<typeof holding>[], fixture: S
     ],
   };
   const unused = Effect.die(new Error('not used by the people service'));
+  const previous = {
+    ...catalog,
+    entries: catalog.entries.map((entry) => ({ ...entry, meaningVersion: 'older' })),
+    id: CatalogSnapshotIdSchema.make('00000000-0000-4000-8000-000000000089'),
+  };
   return makeAccessPeopleCommands({
+    changes: {
+      loadReleaseHistory: () => Effect.succeed([previous, catalog]),
+      loadTenantChanges: () =>
+        Effect.succeed({
+          decisions: [],
+          items: [],
+          releaseForGrant: () => (fixture.changedMeaning === true ? previous.id : catalog.id),
+          revisions: intent.roles.map(({ revision }) => revision),
+          roles: intent.roles,
+        }),
+    },
     loader: { loadConfigureBases: () => Effect.succeed(fixture.bases ?? [{ _tag: 'Owner' }]) },
     memberships: {
       loadTenantMemberships: () =>
@@ -490,6 +507,26 @@ it.effect('counts an owner as an administrator only over a live, unsuspended mem
     );
     expect(isSoleAdministrator({ administration: restored, at: AT, principalId: GRANTOR, scopeId: tenantScope })).toBe(
       false,
+    );
+  }),
+);
+
+it.effect('refuses delegation and assignment when the grantor holds only a previous meaning', () =>
+  Effect.gen(function* meaningOfGrantor() {
+    yield* TestClock.setTime(AT.getTime());
+    const held = [holding(10, scopeB, 50_000)];
+    const grantor = serviceOver(held, { changedMeaning: true });
+    expect((yield* Effect.flip(grantor.grantDelegation(grantorScope, delegationInB(1000)))).code).toBe(
+      'delegation_outside_grantor_authority',
+    );
+    const delegation = managed();
+    const manager = serviceOver(held, {
+      bases: [delegatedBasis(delegation)],
+      changedMeaning: true,
+      delegations: [delegation],
+    });
+    expect((yield* Effect.flip(manager.assignRole(managerScope, assignInB(MEMBER, 1)))).code).toBe(
+      'delegation_outside_grantor_authority',
     );
   }),
 );

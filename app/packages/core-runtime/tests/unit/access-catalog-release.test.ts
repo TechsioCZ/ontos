@@ -179,6 +179,15 @@ it.effect('makes the release identity its content, so an unchanged catalog is th
     expect(reordered.id).toBe(first.id);
     expect(catalogReleaseLines(reordered.entries)).toEqual(catalogReleaseLines(first.entries));
 
+    const reversed = first.entries.map((entry) =>
+      Schema.decodeUnknownSync(CatalogSnapshotEntrySchema)({
+        ...entry,
+        modes: entry.modes.toReversed(),
+        selectors: entry.selectors.toReversed(),
+      }),
+    );
+    expect(catalogReleaseDigest(reversed)).toBe(first.digest);
+
     // A wider risk, another selector, another mode and a rename are all content.
     const reRisked = Result.getOrThrow(
       releaseOf({

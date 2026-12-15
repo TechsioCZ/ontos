@@ -351,15 +351,12 @@ const cellPlan = (params: {
   return { cell, items, purpose: params.purpose, side: params.side };
 };
 
-/**
- * `all` is the scope-wide selector and needs no declaration entry; `targets` narrows an explicit
- * set and therefore needs a record-scoped capability; the named selectors must be declared.
- */
+// Match the catalog writer's selector rules even during a rolling upgrade or rollback.
 const selectorSupported = (policy: DecisionCapabilityPolicy, selector: CellSelector): boolean => {
   const recordSelector = recordSelectorOf(selector);
   return recordSelector === undefined
-    ? policy.selectors.length > 0
-    : recordSelector === 'all' || policy.selectors.includes(recordSelector);
+    ? policy.selectors.includes('all')
+    : (recordSelector === 'all' && policy.selectors.length === 0) || policy.selectors.includes(recordSelector);
 };
 
 // The served descriptor cannot change the operation behind a still-live grant, even
