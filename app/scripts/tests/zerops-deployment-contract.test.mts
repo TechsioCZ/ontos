@@ -652,6 +652,7 @@ const stageJobs = () =>
         }),
         deliver_app: Schema.Struct({
           'continue-on-error': Schema.optional(Schema.Boolean),
+          env: Schema.Record(Schema.String, Schema.String),
           permissions: Schema.Struct({ actions: Schema.Literal('read'), contents: Schema.Literal('read') }),
           steps: Schema.Array(DeliveryStepSchema),
         }),
@@ -780,7 +781,7 @@ const code = (source: string) =>
     .split('\n')
     .filter((line) => !/^\s*#/u.test(line))
     .join('\n');
-/** What exists only once a toolchain is installed: none of it may run before the app upload. */
+/** The shared upload path must also work for callers without a toolchain. */
 const TOOLCHAIN = /\b(?:mise|pnpm|npm|npx|node|zcli|playwright)\b/u;
 /**
  * Every script a command runs (bash, sh), sources (source, .) or assigns to run, and every script those reach in turn
@@ -805,7 +806,7 @@ const scriptsReachedBy = (command: string): readonly string[] => {
 /** Where a job runs the shared delivery. */
 const delivery = (job: { steps: readonly DeliveryStep[] }) => job.steps.findIndex(({ uses }) => uses === DELIVER_STAGE);
 
-it('pushes the app before any install: nothing up to the upload needs the toolchain, and each caller declares its own', () => {
+it('keeps the shared app upload independent of the toolchain and installs the full workspace only afterwards', () => {
   const steps = deliverySteps();
   const index = (name: string) => steps.findIndex((step) => step.name === name);
   const appPush = steps.findIndex(({ id }) => id === 'push-app');
@@ -848,14 +849,58 @@ it('pushes the app before any install: nothing up to the upload needs the toolch
     'stage-push.sh',
     'sync-service-secret.sh',
   ]);
-  // The one delivering job installs nothing before it pushes; the planning job installs the root importer and never
-  // delivers (0fcf2ae30d).
+});
+
+it('provisions STABLE logins over a scoped VPN only for a marked app delivery, before the shared push', () => {
   const { deliver, deliver_app: deliverApp } = stageJobs();
-  expect(deliverApp.steps[delivery(deliverApp)]?.with?.['toolchain']).toBe('none');
-  for (const step of deliverApp.steps.slice(0, delivery(deliverApp))) {
+  const { steps } = deliverApp;
+  const mark = steps.findIndex(({ name }) => name === MUTATION_MARKER);
+  const push = delivery(deliverApp);
+  expect(mark).toBeGreaterThan(-1);
+  expect(steps[push]?.with?.['toolchain']).toBe(`\${{ needs.deliver.outputs.app == 'true' && 'installed' || 'none' }}`);
+  expect(steps[push]?.with?.['app']).toBe(`\${{ needs.deliver.outputs.app }}`);
+  for (const step of steps.slice(0, mark + 1)) {
     expect(step.uses ?? '', step.name).not.toBe(INSTALL_APP);
     expect(code(step.run ?? ''), step.name).not.toMatch(TOOLCHAIN);
   }
+
+  // Storefront-only plans skip the whole block: only a join that allocated state can trigger cleanup.
+  const provisioning = steps.slice(mark + 1, push);
+  expect(provisioning).toHaveLength(5);
+  const [install, tools, vpn, logins, clear] = provisioning;
+  for (const step of provisioning) {
+    expect(step['continue-on-error'], step.name).toBeUndefined();
+    if (step !== clear) {
+      expect(step.if, step.name).toBe("steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'");
+    }
+  }
+  expect(steps.filter(({ uses }) => uses === INSTALL_APP)).toEqual([install]);
+  expect(install?.with).toEqual({ 'install-args': '--trust-lockfile --filter app' });
+  expect(install?.env).toBeUndefined();
+  expect(tools?.run).toContain('npm install --global @zerops/zcli@1.1.3');
+  expect(tools?.env).toBeUndefined();
+  const token = `\${{ secrets.ZEROPS_TOKEN }}`;
+  expect(vpn?.id).toBe('vpn');
+  expect(vpn?.env).toEqual({ ZEROPS_TOKEN: token });
+  expect(vpn?.run).toContain('mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX"');
+  expect(vpn?.run).toMatch(/state-directory=.*cli-path=.*GITHUB_OUTPUT.*vpn up/su);
+  expect(vpn?.run).toContain('vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350');
+  expect(deliverApp.env['ZEROPS_PROJECT_ID']).toBe(`\${{ vars.ZEROPS_PROJECT_ID }}`);
+  expect(deliverApp.env['ZEROPS_APP_SERVICE_ID']).toBe(`\${{ vars.ZEROPS_APP_SERVICE_ID }}`);
+  expect(JSON.stringify(deliverApp.env)).not.toContain('secrets.');
+  expect(logins?.run).toBe('node ops/zerops-stable/stage-logins.mjs');
+  expect(logins?.env).toEqual({ DATABASE_ADMIN_URL: `\${{ secrets.DATABASE_ADMIN_URL }}`, ZEROPS_TOKEN: token });
+  expect(steps.filter((step) => JSON.stringify(step).includes('secrets.DATABASE_ADMIN_URL'))).toEqual([logins]);
+  expect(clear?.if).toBe("always() && steps.vpn.outputs.state-directory != ''");
+  expect(clear?.env).toEqual({
+    VPN_CLI_PATH: `\${{ steps.vpn.outputs.cli-path }}`,
+    VPN_STATE_DIRECTORY: `\${{ steps.vpn.outputs.state-directory }}`,
+    ZEROPS_TOKEN: token,
+  });
+  expect(clear?.run).toContain('[[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.*');
+  expect(clear?.run).toContain('vpn clear --project-id "$ZEROPS_PROJECT_ID"');
+  expect(clear?.run).toContain('sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY"');
+  expect(clear?.run).toContain('exit "$cleanup_status"');
   expect(delivery(deliver)).toBe(-1);
   expect(deliver.steps.findIndex(({ uses }) => uses === INSTALL_APP)).toBeGreaterThanOrEqual(0);
 });
