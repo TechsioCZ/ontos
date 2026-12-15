@@ -52,6 +52,7 @@ import {
   guestBScenarioKey,
   localeChangedScenarioKey,
   inventoryScenarioKey,
+  interruptionScenarioKey,
   lossScenarioKey,
   rebuildScenarioKey,
   recoveryAScenarioKey,
@@ -77,6 +78,7 @@ import { isolationObservations } from './support/commerce-search-discovery-isola
 import { runTenants, tenants } from './support/commerce-search-discovery-tenants.spec.mts';
 import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { rankingProductIds, runRanking } from './support/commerce-search-discovery-ranking.spec.mts';
+import { runInterruption } from './support/commerce-search-discovery-interruption.spec.mts';
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
 import { runReadAudit } from './support/commerce-search-discovery-read-audit.spec.mts';
 import { runDiagnostics } from './support/commerce-search-discovery-diagnostics.spec.mts';
@@ -214,11 +216,13 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   const pair = { ...tenants, first: { ...tenants.first, tenantId: refusal.definitionRef.tenantId } };
   const controls = yield* isolationObservations(host.projectionRevision, groups.configurationProof);
   const loss = yield* lossAfterInventory(host.projectionRevision);
+  const inventory = yield* runInventory(loss.initialProjectionRevision);
   const lexicalProof = yield* runLexical({ ...host, ...groups, ...controls });
   return {
     ...groups,
     ...controls,
-    ...(yield* runInventory(loss.initialProjectionRevision)),
+    ...inventory,
+    ...(yield* runInterruption(inventory.inventoryStartRevision)),
     ...loss,
     ...(yield* runRestriction({ ...host, ...controls, ...groups, lexicalProof, tenants: pair })),
     axis,
@@ -1465,7 +1469,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         ].map((label) => `fixture:guest-czech-mug:1:${label}`),
         httpStatus: 503,
       });
-      for (const key of [lossScenarioKey, unavailableScenarioKey, orderScenarioKey]) {
+      for (const key of [interruptionScenarioKey, lossScenarioKey, unavailableScenarioKey, orderScenarioKey]) {
         yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
       }
       const replay = yield* runInventory(`${randomUUID()}:2:4:0`);
@@ -1490,6 +1494,73 @@ describe('H1–H6 native D24 scenario evidence', () => {
         host.inventoryProductId,
         host.inventoryVariantId,
         host.knownVariantId,
+        'inventoryProof',
+        'lossProof',
+        offlineStorefront,
+      ]) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
+  it.effect('admits only the pinned interrupted replacement and automatic retry', () =>
+    Effect.gen(function* interruption() {
+      const basis = yield* input();
+      const host = {
+        ...basis,
+        ...(yield* observations(basis)),
+        artifactRef: 'h4-11.jsonl',
+        scenario: 'interruption' as const,
+      };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), interruptionScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        'commerce/#1707/H4-11/worker/NATIVE_COMPOSITION',
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 9,
+        configRevision: host.composition.revision,
+        fixtureId: truthfulOutcomes,
+        projectionRevision: `before:${host.interruptionStartRevision}:after:${host.inventoryStartRevision}`,
+        scopedFixtureRefs: { locale: 'cs-CZ', subjectClass: 'guest' },
+      });
+      expect(row.observedSafeFields).toStrictEqual({
+        fixtureRecordRefs: ['permitted', 'permittedVariant', 'interruptedStage', 'resumedGeneration'].map(
+          (label) => `fixture:guest-czech-mug:1:${label}`,
+        ),
+      });
+      for (const key of [inventoryScenarioKey, lossScenarioKey, retryScenarioKey]) {
+        yield* Effect.flip(admit(manifest, JSON.stringify(row), key));
+      }
+      const replay = yield* runInventory(`${randomUUID()}:2:4:0`);
+      const other = yield* runInterruption(replay.inventoryStartRevision);
+      for (const patch of [
+        { interruptionProof: { ...host.interruptionProof } },
+        { interruptionProof: other.interruptionProof },
+        { interruptionStartRevision: other.interruptionStartRevision },
+        { interruptionStartRevision: host.inventoryStartRevision },
+        { inventoryProof: { ...host.inventoryProof } },
+        { inventoryProof: replay.inventoryProof },
+        { catalog: { ...catalog } },
+        { inventoryStartRevision: replay.inventoryStartRevision },
+        { initialProjectionRevision: host.projectionRevision },
+        { inventoryProductId: randomUUID() },
+        { inventoryVariantId: randomUUID() },
+        { knownVariantId: randomUUID() },
+        { rankingProductIds: rankingProductIds.toReversed() },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [
+        ...Object.values(catalog),
+        ...rankingProductIds,
+        ...Object.values(discoveryInventory),
+        host.inventoryProductId,
+        host.inventoryVariantId,
+        host.knownVariantId,
+        'interruptionProof',
         'inventoryProof',
         'lossProof',
         offlineStorefront,
@@ -1904,7 +1975,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 102 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 104 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1988,6 +2059,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
+        [{ scenario: 'interruption' }, 'interruption-manifest.json', 'h4-11.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
         [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
@@ -2008,7 +2080,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(102);
+      expect(writes.size).toBe(104);
       expect([...writes]).toEqual([...expected]);
     }),
   );

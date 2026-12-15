@@ -1376,6 +1376,7 @@ jobs:
           verify_discovery 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION' unavailable-manifest.json h4-06.jsonl
           verify_discovery 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION' order-manifest.json h4-09.jsonl
           verify_discovery 'commerce/#1707/H4-10/worker/NATIVE_COMPOSITION' inventory-manifest.json h4-10.jsonl
+          verify_discovery 'commerce/#1707/H4-11/worker/NATIVE_COMPOSITION' interruption-manifest.json h4-11.jsonl
           verify_discovery 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION' retry-manifest.json h4-13.jsonl
           verify_discovery 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION' relevance-manifest.json h5-r01.jsonl
           verify_discovery 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION' ranking-manifest.json h5-r02.jsonl
@@ -1470,6 +1471,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h4-09.jsonl
             ${{ runner.temp }}/commerce-search-evidence/inventory-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-10.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/interruption-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-11.jsonl
             ${{ runner.temp }}/commerce-search-evidence/retry-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-13.jsonl
             ${{ runner.temp }}/commerce-search-evidence/relevance-manifest.json

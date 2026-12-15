@@ -62,6 +62,8 @@ import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-
 import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
+import { interruptDiscoveryReplacement } from './commerce-search-discovery-barrier.mts';
+import { runDiscoveryInterruption } from './commerce-search-discovery-interruption.mts';
 import { startDiscoveryInventory } from './commerce-search-discovery-inventory.mts';
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
@@ -278,7 +280,7 @@ const runSlice = Effect.fnUntraced(function* runSlice(
 
 const requestSlice = Effect.fn('Discovery.requestSlice')(function* requestSlice(
   host: Host,
-  kind: 'ENROLL' | 'RECONCILE' | 'RECOVER',
+  kind: 'ENROLL' | 'RECONCILE' | 'RECOVER' | 'REBUILD',
   slice: Slice,
 ) {
   const { compositionRevision, ownerBaseUrl, tenantId } = host;
@@ -457,7 +459,33 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   }
   // One seller owns both slices. Finish and stop each worker before starting another.
   const slice = { languageTag, marketId, storefrontAppId };
-  const enrolled = yield* publishSlice(host, 'ENROLL', slice);
+  const firstPublication = yield* publishSlice(host, 'ENROLL', slice);
+  // Interrupt a fully staged rebuild before activation. Do not repair or enqueue another request:
+  // the worker must resume the same generation on its own durable continuation.
+  const interruption = yield* runDiscoveryInterruption(
+    {
+      ...(yield* mintDiscoveryGuestClient(guest)),
+      catalog,
+      projectionRevision: firstPublication.projectionRevision,
+    },
+    (probe) =>
+      Effect.gen(function* replace() {
+        const request = yield* requestSlice(host, 'REBUILD', slice);
+        return yield* interruptDiscoveryReplacement(
+          {
+            ...host.worker,
+            ...slice,
+            ...request,
+            admin,
+            legalEntityId,
+            projectionRevision: firstPublication.projectionRevision,
+            tenantId,
+          },
+          probe,
+        );
+      }),
+  );
+  const enrolled = { ...firstPublication, projectionRevision: interruption.inventoryStartRevision };
   const fenceProbe = {
     ...slice,
     admin,
@@ -836,7 +864,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     gtinVariantId,
     guestProof,
     initialProjectionRevision: initial.projectionRevision,
-    inventoryStartRevision: enrolled.projectionRevision,
+    ...interruption,
     knownVariantId,
     lexicalProof,
     limitProductIds,

@@ -42,6 +42,8 @@ import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { isDiscoveryInterruptionProof } from './commerce-search-discovery-interruption.mts';
+import type { DiscoveryInterruptionProof } from './commerce-search-discovery-interruption.mts';
 import { isDiscoveryInventoryProof } from './commerce-search-discovery-inventory.mts';
 import type { DiscoveryInventoryProof } from './commerce-search-discovery-inventory.mts';
 import { discoveryLexicalCounts, isDiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
@@ -132,6 +134,7 @@ export const allOmittedScenarioKey = 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITIO
 export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION';
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const inventoryScenarioKey = 'commerce/#1707/H4-10/worker/NATIVE_COMPOSITION';
+export const interruptionScenarioKey = 'commerce/#1707/H4-11/worker/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
 export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
 export const rankingScenarioKey = 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION';
@@ -176,6 +179,7 @@ const scenarios = {
   guestA: { ...isolation, key: guestAScenarioKey },
   guestB: { ...isolation, key: guestBScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
+  interruption: { ...outcomes, key: interruptionScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
   inventory: { ...outcomes, key: inventoryScenarioKey },
   localeChanged: { ...isolation, key: localeChangedScenarioKey },
@@ -246,6 +250,10 @@ interface InventoryObservation {
   readonly knownVariantId: string;
   readonly rankingProductIds: readonly string[];
 }
+interface InterruptionObservation extends InventoryObservation {
+  readonly interruptionProof: DiscoveryInterruptionProof;
+  readonly interruptionStartRevision: string;
+}
 interface LossObservation {
   readonly initialProjectionRevision: string;
   readonly lossProof: DiscoveryLossProof;
@@ -293,7 +301,7 @@ type DiscoveryJourney = TenantObservation &
   RecoveryObservation &
   Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId'> &
   LocaleObservation &
-  InventoryObservation &
+  InterruptionObservation &
   LossObservation &
   DualMatchObservation &
   RelevanceObservation &
@@ -422,6 +430,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'defaultGroups' }
     | { readonly groupsProof: DiscoveryGroupsProof; readonly scenario: 'groups' }
     | (InventoryObservation & { readonly scenario: 'inventory' })
+    | (InterruptionObservation & { readonly scenario: 'interruption' })
     | (LossObservation & { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'loss' })
     | {
         readonly composition: ApplicationComposition;
@@ -511,6 +520,7 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['englishSlots', englishLabels],
   ['facetRelevance', [...new Set([...facetLabels, ...subtreeLabels])]],
   ['facets', facetLabels],
+  ['interruption', ['permitted', 'permittedVariant', 'interruptedStage', 'resumedGeneration']],
   ['inventory', ['rankProduct1', 'knownVariant', 'revokedSku', 'inventoryProduct', 'inventoryVariant', 'newSku']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
@@ -635,6 +645,9 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   }
   if (isTenantAnswer(input)) {
     return `a:cs-CZ:${input.projectionRevision}:en-US:${input.englishProjectionRevision}:b:cs-CZ:${input.tenants.second.projectionRevision}:en-US:${input.tenants.second.englishProjectionRevision}`;
+  }
+  if (input.scenario === 'interruption') {
+    return `before:${input.interruptionStartRevision}:after:${input.inventoryStartRevision}`;
   }
   if (input.scenario === 'inventory') {
     return `before:${input.inventoryStartRevision}:after:${input.initialProjectionRevision}`;
@@ -1057,13 +1070,23 @@ const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
     }
     return { caseCount: questions.length, observations: { httpStatus: 200, total } };
   }
-  if (input.scenario === 'inventory') {
+  if (input.scenario === 'inventory' || input.scenario === 'interruption') {
     if (
       !servingRevision(input.inventoryStartRevision) ||
       !servingRevision(input.initialProjectionRevision) ||
       !isDiscoveryInventoryProof(input.inventoryProof, input)
     ) {
       return yield* rejected();
+    }
+    if (input.scenario === 'interruption') {
+      if (
+        !servingRevision(input.interruptionStartRevision) ||
+        !isDiscoveryInterruptionProof(input.interruptionProof, input)
+      ) {
+        return yield* rejected();
+      }
+      // Three SKU routes before replacement, immediately after staging fails and after automatic retry.
+      return { caseCount: 9, observations: {} };
     }
     // Known and late SKUs: exact/absent before pause, both unavailable, then absent/exact after recovery.
     return { caseCount: 6, observations: { httpStatus: 503 } };
@@ -1102,6 +1125,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
     input.scenario === 'guest' ||
     input.scenario === 'sku' ||
     input.scenario === 'inventory' ||
+    input.scenario === 'interruption' ||
     input.scenario === 'loss' ||
     input.scenario === 'packaging' ||
     input.scenario === 'retail'
@@ -1205,6 +1229,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
+    [{ scenario: 'interruption' }, 'interruption-manifest.json', 'h4-11.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
     [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
     [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],

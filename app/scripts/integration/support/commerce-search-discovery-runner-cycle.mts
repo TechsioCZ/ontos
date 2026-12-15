@@ -255,3 +255,31 @@ export const runDiscoveryUnservedCycle = (input: DiscoveryRunnerInput) =>
   runCycle(input, (watermark, waitMs) =>
     observeDiscoveryUnservedIdle(discoveryDeliveryStatement(input, watermark), waitMs),
   );
+
+// The failed build leaves its run open, so the first deferred wake has no settled lane in this query.
+// Only the same worker's next, independently settled wake can complete that staged replacement.
+export const runDiscoveryReplacementCycle = <S extends { readonly deliveryId: string }, E, R>(
+  input: DiscoveryRunnerInput,
+  interrupt: Effect.Effect<S, Error>,
+  check: (stage: S) => Effect.Effect<void, E, R>,
+) =>
+  runCycle(input, (watermark, waitMs) =>
+    Effect.gen(function* replacement() {
+      const stage = yield* interrupt;
+      const read = discoveryDeliveryStatement(input, watermark);
+      yield* observeIdle(read, waitMs, (row, id) =>
+        id === stage.deliveryId &&
+        row.request_settlement === 'deferred' &&
+        row.projection_revision === null &&
+        row.catalog_basis === null
+          ? { deliveryId: id }
+          : null,
+      );
+      yield* check(stage);
+      const resumed = yield* observeDiscoveryIdle(readDelivery(input, watermark), waitMs);
+      if (resumed.deliveryId !== stage.deliveryId) {
+        return yield* Effect.fail(new Error('Discovery replacement: unrelated retry'));
+      }
+      return { projectionRevision: resumed.projectionRevision, stage };
+    }),
+  );
