@@ -73,6 +73,7 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
   id: `slot-${index}`,
 });
 interface FixtureConstructors {
+  readonly facetDictionaryBinding?: string | undefined;
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
   ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase>;
@@ -85,6 +86,7 @@ interface FixtureConstructors {
 }
 
 export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(function* makeStructuredFixture({
+  facetDictionaryBinding,
   makeCoreSearchProjectionStoreLive,
   makeCoreSearchStructuredStoreLive,
   makeInMemoryCoreSearchProjectionStore,
@@ -150,10 +152,11 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     const storefrontId = switched ? 'store-two' : lexicalScopeInput.storefrontId;
     lexicalScope = Schema.decodeSync(LexicalScopeSchema)({ ...lexicalScopeInput, storefrontId });
   };
+  const slice = { lexicalScope: () => lexicalScope, profile: () => profile };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
-    structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+    structured: facetDictionaryBinding === undefined ? slice : { ...slice, facetDictionaryBinding },
     validateCoverage: () => Effect.void,
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey: projection.writerModuleKey,
