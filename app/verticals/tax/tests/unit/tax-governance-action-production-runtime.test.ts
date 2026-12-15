@@ -10,6 +10,7 @@ import {
   makeActionRuntimeLive,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
+import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
 import type { ContextAccessService } from '@app/core-runtime';
 import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -72,6 +73,13 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
 ) {
   const accessGate = makeSellerScopedAccessGate(grantedSellers);
   const { deployment, snapshot } = yield* publishedTaxComposition;
+  const { descriptor } = createTaxRuleAction;
+  const release = yield* Effect.fromResult(
+    buildAccessCatalogRelease({
+      modules: [{ descriptors: [descriptor], moduleId: descriptor.entrypoint.moduleKey }],
+      publishedAt: yield* DateTime.nowAsDate,
+    }),
+  );
   const ownerStatements: string[] = [];
   const permissionDenials: string[] = [];
   let installed = { legalEntityId: '', tenantId: '' };
@@ -122,6 +130,14 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     }
     if (text.includes('lock_access_scope_fence')) {
       return [{ state: 'Ready' }];
+    }
+    if (text.includes('access_catalog_snapshots')) {
+      // The release lookup is a left join. An Action with no field groups still
+      // returns a real release header and a null entry.
+      const fields = release.entries.filter(({ parentKey }) => parentKey !== undefined && values.includes(parentKey));
+      return fields.length === 0
+        ? [{ entry: null, snapshot: release.id }]
+        : fields.map((entry) => ({ entry, snapshot: release.id }));
     }
     if (text.startsWith('select') && !text.includes('pg_advisory')) {
       return [{ authBindingId }];
