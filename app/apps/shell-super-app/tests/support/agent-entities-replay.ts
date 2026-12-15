@@ -16,6 +16,7 @@ import {
   ReadRuntimeLive,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import {
   AccessDecisionLive,
@@ -59,7 +60,6 @@ import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { unusedAccessPeopleBff, AccessPeopleBff } from './access-people-bff-double.ts';
 import { buildAccessGraph } from './access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
-import { installedReleaseComposition } from './installed-release-composition.ts';
 
 export const transport = { correlationId: 'agent-replay-correlation', idempotencyKey: 'agent-replay-original-key' };
 export const readTransport = { correlationId: transport.correlationId };
@@ -85,7 +85,8 @@ interface ReplayOptions {
 /** One owned PostgreSQL case. Only the explicit cleanup ports and faulting service calls are controlled. */
 export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildReplay(
   accessCase: AccessAdminCase,
-  options: ReplayOptions = {},
+  options: ReplayOptions,
+  release: ActiveApplicationCompositionSnapshot,
 ) {
   const [company] = accessCase.companies;
   if (company === undefined) {
@@ -132,7 +133,13 @@ export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildRepl
       [accessCase.tenantId, company, agentId],
     );
   }
-  const composition = yield* installedReleaseComposition;
+  // Each database observes the same sealed revision with its own full, unchanged fixture lease.
+  const observedAt = yield* DateTime.now;
+  const composition = {
+    composition: release.composition,
+    observedAt,
+    validUntil: DateTime.addDuration(observedAt, DateTime.distance(release.observedAt, release.validUntil)),
+  };
   const database = yield* makeCoreDatabase(accessCase.databases.runtime, {
     ...DATABASE_POOLS.ownerRequest,
     maxConnections: 6,
