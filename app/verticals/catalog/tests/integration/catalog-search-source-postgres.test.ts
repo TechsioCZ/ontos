@@ -60,6 +60,7 @@ import {
 } from '../../src/persistence/catalog-search-currentness.ts';
 import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
+import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
@@ -1816,6 +1817,90 @@ const impactedSince = (executor: Executor, previousBasis: CatalogSearchBasis) =>
       classify(executor, { _tag: 'IMPACTED', basis, previousBasis }).pipe(Effect.map((answer) => ({ answer, basis }))),
     ),
   );
+
+it.live(
+  'requires a WIP-only Product in full inventory coverage even though it adds no candidate',
+  () =>
+    Effect.gen(function* wipInventoryCoverage() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const { product } = yield* addCategorizedTenant(admin, tenant);
+      const scope = scopeFor(tenant, principalId);
+      const existing = refOf(tenant, product);
+      const before = yield* inTenant(runtime, scope, (transaction) =>
+        Effect.gen(function* initialCoverage() {
+          const page = pageOf(yield* rootPage(transaction));
+          expect(page.rows.map(rowOf)).toEqual(['candidate']);
+          expect(answerOf(yield* coverOne(transaction, page.basis, existing))).toBe('covered');
+          return page.basis;
+        }),
+      );
+      const random = yield* SecureRandom.SecureRandom;
+      const creation = {
+        actionInvocationId: yield* uuid,
+        description: 'Unpublished inventory',
+        name: 'Draft product',
+        principalId,
+        reason: 'Check complete inventory coverage',
+        tenantId: tenant,
+        variantId: yield* uuid,
+      };
+      const outcome = yield* inTenant(runtime, scope, (tx) =>
+        catalogPersistenceForScope(tx, scope).pipe(
+          Effect.flatMap((catalog) => catalog.create(creation)),
+          withUnrecordedStaffWrites,
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        ),
+      );
+      const created = yield* Match.value(outcome).pipe(
+        Match.tag('created', (result) => Effect.succeed(result)),
+        Match.tag('conflict', () => Effect.die('Unexpected draft product identity conflict')),
+        Match.exhaustive,
+      );
+      const draft = created.product.productRef.resourceId;
+      yield* inTenant(runtime, scope, (transaction) =>
+        Effect.gen(function* fullInventory() {
+          const page = pageOf(yield* rootPage(transaction));
+          expect(page.rows.map(rowOf).toSorted()).toEqual(['candidate', 'omitted PRODUCT_NOT_ACTIVE']);
+          expect(BigInt(page.basis.inventoryEpoch) - BigInt(before.inventoryEpoch)).toBe(1n);
+          expect(BigInt(page.basis.sourceEpoch) - BigInt(before.sourceEpoch)).toBe(3n);
+          expect(answerOf(yield* currentness(transaction, before))).toBe('stale');
+          expect(answerOf(yield* coverOne(transaction, page.basis, existing))).toBe('not covered');
+        }),
+      );
+      const guest = (presented?: readonly string[]) =>
+        inTenant(runtime, scope, (tx) => observeGuestClassificationFence(tx, before, presented));
+      expect((yield* guest([product])).searchBasis).toBe('CURRENT');
+      expect((yield* guest([])).searchBasis).toBe('CURRENT');
+      expect((yield* guest()).searchBasis).toBe('STALE');
+      expect((yield* guest([draft])).searchBasis).toBe('STALE');
+
+      // Revision history is not a source statement. Even with unchanged heads and counters,
+      // extra owner history makes an initial-creation-only attestation impossible.
+      yield* admin.unsafe(
+        `insert into catalog.product_revisions
+        (tenant_id, product_id, revision, change_kind, lifecycle_state, reason, evidence_refs, action_invocation_id, acting_principal_id)
+        values ($1, $2, 2, 'UPDATED', 'DRAFT', 'Later revision', array[]::text[], gen_random_uuid(), $3)`,
+        [tenant, draft, principalId],
+      );
+      expect((yield* guest([product])).searchBasis).toBe('STALE');
+
+      yield* renameProduct(admin, product, 'Renamed active product');
+      expect(yield* guest([product])).toMatchObject({ catchUp: { productIds: [product] }, searchBasis: 'STALE' });
+      expect(yield* guest([])).toMatchObject({ catchUp: { productIds: [] }, searchBasis: 'STALE' });
+
+      const afterRename = yield* inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
+      yield* admin.unsafe(
+        'update catalog.product_variants set current_revision = 2 where tenant_id = $1 and variant_id = $2',
+        [tenant, created.variantId],
+      );
+      const changed = yield* inTenant(runtime, scope, (tx) =>
+        observeGuestClassificationFence(tx, afterRename, [product]),
+      );
+      expect(changed.searchBasis).toBe('STALE');
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
 
 it.live(
   'covers exactly the enumerated identities and names the distinct changed Products of a range',

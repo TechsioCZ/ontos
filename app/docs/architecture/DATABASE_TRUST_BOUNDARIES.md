@@ -219,13 +219,13 @@ statement:
 
 | Function                                                 | Owner               | Rights  | Publishes                                                                                           |
 | -------------------------------------------------------- | ------------------- | ------- | --------------------------------------------------------------------------------------------------- |
-| `catalog.guest_search_fence(bigint, uuid[])`             | Catalog             | invoker | source basis, inventory epoch, next edge, classification fence, unapplied impacts of named Products |
+| `catalog.guest_search_fence_v2(bigint, uuid[])`          | Catalog             | invoker | source basis, inventory epoch, next edge, classification fence, unapplied impacts of named Products |
 | `assortment.decision_set_generation()`                   | Assortment          | definer | the decision-set generation only (the policy epoch a coverage seal records)                         |
 | `storefront_registry.registry_generation()`              | Storefront Registry | definer | the Tenant's Registry generation                                                                    |
 | `commerce_market_catalog.completeness_generation()`      | Market Catalog      | definer | the Tenant's completeness generation                                                                |
 | `commerce_customer_context.guest_admission_generation()` | Customer Context    | definer | the seller's Market bootstrap candidate generation                                                  |
 
-Catalog's own Guest fence read calls `guest_search_fence` too and decides with the same contract verdict. Each
+Catalog's own Guest fence read calls `guest_search_fence_v2` too and decides with the same contract verdict. Each
 generation owner keeps one unit test that every write of the facts its function stands for advances it in the same
 transaction (`*-generation-writers.test.ts`).
 

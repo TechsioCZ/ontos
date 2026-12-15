@@ -349,7 +349,7 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
    otherwise the lane moved.
 3. **One fence statement** in one governed Search transaction (owner-published SQL read functions, see
    [Database Trust Boundaries](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions)): the serving lane row
-   with its staged successor and the configuration head, `catalog.guest_search_fence` for the page's Products,
+   with its staged successor and the configuration head, `catalog.guest_search_fence_v2` for the page's Products,
    `assortment.decision_set_generation()` and the three admission generations.
 4. **Verdict in process**, all at the fence instant:
    - the served lane (or the staged successor whose revisions the page carries) has the planned identity: lane, seal

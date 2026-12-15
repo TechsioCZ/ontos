@@ -14,6 +14,7 @@ import { Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
+import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
 import {
   ConfigurationScopeSchema,
   ConfigurationTargetSchema,
@@ -32,7 +33,7 @@ import {
   SliceMetricLayoutSchema,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
+import { configurationStorageCodecs, makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
 import type {
   ConfigurationAssessmentInputs,
   ConfigurationCommands,
@@ -359,6 +360,99 @@ const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(fu
       })),
   } satisfies ConfigurationAssessmentInputs;
 });
+
+it.live('reloads published configuration after runtime restart and fences a superseded revision', () =>
+  Effect.gen(function* configurationRestart() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const tenantId = crypto.randomUUID();
+    const storefront = 'restart-store';
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    yield* seedConfigurationLane(admin, tenantId, crypto.randomUUID(), storefront, yield* defaultProfile, true);
+    const inputs = yield* assessmentInputs(tenantId, [storefront]);
+    const target = { kind: 'TENANT' } as const;
+    // Close the entire single-connection pool before the next owner transaction starts.
+    const fresh = <A, E>(use: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
+      Effect.scoped(
+        Effect.gen(function* freshRuntime() {
+          const client = yield* connect(connections.runtime.connectionString);
+          const db = yield* databaseFor(client);
+          return yield* db.transaction((transaction) =>
+            installOperationalScope(transaction, makeScope(tenantId), fixtureEnrollment).pipe(Effect.flatMap(use)),
+          );
+        }),
+      );
+    const command = <A, E>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E>) =>
+      fresh((executor) =>
+        makeConfigurationCommands(executor, makeScope(tenantId), crypto.randomUUID()).pipe(Effect.flatMap(use)),
+      );
+    type RecordId = typeof ConfigurationRecordIdSchema.Type;
+    const activate = (revisionId: RecordId, validationId: RecordId, expectedGeneration: number) =>
+      command((commands) =>
+        commands.activateConfiguration(
+          {
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration,
+            operation: { kind: 'ACTIVATE', revisionId, validationId },
+            target,
+          },
+          inputs,
+        ),
+      );
+    const publish = Effect.fnUntraced(function* publish(version: number, wordPrefixEnabled: boolean) {
+      const layer = Schema.decodeUnknownSync(OptionsLayerSchema)({ ...target, options: { wordPrefixEnabled } });
+      const { revisionId } = yield* command((commands) =>
+        commands.saveSectionDraft({
+          actionInvocationId: crypto.randomUUID(),
+          edit: { options: [layer], section: 'OPTIONS' },
+          expectedDraftVersion: version,
+          target,
+        }),
+      );
+      const { outcome, validationId } = yield* command((commands) =>
+        commands.validateRevision(
+          {
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: version,
+            revisionId,
+            target,
+          },
+          inputs,
+        ),
+      );
+      expect(outcome).toBe('READY');
+      const activation = yield* activate(revisionId, validationId, version);
+      expect(activation).toMatchObject({ generation: version + 1, revisionId });
+      return { ...activation, layer, validationId };
+    });
+    const first = yield* publish(0, true);
+    const checkActive = ({ activationId, generation, layer, revisionId, validationId }: typeof first) =>
+      fresh((executor) =>
+        Effect.gen(function* readPublished() {
+          const records = makeConfigurationRepository(executor, { codecs: configurationStorageCodecs, principalId });
+          expect(yield* records.loadHead()).toEqual({ activeGeneration: generation, draftVersion: generation });
+          const active = yield* records.loadActive();
+          assert.isDefined(active);
+          expect(active).toMatchObject({ activationId, generation, revisionId, validationId });
+          expect((yield* records.loadSections(active.revisionId)).options).toEqual({
+            layers: [layer],
+            schemaVersion: 1,
+          });
+        }),
+      );
+    yield* checkActive(first);
+    const second = yield* publish(1, false);
+    expect(second.revisionId).not.toBe(first.revisionId);
+    yield* checkActive(second);
+    const stale = yield* Effect.flip(activate(first.revisionId, first.validationId, first.generation));
+    expect(Schema.is(StaleGeneration)(stale) ? [stale.expected, stale.current] : stale).toEqual([1, 2]);
+    const fencedRevision = yield* Effect.flip(activate(first.revisionId, first.validationId, second.generation));
+    expect(Schema.is(StaleValidation)(fencedRevision) ? fencedRevision.reason : fencedRevision).toBe(
+      'Activation requires the latest READY validation of this exact revision and generation',
+    );
+    yield* checkActive(second);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
 
 const sealCandidate = Effect.fn('CommerceSearch.sealCandidate')(function* sealCandidate(
   client: PgClient.PgClient,

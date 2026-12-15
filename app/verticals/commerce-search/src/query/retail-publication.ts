@@ -41,6 +41,10 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
     .pipe(Effect.catch(unavailableCoreQuery));
   const now = yield* DateTime.now;
   const catalog = decodeGuestSearchFenceRow(fence.catalog).pipe(
+    // A draft-only advance can be CURRENT for Guest but changes Retail's full inventory.
+    Option.filter(
+      (row) => row.inventoryEpoch === catalogBasis.inventoryEpoch && row.sourceEpoch === catalogBasis.sourceEpoch,
+    ),
     Option.flatMap((row) => guestSearchFenceVerdict(row, catalogBasis, now)),
     Option.getOrUndefined,
   );

@@ -20,7 +20,7 @@ const invalidSnapshot = (cause?: unknown) =>
 
 /**
  * The Guest classification fence and the verdict on the presented Catalog search basis, observed in ONE
- * nonlocking statement of the verified Tenant through the owner-published `catalog.guest_search_fence` function:
+ * nonlocking statement of the verified Tenant through the owner-published `catalog.guest_search_fence_v2` function:
  * the classification fence row, the source basis, the inventory epoch, the next effective edge at the statement
  * clock and, when Products are named, the unapplied impact suffix. It takes no row lock and writes nothing, so a
  * live Guest never waits for or blocks a Catalog writer. Search's storefront fence statement calls the same
