@@ -304,6 +304,12 @@ const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosS
       {hasSearchDestination(suggestion.ref) ? (
         <Link
           as={LocalizedLink}
+          onMouseDown={(event) => {
+            // WebKit blurs the input without focusing the link, removing it before click.
+            if (event.button === 0) {
+              event.preventDefault();
+            }
+          }}
           params={{
             moduleId: suggestion.ref.moduleId,
             resourceId: suggestion.ref.resourceId,

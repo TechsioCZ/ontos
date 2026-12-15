@@ -305,6 +305,36 @@ it.live('typing in the search bar shows caller-visible suggestions without unsup
   }).pipe(Effect.provide(bff.browser));
 });
 
+it.live('pressing a project suggestion keeps search focused until the link can activate', () => {
+  const bff = makeShellBff({
+    suggestions: () =>
+      Effect.succeed({
+        suggestions: [
+          {
+            kind: 'resource' as const,
+            ref: {
+              moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('projects.core'),
+              resourceId: Schema.decodeUnknownSync(ResourceIdSchema)('project-1'),
+              resourceType: 'projects.project',
+            },
+            title: 'Project One',
+          },
+        ],
+      }),
+  });
+  return Effect.gen(function* pressSuggestion() {
+    const user = userEvent.setup();
+    yield* renderHome(authenticatedModel());
+    const input = screen.getByRole('searchbox');
+    yield* Effect.promise(() => user.type(input, 'Pro'));
+    const link = yield* Effect.promise(() => screen.findByRole('link', { name: 'Project One' }));
+    yield* Effect.promise(() => user.pointer({ keys: '[MouseLeft>]', target: link }));
+    expect(document.activeElement).toBe(input);
+    expect(link.getAttribute('href')).toBe('/en/resources/projects.core/projects.project/project-1');
+    yield* Effect.promise(() => user.pointer('[/MouseLeft]'));
+  }).pipe(Effect.provide(bff.browser));
+});
+
 it.live('logout clears the authenticated composition together', () => {
   const bff = switchingBff();
   return Effect.gen(function* logoutClearsTheAuthenticatedCompositionTogether() {
