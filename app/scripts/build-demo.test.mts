@@ -14,7 +14,8 @@ it.effect('Node preset builds Shell at root and each browser remote under its ow
     const plan = yield* demoBuildPlan(origin, revision);
     expect(plan.map(({ unit }) => unit.id)).toEqual(['shell-super-app', ...intent.modules.map(({ appId }) => appId)]);
     for (const { env, unit } of plan) {
-      expect(env.ULTRAMODERN_SOURCE_REVISION).toBe(revision);
+      const { ULTRAMODERN_SOURCE_REVISION: plannedRevision, ...environment } = env;
+      expect(plannedRevision).toBe(revision);
       if (unit.moduleFederation === undefined) {
         continue;
       }
@@ -23,7 +24,7 @@ it.effect('Node preset builds Shell at root and each browser remote under its ow
         {
           appId: unit.id,
           deployTarget: 'node',
-          environment: env,
+          environment,
           from: new URL(`../${unit.path}/modern.config.ts`, import.meta.url),
         },
       );

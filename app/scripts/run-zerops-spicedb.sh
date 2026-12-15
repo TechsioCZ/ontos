@@ -64,4 +64,5 @@ exec docker run --rm --name spicedb --network=host \
   --grpc-tls-key-path=/tls/grpc-key.pem \
   --http-enabled \
   --http-tls-cert-path=/tls/http-cert.pem \
-  --http-tls-key-path=/tls/http-key.pem
+  --http-tls-key-path=/tls/http-key.pem \
+  "$@"
