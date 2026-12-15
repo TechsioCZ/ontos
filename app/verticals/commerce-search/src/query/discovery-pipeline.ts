@@ -19,6 +19,7 @@ import type {
   CoreSearchStructuredPage,
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequest,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredStoreService,
 } from '@app/core-runtime/search/structured/contracts';
 import { Context, DateTime, Effect, Exit, Option, Predicate, Ref, Schema } from 'effect';
@@ -55,6 +56,7 @@ import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import { invalidCoreQuery } from './order.ts';
+import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
 import { verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
@@ -695,6 +697,17 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     validUntil: DateTime.formatIso(lane.validUntil),
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable));
+  const admission = context.retail;
+  const retail = yield* admission === undefined
+    ? Effect.void
+    : Effect.gen(function* admitPublication() {
+        const projection = yield* CoreSearchProjectionStore;
+        const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
+        const inventory = yield* transaction((services) =>
+          readRetailInventory(services, discovery, identity, generation),
+        ).pipe(Effect.catch(unavailable));
+        return yield* authorizeRetailPublication(admission, copyObservation(inventory));
+      });
   const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
@@ -752,6 +765,12 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         if (!generation.coverageVerified || !matchesPublication(generation, freshIdentity)) {
           return yield* unavailable();
         }
+        if (
+          retail !== undefined &&
+          !retail.matches(yield* readRetailInventory(services, fresh, freshIdentity, generation))
+        ) {
+          return yield* unavailable();
+        }
         if (groups !== undefined) {
           yield* groups.read(services);
           if (
@@ -806,10 +825,11 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
       },
       () => Effect.provideContext(reread(groupReads), environment),
       fenceRecheckIdentity,
+      retail?.renew,
     );
     return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, proof };
   });
-  return { discovery, identity, readAt, rereadIdentity, seal, unit, verify };
+  return { discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
 });
 
 /** Verify the bound publication for enabled non-Product groups without reading a Product page. */
@@ -867,6 +887,7 @@ const resolveBoundTerms = Effect.fnUntraced(function* resolveBoundTerms(
   unit: BuildCoreQueryInput['unit'],
   identity: DiscoveryReleaseIdentity,
   { fast, scope }: QueryContext,
+  constraint?: CoreSearchStructuredReadConstraint,
 ) {
   if (resolveListing === undefined) {
     return { facetValues, scopeId: null, terms };
@@ -875,6 +896,7 @@ const resolveBoundTerms = Effect.fnUntraced(function* resolveBoundTerms(
     const dictionary = yield* readFacetDictionary(
       { binding, profileFingerprint: identity.profileFingerprint, unit },
       scope,
+      constraint,
     ).pipe(
       Effect.catchTags({
         CoreSearchProjectionInvalid: (failure) => queryUnavailable(scope, stages, failure),
@@ -920,47 +942,25 @@ const resolvePageFacets = (
   scope: OperationalScope,
 ) => (countsMatch(counts, requests) ? resolveReleaseFacets(counts, values, scope) : queryUnavailable(scope, stages));
 
-export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
-  input: DiscoveryQueryInput<E, R>,
-  bound: DiscoveryQueryBinding,
-  context: QueryContext,
+const bindContinuation = Effect.fnUntraced(function* bindContinuation(
+  {
+    discovery: { guest, lane },
+    identity: { analyzerIdentity: analyzer },
+    retail,
+    seal,
+    unit,
+  }: Effect.Success<ReturnType<typeof prepareBoundPublication>>,
+  configuration: EffectiveSearchConfiguration,
+  intent: DiscoveryQueryInput<never, never>['intent'],
+  emitContinuation: boolean,
+  scope: OperationalScope,
 ) {
-  const { group, include, intent, pageSize } = input;
-  const configuration = copyConfiguration(bound.configuration);
-  const { scope } = context;
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
-  if (group !== productGroup) {
-    return yield* unavailable();
-  }
-  const emitContinuation = bound.emitContinuation && intent.kind !== 'suggestions';
-  if (bound.discovery.guest.languageTag !== intent.languageTag) {
-    return yield* unavailable();
-  }
-  const { discovery, identity, readAt, rereadIdentity, seal, unit, verify } = yield* prepareBoundPublication(
-    { ...bound, configuration },
-    context,
-  );
-  const { guest, lane } = discovery;
-  const { analyzerIdentity: analyzer } = identity;
-  const initialTerms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
-  const structured = yield* validateBoundProfile(
-    discovery,
-    configuration,
-    Object.values(initialTerms.metrics),
-    scope,
-    initialTerms.analyzer,
-  );
-  const lexical = planLexical(
-    intent.query ?? '',
-    { ...configuration, protectedIdentityTerms: initialTerms.protectedIdentityTerms },
-    initialTerms.analyzer,
-  ).pipe(Effect.catchTag('QueryUnsupported', unavailable));
-  const stores = yield* DiscoveryReadStores;
-  const [lexicalPlan, store] = yield* Effect.all([lexical, stores.forLane(structured)], { concurrency: 1 });
   const configGeneration = String(configuration.generation);
   const { lexiconRevision } = configuration;
   const sealDigest = coreSearchStableDigest({ seal: seal.digest, sealRevision: String(lane.sealRevision) });
-  const { cursor: token, ...canonicalIntent } = emitContinuation ? intent : { ...intent, cursor: null };
+  const { cursor: token, ...canonicalIntent } =
+    emitContinuation && intent.kind !== 'suggestions' ? intent : { ...intent, cursor: null };
   const binding = (
     basis: Pick<CoreSearchStructuredPageBasis, 'activeRevision' | 'invalidationRevision'>,
   ): CursorBindingInput => ({
@@ -972,7 +972,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     purpose: intent.purpose === 'browse' ? 'browse' : 'query',
     scope: {
       channel: guest.channel,
-      customer: { kind: 'guest' },
+      customer: retail?.customer ?? { kind: 'guest' },
       marketId: guest.marketId,
       sellingLegalEntityId: guest.sellingLegalEntityId,
       storefrontAppId: guest.storefrontAppId,
@@ -980,7 +980,8 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     },
     stamps: {
       analyzer,
-      assortmentBasis: sealDigest,
+      assortmentBasis:
+        retail === undefined ? sealDigest : coreSearchStableDigest({ authority: retail.stamp, sealDigest }),
       catalogBasis: seal.catalogBasis,
       configuration: configGeneration,
       guestBasis: seal.sliceBasisKey,
@@ -1004,16 +1005,67 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
         );
       })
     : Effect.void;
+  return {
+    binding,
+    constraint: retail?.constraint,
+    continuation,
+    keyring,
+    open,
+    planBinding: { configGeneration, laneId: lane.laneId, lexiconRevision, sealDigest },
+  };
+});
+
+export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
+  input: DiscoveryQueryInput<E, R>,
+  bound: DiscoveryQueryBinding,
+  context: QueryContext,
+) {
+  const { group, include, intent, pageSize } = input;
+  const configuration = copyConfiguration(bound.configuration);
+  const { scope } = context;
+  const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
+  if (group !== productGroup || (context.retail !== undefined && intent.kind !== 'listing')) {
+    return yield* unavailable();
+  }
+  const emitContinuation = bound.emitContinuation && intent.kind !== 'suggestions';
+  if (bound.discovery.guest.languageTag !== intent.languageTag) {
+    return yield* unavailable();
+  }
+  const publication = yield* prepareBoundPublication({ ...bound, configuration }, context);
+  const { discovery, identity, readAt, rereadIdentity, retail, unit, verify } = publication;
+  const initialTerms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
+  const structured = yield* validateBoundProfile(
+    discovery,
+    configuration,
+    Object.values(initialTerms.metrics),
+    scope,
+    initialTerms.analyzer,
+  );
+  const lexical = planLexical(
+    intent.query ?? '',
+    { ...configuration, protectedIdentityTerms: initialTerms.protectedIdentityTerms },
+    initialTerms.analyzer,
+  ).pipe(Effect.catchTag('QueryUnsupported', unavailable));
+  const stores = yield* DiscoveryReadStores;
+  const [lexicalPlan, store] = yield* Effect.all([lexical, stores.forLane(structured)], { concurrency: 1 });
+  const { binding, constraint, continuation, keyring, open, planBinding } = yield* bindContinuation(
+    publication,
+    configuration,
+    intent,
+    emitContinuation,
+    scope,
+  );
   const { facetValues, scopeId, terms } = yield* resolveBoundTerms(
     initialTerms,
     store.readFacetDictionary,
     unit,
     identity,
     context,
+    constraint,
   );
   const plan: BuildCoreQueryInput = {
     ...terms,
-    binding: { configGeneration, laneId: lane.laneId, lexiconRevision, sealDigest },
+    binding: planBinding,
     group,
     include,
     intent,
@@ -1022,7 +1074,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     now: DateTime.toUtc(readAt),
     pageSize,
     policy: { options: configuration.options, scope: configuration.scope },
-    profileFingerprint: lane.profileFingerprint,
+    profileFingerprint: identity.profileFingerprint,
     unit,
   };
   const request = yield* buildCoreQuery(plan);
@@ -1031,9 +1083,10 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   }
   const requestDigest = coreSearchStableDigest(request);
   const pageRequest = open === undefined ? request : { ...request, after: yield* open(requestDigest) };
-  const completeInput = yield* bindCompleteInput(plan, request, scope);
+  const completeInput =
+    retail === undefined ? yield* bindCompleteInput(plan, request, scope) : Option.none<CompleteInput>();
   const slots = request.lexical?.request.slots ?? [];
-  const page = yield* store.queryPage(pageRequest, scope).pipe(
+  const page = yield* store.queryPage(pageRequest, scope, constraint).pipe(
     Effect.catchTags({
       CoreSearchProjectionInvalid: () =>
         continuation ? Effect.fail(new RestartRequired()) : Effect.fail(invalidCoreQuery()),

@@ -459,6 +459,10 @@ export const runProductListing: <E, R>(
       yield* ensureGroupRelease(observation);
       return response;
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* listing(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

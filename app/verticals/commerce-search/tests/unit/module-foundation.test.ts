@@ -5,6 +5,7 @@ import {
   OntosMcpHidden,
   ReadHandlerUnavailable,
   ReadInputValidationError,
+  ReadPermissionDenied,
   ReadRuntime,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
@@ -74,7 +75,12 @@ import {
   runStorefrontSearchSuggestions,
   storefrontSearchSuggestionsRead,
 } from '../../src/api/storefront-search-suggestions.read.ts';
-import { discoveryQueryCalls, discoveryQueryRequirements } from '../../src/requirements/query-calls.ts';
+import {
+  discoveryQueryCalls,
+  discoveryQueryRequirements,
+  retailQueryCalls,
+} from '../../src/requirements/query-calls.ts';
+import type { DiscoveryQueryCallSet } from '../../src/requirements/query-calls.ts';
 import { storefrontGroupRoutineReads } from '../../src/query/group-readers.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
@@ -152,7 +158,6 @@ const retiredRequirementKeys = new Set([
   'commerce.search.requirement.product-inventory',
 ]);
 const retiredProviders = new Set([
-  'commerce.assortment.api.discovery-disclosure',
   'commerce.catalog.api.product-detail',
   'commerce.catalog.api.catalog-product-inventory',
 ]);
@@ -301,7 +306,7 @@ describe('native Commerce Search consumer module', () => {
     );
   });
 
-  it('publishes the three storefront reads as Guest discovery relayed by the Storefront API edge', () => {
+  it('publishes all storefront reads behind the managed edge, with Retail admission only for listings', () => {
     expect(
       storefrontReads.map(({ read }) => {
         const { descriptor } = read;
@@ -319,10 +324,17 @@ describe('native Commerce Search consumer module', () => {
       }),
     ).toEqual(
       storefrontApiKeys.map((apiKey) => ({
-        accessActor: storefrontActor,
+        accessActor:
+          apiKey === 'storefront-product-search'
+            ? {
+                ...storefrontActor,
+                reason:
+                  'The Commerce Storefront API edge relays a B2C listing; only Customer Context can admit a Retail subject.',
+              }
+            : storefrontActor,
         apiKey,
         authorization: 'protected',
-        // Storefront Guest reads write no evidence row; the edge's request record stays theirs.
+        // Storefront reads write no evidence row; the edge's request record stays theirs.
         evidence: 'none',
         hasAccessWorkload: false,
         key: `commerce.search.${apiKey}.read`,
@@ -573,6 +585,7 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
           const [laneId] = values;
           const slice = slices.find((entry) => entry.lane_id === laneId);
           if (slice?.lane_id !== undefined) {
+            slice.lane_state = 'SERVING';
             slice.serving_lane_id = slice.lane_id;
             calls.push(slice.storefront_app_id);
           }
@@ -1306,9 +1319,9 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     sourceEpoch: '2',
     tenantId: pipelineTenant,
   });
-  // Every storefront read makes only the Guest and coverage calls of this set (and the live decision, not asked here).
-  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryQueryCalls>>(
-    discoveryQueryCalls(entrypointKey),
+  // The shared harness supports the listing call set, but a Retail call in these Guest tests has no answer.
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, DiscoveryQueryCallSet & typeof retailQueryCalls>(
+    { ...discoveryQueryCalls(entrypointKey), ...retailQueryCalls },
     {
       answers: {
         coverage: () => {
@@ -1449,6 +1462,56 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(result).toMatchObject({ appliedSort: 'RELEVANCE', products: { total: { value: 2 } }, state: 'results' });
       expect(evidence).toEqual({ resultCount: 2 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('admits a Retail listing even before an empty result and never retries a refused proof as Guest', () =>
+    Effect.gen(function* signedInListing() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const now = yield* DateTime.now;
+      const marketId = pipelineId('1');
+      const retail = { discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`, marketId };
+      const request = { languageTag: 'en-gb', query: '  ', retail };
+      const context = {
+        ...pipelineTuple,
+        evaluatedAt: now,
+        evidenceRef: pipelineBasisKey,
+        languageTag: 'en-GB',
+        marketId,
+        nextApplicabilityBoundary: DateTime.add(now, { seconds: 5 }),
+        principalId: pipelineId('2'),
+        retailProfileId: pipelineId('3'),
+        storefrontApplicationId: pipelineStorefrontApplication,
+        subject: { bindingId: pipelineId('4'), kind: 'RETAIL', profileId: pipelineId('3') },
+        visibility: 'PUBLIC',
+      } as const;
+      for (const value of [{ context, outcome: 'ADMITTED' }, { outcome: 'DENIED' }] as const) {
+        const { call, steps } = makeExecutionStandIn(discoveryQueryCalls(listingKey), {
+          answers: { signedIn: () => Effect.succeed({ _tag: 'Ok', value }) },
+          operationAt: now,
+          services: () => ({}),
+        });
+        const read = pipeline.provide(runStorefrontProductSearch(request, { ...pipeline.context, call }));
+        if (value.outcome === 'ADMITTED') {
+          expect(yield* read).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
+        } else {
+          expect(yield* Effect.flip(read)).toBeInstanceOf(ReadPermissionDenied);
+        }
+        expect(steps).toEqual([
+          {
+            input: {
+              ...retail,
+              channel: 'B2C',
+              languageTag: 'en-GB',
+              storefrontAppId: pipelineStorefront,
+              tenantId: pipelineTenant,
+            },
+            kind: 'call',
+            name: 'signedIn',
+          },
+        ]);
+      }
+      expect(pipeline.calls()).toEqual([]);
     }),
   );
 
