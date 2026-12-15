@@ -1,6 +1,7 @@
 import {
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
   CoreSearchStructuredStore,
   TrustedPrincipalContextSchema,
   coreSearchGenerationPageFingerprint,
@@ -845,11 +846,35 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
       ),
       CoreSearchStructuredStore,
     );
+    const product = (title: string) =>
+      Schema.decodeUnknownEffect(CoreSearchProjectionDocumentSchema)({
+        archived: false,
+        facets: [],
+        metadata: [],
+        projectionVersion: '1',
+        ref: {
+          moduleId: unit.moduleId,
+          resourceId: crypto.randomUUID(),
+          resourceType: unit.resourceType,
+          tenantId: tenant,
+        },
+        searchableText: [],
+        structured: {
+          codes: [],
+          facets: [],
+          fields: [{ role: 'title', text: title }],
+          members: [],
+          metrics: [],
+        },
+        title,
+      });
+    const otherProduct = yield* product('Independent seller product');
     const publishCore = Effect.fn('CommerceSearchTest.publishCore')(function* publishCore(
       rebuildVersion: string,
       expectedActiveRevision: string,
       expectedInvalidationRevision: string,
       targetUnit = unit,
+      documents: readonly (typeof otherProduct)[] = [],
     ) {
       const args = {
         ...targetUnit,
@@ -857,7 +882,14 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
         expectedInvalidationRevision,
         generationKey: crypto.randomUUID(),
       };
-      const staged = yield* projection.rebuildGeneration({ ...args, kind: 'begin', rebuildVersion }, worker);
+      const started = yield* projection.rebuildGeneration({ ...args, kind: 'begin', rebuildVersion }, worker);
+      const staged =
+        documents.length === 0
+          ? started
+          : yield* projection.rebuildGeneration(
+              { ...targetUnit, documents, generationKey: args.generationKey, kind: 'stage', page: 0 },
+              worker,
+            );
       yield* projection.rebuildGeneration(
         {
           ...args,
@@ -872,6 +904,20 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
       expect(committed.activeGenerationKey).toBe(args.generationKey);
       return { activeRevision: committed.activeRevision, invalidationRevision: committed.invalidationRevision };
     });
+    const readPage = (target: typeof unit, binding: string) =>
+      structured.queryPage(
+        {
+          binding,
+          counts: [],
+          filters: [],
+          include: { matchedMembers: 0, total: true },
+          order: { kind: 'name' },
+          pageSize: 3,
+          profileFingerprint,
+          unit: target,
+        },
+        operational,
+      );
     const read = Effect.gen(function* readServingPage() {
       const [stored] = yield* scope(
         second,
@@ -885,19 +931,7 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
           on l.tenant_id = s.tenant_id and l.lane_id = s.serving_lane_id
         where s.slice_id = ${slice} and l.state = 'SERVING'`,
       );
-      const page = yield* structured.queryPage(
-        {
-          binding: lane,
-          counts: [],
-          filters: [],
-          include: { matchedMembers: 0, total: true },
-          order: { kind: 'name' },
-          pageSize: 1,
-          profileFingerprint,
-          unit,
-        },
-        operational,
-      );
+      const page = yield* readPage(unit, lane);
       const matches =
         stored?.activeRevision === page.basis.activeRevision &&
         stored.invalidationRevision === page.basis.invalidationRevision;
@@ -912,7 +946,10 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
     const otherOps = laneOperations(first, other.seller);
     expect(yield* runner(first, other.seller, owner)).toEqual(applied);
     expect(yield* claim(first, other.seller, other.lane, other.run, owner)).toEqual([{ runId: other.run }]);
-    const otherCore = yield* publishCore('1', '0', '0', otherUnit);
+    const otherCore = yield* publishCore('1', '0', '0', otherUnit, [otherProduct]);
+    const otherIds = readPage(otherUnit, other.lane).pipe(
+      Effect.map((page) => page.hits.map(({ document }) => document.ref.resourceId)),
+    );
     expect(yield* otherOps.seal(other.lane, emptyBinding, owner, 0, 'other-core', otherCore)).toEqual(applied);
     expect(yield* otherOps.promote(other.lane, emptyBinding, profileFingerprint)).toEqual(applied);
     const barrier = yield* Deferred.make<boolean>();
@@ -943,6 +980,80 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
       activeRevision: after.page.basis.activeRevision,
       invalidationRevision: after.page.basis.invalidationRevision,
     });
+    const retained = yield* product('Existing product');
+    const unseen = yield* product('New product');
+    const beginInventory = Effect.fn('CommerceSearchTest.beginInventory')(function* beginInventory(
+      rebuildVersion: string,
+      expectedDocumentCount: number,
+    ) {
+      const current = yield* projection.readGenerationForWorker(unit, worker);
+      const target = {
+        ...unit,
+        expectedActiveRevision: current.activeRevision,
+        expectedInvalidationRevision: current.invalidationRevision,
+        generationKey: crypto.randomUUID(),
+      };
+      yield* projection.rebuildGeneration({ ...target, expectedDocumentCount, kind: 'begin', rebuildVersion }, worker);
+      const stage = (page: number, documents: readonly (typeof retained)[]) =>
+        projection.rebuildGeneration(
+          { ...unit, documents, generationKey: target.generationKey, kind: 'stage', page },
+          worker,
+        );
+      const activate = (progress: { readonly digest: string; readonly documentCount: number }) =>
+        projection.rebuildGeneration(
+          {
+            ...target,
+            coverage: { current: true },
+            expectedDigest: progress.digest,
+            expectedDocumentCount: progress.documentCount,
+            kind: 'activate',
+          },
+          worker,
+        );
+      const rows = admin`select source_resource_id as resource from core.search_index_entries where tenant_id = ${tenant} and generation_key = ${target.generationKey} order by title`;
+      return { activate, key: target.generationKey, rows, stage };
+    });
+    const servingIds = read.pipe(Effect.map(({ page }) => page.hits.map(({ document }) => document.ref.resourceId)));
+    const baseline = yield* beginInventory('3', 1);
+    yield* baseline.activate(yield* baseline.stage(0, [retained]));
+    const prior = yield* projection.readGenerationForWorker(unit, worker);
+    expect(prior.activeGenerationKey).toBe(baseline.key);
+    expect(yield* ops.seal(lane, emptyBinding, owner, 2, 'inventory', prior)).toEqual(applied);
+    expect(yield* servingIds).toEqual([retained.ref.resourceId]);
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
+    const partial = yield* beginInventory('4', 3);
+    const firstPage = yield* partial.stage(0, [unseen]);
+    expect(yield* Effect.flip(partial.activate(firstPage))).toMatchObject({
+      reason: 'Core Search generation requires complete coverage, digest and expected active fence',
+    });
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
+    // The second row collides with page zero after the first row has been written.
+    expect(yield* Effect.flip(partial.stage(1, [retained, unseen]))).toMatchObject({
+      reason: 'Core Search generation contains a duplicate source resource',
+    });
+    expect(yield* partial.rows).toEqual([{ resource: unseen.ref.resourceId }]);
+    expect(yield* baseline.rows).toEqual([{ resource: retained.ref.resourceId }]);
+    expect(yield* servingIds).toEqual([retained.ref.resourceId]);
+    expect(Option.isSome((yield* read).admitted)).toBe(true);
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
+    const complete = yield* partial.stage(1, [retained, yield* product('Stale product')]);
+    yield* projection.invalidate({ ...unit, changeKey: 'inventory-changed' }, worker);
+    expect(yield* Effect.flip(partial.activate(complete))).toMatchObject({
+      reason: 'Core Search active projection changed during generation; rebuild must be reconciled',
+    });
+    expect((yield* projection.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(baseline.key);
+    expect(yield* baseline.rows).toEqual([{ resource: retained.ref.resourceId }]);
+    expect(Schema.is(CoreSearchProjectionUnavailable)(yield* Effect.flip(read))).toBe(true);
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
+    const fresh = yield* beginInventory('5', 2);
+    yield* fresh.activate(yield* fresh.stage(0, [retained, unseen]));
+    const restored = yield* projection.readGenerationForWorker(unit, worker);
+    expect(restored.activeGenerationKey).toBe(fresh.key);
+    expect(yield* ops.seal(lane, emptyBinding, owner, 3, 'fresh-inventory', restored)).toEqual(applied);
+    expect(Option.isSome((yield* read).admitted)).toBe(true);
+    expect(yield* servingIds).toEqual([retained.ref.resourceId, unseen.ref.resourceId]);
+    expect(yield* projection.readGenerationForWorker(otherUnit, worker)).toMatchObject(otherCore);
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
     const generation = yield* projection.readGenerationForWorker(unit, worker);
     const stagedKey = crypto.randomUUID();
     expect(yield* claim(first, seller, staging.lane, staging.run, owner, liveLease, stagedKey)).toEqual([
@@ -1020,6 +1131,7 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
     expect(yield* coreBytes).toEqual(beforeCore);
     expect(yield* storedDocuments).toEqual(beforeDocuments);
     expect(yield* storedPage).toEqual(beforePage);
+    expect(yield* otherIds).toEqual([otherProduct.ref.resourceId]);
     expect(yield* projection.readGenerationForWorker(otherUnit, worker)).toEqual(otherGeneration);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
