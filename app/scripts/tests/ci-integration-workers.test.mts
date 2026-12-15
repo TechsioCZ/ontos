@@ -113,7 +113,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       '2',
       'exec -- pnpm --filter ./verticals/pricing run test:integration --pool.maxWorkers 1 --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
     ]);
-    execFileSync('/bin/bash', [script, '--task', 'root:scripts/integration/trusted-gateway-scope.test.mts'], {
+    execFileSync('/bin/bash', [script, '--task', 'root:2/4'], {
       env: launchEnvironment,
     });
     expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
