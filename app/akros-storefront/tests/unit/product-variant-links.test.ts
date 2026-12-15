@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildVariantCutHref,
   buildVariantDetailHref,
   buildVariantQuestionHref,
   buildVariantSelectionHref,
   parseVariantIds,
+  readCutPreset,
   resolveVariantSelection,
 } from "@/lib/product-variant-links";
 import { fixtureProducts } from "../support/catalog-fixture";
 
 describe("exact variant selection URLs", () => {
+  it("only pre-fills the ordered variant and rejects unsafe quantities", () => {
+    const link = new URL(
+      buildVariantCutHref("trubka", "ordered-2", { length: 2000, pieces: 3 }),
+      "https://example.test",
+    );
+    expect(link.searchParams.get("variantIds")).toBe("ordered-2");
+    expect(readCutPreset(link.searchParams, "ordered-2")).toEqual({ length: 2000, pieces: 3 });
+    expect(readCutPreset(link.searchParams, "other-variant")).toBeUndefined();
+    link.searchParams.set("cutPieces", "1.5");
+    expect(readCutPreset(link.searchParams, "ordered-2")).toBeUndefined();
+  });
+
   it("opens and closes one detail without changing the shared selection or search", () => {
     const current = "variantIds=item-1%2Citem-2&variant=M6";
     const opened = new URL(

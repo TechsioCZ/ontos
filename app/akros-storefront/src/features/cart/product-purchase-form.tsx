@@ -275,7 +275,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
   return (
     <NumericInput
       clampValueOnBlur
-      className={`sf-variant-table__order sf-variant-table__order--${mode} items-start! @max-sf-variant-table/sf-variants:grid-cols-[var(--sf-variant-table-compact-quantity-width)_minmax(0,1fr)]! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!`}
+      className={`sf-variant-table__order sf-variant-table__order--${mode} items-start! @max-sf-variant-table/sf-variants:grid-cols-2! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!`}
       disabled={maximum <= 0}
       id={inputId}
       invalid={hasError}
@@ -316,8 +316,8 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
         block={!isPackage}
         className={
           isPackage
-            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package w-(--sf-variant-table-package-button-width) max-w-full justify-self-end"
-            : "sf-variant-table__buy-button @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!"
+            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package w-(--sf-variant-table-package-button-width) max-w-full justify-self-end @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:w-full!"
+            : "sf-variant-table__buy-button @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!"
         }
         disabled={disabled}
         onClick={() => onAdd(variant, quantityToAdd)}
@@ -726,8 +726,11 @@ const VariantPurchaseTable = ({
     visibleCount,
     waitingForAll,
   } = table;
+  const hasCutting = shownVariants.some(
+    (item) => configuredCutting(item, allowConfiguredCutting) !== undefined,
+  );
   return (
-    <div className="sf-variant-purchase @container/sf-variants">
+    <div className="sf-variant-purchase @container/sf-variants max-sm:gap-(--dimension-12)!">
       {filters.length > 0 && (
         <section className="w-full max-w-full rounded-sm border-(length:--border-sm) border-base-dark bg-base p-(--sf-variant-filter-padding) md:w-fit md:@max-sf-variant-table/sf-variants:w-full">
           <form
@@ -766,7 +769,7 @@ const VariantPurchaseTable = ({
           </form>
         </section>
       )}
-      <output className="block m-0 text-sm text-fg-secondary">
+      <output className="block m-0 text-sm text-fg-secondary group-focus-visible/variant-section:underline group-focus-visible/variant-section:underline-offset-4">
         {cs.variants.shown(visibleCount, totalCount)}
       </output>
       {waitingForAll && list.status === "failed" ? (
@@ -859,7 +862,9 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "var(--sf-variant-table-purchase-column-width)",
+                    width: hasCutting
+                      ? "var(--sf-variant-table-purchase-column-with-cutting-width)"
+                      : "var(--sf-variant-table-purchase-column-width)",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">

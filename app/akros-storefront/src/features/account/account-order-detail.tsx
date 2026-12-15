@@ -16,13 +16,20 @@ const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) 
   (variantName ?? "") === "" ? productName : `${productName} – ${variantName}`;
 
 export const AccountOrderDetail = ({
+  cutReorders,
   order,
   repeatable = true,
 }: {
+  cutReorders?: readonly {
+    cut: NonNullable<CustomerOrder["lines"][number]["cut"]>;
+    href: string;
+    title: string;
+  }[];
   order: CustomerOrder;
   /** „Objednat znovu“ in the account; the order confirmation right after checkout hides it. */
   repeatable?: boolean;
 }) => {
+  const hasCutReorders = (cutReorders?.length ?? 0) > 0;
   const cs = useDictionary();
   const text = cs.account.orderDetail;
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
@@ -47,7 +54,7 @@ export const AccountOrderDetail = ({
         )}
         title={text.title(order.number)}
       >
-        {repeatable && (
+        {repeatable && (!hasCutReorders || order.lines.some((line) => line.cut === undefined)) && (
           <ReorderAction
             lineCount={order.lines.length}
             orderId={order.id}
@@ -134,6 +141,36 @@ export const AccountOrderDetail = ({
           </p>
         </AccountPanel>
       </div>
+      {repeatable && hasCutReorders && (
+        <div className="mb-(--dimension-24)">
+          <AccountPanel title={text.cutReorderTitle}>
+            <ul className="grid gap-(--dimension-16)">
+              {cutReorders?.map(({ cut, href, title }) => (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-(--dimension-16)"
+                  key={href}
+                >
+                  <div>
+                    <p className="font-bold">
+                      {title} · {formatCartCut(cut, locale)}
+                    </p>
+                    <p className="text-(--sf-account-muted)">{text.cutReorderHint}</p>
+                  </div>
+                  <LinkButton
+                    appearance="outline"
+                    as={StoreLink}
+                    href={href}
+                    severity="secondary"
+                    size="sm"
+                  >
+                    {text.cutReorderAction}
+                  </LinkButton>
+                </li>
+              ))}
+            </ul>
+          </AccountPanel>
+        </div>
+      )}
       <section aria-labelledby="account-order-lines">
         <h2
           className="mb-(--dimension-24) text-(length:--sf-account-section-size) font-bold leading-(--sf-account-heading-leading)"

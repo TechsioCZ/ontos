@@ -15,11 +15,14 @@ import type { CustomerOrder } from "@/ontos/order-model";
  */
 export const AccountOverview = ({
   account,
+  displayName,
   latest,
 }: {
   account: CustomerAccount;
+  displayName?: string;
   latest?: CustomerOrder | null;
 }) => {
+  const name = displayName ?? account.name;
   const cs = useDictionary();
   const { orderDetail, orders, orderStatus, overview, profile, shell } = cs.account;
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
@@ -51,7 +54,7 @@ export const AccountOverview = ({
   ];
   return (
     <>
-      <AccountHeading description={overview.description} title={overview.greeting(account.name)} />
+      <AccountHeading description={overview.description} title={overview.greeting(name)} />
       <div className="grid gap-(--dimension-24) lg:grid-cols-2">
         <AccountPanel title={overview.latestTitle}>
           {latest ? (
@@ -138,7 +141,7 @@ export const AccountOverview = ({
               <dt className="text-(length:--dimension-16) text-(--sf-account-muted)">
                 {profile.name}
               </dt>
-              <dd className="break-words">{account.name}</dd>
+              <dd className="break-words">{name}</dd>
             </div>
             <div>
               <dt className="text-(length:--dimension-16) text-(--sf-account-muted)">
