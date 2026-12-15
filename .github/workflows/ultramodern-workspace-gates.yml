@@ -1390,6 +1390,7 @@ jobs:
           verify_discovery 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION' rebuild-manifest.json h6-05.jsonl
           verify_discovery 'commerce/#1709/H6-06/operator-recovered-scope/NATIVE_COMPOSITION' recovery-a-manifest.json h6-06-a.jsonl
           verify_discovery 'commerce/#1709/H6-06/operator-unaffected-scope/NATIVE_COMPOSITION' recovery-b-manifest.json h6-06-b.jsonl
+          verify_discovery 'commerce/#1709/H6-07/operator/NATIVE_COMPOSITION' restriction-manifest.json h6-07.jsonl
 
       - name: Upload the verified native discovery and disclosure isolation evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
@@ -1497,6 +1498,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h6-06-a.jsonl
             ${{ runner.temp }}/commerce-search-evidence/recovery-b-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h6-06-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/restriction-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-07.jsonl
           if-no-files-found: error
           retention-days: 90
 

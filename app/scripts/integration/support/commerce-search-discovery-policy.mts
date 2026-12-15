@@ -45,7 +45,7 @@ import {
   discoveryLimitCorpus,
   discoveryRankingCorpus,
 } from './commerce-search-discovery-expected.mts';
-import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
+import { expectDiscoveryLateAllowDenial, runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 type PolicyOwner = typeof assortment | typeof marketCatalog;
 
@@ -389,6 +389,10 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
         provenanceRef,
         reason,
       });
+      const lateAllowPayload = {
+        ...replacementPayload,
+        proposedRuleRevisionRef: permitted.rule.initialRuleRevisionRef,
+      };
       const replacement = yield* runDiscoveryOwnerAction(
         'replace-applicability-binding',
         ReplaceApplicabilityBindingResultSchema,
@@ -409,7 +413,17 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
           new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),
         );
       }
-      return { replacement, revision };
+      const rejectLateAllow = yield* Effect.cached(
+        Effect.gen(function* rejectLateAllow() {
+          yield* expectDiscoveryLateAllowDenial(
+            executeReplaceApplicabilityBindingWithAuthorization(
+              lateAllowPayload,
+              ...(yield* invocation(assortment, true)),
+            ),
+          );
+        }),
+      );
+      return { rejectLateAllow, replacement, revision };
     }),
   );
   // Keep the original ALLOW active: a second stable rule at equal specificity conflicts with it.

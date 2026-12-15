@@ -34,7 +34,10 @@ import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/sh
 import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/create-rule-action.ts';
 import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
 import { CreateRuleRevisionActionApi } from '../../../verticals/assortment/shared/apis/create-rule-revision-action.ts';
-import { ReplaceApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/replace-applicability-binding-action.ts';
+import {
+  ReplaceApplicabilityBindingActionApi,
+  ReplaceApplicabilityBindingActionForbiddenProblemSchema,
+} from '../../../verticals/assortment/shared/apis/replace-applicability-binding-action.ts';
 import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
 import { SuspendMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/suspend-market-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
@@ -210,6 +213,31 @@ const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unkn
       return yield* Effect.fail(new Error(`Discovery fixture ${action}: transport or contract failure`));
     }
     return { result, wire };
+  });
+
+export const expectDiscoveryLateAllowDenial = (
+  invocationEffect: Effect.Effect<unknown, unknown>,
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* lateAllowDenial() {
+    const { result, wire } = yield* captureOwnerAction('replace-applicability-binding', invocationEffect);
+    const failure = new Error('Discovery fixture late ALLOW: expected ended Binding permission denial');
+    const schema = ReplaceApplicabilityBindingActionForbiddenProblemSchema;
+    if (wire.status !== 403 || !Result.isFailure(result) || !Schema.is(schema)(result.failure)) {
+      yield* Effect.fail(failure);
+    }
+    const problem = yield* Effect.tryPromise(async () => await wire.text()).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema), { onExcessProperty: 'error' })),
+      Effect.mapError(() => failure),
+    );
+    if (
+      problem.code !== 'action_permission_denied' ||
+      problem.reasons?.length !== 0 ||
+      problem.title !== 'Action forbidden' ||
+      problem.type !== 'https://ontos.dev/problems/action-forbidden' ||
+      problem.detail !== 'The principal is not permitted to perform this Action.'
+    ) {
+      yield* Effect.fail(failure);
+    }
   });
 
 export const expectDiscoveryRebuildDenial = (invocationEffect: Effect.Effect<unknown, unknown>) =>

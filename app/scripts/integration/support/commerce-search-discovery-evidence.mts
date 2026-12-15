@@ -56,6 +56,8 @@ import { isDiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts
 import type { DiscoveryRebuildProof } from './commerce-search-discovery-rebuild.mts';
 import { isDiscoveryRecoveryProof } from './commerce-search-discovery-recovery.mts';
 import type { DiscoveryRecoveryProof } from './commerce-search-discovery-recovery.mts';
+import { isDiscoveryRestrictionProof } from './commerce-search-discovery-restriction.mts';
+import type { DiscoveryRestrictionProof } from './commerce-search-discovery-restriction.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import type { DiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
 import {
@@ -144,6 +146,7 @@ export const diagnosticsScenarioKey = 'commerce/#1709/H6-04/native-sinks/NATIVE_
 export const rebuildScenarioKey = 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION';
 export const recoveryAScenarioKey = 'commerce/#1709/H6-06/operator-recovered-scope/NATIVE_COMPOSITION';
 export const recoveryBScenarioKey = 'commerce/#1709/H6-06/operator-unaffected-scope/NATIVE_COMPOSITION';
+export const restrictionScenarioKey = 'commerce/#1709/H6-07/operator/NATIVE_COMPOSITION';
 const operationsFixture = 'd24-operations';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
@@ -191,6 +194,7 @@ const scenarios = {
   recoveryA: { fixtureId: operationsFixture, key: recoveryAScenarioKey, subject: 'operator' },
   recoveryB: { fixtureId: operationsFixture, key: recoveryBScenarioKey, subject: 'operator' },
   relevance: { ...correctness, key: relevanceScenarioKey },
+  restriction: { fixtureId: operationsFixture, key: restrictionScenarioKey, subject: 'operator' },
   retail: { ...ownerJourney, key: retailScenarioKey, subject: 'retail' },
   retry: { ...outcomes, key: retryScenarioKey },
   revoked: { ...isolation, key: revokedScenarioKey },
@@ -310,6 +314,7 @@ type DiscoveryJourney = TenantObservation &
     readonly questionsProof: DiscoveryQuestionsProof;
     readonly readAuditProof: DiscoveryReadAuditProof;
     readonly rebuildProof: DiscoveryRebuildProof;
+    readonly restrictionProof: DiscoveryRestrictionProof;
     readonly retailProof: DiscoveryRetailProof;
     readonly revocationProof: DiscoveryRevocationProof;
     readonly staffRefusalProof: DiscoveryStaffRefusalProof;
@@ -444,7 +449,20 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
           readonly diagnosticsProof: DiscoveryDiagnosticsProof;
           readonly englishProjectionRevision: string;
           readonly tenants: DiscoveryTenantPair;
-        } & ({ readonly scenario: 'recoveryA' } | { readonly scenario: 'recoveryB' }))
+        } & (
+          | { readonly scenario: 'recoveryA' }
+          | { readonly scenario: 'recoveryB' }
+          | (ProductsOnlyObservation &
+              Pick<
+                DiscoveryJourney,
+                | 'cursorProof'
+                | 'detailProof'
+                | 'lexicalProof'
+                | 'limitProductIds'
+                | 'restrictionProof'
+                | 'revocationProof'
+              > & { readonly scenario: 'restriction' })
+        ))
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
     | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'packaging' }
@@ -480,6 +498,7 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['rebuild', ['permitted', 'permittedVariant', 'rebuildScope', 'unauthorizedStaff']],
   ['recoveryA', recoveryLabels],
   ['recoveryB', recoveryLabels],
+  ['restriction', ['endedAllow', 'currentDeny', 'czechLane', 'englishLane']],
   ['tenantA', tenantLabels],
   ['tenantB', tenantLabels],
   ['guestA', guestLabels],
@@ -558,7 +577,8 @@ const lexicalCounts = {
   englishSlots: discoveryLexicalCounts.englishLexical,
 };
 
-const isRecoveryAnswer = (input: DiscoveryAnswers) => input.scenario === 'recoveryA' || input.scenario === 'recoveryB';
+const isRecoveryAnswer = (input: DiscoveryAnswers) =>
+  input.scenario === 'recoveryA' || input.scenario === 'recoveryB' || input.scenario === 'restriction';
 const isOperationsAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'readAudit' ||
   input.scenario === 'diagnostics' ||
@@ -769,7 +789,7 @@ const verifyQuestions = Effect.fnUntraced(function* verifyQuestions(input: Quest
 });
 
 const verifyDetailAnswers = Effect.fnUntraced(function* verifyDetailAnswers(
-  input: Extract<DiscoveryAnswers, { readonly detailProof: DiscoveryDetailProof }>,
+  input: Extract<Exclude<DiscoveryAnswers, RecoveryObservation>, { readonly detailProof: DiscoveryDetailProof }>,
 ) {
   if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
@@ -879,7 +899,7 @@ const verifyCompatibilityAnswers = Effect.fnUntraced(function* verifyCompatibili
 });
 
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
-  input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
+  input: Extract<Exclude<DiscoveryAnswers, RecoveryObservation>, ProductsOnlyObservation>,
 ) {
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
@@ -980,7 +1000,7 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
 
 type OperationsAnswer = Extract<
   DiscoveryAnswers,
-  { readonly scenario: 'recoveryA' | 'recoveryB' | 'rebuild' | 'diagnostics' | 'readAudit' }
+  { readonly scenario: 'recoveryA' | 'recoveryB' | 'restriction' | 'rebuild' | 'diagnostics' | 'readAudit' }
 >;
 const verifyOperations = Effect.fnUntraced(function* verifyOperations(input: OperationsAnswer) {
   if (input.scenario === 'readAudit') {
@@ -999,6 +1019,13 @@ const verifyOperations = Effect.fnUntraced(function* verifyOperations(input: Ope
       !isDiscoveryRecoveryProof(input.recoveryProof, input)
     ) {
       return yield* rejected();
+    }
+    if (input.scenario === 'restriction') {
+      if (!isDiscoveryRestrictionProof(input.restrictionProof, input)) {
+        return yield* rejected();
+      }
+      // One rejected delayed owner ALLOW and 21 public probes.
+      return { caseCount: 22, observations: {} };
     }
     return { caseCount: input.scenario === 'recoveryA' ? 1 : 2, observations: {} };
   }
@@ -1192,6 +1219,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
     [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
     [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
+    [{ scenario: 'restriction' }, 'restriction-manifest.json', 'h6-07.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (

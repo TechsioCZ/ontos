@@ -80,6 +80,7 @@ import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-ret
 import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
+import { runDiscoveryRestriction } from './commerce-search-discovery-restriction.mts';
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
 import { runDiscoveryRunnerCycle, runDiscoveryUnservedCycle } from './commerce-search-discovery-runner-cycle.mts';
@@ -730,21 +731,18 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
   const orderProof = yield* finishOrder(revocationProof);
-  const omissionProof = yield* verifyDiscoveryOmissions(orderProof, {
-    conflictFirst,
-    conflictSecond,
-    observe: observeDiscoveryOmissions({
-      ...policy,
-      ...slice,
-      admin,
-      commercialScope,
-      executor: host.executor,
-      principalId: host.staffPrincipalId,
-      projectionRevision,
-    }),
+  const observe = observeDiscoveryOmissions({
+    ...policy,
+    ...slice,
+    admin,
+    commercialScope,
+    executor: host.executor,
+    principalId: host.staffPrincipalId,
+    projectionRevision,
   });
+  const omissionProof = yield* verifyDiscoveryOmissions(orderProof, { conflictFirst, conflictSecond, observe });
   // RECOVER fences the whole seller. Check both locales and B's unchanged abandoned work, not the enqueue ACK.
-  const recovery = yield* runDiscoveryRecovery({
+  const recover = runDiscoveryRecovery({
     baseUrl: ownerBaseUrl(search),
     composition: host.composition,
     englishProjectionRevision,
@@ -766,6 +764,58 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ),
     tenants,
   });
+  const { rejectLateAllow } = yield* revokeVisibility;
+  const recovery = yield* runDiscoveryRestriction(
+    {
+      catalog,
+      composition: host.composition,
+      configurationProof,
+      cursorProof,
+      detailProof,
+      englishProjectionRevision,
+      groupsProof,
+      lexicalProof,
+      limitProductIds,
+      productsOnlyProof,
+      projectionRevision,
+      revocationProof,
+      tenants,
+    },
+    {
+      guest: mintDiscoveryGuestClient(guest),
+      observeDenied: observe(2),
+      observeRecovered: ({ recoveredEnglishRevision, recoveredRevision }) =>
+        Effect.gen(function* observeRecovered() {
+          const { 3: csProduct, 4: enProduct } = limitProductIds;
+          if (csProduct === undefined || enProduct === undefined) {
+            return yield* Effect.fail(new Error('Discovery fixture: missing recovery controls'));
+          }
+          const common = {
+            ...tenants.first,
+            admin,
+            commercialScope,
+            deniedProductIds: [catalog.permitted, catalog.hidden],
+            executor: host.executor,
+            principalId: host.staffPrincipalId,
+          };
+          const cs = yield* observeDiscoveryGuestVisibility({
+            ...common,
+            eligibleProductIds: [csProduct],
+            languageTag,
+            projectionRevision: recoveredRevision,
+          });
+          const en = yield* observeDiscoveryGuestVisibility({
+            ...common,
+            eligibleProductIds: [enProduct],
+            languageTag: discoveryEnglish.languageTag,
+            projectionRevision: recoveredEnglishRevision,
+          });
+          return [cs, en] as const;
+        }),
+      recover,
+      rejectLateAllow,
+    },
+  );
   return {
     ...recovery,
     ...inventory,

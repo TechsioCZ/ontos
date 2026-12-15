@@ -81,8 +81,18 @@ export const discoveryLexicalCounts = Object.freeze({
   czechLexical: count(intent.languageTag),
   englishLexical: count(discoveryEnglish.languageTag),
 });
+type Wire = Omit<Input, 'groupsProof'>;
+const recovered = [
+  question(intent.languageTag, 'hrnek'),
+  question(discoveryEnglish.languageTag, 'mug'),
+  question(intent.languageTag, intent.permittedSku),
+  question(discoveryEnglish.languageTag, intent.permittedSku),
+  question(intent.languageTag, 'TV držák', { ...description, mechanism: 'SYNONYM' }, title),
+  question(intent.languageTag, 'zidlemi', morphology),
+  question(discoveryEnglish.languageTag, 'golden', { ...title, mechanism: 'SYNONYM' }),
+];
 const expected = (
-  { catalog, limitProductIds }: Input,
+  { catalog, limitProductIds }: Wire,
   { locale, matches, query }: ReturnType<typeof question>,
   active: boolean,
 ) => {
@@ -123,8 +133,8 @@ const allowed = new Set([
   'x-correlation-id',
 ]);
 const observe = Effect.fnUntraced(function* observe(
-  input: Input,
-  phase: keyof typeof phases,
+  input: Wire,
+  phase: keyof typeof phases | 'recovered',
   correlations: Set<string>,
 ) {
   const bearer = Redacted.value(input.bearer);
@@ -139,8 +149,9 @@ const observe = Effect.fnUntraced(function* observe(
     ...[input.projectionRevision, input.englishProjectionRevision].map((r) => r.split(':')[0] ?? r),
   ].map(normalize);
   const headerSecrets = [...secrets, input.catalog.permitted, ...input.limitProductIds];
-  for (const [index, q] of phases[phase].entries()) {
-    const answers = expected(input, q, phase === 'after');
+  const questions = phase === 'recovered' ? recovered : phases[phase];
+  for (const [index, q] of questions.entries()) {
+    const answers = expected(input, q, phase !== 'before');
     for (const route of routes) {
       const sent = randomUUID();
       correlations.add(sent);
@@ -183,6 +194,8 @@ const observe = Effect.fnUntraced(function* observe(
   }
   return yield* Effect.void;
 });
+export const observeRecoveredLexical = (input: Wire) => observe(input, 'recovered', new Set());
+
 export const startDiscoveryLexical = Effect.fn('Discovery.startLexical')(function* start(input: Input) {
   const { bearer, catalog, d24BaseUrl, englishProjectionRevision, groupsProof, projectionRevision } = input;
   const limitProductIds = [...input.limitProductIds];

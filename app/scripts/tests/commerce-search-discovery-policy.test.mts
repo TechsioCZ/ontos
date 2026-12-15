@@ -77,6 +77,7 @@ const policyReceipt = (ownerTenant = tenantId) => ({
 const exercise = (
   override?: { readonly path: string; readonly respond: (body: Schema.Json) => Response },
   ownerTenant = tenantId,
+  lateReply?: Response,
 ) => {
   const requests: { body: Schema.Json; headers: Headers; path: string }[] = [];
   const denied = policyReceipt(ownerTenant);
@@ -132,6 +133,9 @@ const exercise = (
       return Response.json(revision);
     }
     if (path === replaceBinding) {
+      if (lateReply && requests.filter((call) => call.path === replaceBinding).length === 2) {
+        return lateReply;
+      }
       return Response.json(replacement);
     }
     if (path !== createRule && path !== createBinding) {
@@ -505,7 +509,7 @@ describe('Guest Czech Mug owner policy', () => {
       expect(requests).toHaveLength(seedRequestCount);
       const original = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)(requests[5]?.body);
       const result = yield* provideOwner(revokeVisibility);
-      expect(result).toEqual({ replacement, revision });
+      expect(result).toMatchObject({ replacement, revision });
       expect(yield* provideOwner(revokeVisibility)).toEqual(result);
       expect(requests.slice(seedRequestCount).map(({ headers, path }) => [path, headers.get('authorization')])).toEqual(
         [
@@ -541,6 +545,69 @@ describe('Guest Czech Mug owner policy', () => {
         proposedEffectiveFrom: DateTime.formatIso(effectiveAt),
         proposedRuleRevisionRef: revision.ruleRevisionRef,
       });
+    }),
+  );
+
+  const withoutReasons = {
+    _tag: 'ReplaceApplicabilityBindingActionForbiddenProblem',
+    code: 'action_permission_denied',
+    detail: 'The principal is not permitted to perform this Action.',
+    status: 403,
+    title: 'Action forbidden',
+    type: 'https://ontos.dev/problems/action-forbidden',
+  };
+  const forbidden = { ...withoutReasons, reasons: [] };
+  const lateProblem = (problem: Schema.Json, status = forbidden.status) =>
+    Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status });
+
+  it.effect('sends the original ALLOW once with fresh seller credentials against the exact DENY basis', () =>
+    Effect.gen(function* lateAllow() {
+      const { assertionCount, permitted, provideOwner, requests, seed } = exercise(
+        undefined,
+        tenantId,
+        lateProblem(forbidden),
+      );
+      const { revokeVisibility } = yield* seed;
+      const { rejectLateAllow } = yield* provideOwner(revokeVisibility);
+      expect(assertionCount()).toBe(seedRequestCount + 2);
+      yield* provideOwner(rejectLateAllow);
+      yield* provideOwner(rejectLateAllow);
+      expect(assertionCount()).toBe(seedRequestCount + 3);
+      expect(requests).toHaveLength(seedRequestCount + 3);
+      const late = requests.at(-1);
+      expect(late?.path).toBe(replaceBinding);
+      expect(late?.headers.get('authorization')).toBe(`Bearer assortment-seller-${seedRequestCount + 3}`);
+      for (const name of ['idempotency-key', 'x-correlation-id']) {
+        const values = new Set(requests.map(({ headers }) => headers.get(name)));
+        expect(values.has(null)).toBe(false);
+        expect(values.size).toBe(requests.length);
+      }
+      expect(late?.body).toEqual({
+        ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(requests.at(-2)?.body),
+        proposedRuleRevisionRef: permitted.rule.initialRuleRevisionRef,
+      });
+    }),
+  );
+
+  it.effect('rejects a successful late write, unrelated denials and malformed owner replies', () =>
+    Effect.gen(function* wrongLateReply() {
+      for (const reply of [
+        undefined,
+        lateProblem(forbidden, 409),
+        lateProblem({ ...forbidden, _tag: 'CreateRuleActionForbiddenProblem' }),
+        lateProblem({ ...forbidden, code: 'module_state_denied' }),
+        lateProblem({ ...forbidden, detail: 'private owner detail' }),
+        lateProblem(withoutReasons),
+        lateProblem({ ...forbidden, reasons: ['deny.workload_only'] }),
+        lateProblem({ ...forbidden, extra: true }),
+      ]) {
+        const { provideOwner, seed } = exercise(undefined, tenantId, reply);
+        const { revokeVisibility } = yield* seed;
+        const { rejectLateAllow } = yield* provideOwner(revokeVisibility);
+        expect((yield* Effect.flip(provideOwner(rejectLateAllow))).message).toBe(
+          'Discovery fixture late ALLOW: expected ended Binding permission denial',
+        );
+      }
     }),
   );
 

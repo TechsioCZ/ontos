@@ -6,7 +6,8 @@ import { describe, expect, it } from 'effect-rstest';
 import { isDiscoveryLexicalProof } from '../integration/support/commerce-search-discovery-lexical.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
-import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
+import { runLexical, runRecoveredLexical } from './support/commerce-search-discovery-lexical.spec.mts';
+import { exactSku, title } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
 
 const token = 'offline-category-bearer';
@@ -125,6 +126,81 @@ describe('D24 lexical discovery across policy activation', () => {
         }));
         expect(issue.message).not.toContain(catalog.hidden);
         expect(issue.message).not.toContain(token);
+      }
+    }),
+  );
+});
+
+const recovered = {
+  catalog,
+  limitProductIds,
+  recoveredEnglishRevision: `${randomUUID()}:2:4:0`,
+  recoveredRevision: `${randomUUID()}:2:4:0`,
+};
+const rejectRecovered = (at: number, change: (reply: Reply) => Reply) =>
+  Effect.gen(function* refusal() {
+    let calls = 0;
+    const issue = yield* Effect.flip(
+      runRecoveredLexical(recovered, (index, reply) => {
+        calls += 1;
+        return index === at ? change(reply) : reply;
+      }),
+    );
+    expect(calls).toBe(at + 1);
+    return issue;
+  });
+
+describe('D24 lexical discovery after recovery', () => {
+  it.effect('checks both languages and all three products-only routes', () =>
+    Effect.asVoid(runRecoveredLexical(recovered)),
+  );
+  it.effect('rejects a resurrected mug by title or SKU in either language', () =>
+    Effect.gen(function* resurrection() {
+      const english = { ...title, name: 'Highland mug - visible' };
+      for (const [at, hit] of [
+        [0, title],
+        [3, english],
+        [6, exactSku],
+        [9, { ...exactSku, name: english.name }],
+      ] as const) {
+        yield* rejectRecovered(at, (reply) => ({ ...reply, body: { ...reply.body, items: [hit], total: 1 } }));
+      }
+    }),
+  );
+  it.effect('rejects lost positives, stale attribution and re-enabled groups', () =>
+    Effect.gen(function* policy() {
+      for (const at of [12, 15, 18]) {
+        yield* rejectRecovered(at, (reply) => ({ ...reply, body: { ...reply.body, items: [], total: 0 } }));
+      }
+      const direct = { ...title, name: 'Stoneware set yellow - phone', productId: limitProductIds[4] };
+      yield* rejectRecovered(20, (reply) => ({
+        ...reply,
+        body: { ...reply.body, groups: [{ group: 'PRODUCTS', items: [direct] }] },
+      }));
+      yield* rejectRecovered(1, (reply) => ({
+        ...reply,
+        body: { ...reply.body, categories: { items: [], state: 'ready' } },
+      }));
+      yield* rejectRecovered(2, (reply) => ({
+        ...reply,
+        body: {
+          ...reply.body,
+          groups: [
+            { group: 'PRODUCTS', items: [] },
+            { group: 'CONTENT', items: [] },
+          ],
+        },
+      }));
+    }),
+  );
+  it.effect('rejects leaked identifiers without echoing them', () =>
+    Effect.gen(function* privacy() {
+      for (const value of [catalog.hiddenVariant, catalog.permitted, token]) {
+        const issue = yield* rejectRecovered(19, (reply) => {
+          reply.headers.set('x-debug', value);
+          return reply;
+        });
+        expect(issue.message).not.toContain(value);
       }
     }),
   );

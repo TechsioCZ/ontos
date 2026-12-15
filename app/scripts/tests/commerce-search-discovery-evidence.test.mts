@@ -56,6 +56,7 @@ import {
   rebuildScenarioKey,
   recoveryAScenarioKey,
   recoveryBScenarioKey,
+  restrictionScenarioKey,
   produceDiscoveryEvidence,
   productsOnlyScenarioKey,
   publicationScenarioKey,
@@ -79,7 +80,7 @@ import { rankingProductIds, runRanking } from './support/commerce-search-discove
 import { runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
 import { runReadAudit } from './support/commerce-search-discovery-read-audit.spec.mts';
 import { runDiagnostics } from './support/commerce-search-discovery-diagnostics.spec.mts';
-import { runRecovery } from './support/commerce-search-discovery-recovery.spec.mts';
+import { runRestriction } from './support/commerce-search-discovery-restriction.spec.mts';
 import { runRebuild } from './support/commerce-search-discovery-rebuild.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
@@ -213,16 +214,17 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   const pair = { ...tenants, first: { ...tenants.first, tenantId: refusal.definitionRef.tenantId } };
   const controls = yield* isolationObservations(host.projectionRevision, groups.configurationProof);
   const loss = yield* lossAfterInventory(host.projectionRevision);
+  const lexicalProof = yield* runLexical({ ...host, ...groups, ...controls });
   return {
     ...groups,
     ...controls,
     ...(yield* runInventory(loss.initialProjectionRevision)),
     ...loss,
-    ...(yield* runRecovery({ ...host, ...controls, tenants: pair })),
+    ...(yield* runRestriction({ ...host, ...controls, ...groups, lexicalProof, tenants: pair })),
     axis,
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     diagnosticsProof: yield* runDiagnostics({ ...host, ...controls, tenants: pair }),
-    lexicalProof: yield* runLexical({ ...host, ...groups, ...controls }),
+    lexicalProof,
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
     rankingProof: yield* runRanking({ ...host, ...groups, rankingProductIds }),
@@ -1803,19 +1805,22 @@ describe('H1–H6 native D24 scenario evidence', () => {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
       const projectionRevision = `a:cs-CZ:${host.recoveredRevision}:en-US:${host.recoveredEnglishRevision}:b:unverified`;
-      const fixtureRecordRefs = ['recoveredSeller', 'unverifiedSeller', 'czechLane', 'englishLane'].map(
-        (label) => `fixture:guest-czech-mug:1:${label}`,
-      );
-      for (const [scenario, key, opposite, suffix, locale, scope, caseCount] of [
-        ['recoveryA', recoveryAScenarioKey, recoveryBScenarioKey, 'a', 'cs-CZ', 'operator-recovered-scope', 1],
-        ['recoveryB', recoveryBScenarioKey, recoveryAScenarioKey, 'b', 'en-US', 'operator-unaffected-scope', 2],
+      for (const [scenario, key, suffix, locale, path, caseCount, artifactRef] of [
+        ['recoveryA', recoveryAScenarioKey, 'a', 'cs-CZ', 'H6-06/operator-recovered-scope', 1, 'h6-06-a.jsonl'],
+        ['recoveryB', recoveryBScenarioKey, 'b', 'en-US', 'H6-06/operator-unaffected-scope', 2, 'h6-06-b.jsonl'],
+        ['restriction', restrictionScenarioKey, 'a', 'cs-CZ', 'H6-07/operator', 22, 'h6-07.jsonl'],
       ] as const) {
-        const request = { ...host, artifactRef: `h6-06-${suffix}.jsonl`, scenario };
+        const labels =
+          scenario === 'restriction' ? ['endedAllow', 'currentDeny'] : ['recoveredSeller', 'unverifiedSeller'];
+        const fixtureRecordRefs = [...labels, 'czechLane', 'englishLane'].map(
+          (label) => `fixture:guest-czech-mug:1:${label}`,
+        );
+        const request = { ...host, artifactRef, scenario };
         const { manifest, row } = yield* produceDiscoveryEvidence(request);
         const result = yield* admit(manifest, JSON.stringify(row), key);
         expect(result.exitCode).toBe(0);
         expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
-          `commerce/#1709/H6-06/${scope}/NATIVE_COMPOSITION`,
+          `commerce/#1709/${path}/NATIVE_COMPOSITION`,
         ]);
         expect(manifest.basis.projectionRevision).toBe(projectionRevision);
         expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
@@ -1843,6 +1848,13 @@ describe('H1–H6 native D24 scenario evidence', () => {
           offlineMachineKey,
           cookie,
           token,
+          ...host.limitProductIds,
+          'restrictionProof',
+          'lexicalProof',
+          'cursorProof',
+          'detailProof',
+          'revocationProof',
+          'productsOnlyProof',
           'recoveryProof',
           'diagnosticsProof',
           'Bearer ',
@@ -1850,7 +1862,13 @@ describe('H1–H6 native D24 scenario evidence', () => {
         ]) {
           expect(serialized).not.toContain(value);
         }
-        for (const wrong of [opposite, rebuildScenarioKey, diagnosticsScenarioKey]) {
+        for (const wrong of [
+          recoveryAScenarioKey,
+          recoveryBScenarioKey,
+          restrictionScenarioKey,
+          rebuildScenarioKey,
+          diagnosticsScenarioKey,
+        ].filter((candidate) => candidate !== key)) {
           yield* Effect.flip(admit(manifest, JSON.stringify(row), wrong));
         }
         for (const patch of [
@@ -1862,6 +1880,17 @@ describe('H1–H6 native D24 scenario evidence', () => {
           yield* Effect.flip(admit(manifest, JSON.stringify({ ...row, ...patch }), key));
         }
         for (const patch of [
+          ...(scenario === 'restriction'
+            ? [
+                { restrictionProof: { ...host.restrictionProof } },
+                { lexicalProof: { ...host.lexicalProof } },
+                { limitProductIds: host.limitProductIds.toReversed() },
+                { cursorProof: { ...host.cursorProof } },
+                { detailProof: { ...host.detailProof } },
+                { revocationProof: { ...host.revocationProof } },
+                { productsOnlyProof: { ...host.productsOnlyProof } },
+              ]
+            : []),
           { recoveryProof: { ...host.recoveryProof } },
           { diagnosticsProof: { ...host.diagnosticsProof } },
           { groupsProof: { ...host.groupsProof } },
@@ -1875,7 +1904,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 100 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 102 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1973,12 +2002,13 @@ describe('H1–H6 native D24 scenario evidence', () => {
         [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
         [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
         [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
+        [{ scenario: 'restriction' }, 'restriction-manifest.json', 'h6-07.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(100);
+      expect(writes.size).toBe(102);
       expect([...writes]).toEqual([...expected]);
     }),
   );

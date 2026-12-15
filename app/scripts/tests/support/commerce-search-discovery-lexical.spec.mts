@@ -4,7 +4,10 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
-import { startDiscoveryLexical } from '../../integration/support/commerce-search-discovery-lexical.mts';
+import {
+  observeRecoveredLexical,
+  startDiscoveryLexical,
+} from '../../integration/support/commerce-search-discovery-lexical.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
@@ -78,16 +81,18 @@ const answer = (route: string, items: (typeof questions)[number]['items'], activ
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 type Input = Omit<Parameters<typeof startDiscoveryLexical>[0], 'bearer' | 'd24BaseUrl'> &
   Parameters<Effect.Success<ReturnType<typeof startDiscoveryLexical>>>[0];
-export const runLexical = Effect.fnUntraced(function* runLexical(
-  input: Input,
-  change: (index: number, reply: Reply) => Reply = (_index, reply) => reply,
-) {
+type Change = (index: number, reply: Reply) => Reply;
+const wire = (
+  expectedQuestions: typeof questions,
+  inactiveCount: number,
+  change: Change = (_index, reply) => reply,
+) => {
   const seen = new Set<string>();
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const index = seen.size;
       const ordinal = Math.floor(index / routes.length);
-      const question = questions[ordinal];
+      const question = expectedQuestions[ordinal];
       const route = routes[index % routes.length];
       if (question === undefined || route === undefined) {
         return yield* Effect.die('Repeated lexical question');
@@ -110,7 +115,7 @@ export const runLexical = Effect.fnUntraced(function* runLexical(
       expect(payload).toStrictEqual(expected);
       const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
       const reply = change(index, {
-        body: answer(route, items, ordinal >= before.length),
+        body: answer(route, items, ordinal >= inactiveCount),
         headers,
         status: 200,
       });
@@ -120,7 +125,10 @@ export const runLexical = Effect.fnUntraced(function* runLexical(
       );
     }),
   );
-  const provide = Effect.provideService(HttpClient.HttpClient, client);
+  return { provide: Effect.provideService(HttpClient.HttpClient, client), seen };
+};
+export const runLexical = Effect.fnUntraced(function* runLexical(input: Input, change?: Change) {
+  const { provide, seen } = wire(questions, before.length, change);
   const { configurationProof, productsOnlyProof, ...start } = input;
   const finish = yield* startDiscoveryLexical({
     ...start,
@@ -131,4 +139,35 @@ export const runLexical = Effect.fnUntraced(function* runLexical(
   const proof = yield* finish({ configurationProof, productsOnlyProof }).pipe(provide);
   expect(seen.size).toBe(questions.length * routes.length);
   return proof;
+});
+
+const recoveredQuestions = [
+  cs('hrnek'),
+  en('mug'),
+  cs('NATIVE-MUG-CS-001'),
+  en('NATIVE-MUG-CS-001'),
+  cs('TV držák', text(description.field, 'SYNONYM'), title),
+  cs('zidlemi', morphology),
+  en('golden', text(title.field, 'SYNONYM')),
+];
+export const recoveredWire = (change?: Change) => wire(recoveredQuestions, 0, change);
+type RecoveredInput = Pick<Input, 'catalog' | 'limitProductIds'> & {
+  readonly recoveredEnglishRevision: string;
+  readonly recoveredRevision: string;
+};
+export const runRecoveredLexical = Effect.fnUntraced(function* runRecoveredLexical(
+  input: RecoveredInput,
+  change?: Change,
+) {
+  const { provide, seen } = recoveredWire(change);
+  const result = yield* observeRecoveredLexical({
+    bearer: groupFixture.bearer,
+    catalog: input.catalog,
+    d24BaseUrl: groupFixture.d24BaseUrl,
+    englishProjectionRevision: input.recoveredEnglishRevision,
+    limitProductIds: input.limitProductIds,
+    projectionRevision: input.recoveredRevision,
+  }).pipe(provide);
+  expect(seen.size).toBe(21);
+  return result;
 });
