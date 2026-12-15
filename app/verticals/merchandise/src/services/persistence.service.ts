@@ -44,7 +44,8 @@ import type {
   SourceUpsertResult,
 } from '../../shared/actions/apply-command.ts';
 import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
-import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN } from '../../shared/storefront-urls.ts';
+import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
+import { productStorefrontOf } from './product-storefront.ts';
 import type {
   MerchandiseState,
   ProductRecord,
@@ -87,8 +88,6 @@ import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '.
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
-  ESHOP_LEGAL_ENTITY_ID,
-  isAkrosCompany,
   isStorefrontAdmission,
 } from '../../shared/actions/command-guard.ts';
 import { resetToAkrosBaseline } from './akros-demo-reset.ts';
@@ -221,46 +220,6 @@ import {
   unconfiguredStorefrontMarket,
 } from './market-pricing.ts';
 import type { OrderMarketContext } from './market-pricing.ts';
-
-/** The demo company sells through the pseudonymous e-shop; the AKROS playground company through the AKROS host. */
-/**
- * N1's storefront: this deployment's ONTOS_N1_STOREFRONT_ORIGIN (the app service's runtime setting on stage and on
- * stable), with the Czech locale prefix its product pages live under.
- */
-const n1StorefrontBase = Config.schema(Schema.URLFromString, 'ONTOS_N1_STOREFRONT_ORIGIN').pipe(
-  Config.option,
-  Config.map(Option.map((url) => `${url.origin}/cs`)),
-);
-
-/** Every company other than AKROS, ŠroubShop and the playground e-shop sells on this deployment's N1 storefront. */
-const sellsOnN1 = (legalEntityId: string | undefined) =>
-  legalEntityId !== undefined &&
-  legalEntityId !== AKROS_LEGAL_ENTITY_ID &&
-  legalEntityId !== ESHOP_LEGAL_ENTITY_ID &&
-  !isAkrosCompany(legalEntityId);
-
-/** The storefront base the company's staff links open; none for a company without a storefront here. */
-const storefrontOriginOf = Effect.fn('Merchandise.storefrontOriginOf')(function* storefrontOriginOf(
-  legalEntityId: string | undefined,
-) {
-  if (legalEntityId === AKROS_LEGAL_ENTITY_ID) {
-    return SHOP_STOREFRONT_ORIGIN;
-  }
-  if (isAkrosCompany(legalEntityId)) {
-    return AKROS_STOREFRONT_ORIGIN;
-  }
-  const base = sellsOnN1(legalEntityId)
-    ? yield* n1StorefrontBase.pipe(Effect.orElseSucceed(() => Option.none<string>()))
-    : Option.none<string>();
-  return Option.getOrUndefined(base);
-});
-
-const storefrontAppIdOf = (legalEntityId: string | undefined): string => {
-  if (legalEntityId === AKROS_LEGAL_ENTITY_ID) {
-    return 'sroubshop-storefront';
-  }
-  return sellsOnN1(legalEntityId) ? 'n1-storefront' : 'akros-storefront';
-};
 
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -4828,17 +4787,19 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     });
     /** Staff rows with the storefront's own filter facts and the link to the product on the company's e-shop. */
     const withStorefrontVisibility = Effect.fn('Merchandise.withStorefrontVisibility')(
-      function* withStorefrontVisibility<P extends { readonly products: readonly ProductRecord[] }>(staffPage: P) {
-        const shopOrigin = yield* storefrontOriginOf(legalEntityId);
-        if (shopOrigin === undefined || staffPage.products.length === 0) {
+      function* withStorefrontVisibility<P extends { readonly products: readonly ProductRecord[] }>(
+        staffPage: P,
+        shop: { readonly origin: string; readonly storefrontAppId: string } | undefined,
+        staff: boolean,
+      ) {
+        if (!staff || shop === undefined || staffPage.products.length === 0) {
           return staffPage;
         }
-        const facts = yield* Effect.gen(function* facts() {
-          return yield* storefrontVisibilityFacts(transaction, store, {
-            markets: yield* listMarkets(transaction, store),
-            productIds: staffPage.products.map((product) => product.id),
-            storefrontAppId: storefrontAppIdOf(legalEntityId),
-          });
+        const markets = yield* listMarkets(transaction, store).pipe(Effect.mapError(unavailable));
+        const facts = yield* storefrontVisibilityFacts(transaction, store, {
+          markets,
+          productIds: staffPage.products.map((product) => product.id),
+          storefrontAppId: shop.storefrontAppId,
         }).pipe(Effect.mapError(unavailable));
         const byId = new Map(facts.map((row) => [row.id, row] as const));
         return {
@@ -4849,12 +4810,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               return product;
             }
             const { id: _id, slug, ...rest } = row;
+            const href = productHref(shop.origin, slug);
             return {
               ...product,
-              storefrontVisibility: {
-                ...rest,
-                href: `${shopOrigin}/produkt/${encodeURIComponent(slug ?? product.id)}`,
-              },
+              storefrontVisibility: href === undefined ? rest : { ...rest, href },
             };
           }),
         };
@@ -4899,11 +4858,20 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           canRead && head.aiChanges !== undefined ? { ...history, aiChanges: head.aiChanges } : history;
         return response;
       }
-      const staffPage = yield* staffProducts(transaction, store, view, storefront, options).pipe(
-        Effect.mapError(unavailable),
+      const [staffPage, shop] = yield* Effect.all(
+        [
+          staffProducts(transaction, store, view, storefront, options).pipe(Effect.mapError(unavailable)),
+          productStorefrontOf(legalEntityId, {
+            akros: AKROS_STOREFRONT_ORIGIN,
+            shop: SHOP_STOREFRONT_ORIGIN,
+          }),
+        ],
+        { concurrency: 1 },
       );
-      const page = staff ? yield* withStorefrontVisibility(staffPage) : staffPage;
-      const ledger = yield* readLedger(view, staff).pipe(Effect.mapError(unavailable));
+      const [page, ledger] = yield* Effect.all(
+        [withStorefrontVisibility(staffPage, shop, staff), readLedger(view, staff).pipe(Effect.mapError(unavailable))],
+        { concurrency: 1 },
+      );
       const [orderList, catalogMetadata, marketMetadata] = yield* Effect.all(
         [
           readOrderPage(view, storefront),
@@ -4925,7 +4893,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             },
             symmyProductCount: 0,
           };
-      const storefrontOrigin = yield* storefrontOriginOf(legalEntityId);
       const staffResponse = {
         ...catalogMetadata,
         ...marketMetadata,
@@ -4954,7 +4921,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : { ...withTotalOrders, ...staffTaxFields(synced.shown, yield* DateTime.now) };
       const withCuttingCapability =
         staff && (yield* cutAvailability).canConfirmWholeBars ? { ...response, canConfigureCutting: true } : response;
-      return storefrontOrigin === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin };
+      return shop === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin: shop.origin };
     });
     /** One rendition of a product gallery image for the governed media read. */
     const productImage = (input: {

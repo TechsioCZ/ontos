@@ -168,9 +168,11 @@ export const productColumns = (label: (path: string) => string, tagsOf: TagsOf):
   {
     accessorKey: 'category',
     cell: (info) => (
-      <Tooltip content={info.getValue<string>()}>
-        <span className="block truncate">{info.getValue<string>()}</span>
-      </Tooltip>
+      <span className="flex min-w-0 flex-col">
+        <Tooltip content={info.getValue<string>()}>
+          <span className="block truncate">{info.getValue<string>()}</span>
+        </Tooltip>
+      </span>
     ),
     header: label('columns.category'),
     meta: { type: 'string', width: 90 },

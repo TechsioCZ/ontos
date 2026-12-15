@@ -87,8 +87,8 @@ const beginAttempt = <Requirements>(input: AdmittedAttempt<Requirements>) =>
         Effect.flatMap((started): Effect.Effect<AttemptOutcome, RepresentationStoreFailure, Requirements> =>
           started.kind === 'started'
             ? restore(runAttempt(input, started.attempt)).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isFailure(exit) ? input.store.abandon(input.identity, started.attempt) : Effect.void,
+                Effect.onExitIf(Exit.isFailure, () =>
+                  input.store.abandon(input.identity, started.attempt).pipe(Effect.asVoid),
                 ),
               )
             : Effect.succeed(started),
@@ -109,7 +109,7 @@ export const processRepresentation = Effect.fn('Representations.processRepresent
   const source = { basis: identity.source, scope: identity.scope };
   const observed = yield* store
     .lookupSource(source)
-    .pipe(Effect.flatMap((initial) => observe().pipe(Effect.map((observation) => ({ initial, observation })))));
+    .pipe(Effect.zipWith(Effect.suspend(observe), (initial, observation) => ({ initial, observation })));
   let { initial, observation } = observed;
   if (Option.isNone(initial)) {
     if (observation.kind !== 'eligible') {

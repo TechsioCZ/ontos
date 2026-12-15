@@ -421,19 +421,16 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
     input: PersistTenantModuleStateChangeInput,
   ): Effect.fn.Return<PersistTenantModuleStateChangeResult, TenantModuleStateTransitionError> {
     const { changeSource, tenantRows } = yield* resolveTenantModuleStateChangeSource(input.authMethod).pipe(
-      Effect.flatMap((resolvedChangeSource) =>
-        transaction
-          .select({ tenantId: tenants.tenantId })
-          .from(tenants)
-          .where(eq(tenants.tenantId, input.tenantId))
-          .for('update')
-          .pipe(
-            Effect.mapError(persistenceUnavailable),
-            Effect.map((lockedTenantRows) => ({
-              changeSource: resolvedChangeSource,
-              tenantRows: lockedTenantRows,
-            })),
-          ),
+      Effect.zipWith(
+        Effect.suspend(() =>
+          transaction
+            .select({ tenantId: tenants.tenantId })
+            .from(tenants)
+            .where(eq(tenants.tenantId, input.tenantId))
+            .for('update')
+            .pipe(Effect.mapError(persistenceUnavailable)),
+        ),
+        (source, rows) => ({ changeSource: source, tenantRows: rows }),
       ),
     );
     const [tenant] = tenantRows;

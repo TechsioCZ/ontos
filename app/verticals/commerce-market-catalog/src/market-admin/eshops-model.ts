@@ -35,11 +35,23 @@ const storefrontOwners = new Map([
   [SHOP_STOREFRONT, '71000000-0000-4000-8000-000000000024'],
 ]);
 
-/** Public origins of the deployed e-shops; the market path follows it (`/cs`, `/sk`, `/en`). */
-const storefrontOrigins = new Map([
-  [AKROS_STOREFRONT, 'https://ontos-stage-akros.web-revolution.cz'],
-  [SHOP_STOREFRONT, 'https://ontos-stage-shop.web-revolution.cz'],
-]);
+/** The same public build constants as merchandise; unbundled consumers have neither. */
+declare const ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT: string | undefined;
+declare const ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT: string | undefined;
+
+const storefrontOrigin = (appId: string): string | undefined => {
+  try {
+    if (appId === AKROS_STOREFRONT) {
+      return ULTRAMODERN_PUBLIC_URL_AKROS_STOREFRONT;
+    }
+    if (appId === SHOP_STOREFRONT) {
+      return ULTRAMODERN_PUBLIC_URL_SHOP_STOREFRONT;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+};
 
 /** The e-shop's display name; `unnamed(position)` labels a registration without a known name. */
 export const storefrontName = (appId: string, position: number, unnamed: (position: number) => string): string =>
@@ -47,8 +59,8 @@ export const storefrontName = (appId: string, position: number, unnamed: (positi
 
 /** The live URL of the e-shop for one market language, when the e-shop is deployed publicly. */
 export const storefrontUrl = (appId: string, locale?: string): string | undefined => {
-  const origin = storefrontOrigins.get(appId);
-  if (origin === undefined) {
+  const origin = storefrontOrigin(appId);
+  if (origin === undefined || origin === '') {
     return undefined;
   }
   return locale === undefined ? origin : `${origin}/${locale.split('-')[0] ?? locale}`;

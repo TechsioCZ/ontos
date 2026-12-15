@@ -345,9 +345,7 @@ export const makeOwnerCoverageReader = Effect.fn('OwnerCoverage.makeReader')(fun
         Effect.catchTags({
           CoverageStopped: (failure) => Effect.succeed(unavailable(failure.reason)),
         }),
-        Effect.flatMap((outcome) =>
-          Ref.get(session).pipe(Effect.map((state) => (state.kind === 'Closed' ? restart() : outcome))),
-        ),
+        Effect.zipWith(Ref.get(session), (outcome, state) => (state.kind === 'Closed' ? restart() : outcome)),
       ),
   });
 });

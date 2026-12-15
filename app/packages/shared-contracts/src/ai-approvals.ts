@@ -462,11 +462,11 @@ const prepareProposal = Effect.fn('AiApprovals.prepareProposal')(function* prepa
 ): Effect.fn.Return<ProposalProgress<Operation>, AiFailure> {
   const { described, dryRun } = yield* adapter.describe(state, entry.operation).pipe(
     Effect.mapError((cause) => invalid(`Návrh č. ${index + 1} nelze přijmout: ${cause.message}`, cause)),
-    Effect.flatMap((description) =>
-      adapter.run(state, entry.operation, subInvocation(context, `c${index}`)).pipe(
+    Effect.zipWith(
+      Effect.suspend(() => adapter.run(state, entry.operation, subInvocation(context, `c${index}`))).pipe(
         Effect.result,
-        Effect.map((dryRunResult) => ({ described: description, dryRun: dryRunResult })),
       ),
+      (description, result) => ({ described: description, dryRun: result }),
     ),
   );
   if (Result.isFailure(dryRun)) {

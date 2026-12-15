@@ -15,6 +15,7 @@ import {
   checkAccountsPlan,
   extraModuleActivations,
   mergeExtraAccounts,
+  sharedAccessFiles,
   parseBundleAccounts,
   reconcileAccounts,
   beforeApp,
@@ -708,6 +709,9 @@ test('extra module activations name only extra tenants, shipped modules and the 
   assert.ok(mergeExtraAccounts(accounts, extraText({ modules: { 'ontos-platform-admin': ['finance.billing'] } })));
   const refusal = (modules) => assert.throws(() => extraModuleActivations(extraText({ modules }), { catalog }));
   refusal({ akros: ['finance.billing'] });
+  const [akros] = extraModuleActivations(extraText({ modules: { akros: ['work.tasks'] } }), { accounts, catalog });
+  assert.equal(akros.tenantId, accounts.tenants.find((tenant) => tenant.slug === 'akros').tenantId);
+  assert.equal(akros.email, 'owner@akros.example');
   refusal({ 'ontos-platform-admin': [] });
   refusal({ 'ontos-platform-admin': ['finance.billing', 'finance.billing'] });
   refusal({ 'ontos-platform-admin': ['nowhere.module'] });
@@ -730,4 +734,18 @@ test('the db18 backup is waited for until a new native backup is listed', async 
   assert.deepEqual(seen, ['list db', 'trigger db', 'list db', 'list db']);
   const never = { backupService: async () => ({ async: true }), listBackups: async () => [{ name: 'old' }] };
   await assert.rejects(backupService({ client: never, log: () => {}, pollMs: 1, serviceId: 'db', timeoutMs: 5 }), /did not appear in time/u);
+});
+
+test('a tour login keeps its password, with distinct non-owner authority in each target', () => {
+  const owner = platformTenant.accounts[0];
+  const [first, second] = accounts.tenants;
+  const files = sharedAccessFiles(accounts, extraText({ sharedFullAccess: { [first.slug]: owner.email, [second.slug]: owner.email } }));
+  const [a, b] = files.map(({ tenants }) => tenants[0].accounts[1]);
+  assert.equal(a.password, owner.password);
+  assert.equal(a.email, owner.email);
+  assert.deepEqual(a.grants, { owner: false, roles: ['full_access'] });
+  assert.equal(new Set([a.principalId, b.principalId, owner.principalId]).size, 3);
+  assert.equal(new Set([a.authBindingId, b.authBindingId, owner.authBindingId]).size, 3);
+  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { missing: owner.email } })), /known target/u);
+  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { [first.slug]: 'other@example.org' } })), /DEV owner/u);
 });
