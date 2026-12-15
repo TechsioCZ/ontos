@@ -210,7 +210,7 @@ const OwnerSearch = () => {
       >
         {t(`${page}.findOwners`)}
       </Button>
-      <createProjectForm.ownerPrincipalId items={items} label={t(`${page}.owner`)} />
+      <createProjectForm.ownerPrincipalId id="project-owner" items={items} label={t(`${page}.owner`)} />
       <StatusText aria-live="polite">{t(`${page}.${candidates.waiting ? 'loading' : status}`)}</StatusText>
     </>
   );
@@ -242,7 +242,11 @@ const CreateProjectPageContent = () => {
   return (
     <>
       <UltramodernRouteHead />
-      <section aria-labelledby={headingId} className="mx-auto w-full max-w-5xl px-200 py-400 sm:px-400 lg:px-550">
+      <section
+        aria-labelledby={headingId}
+        className="mx-auto w-full max-w-5xl px-200 py-400 sm:px-400 lg:px-550"
+        data-modern-mf-expose="./PageCreateProject"
+      >
         <h1 className="text-3xl font-bold text-fg-primary sm:text-4xl" id={headingId}>
           {t(`${page}.title`)}
         </h1>
@@ -254,12 +258,15 @@ const CreateProjectPageContent = () => {
           translateMessage={(message) => t(message, { defaultValue: t(`${page}.invalid`) })}
         >
           <createProjectForm.name id="project-name" label={t(`${page}.name`)} required />
-          <createProjectForm.prefix
-            helpText={t(`${page}.prefixHelp`)}
-            id="project-prefix"
-            label={t(`${page}.prefixLabel`)}
-            required
-          />
+          <div className="flex flex-col gap-form-field-gap">
+            <createProjectForm.prefix
+              aria-describedby="project-prefix-help"
+              id="project-prefix"
+              label={t(`${page}.prefixLabel`)}
+              required
+            />
+            <StatusText id="project-prefix-help">{t(`${page}.prefixHelp`)}</StatusText>
+          </div>
           <createProjectForm.shortText id="project-short-text" label={t(`${page}.shortText`)} />
           <OwnerSearch />
           <FormRootError form={createProjectForm} />

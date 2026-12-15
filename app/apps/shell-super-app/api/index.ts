@@ -359,6 +359,7 @@ import { validateAuthorizedLegalEntity } from './auth/legal-entity-selection.ts'
 import { AuthPersistenceFromConfigLive, AuthPersistenceLive } from './auth/runtime-infrastructure.ts';
 import { AuthenticationService, AuthenticationServiceLive } from './auth/service.ts';
 import type { ShellContextResult } from './auth/service.ts';
+import { loadOwnerPage } from './modules/module-document.ts';
 import { ShellInstalledModuleCatalog, ShellInstalledModuleCatalogLive } from './modules/installed-module-catalog.ts';
 import type {
   ShellInstalledCatalog,
@@ -1531,7 +1532,20 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
             Effect.tapError((error) => logShellReadFailure('module_target', request, error)),
             Effect.catch((error) => pipe(error, shellReadProblem, failShellProblem)),
           );
-        return yield* decodeResponse(ResolvedModuleTargetSchema, response, shellInternalProblem);
+        if (payload.documentLanguage === undefined) {
+          return response;
+        }
+        const initialPage = yield* loadOwnerPage(catalog, response, payload.documentLanguage).pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { credentials: 'omit', redirect: 'error' }),
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          Effect.provide(FetchHttpClient.layer),
+          Effect.catch((error) =>
+            Effect.logWarning('Owner document unavailable', error._tag).pipe(
+              Effect.andThen(failShellProblem(shellCapabilityUnavailableProblem())),
+            ),
+          ),
+        );
+        return yield* decodeResponse(ResolvedModuleTargetSchema, { ...response, initialPage }, shellInternalProblem);
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected module target defect', () =>
           failShellProblem(shellInternalProblem()),

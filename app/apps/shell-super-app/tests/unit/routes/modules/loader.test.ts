@@ -40,7 +40,6 @@ const approvedTarget = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
   compositionRevision: shellCompositionRevision,
   entrypointKey: 'party.registry.page.contacts',
   federation: {
-    buildMarker: 'release-a',
     expose: './PageContacts',
     manifest: { sha256: 'a'.repeat(64), url: 'https://assets.example.test/party/release-a/mf-manifest.json' },
     remoteName: 'partyRegistryReleaseA',
@@ -338,7 +337,6 @@ it.effect('admits an independent approved remote within the same document compos
         componentKey: 'inventory.stock.page-orders',
         entrypointKey: 'inventory.stock.page.orders',
         federation: {
-          buildMarker: 'release-a',
           expose: './PageOrders',
           manifest: { sha256: 'b'.repeat(64), url: 'https://assets.example.test/inventory/release-a/mf-manifest.json' },
           remoteName: 'inventoryStockReleaseA',

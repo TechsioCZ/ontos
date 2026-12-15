@@ -1,168 +1,71 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { CatchBoundary, useLoaderData, useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Duration, Effect, Predicate, Schema } from 'effect';
-import { useEffect, useState } from 'react';
-import type { ComponentType } from 'react';
+import { Effect, Schema } from 'effect';
+import { Suspense, use, useEffect, useMemo } from 'react';
+import type { Usable } from 'react';
 
-import type { ResolvedModuleTarget } from '../../../../../shared/browser-api.ts';
-import { pages } from '../../../../release-pages.js';
+import { renderElement } from '../../../module-document.ts';
+import { loadRemotePage } from '../../../load-remote-page.ts';
+import type { RemoteState } from '../../../load-remote-page.ts';
 import { useHydrated } from '../../../use-hydrated.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { reportModuleEntrypointFailure } from '../../../../module-diagnostics.ts';
-import {
-  moduleEntrypointLoadIdentity,
-  ModuleEntrypointNamespaceSchema,
-  pinBrowserModuleTarget,
-  settleModuleEntrypointLoads,
-} from '../../../module-entrypoint-loader.ts';
-import type { ModuleEntrypointNamespace } from '../../../module-entrypoint-loader.ts';
+import { moduleEntrypointLoadIdentity } from '../../../module-entrypoint-loader.ts';
 import { ModuleRenderFailure } from '../../../module-render-failure.tsx';
 import { ShellContentLayout } from '../../../shell-content-layout.tsx';
 import { useShellControls } from '../../../use-shell-controls.ts';
 import type { ModuleTargetPageModel } from './module-page-model.ts';
 
-type ApprovedModulePageComponent = ComponentType<{
-  readonly routeParams: Readonly<Record<string, string>>;
-  readonly target: ResolvedModuleTarget;
-}>;
-
-const ApprovedModulePageComponentSchema = Schema.declare<ApprovedModulePageComponent>(
-  (value): value is ApprovedModulePageComponent => Predicate.isFunction(value),
-);
-const RemotePageModuleSchema = Schema.Struct({ default: ApprovedModulePageComponentSchema });
-
-type RemoteState =
-  | { readonly state: 'loading' }
-  | {
-      readonly reason: 'incompatible' | 'reload_required' | 'timeout' | 'unavailable';
-      readonly state: 'unavailable';
-    }
-  | {
-      readonly Component: ApprovedModulePageComponent;
-      readonly state: 'ready';
-    };
-
-const browserFederationRuntime =
-  import.meta.env.MODERN_TARGET === 'browser'
-    ? Effect.tryPromise(() => import('@module-federation/modern-js-v3/runtime')).pipe(Effect.timeout('5 seconds'))
-    : Effect.interrupt;
-
 type ResolvedModel = Extract<ModuleTargetPageModel, { state: 'resolved' }>;
 
-// A document and its first client render must choose the same release. Later navigations use the
-// admitted native remote, including owners deployed independently of this Shell build.
-const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
-  const hydrated = useHydrated();
+// React keeps the server DOM in this Suspense boundary until the admitted browser
+// remote is ready to hydrate it. The Shell server never imports an owner component.
+const RemotePage = ({ model, pending }: { readonly model: ResolvedModel; readonly pending: Usable<RemoteState> }) => {
   const { t } = useModernI18n();
-  const [loadedTarget, setLoadedTarget] = useState<{
-    readonly result: RemoteState;
-    readonly target: ResolvedModuleTarget;
-  }>(() => {
-    const { appId, federation } = model.target;
-    const page = hydrated
-      ? undefined
-      : pages.find(
-          (entry) =>
-            entry.appId === appId &&
-            entry.buildMarker === federation.buildMarker &&
-            entry.remoteName === federation.remoteName &&
-            entry.expose === federation.expose,
-        );
-    return {
-      result: page === undefined ? { state: 'loading' } : { Component: page.load(), state: 'ready' },
-      target: model.target,
-    };
-  });
-  const remote: RemoteState = loadedTarget.target === model.target ? loadedTarget.result : { state: 'loading' };
+  const remote = use(pending);
+  const hydrated = useHydrated();
+  return remote.state === 'ready' ? (
+    <div data-module-ready={hydrated}>
+      <remote.Component routeParams={model.routeParams} target={model.target} />
+    </div>
+  ) : (
+    <StatusText aria-live="polite" showIcon status="error">
+      {t(`shell.moduleTarget.${remote.reason}`)}
+    </StatusText>
+  );
+};
 
-  const needsRemote = remote.state === 'loading';
+const ResolvedTarget = ({ model }: { readonly model: ResolvedModel }) => {
+  const { t } = useModernI18n();
+  const pending = useMemo(() => ({ target: model.target, ...Promise.withResolvers<RemoteState>() }), [model.target]);
   useEffect(() => {
-    let current = true;
     const controller = new AbortController();
     if (import.meta.env.MODERN_TARGET === 'browser') {
-      const load = Effect.flatMap(pinBrowserModuleTarget(model.target, document), () => {
-        if (!needsRemote || !current || controller.signal.aborted) {
-          return Effect.interrupt;
-        }
-        return browserFederationRuntime;
-      }).pipe(
-        Effect.flatMap(({ getInstance }) => {
-          if (!current || controller.signal.aborted) {
-            return Effect.interrupt;
-          }
-          const host = getInstance((instance) => instance.name === 'shellSuperApp');
-          if (host === undefined || host === null) {
-            return reportModuleEntrypointFailure(moduleEntrypointLoadIdentity(model.target).owner, 'initialization', {
-              message: 'Federation host shellSuperApp is unavailable',
-            }).pipe(Effect.as<RemoteState>({ reason: 'unavailable', state: 'unavailable' }));
-          }
-          const { federation } = model.target;
-          if (federation.remoteName === host.name) {
-            return Effect.succeed<RemoteState>({ reason: 'incompatible', state: 'unavailable' });
-          }
-          return settleModuleEntrypointLoads([
-            {
-              contract: RemotePageModuleSchema,
-              identity: model.target,
-              load: () =>
-                Effect.tryPromise(() => {
-                  host.registerRemotes([{ entry: federation.manifest.url, name: federation.remoteName }]);
-                  return host.loadRemote<ModuleEntrypointNamespace>(
-                    `${federation.remoteName}/${federation.expose.slice(2)}`,
-                  );
-                }).pipe(
-                  // Caller deadlines belong to the scheduler; uncancellable SDK work keeps its physical slot.
-                  Effect.timeoutOrElse({ duration: Duration.infinity, orElse: () => Effect.never }),
-                  Effect.flatMap(Schema.decodeUnknownEffect(ModuleEntrypointNamespaceSchema)),
-                ),
-              loadIdentity: moduleEntrypointLoadIdentity(model.target),
-            },
-          ]).pipe(
-            Effect.map(([result]): RemoteState => {
-              if (result === undefined) {
-                return { reason: 'unavailable', state: 'unavailable' };
-              }
-              if (result.state === 'unavailable') {
-                return result;
-              }
-              return { Component: result.value.default, state: 'ready' };
-            }),
-          );
-        }),
-        Effect.tapError((failure) =>
-          reportModuleEntrypointFailure(moduleEntrypointLoadIdentity(model.target).owner, 'initialization', failure),
-        ),
-        Effect.catchTags({
-          BrowserModuleRevisionConflict: () =>
-            Effect.succeed<RemoteState>({ reason: 'reload_required', state: 'unavailable' }),
-          TimeoutError: () => Effect.succeed<RemoteState>({ reason: 'timeout', state: 'unavailable' }),
-          UnknownError: () => Effect.succeed<RemoteState>({ reason: 'unavailable', state: 'unavailable' }),
-        }),
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            if (!current) {
-              return;
-            }
-            setLoadedTarget({ result, target: model.target });
-          }),
-        ),
+      const load = loadRemotePage(pending.target).pipe(
+        Effect.tap((result) => Effect.sync(() => pending.resolve(result))),
       );
       void browserRuntime.runPromiseExit(load, { signal: controller.signal });
     }
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [model.target, needsRemote]);
+    return () => controller.abort();
+  }, [pending]);
 
-  if (remote.state === 'ready') {
-    return <remote.Component routeParams={model.routeParams} target={model.target} />;
-  }
-  return (
-    <StatusText aria-live="polite" showIcon status={remote.state === 'loading' ? 'default' : 'error'}>
-      {t(`shell.moduleTarget.${remote.state === 'unavailable' ? remote.reason : remote.state}`)}
+  const loading = (
+    <StatusText aria-live="polite" showIcon status="default">
+      {t('shell.moduleTarget.loading')}
     </StatusText>
+  );
+  const initial = model.target.initialPage;
+  const serverPage = () =>
+    initial === undefined ? loading : <div data-module-ready={false}>{renderElement(initial)}</div>;
+  return (
+    <Suspense fallback={loading}>
+      {import.meta.env.MODERN_TARGET === 'browser' ? (
+        <RemotePage model={model} pending={pending.promise} />
+      ) : (
+        serverPage()
+      )}
+    </Suspense>
   );
 };
 

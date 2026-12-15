@@ -533,7 +533,6 @@ it.effect('returns the approved release and safe named parameters for canonical 
     expect(resolved).toMatchObject({
       compositionRevision: approvedCatalog.composition.revision,
       federation: {
-        buildMarker: approvedModule.deployment.buildMarker,
         expose: './PageCustomers',
         manifest: approvedModule.federation.manifest,
         remoteName: 'verticalpropertyregistry',

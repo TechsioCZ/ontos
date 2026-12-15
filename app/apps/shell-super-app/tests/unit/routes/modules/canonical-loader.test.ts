@@ -23,7 +23,6 @@ const target = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
   compositionRevision: shellCompositionRevision,
   entrypointKey: 'future.module.page.order-detail',
   federation: {
-    buildMarker: 'release-a',
     expose: './OrderDetail',
     manifest: { sha256: 'a'.repeat(64), url: 'https://assets.example.test/future/release-a/mf-manifest.json' },
     remoteName: 'futureModuleReleaseA',
