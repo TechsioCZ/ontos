@@ -10,7 +10,7 @@ import type {
   ShellUnavailableDeployment,
 } from '../../../shared/browser-api.ts';
 import { availableLegalEntities, availableTenants, currentSession, shellComposition } from '../../api/auth-client.ts';
-import type { AvailableTenantsClientError } from '../../api/auth-client.ts';
+import type { AvailableTenantsClientError, ShellAuthenticationClientOptions } from '../../api/auth-client.ts';
 import { reportHomeLoaderFailure } from '../../api/loader-diagnostics.ts';
 import { browserRuntime } from '../../runtime/browser-effect-runtime.ts';
 import { shellAuthenticationClientOptionsFromRequest } from '../shell-authentication-client-options.ts';
@@ -86,29 +86,27 @@ const unavailableTenants = (tenantId: SafeTenantIdentity['tenantId']) => ({
 
 const tenantRead = (error: AvailableTenantsClientError, tenantId: SafeTenantIdentity['tenantId']) =>
   Match.value(error).pipe(
-    Match.tag('TenantAuthenticationRequiredProblem', () => ({
-      state: 'stale' as const,
-    })),
+    Match.tag('TenantAuthenticationRequiredProblem', (problem) => Effect.fail(problem)),
     Match.tag('HttpClientError', 'SchemaError', 'TenantCapabilityUnavailableProblem', 'TenantInternalProblem', () =>
-      unavailableTenants(tenantId),
+      Effect.succeed(unavailableTenants(tenantId)),
     ),
     Match.exhaustive,
   );
 
-export const loadHomePageModel = Effect.fn('HomePageModel.loadHomePageModel')(
-  function* loadHomePageModelEffect(request: Request) {
+export const loadHomePageWith = Effect.fn('HomePageModel.loadHomePageModel')(
+  function* loadHomePageModelEffect<A>(
+    request: Request,
+    loadPage: (revision: string, options: ShellAuthenticationClientOptions) => Effect.Effect<A>,
+  ) {
     const options = yield* shellAuthenticationClientOptionsFromRequest(request);
     const session = yield* currentSession(options);
     if (session.state === 'anonymous') {
-      return anonymousModel;
+      return { shell: anonymousModel };
     }
-    let compositionRevision: string | undefined;
-    let navigation: AuthenticatedHomePageModel['navigation'] = {
-      items: [],
-      state: 'available',
-      unavailableDeployments: [],
-    };
-    if (session.state === 'authenticated') {
+    const composedPage = Effect.gen(function* composePage() {
+      if (session.state !== 'authenticated') {
+        return null;
+      }
       const requestedRevision = yield* getDocumentCompositionRevision().pipe(
         Effect.catchTag('DocumentCompositionRevisionError', (error) =>
           error.reason === 'uninitialized' || error.reason === 'document-unavailable'
@@ -121,18 +119,14 @@ export const loadHomePageModel = Effect.fn('HomePageModel.loadHomePageModel')(
         options,
       );
       if (composition.state !== 'available') {
-        return unavailableModel;
+        return yield* Effect.fail({ _tag: 'CompositionUnavailable' as const });
       }
-      ({ compositionRevision } = composition);
       if ('document' in globalThis) {
-        yield* pinDocumentCompositionRevision(compositionRevision, globalThis.document);
+        yield* pinDocumentCompositionRevision(composition.compositionRevision, globalThis.document);
       }
-      navigation = {
-        items: composition.navigation,
-        state: 'available',
-        unavailableDeployments: composition.unavailableDeployments,
-      };
-    }
+      const page = yield* loadPage(composition.compositionRevision, options);
+      return { composition, page };
+    });
     const legalEntities =
       session.state === 'authenticated'
         ? availableLegalEntities(options).pipe(
@@ -151,15 +145,15 @@ export const loadHomePageModel = Effect.fn('HomePageModel.loadHomePageModel')(
           });
     return yield* Effect.all(
       {
+        composed: composedPage,
         legalEntities,
-        navigation: Effect.succeed(navigation),
         tenants: availableTenants(options).pipe(
           Effect.map(({ tenants }) => ({
             items: tenants,
             state: 'available' as const,
           })),
           Effect.matchEffect({
-            onFailure: (error) => Effect.succeed(tenantRead(error, session.identity.tenantId)),
+            onFailure: (error) => tenantRead(error, session.identity.tenantId),
             onSuccess: Effect.succeed,
           }),
         ),
@@ -167,35 +161,41 @@ export const loadHomePageModel = Effect.fn('HomePageModel.loadHomePageModel')(
       },
       { concurrency: 4 },
     ).pipe(
-      Effect.map(({ legalEntities: choices, navigation: items, tenants, theme }): HomePageModel => {
-        if (tenants.state === 'stale') {
-          return anonymousModel;
-        }
-        const baseModel = {
+      Effect.map(({ composed, legalEntities: choices, tenants, theme }) => {
+        const shell: AuthenticatedHomePageModel = {
           contextState: session.state,
           identity: session.identity,
           legalEntities: choices,
-          navigation: items,
-          state: 'authenticated' as const,
+          navigation: {
+            items: composed?.composition.navigation ?? [],
+            state: 'available',
+            unavailableDeployments: composed?.composition.unavailableDeployments ?? [],
+          },
+          state: 'authenticated',
           tenants,
           theme,
         };
-        const model = compositionRevision === undefined ? baseModel : { ...baseModel, compositionRevision };
-        return session.state === 'authenticated'
-          ? {
-              ...model,
-              selectedLegalEntityId: session.identity.legalEntityId,
-            }
-          : model;
+        if (session.state !== 'authenticated' || composed === null) {
+          return { shell };
+        }
+        return {
+          page: composed.page,
+          shell: {
+            ...shell,
+            compositionRevision: composed.composition.compositionRevision,
+            selectedLegalEntityId: session.identity.legalEntityId,
+          },
+        };
       }),
     );
   },
   (effect, request: Request) =>
     effect.pipe(
+      Effect.catchTag('CompositionUnavailable', () => Effect.succeed({ shell: unavailableModel })),
       Effect.matchEffect({
         onFailure: Effect.fn('HomePageModel.reportUnavailableHome')(function* reportUnavailableHome(problem) {
           const model = Match.value(problem).pipe(
-            Match.tag('InvalidCredentialsProblem', () => anonymousModel),
+            Match.tag('InvalidCredentialsProblem', 'TenantAuthenticationRequiredProblem', () => anonymousModel),
             Match.tag('DocumentCompositionRevisionError', 'ShellReloadRequiredProblem', () => reloadRequiredModel),
             Match.tag(
               'AuthenticationInternalProblem',
@@ -221,12 +221,15 @@ export const loadHomePageModel = Effect.fn('HomePageModel.loadHomePageModel')(
           if (model.state === 'unavailable') {
             yield* reportHomeLoaderFailure(problem, request);
           }
-          return model;
+          return { shell: model };
         }),
         onSuccess: Effect.succeed,
       }),
     ),
 );
+
+export const loadHomePageModel = (request: Request): Effect.Effect<HomePageModel> =>
+  loadHomePageWith(request, () => Effect.void).pipe(Effect.map(({ shell }) => shell));
 
 export const loader = ({ request }: HomeLoaderArguments): Promise<HomePageModel> =>
   browserRuntime.runPromise(loadHomePageModel(request), {

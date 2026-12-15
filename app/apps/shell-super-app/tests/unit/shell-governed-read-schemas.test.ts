@@ -20,6 +20,7 @@ describe('Shell governed module-target schemas', () => {
       compositionRevision,
       entrypointKey: 'contacts.core.page.contacts',
       federation: {
+        buildMarker: 'release-a',
         expose: './PageContacts',
         manifest: {
           sha256: 'b'.repeat(64),

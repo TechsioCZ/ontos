@@ -1,3 +1,6 @@
+import { FederatedI18nBoundary } from '@modern-js/i18n-integration/federation';
+import { RuntimeComponentResolverContext } from '@modern-js/runtime/context';
+import head from '@modern-js/runtime/head';
 import { getDocumentCompositionRevision, pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { CatchBoundary, RouterProvider, useLoaderData } from '@modern-js/plugin-tanstack/runtime';
 import { act, cleanup, render, screen } from '@testing-library/react';
@@ -5,11 +8,12 @@ import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
-import type { ReactNode } from 'react';
+import type { ContextType, ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 
 import { ResolvedModuleTargetSchema, SafeTenantIdentitySchema } from '../../../../shared/browser-api.ts';
 import type { ResolvedModuleTarget } from '../../../../shared/browser-api.ts';
+import { pages } from '../../../../src/release-pages.js';
 import { browserRuntime } from '../../../../src/runtime/browser-effect-runtime.ts';
 import {
   moduleEntrypointLoadIdentity,
@@ -19,7 +23,7 @@ import type { ModuleEntrypointNamespace } from '../../../../src/routes/module-en
 import { ModuleRenderFailure } from '../../../../src/routes/module-render-failure.tsx';
 import type { ModuleTargetPageModel } from '../../../../src/routes/[lang]/modules/[moduleId]/module-page-model.ts';
 import ModuleTargetPage from '../../../../src/routes/[lang]/modules/[moduleId]/page.tsx';
-import { ShellI18n, shellTestCopy } from '../../../support/shell-i18n.tsx';
+import { ShellI18n, shellLocaleCopy, shellTestCopy } from '../../../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../../../support/shell-router.tsx';
 import { authenticatedShellFixture } from '../authenticated-shell-fixture.ts';
 import { makeFederationHost, shellHostName } from './federation-host.ts';
@@ -49,6 +53,7 @@ const targetFixture = (componentKey: string, entrypointKey: string, writable = t
     compositionRevision: 'c'.repeat(64),
     entrypointKey,
     federation: {
+      buildMarker: 'release-a',
       expose: `./${componentKey}`,
       manifest: {
         sha256: 'a'.repeat(64),
@@ -153,6 +158,7 @@ const ownerPageFixture = (index: number): ResolvedPageModel => {
     ...targetFixture(componentKey, `${appId}.core.page.show`),
     appId,
     federation: {
+      buildMarker: 'release-a',
       expose: `./${componentKey}`,
       manifest: {
         sha256: 'a'.repeat(64),
@@ -748,7 +754,73 @@ it.live.each(exactPageCases)(
     }),
 );
 
-it.live('does not initialize Federation or execute remote UI during server rendering', () =>
+const resolveRuntimeComponent: NonNullable<ContextType<typeof RuntimeComponentResolverContext>> = (
+  component,
+  { name },
+) => (name === 'i18n.FederatedI18nBoundary' ? FederatedI18nBoundary : component);
+
+const renderDocument = (target: ResolvedModuleTarget) =>
+  Effect.gen(function* renderApprovedDocument() {
+    const router = makeShellRouter({
+      page: {
+        component: ModuleTargetPage,
+        loaderData: () => ({ ...resolvedModel, target }),
+        path: 'modules/$moduleId',
+      },
+      url: `/en/modules/${target.moduleId}`,
+    });
+    yield* Effect.promise(() => router.load());
+    return renderToString(
+      <head.HelmetProvider>
+        <RuntimeComponentResolverContext.Provider value={resolveRuntimeComponent}>
+          <ShellI18n translations={shellLocaleCopy('en')}>
+            <RouterProvider router={router} />
+          </ShellI18n>
+        </RuntimeComponentResolverContext.Provider>
+      </head.HelmetProvider>,
+    );
+  });
+
+it.live.each([
+  { appId: 'party-registry', expose: './PageContacts', heading: 'Contacts' },
+  { appId: 'projects', expose: './PageCreateProject', heading: 'Create Project' },
+  { appId: 'inventory', expose: './Route', heading: 'Inventory Vertical' },
+  { appId: 'assortment', expose: './Route', heading: 'Assortment Vertical' },
+  { appId: 'privacy', expose: './Route', heading: 'Privacy Vertical' },
+  { appId: 'catalog', expose: './Route', heading: 'Catalog Vertical' },
+  { appId: 'commerce-market-catalog', expose: './Route', heading: 'Commerce Market Catalog Vertical' },
+] as const)('renders the approved $appId page in the document before browser JS', ({ appId, expose, heading }) =>
+  Effect.gen(function* rendersReleasePage() {
+    const entry = pages.find((page) => page.appId === appId && page.expose === expose);
+    if (entry === undefined) {
+      throw new Error(`Missing public page ${appId} ${expose}`);
+    }
+    const target = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
+      ...resolvedModel.target,
+      appId,
+      federation: {
+        ...resolvedModel.target.federation,
+        buildMarker: entry.buildMarker,
+        expose,
+        remoteName: entry.remoteName,
+      },
+    });
+    const html = yield* renderDocument(target);
+
+    expect(html).toContain(`>${heading}</h`);
+
+    if (appId === 'projects') {
+      expect(html).toContain('id="project-name"');
+    }
+    const otherRelease = yield* renderDocument({
+      ...target,
+      federation: { ...target.federation, buildMarker: 'another-release' },
+    });
+    expect(otherRelease).not.toContain(`>${heading}</h`);
+  }),
+);
+
+it.live('never executes an unknown browser remote during server rendering', () =>
   Effect.gen(function* rendersOnlyTheLoadingStateOnTheServer() {
     const fx = yield* federation();
     const router = makeShellRouter({

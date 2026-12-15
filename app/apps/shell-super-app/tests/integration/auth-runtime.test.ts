@@ -819,6 +819,7 @@ it.live(
       compositionRevision: approvedPageCatalog.composition.revision,
       entrypointKey: 'testing.pages.page.customers',
       federation: {
+        buildMarker: approvedPageCatalog.composition.modules[0]?.deployment.buildMarker,
         expose: './PageCustomers',
         manifest:
           approvedPageCatalog.composition.modules[0]?.federation.execution === 'browser'

@@ -285,7 +285,22 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
 
-  await page.goto('/en/contacts');
+  const scripts = Promise.withResolvers<true>();
+  await page.route('**/*.js', async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto('/en/contacts', { waitUntil: 'commit' });
+    const heading = page.getByRole('heading', { name: 'Contacts' });
+    await expect(heading).toBeVisible();
+    const original = await heading.elementHandle();
+    scripts.resolve(true);
+    await waitForInteractiveAccountMenu(page);
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+  } finally {
+    scripts.resolve(true);
+  }
   await expectContacts({
     description: 'Party Registry keeps canonical Parties, Counterparties, and their engagement profiles in one module.',
     empty: 'No content has been added yet.',
