@@ -110,7 +110,10 @@ export const ChangeDeclaration = ({ declaration }: { readonly declaration: Chang
         : row.before !== row.after;
     return listed ? [row] : [];
   });
-  return (
+  // A path leaving a group does not become visible to anyone, which the two columns alone would suggest.
+  const kept = new Set(after?.fields);
+  const removed = after === undefined ? [] : (before?.fields ?? []).filter((path) => !kept.has(path)).toSorted();
+  const table = (
     <Table>
       <Table.Caption>{t('shell.accessAdmin.changes.declaration.title')}</Table.Caption>
       <Table.Header>
@@ -132,6 +135,14 @@ export const ChangeDeclaration = ({ declaration }: { readonly declaration: Chang
         ))}
       </Table.Body>
     </Table>
+  );
+  return removed.length === 0 ? (
+    table
+  ) : (
+    <div className="grid gap-100">
+      {table}
+      <p>{t('shell.accessAdmin.changes.declaration.fieldsRemoved', { fields: removed.join(', ') })}</p>
+    </div>
   );
 };
 

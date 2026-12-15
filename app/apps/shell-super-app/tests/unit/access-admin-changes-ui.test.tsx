@@ -1321,6 +1321,25 @@ it('shows whether a release changed which admin page admits a company administra
   expect(row.textContent).toContain(key('declaration.yes'));
 });
 
+it('says that a path removed from a field group stays hidden', () => {
+  const group: typeof AccessDeclarationFactsSchema.Encoded = { ...declaredAfter, kind: 'field_read', modes: ['run'] };
+  const before = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({ ...group, fields: ['bonus', 'salary'] });
+  const after = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({ ...group, fields: ['salary'] });
+  const view = render(
+    <ShellCopy>
+      <ChangeDeclaration declaration={{ after, before }} />
+    </ShellCopy>,
+  );
+  expect(screen.getByText(key('declaration.fieldsRemoved'), { exact: false })).toBeTruthy();
+  // Nothing was taken away, so nothing is said.
+  view.rerender(
+    <ShellCopy>
+      <ChangeDeclaration declaration={{ after: before, before: after }} />
+    </ShellCopy>,
+  );
+  expect(screen.queryByText(key('declaration.fieldsRemoved'), { exact: false })).toBeNull();
+});
+
 /** A decision preview of the one wire item, as the BFF answers it. */
 const wirePreview = () =>
   Schema.decodeUnknownSync(PreviewAccessChangesResponseSchema)({

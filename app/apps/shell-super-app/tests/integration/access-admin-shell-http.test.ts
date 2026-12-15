@@ -942,6 +942,83 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                   'declined',
                   'undone',
                 ]);
+
+                // Reconsidering a Decline is a new decision into Roles the person names.
+                const [declineId] = (yield* decodeBody(DecideAccessChangesResponseSchema, declined.text)).decisionIds;
+                const relisted = yield* listChanges(handler, 'owner');
+                const offered = itemOf(relisted, STOCK_LIST);
+                const reconsidered = {
+                  catalogSnapshotId: relisted.catalogSnapshotId,
+                  itemIds: [offered.id],
+                  legalEntityId: null,
+                  roleChoices: [
+                    { itemId: offered.id, reconsiderDeclineId: declineId, roleIds: offered.suggestedRoleIds },
+                  ],
+                };
+                const again = yield* post(handler, {
+                  path: '/shell/access/changes/preview',
+                  payload: { ...reconsidered, decision: 'adopt' },
+                  persona: 'owner',
+                });
+                expect(again.status).toBe(200);
+                const reconsidering = yield* decodeBody(PreviewAccessChangesResponseSchema, again.text);
+                const readopted = yield* post(handler, {
+                  idempotencyKey: 'owner-reconsider',
+                  path: '/shell/access/changes/decide',
+                  payload: { ...reconsidered, decision: 'adopt', previewToken: reconsidering.previewToken },
+                  persona: 'owner',
+                });
+                expect({ status: readopted.status, text: readopted.status === 200 ? '' : readopted.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
+              }),
+            ),
+          { bootstrapCatalog: olderBuild },
+        ),
+      { timeout: 150_000 },
+    );
+
+    suite.effect(
+      'adopts the new routine capabilities of one release together',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* novinkyBatch() {
+                yield* publishCurrentBuild(accessCase);
+                const handler = yield* shellHandlerFor(accessCase);
+                const listed = yield* listChanges(handler, 'owner');
+                const batch = {
+                  catalogSnapshotId: listed.catalogSnapshotId,
+                  decision: 'adopt' as const,
+                  itemIds: [itemOf(listed, RESERVATION_READ).id, itemOf(listed, STOCK_LIST).id],
+                  legalEntityId: null,
+                };
+                const previewed = yield* post(handler, {
+                  path: '/shell/access/changes/preview',
+                  payload: batch,
+                  persona: 'owner',
+                });
+                expect({ status: previewed.status, text: previewed.status === 200 ? '' : previewed.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                const { previewToken } = yield* decodeBody(PreviewAccessChangesResponseSchema, previewed.text);
+                const committed = yield* post(handler, {
+                  idempotencyKey: 'owner-batch',
+                  path: '/shell/access/changes/decide',
+                  payload: { ...batch, previewToken },
+                  persona: 'owner',
+                });
+                expect({ status: committed.status, text: committed.status === 200 ? '' : committed.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('ALLOWED');
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
+                expect(yield* mayRead(accessCase, RESERVATION_READ, 'member')).toBe('DENIED');
               }),
             ),
           { bootstrapCatalog: olderBuild },

@@ -28,7 +28,9 @@ interface CatalogPin {
   readonly owner: string;
 }
 
-const readArtifact = Effect.fn('AccessCatalog.readArtifact')(function* readArtifactEffect(location: string) {
+export const readAccessCatalogArtifact = Effect.fn('AccessCatalog.readArtifact')(function* readArtifactEffect(
+  location: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const source = yield* fs
     .readFileString(location)
@@ -61,7 +63,7 @@ export const accessCatalogOwnerPin = Effect.fn('AccessCatalog.ownerPin')(functio
   owner: string,
 ) {
   const path = yield* Path.Path;
-  const artifact = yield* readArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
+  const artifact = yield* readAccessCatalogArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
   const { accessCatalogSha256 } = yield* ownerSlice(artifact, owner);
   return { accessCatalogSha256, owner };
 });
@@ -72,7 +74,7 @@ export const readApprovedAccessCatalog = Effect.fn('AccessCatalog.readApproved')
   pins: readonly CatalogPin[],
 ) {
   const path = yield* Path.Path;
-  const current = yield* readArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
+  const current = yield* readAccessCatalogArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
   if (!pins.some(({ owner }) => owner === shell) || new Set(pins.map(({ owner }) => owner)).size !== pins.length) {
     return yield* invalid('a unique Shell and exactly one pin per owner are required');
   }
@@ -86,7 +88,7 @@ export const readApprovedAccessCatalog = Effect.fn('AccessCatalog.readApproved')
       if (candidate.accessCatalogSha256 === accessCatalogSha256) {
         return candidate.modules;
       }
-      const retained = yield* readArtifact(
+      const retained = yield* readAccessCatalogArtifact(
         path.join(root, 'topology', 'authorization-catalog', `${accessCatalogSha256}.json`),
       ).pipe(
         Effect.mapError((cause) =>

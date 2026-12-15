@@ -380,6 +380,7 @@
           "yes": "Ano",
           "meaningVersion": "Verze významu oprávnění",
           "fields": "Chráněná pole",
+          "fieldsRemoved": "Tato odebraná pole zůstanou skrytá pro všechny, dokud je nezahrne jiná skupina chráněných polí: {{fields}}",
           "no": "Ne",
           "admitsAdminSurface": "Pouští správce firmy do správy tenanta"
         },

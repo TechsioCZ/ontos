@@ -132,6 +132,22 @@ export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnap
   );
 };
 
+/**
+ * Whether these declarations produced a release published before releases recorded `fields`. Its digest
+ * covers everything about an entry except those paths, so the declarations have to reproduce all of it.
+ */
+export const publishedBeforeFields = (release: CatalogSnapshot, declared: readonly CatalogSnapshotEntry[]): boolean => {
+  if (release.entries.some((entry) => entry.fields !== undefined)) {
+    return false;
+  }
+  const moduleKeys = new Set<string>(release.entries.map(({ moduleKey }) => moduleKey));
+  // The build that published it could not know the facts a current compile adds.
+  const asPublished = declared.flatMap(({ admitsAdminSurface: _page, searchAliasesRecorded: _alias, ...entry }) =>
+    moduleKeys.has(entry.moduleKey) ? [entry] : [],
+  );
+  return digestOfLines(encodedLines(asPublished, 'beforeFields')) === release.digest;
+};
+
 const publishedInputs = (input: BuildAccessCatalogReleaseInput): readonly PublishedDescriptorInput[] => {
   const descriptors: PublishedDescriptorInput[] = [];
   for (const module of input.modules) {

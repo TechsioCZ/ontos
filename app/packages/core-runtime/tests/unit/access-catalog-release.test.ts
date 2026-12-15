@@ -12,16 +12,20 @@ import {
   catalogReleaseDigest,
   catalogReleaseId,
   catalogReleaseLines,
+  publishedBeforeFields,
   verifiedRelease,
 } from '../../src/access/catalog/release.ts';
+import { PRE_FIELDS_DECLARATIONS, PRE_FIELDS_RELEASE } from '../fixtures/pre-fields-release.ts';
 import { projectPublishedCatalog } from '../../src/access/changes/publication.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   CatalogSnapshotEntrySchema,
   CatalogSnapshotSchema,
+  StoredCatalogSnapshotSchema,
 } from '../../src/access/model.ts';
 import type { CatalogSnapshotEntry } from '../../src/access/model.ts';
 import type { AccessCatalogReleaseError } from '../../src/access/catalog/errors.ts';
+import { AccessCatalogModulesSchema } from '../../src/access/catalog/module-schema.ts';
 import { CapabilityKeySchema, ModuleKeySchema } from '../../src/access/ids.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 
@@ -557,5 +561,26 @@ it.effect('verifies a release stored before either fact was recorded, with its d
     // Stripping a recorded fact from a new release, or adding one to an old release, breaks its identity.
     expect(verifiedRelease({ ...current, entries })).toBe(false);
     expect(verifiedRelease({ ...stored, entries: current.entries })).toBe(false);
+  }),
+);
+
+it.effect('recognises a release published before fields only from the declarations that produced it', () =>
+  Effect.gen(function* preFieldsDeclarations() {
+    // Stored releases decode without the rule that a new field group names its paths.
+    const release = yield* Schema.decodeUnknownEffect(
+      StoredCatalogSnapshotSchema,
+      ACCESS_MODEL_PARSE_OPTIONS,
+    )({ ...PRE_FIELDS_RELEASE, publishedAt });
+    const modules = yield* Schema.decodeUnknownEffect(AccessCatalogModulesSchema)(PRE_FIELDS_DECLARATIONS);
+    const declared = Result.getOrThrow(buildAccessCatalogRelease({ modules, publishedAt })).entries;
+
+    expect(verifiedRelease(release)).toBe(true);
+    expect(publishedBeforeFields(release, declared)).toBe(true);
+    // Other declarations of the same keys are not the build that published it.
+    const reRisked = declared.map((entry) => ({ ...entry, risk: 'routine' as const }));
+    expect(publishedBeforeFields(release, reRisked)).toBe(false);
+    expect(publishedBeforeFields(release, declared.slice(1))).toBe(false);
+    // A release that carries its paths takes none from anywhere else.
+    expect(publishedBeforeFields({ ...release, entries: declared }, declared)).toBe(false);
   }),
 );

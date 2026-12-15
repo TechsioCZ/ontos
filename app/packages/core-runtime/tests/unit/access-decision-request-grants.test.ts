@@ -41,6 +41,11 @@ const EXPECTED: readonly ExpectedGrant[] = [
     privilege: 'select',
     table: 'core.access_catalog_entries',
   },
+  {
+    columns: ['capability_key', 'catalog_snapshot_id', 'field_path'],
+    privilege: 'select',
+    table: 'core.access_catalog_field_paths',
+  },
   { columns: ['kind', 'principal_id', 'tenant_id'], privilege: 'select', table: 'core.principals' },
   { columns: ['legal_entity_id', 'tenant_id'], privilege: 'select', table: 'core.legal_entities' },
   {
