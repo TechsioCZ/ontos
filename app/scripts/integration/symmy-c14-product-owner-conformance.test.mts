@@ -21,6 +21,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
 import { bootstrapInternalC14PriceInputFacts } from '@app/pricing/testing/c14-price-input-bootstrap';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { SymmyEffectOutcomeSchema, SymmyItemOutcomeSchema } from '@app/shared-contracts/symmy';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
@@ -380,6 +381,12 @@ it.live(
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
+        yield* provisionFixtureStaffSearch({
+          principalId: systemId,
+          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+          snapshot,
+          tenantId,
+        });
         const spiceEnvironment = yield* Config.all({
           SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
           SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),

@@ -1,3 +1,4 @@
+import { taxStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { taxRegistration } from '../../vertical.registration.ts';
 import {
   ActionRuntime,
@@ -338,6 +339,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       expect(contract.deployment).toEqual(deployment);
       expect(contract.manifest.module.id).toBe(taxRegistration.moduleId);
       expect(contract.manifest.publicSurface.actions).toEqual(original.actions);
+      expect(contract.manifest.publicSurface.staffSearch).toEqual(taxStaffSearchDeployment);
       expect(contract.manifest.publicSurface.operationContracts).toEqual(original.operationContracts);
       expect(contract.manifest.requirements).toEqual(original.requirements);
       expect(owner?.requiredCoreCapabilities).toEqual(original.requirements?.coreCapabilities ?? []);

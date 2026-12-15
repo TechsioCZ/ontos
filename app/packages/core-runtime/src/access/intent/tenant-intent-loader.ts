@@ -781,13 +781,6 @@ const newestEntryByKey = (
   return [...newest.values()];
 };
 
-/** The engine token of the tenant's last committed projection write, read in the scope's own snapshot. */
-const readProjectionTokens = (transaction: CoreTransaction, tenantId: string) =>
-  transaction
-    .select({ projectionToken: accessProjectionTokens.projectionToken })
-    .from(accessProjectionTokens)
-    .where(eq(accessProjectionTokens.tenantId, tenantId));
-
 const makeIntentLoaderOver = (
   transactions: AccessTransactions,
   {
@@ -835,11 +828,15 @@ const makeIntentLoaderOver = (
     query: ScopeQuery,
     at: Date,
   ) {
-    const [scopeRows, memberships, tokens] = yield* Effect.all(
+    const [scopeRows, memberships] = yield* Effect.all(
       [
-        readScopeRows(transaction, query.tenantId),
+        // One token per tenant; scopes exist even before the first projection write.
+        transaction
+          .select({ ...scopeColumns, projectionToken: accessProjectionTokens.projectionToken })
+          .from(accessScopes)
+          .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, accessScopes.tenantId))
+          .where(eq(accessScopes.tenantId, query.tenantId)),
         readMemberships(transaction, query.tenantId),
-        readProjectionTokens(transaction, query.tenantId),
       ],
       { concurrency: 1 },
     );
@@ -880,7 +877,7 @@ const makeIntentLoaderOver = (
       holder,
     }));
     return Option.some<ResolvedAccessScope>({
-      ...optionalProperty({}, 'projectionToken', tokens[0]?.projectionToken),
+      ...optionalProperty({}, 'projectionToken', row.projectionToken ?? undefined),
       deadlines: uniqueDeadlines(holderDeadlines.flatMap(({ deadlines }) => deadlines)),
       holderDeadlines,
       scope: resolvedScope.scope,

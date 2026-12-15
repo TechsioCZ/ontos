@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
@@ -159,6 +160,12 @@ export const makeSymmyC14PolicyFixture = Effect.fn('SymmyC14Policy.makeFixture')
   const integration = yield* addPrincipal(admin, tenantId, 'integration');
   const system = yield* addPrincipal(admin, tenantId, 'system');
   yield* initializeScopes({ admin, principalId: issuer.principalId, runtime, sellerId, tenantId });
+  yield* provisionFixtureStaffSearch({
+    principalId: system.principalId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+    snapshot,
+    tenantId,
+  });
   yield* bindPrincipal(admin, issuer, 'user', shell.providerUserId);
   for (const [principalId, workload] of [
     [integration.principalId, 'integration.symmy-admit'],

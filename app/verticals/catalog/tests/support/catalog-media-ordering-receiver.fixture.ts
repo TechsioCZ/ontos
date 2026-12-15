@@ -51,7 +51,7 @@ import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/ap
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeStream } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { sql } from 'drizzle-orm';
+import { getTableName, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import {
@@ -315,6 +315,19 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     );
     const client = Context.get(context, PgClient.PgClient);
     const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+    // Migrations own these narrower grants. A blanket CRUD grant would defeat the fences
+    // and append-only ledgers before the full schema verifier runs.
+    const migrationGrants = new Map<string, string>([
+      ['product_inventory_epochs', 'r'],
+      ['search_source_epochs', 'r'],
+      ['search_source_impacts', 'r'],
+      ['discovery_field_grant_revisions', 'ri'],
+      ['discovery_localized_label_revisions', 'ri'],
+      ['discovery_unit_binding_revisions', 'ri'],
+      ['discovery_field_grants', 'riu'],
+      ['discovery_localized_labels', 'riu'],
+      ['discovery_unit_bindings', 'riu'],
+    ]);
     const [before] = yield* client<{ forced: number; tables: number }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced
@@ -330,24 +343,25 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     // Never modify global/default privileges or bypass RLS and immutable-history protections.
     yield* admin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
     yield* Effect.forEach(
-      tenantTables,
+      tenantTables.filter((table) => !migrationGrants.has(getTableName(table))),
       (table) => admin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
       { concurrency: 1, discard: true },
     );
     const [after] = yield* client<{
       can_create: boolean;
       can_use: boolean;
-      complete: number;
       forced: number;
+      privileges: Record<string, string>;
       tables: number;
     }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-      count(*) filter (where c.relname <> 'gateway_assertion_redemptions' and
-        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
-        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
-        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') and
-        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'DELETE'))::integer as complete,
+      json_object_agg(c.relname, concat(
+        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') then 'r' end,
+        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') then 'i' end,
+        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') then 'u' end,
+        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'DELETE') then 'd' end
+      )) as privileges,
       has_schema_privilege(${bootstrap.database.runtimeRole},'catalog','USAGE') as can_use,
       has_schema_privilege(${bootstrap.database.runtimeRole},'catalog','CREATE') as can_create
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
@@ -356,7 +370,10 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       after !== undefined &&
         after.tables === CATALOG_TABLES.length &&
         after.forced === tenantTables.length &&
-        after.complete === tenantTables.length &&
+        tenantTables.every((table) => {
+          const name = getTableName(table);
+          return after.privileges[name] === (migrationGrants.get(name) ?? 'riud');
+        }) &&
         after.can_use &&
         !after.can_create,
       'owned-catalog-after-acl',

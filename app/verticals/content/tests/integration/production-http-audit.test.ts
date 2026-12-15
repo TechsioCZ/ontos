@@ -211,7 +211,12 @@ describe('Content audit over the production HTTP assembly', () => {
           targetResourceId: string,
           actionKey: string,
           recorded: Readonly<Record<string, Schema.Json>>,
-        ) => by(reader.principalId, targetResourceId, 'denied', { ...recorded, actionKey });
+        ) =>
+          by(reader.principalId, targetResourceId, 'denied', {
+            ...recorded,
+            actionKey,
+            reasonCodes: ['deny.insufficient_grant'],
+          });
         const record = { contentId, variantId };
         const selectionScope = 'about-us|||cs|TENANT||';
 

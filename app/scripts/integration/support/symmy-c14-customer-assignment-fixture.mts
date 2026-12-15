@@ -1,4 +1,5 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
@@ -325,6 +326,12 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, runtime, tenantId });
+    yield* provisionFixtureStaffSearch({
+      principalId: systemId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot,
+      tenantId,
+    });
     for (const principalId of [integration.principalId, systemId]) {
       for (const workload of configuration.workloads) {
         const bindingId = yield* uuid;
