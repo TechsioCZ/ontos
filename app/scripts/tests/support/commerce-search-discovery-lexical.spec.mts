@@ -1,0 +1,134 @@
+import { randomUUID } from 'node:crypto';
+
+import { Effect, Match, Schema } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
+import { expect } from 'effect-rstest';
+
+import { startDiscoveryLexical } from '../../integration/support/commerce-search-discovery-lexical.mts';
+import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
+import type { Reply } from './commerce-search-discovery-retail.spec.mts';
+
+const { catalog, limitProductIds } = groupFixture;
+const text = (field: string, mechanism = 'DIRECT') => ({ field, kind: 'text', mechanism });
+const title = text('PRODUCT_TITLE');
+const description = text('PRODUCT_DESCRIPTION');
+const morphology = text(description.field, 'MORPHOLOGY');
+const typo = text(title.field, 'TYPO');
+const cs = (query: string, ...matches: (typeof title)[]) => ({
+  items: matches.length ? [{ matches, name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] }] : [],
+  locale: 'cs-CZ',
+  query,
+});
+const en = (query: string, ...matches: (typeof title)[]) => ({
+  items: matches.length
+    ? [
+        {
+          matches,
+          name: query === 'mug' ? 'Highland mug - visible' : 'Stoneware set yellow - phone',
+          productId: query === 'mug' ? catalog.permitted : limitProductIds[4],
+        },
+      ]
+    : [],
+  locale: 'en-US',
+  query,
+});
+const before = [cs('TV držák'), en('golden')];
+const questions = [
+  ...before,
+  cs('drzak', title),
+  cs('sten drzak', description, title),
+  cs('zidlemi', morphology),
+  cs('detskeho stolu', morphology),
+  cs('TV držák', text(description.field, 'SYNONYM'), title),
+  cs('drzaj', typo),
+  cs('sten drzak neexistujici'),
+  cs('ten'),
+  cs('lampa', description),
+  cs('lampami'),
+  cs('dxzaj'),
+  cs('televizxr'),
+  cs('yellow', description),
+  cs('golden'),
+  en('phone', title),
+  en('phnoe', typo),
+  en('yellow', title),
+  en('golden', text(title.field, 'SYNONYM')),
+  en('mug', title),
+  en('mugs'),
+  en('drzak'),
+  en('zidlemi'),
+  en('TV držák'),
+];
+const routes = ['product-searches', 'searches', 'search-suggestions'];
+const answer = (route: string, items: (typeof questions)[number]['items'], active: boolean): Reply['body'] => {
+  const products = { items, total: items.length };
+  if (route === 'product-searches') {
+    return { ...products, sort: 'RELEVANCE', state: 'results' };
+  }
+  if (route === 'searches') {
+    const section: Schema.Json = active ? { state: 'disabled' } : { items: [], state: 'ready' };
+    return { categories: section, content: section, products, state: 'results' };
+  }
+  const group = { group: 'PRODUCTS', items };
+  return {
+    groups: active ? [group] : [group, { group: 'CATEGORIES', items: [] }, { group: 'CONTENT', items: [] }],
+    state: 'suggestions',
+  };
+};
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+type Input = Omit<Parameters<typeof startDiscoveryLexical>[0], 'bearer' | 'd24BaseUrl'> &
+  Parameters<Effect.Success<ReturnType<typeof startDiscoveryLexical>>>[0];
+export const runLexical = Effect.fnUntraced(function* runLexical(
+  input: Input,
+  change: (index: number, reply: Reply) => Reply = (_index, reply) => reply,
+) {
+  const seen = new Set<string>();
+  const client = HttpClient.make((request, url) =>
+    Effect.gen(function* respond() {
+      const index = seen.size;
+      const ordinal = Math.floor(index / routes.length);
+      const question = questions[ordinal];
+      const route = routes[index % routes.length];
+      if (question === undefined || route === undefined) {
+        return yield* Effect.die('Repeated lexical question');
+      }
+      expect(url.href).toBe(`https://storefront.invalid/storefront/v1/${route}`);
+      expect(request.method).toBe('POST');
+      expect(request.headers['authorization']).toBe('Bearer offline-category-bearer');
+      expect(request.headers['ontos-channel']).toBe('B2C');
+      expect(request.headers['ontos-customer-session']).toBeUndefined();
+      expect(request.headers['cookie']).toBeUndefined();
+      const id = request.headers['x-correlation-id'] ?? '';
+      expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(id)).toBe(true);
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+      const payload = yield* Match.value(request.body).pipe(
+        Match.tag('Uint8Array', (encoded) => Effect.succeed(decode(new TextDecoder().decode(encoded.body)))),
+        Match.orElse(() => Effect.die('Expected JSON lexical question')),
+      );
+      const { items, ...expected } = question;
+      expect(payload).toStrictEqual(expected);
+      const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
+      const reply = change(index, {
+        body: answer(route, items, ordinal >= before.length),
+        headers,
+        status: 200,
+      });
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json(reply.body, { headers: reply.headers, status: reply.status }),
+      );
+    }),
+  );
+  const provide = Effect.provideService(HttpClient.HttpClient, client);
+  const { configurationProof, productsOnlyProof, ...start } = input;
+  const finish = yield* startDiscoveryLexical({
+    ...start,
+    bearer: groupFixture.bearer,
+    d24BaseUrl: groupFixture.d24BaseUrl,
+  }).pipe(provide);
+  expect(seen.size).toBe(before.length * routes.length);
+  const proof = yield* finish({ configurationProof, productsOnlyProof }).pipe(provide);
+  expect(seen.size).toBe(questions.length * routes.length);
+  return proof;
+});

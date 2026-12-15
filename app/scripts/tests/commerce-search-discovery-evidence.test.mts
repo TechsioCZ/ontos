@@ -27,6 +27,8 @@ import {
   subtreeScenarioKey,
   revokedScenarioKey,
   cursorScenarioKey,
+  czechLexicalScenarioKey,
+  englishLexicalScenarioKey,
   defaultGroupsScenarioKey,
   configuredMembershipScenarioKey,
   defaultMembershipScenarioKey,
@@ -53,6 +55,7 @@ import { runSearchAcceptance } from '../search-acceptance.mts';
 import { axis, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { isolationObservations } from './support/commerce-search-discovery-isolation.spec.mts';
+import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
 import { runLoss } from './support/commerce-search-discovery-loss.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
@@ -84,6 +87,7 @@ import {
 } from './support/commerce-search-discovery-retail.spec.mts';
 
 const guestTitle = 'guest:title';
+const cursorArtifactRef = 'h2-10.jsonl';
 const structuredCorrectness = 'structured-correctness';
 const truthfulOutcomes = 'truthful-outcomes';
 const offlineMachineKey = 'offline-machine-key';
@@ -178,6 +182,7 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     ...(yield* runLoss(host.projectionRevision)),
     axis,
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
+    lexicalProof: yield* runLexical({ ...host, ...groups, ...controls }),
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
   };
 });
@@ -659,7 +664,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         projectionRevision,
         scopedFixtureRefs: { locale: 'en-US', subjectClass: 'guest' },
       });
-      const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: 'h2-10.jsonl', scenario: 'cursor' });
+      const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: cursorArtifactRef, scenario: 'cursor' });
       expect(row.configRevision).toBe(cursor.row.configRevision);
       expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs: manifest.fixtures[0]?.recordRefs });
       const serialized = JSON.stringify({ manifest, row });
@@ -1003,6 +1008,69 @@ describe('H1–H5 native D24 scenario evidence', () => {
       }),
   );
 
+  it.effect('admits each lexical row only for its locale, activated rules and both verified projections', () =>
+    Effect.gen(function* lexical() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)) };
+      const other = yield* observations(basis);
+      const cursor = yield* produceDiscoveryEvidence({ ...host, artifactRef: cursorArtifactRef, scenario: 'cursor' });
+      expect(cursor.row.configRevision).not.toBe(host.composition.revision);
+      const projectionRevision = `cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}`;
+      for (const [scenario, key, artifactRef, expectedKey, locale, caseCount, labels] of [
+        [
+          'czechLexical',
+          czechLexicalScenarioKey,
+          'h5-r03.jsonl',
+          'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION',
+          'cs-CZ',
+          45,
+          ['setProduct4', 'czechRule'],
+        ],
+        [
+          'englishLexical',
+          englishLexicalScenarioKey,
+          'h5-r04.jsonl',
+          'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION',
+          'en-US',
+          30,
+          ['setProduct4', 'setProduct5', 'permitted', 'englishRule'],
+        ],
+      ] as const) {
+        const request = { ...host, artifactRef, scenario };
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        const result = yield* admit(manifest, JSON.stringify(row), key);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([expectedKey]);
+        const fixtureRecordRefs = labels.map((label) => `fixture:guest-czech-mug:1:${label}`);
+        expect(manifest.fixtures[0]?.recordRefs).toEqual(fixtureRecordRefs);
+        expect(manifest.basis).toMatchObject({ configRevision: cursor.row.configRevision, projectionRevision });
+        expect(row).toMatchObject({
+          caseCount,
+          configRevision: cursor.row.configRevision,
+          fixtureId: structuredCorrectness,
+          projectionRevision,
+          scopedFixtureRefs: { locale, subjectClass: 'guest' },
+        });
+        expect(row.observedSafeFields).toStrictEqual({ fixtureRecordRefs, httpStatus: 200 });
+        yield* Effect.flip(
+          admit(
+            manifest,
+            JSON.stringify(row),
+            scenario === 'czechLexical' ? englishLexicalScenarioKey : czechLexicalScenarioKey,
+          ),
+        );
+        for (const patch of [
+          { lexicalProof: { ...host.lexicalProof } },
+          { lexicalProof: other.lexicalProof },
+          { englishProjectionRevision: other.englishProjectionRevision },
+          { limitProductIds: host.limitProductIds.toReversed() },
+        ]) {
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+        }
+      }
+    }),
+  );
+
   it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
     Effect.gen(function* loss() {
       const basis = yield* input();
@@ -1064,7 +1132,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 66 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 70 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -1125,7 +1193,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
         [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
         [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
-        [{ scenario: 'cursor' }, 'cursor-manifest.json', 'h2-10.jsonl'],
+        [{ scenario: 'cursor' }, 'cursor-manifest.json', cursorArtifactRef],
         [{ scenario: 'normalizedSku' }, 'normalized-sku-manifest.json', 'h3-01.jsonl'],
         [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
         [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
@@ -1142,6 +1210,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
         [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
         [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
         [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+        [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
+        [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
         [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
         [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
         [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
@@ -1150,7 +1220,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
         expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
       }
-      expect(writes.size).toBe(66);
+      expect(writes.size).toBe(70);
       expect(writes).toEqual(expected);
     }),
   );

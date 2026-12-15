@@ -1,0 +1,131 @@
+import { randomUUID } from 'node:crypto';
+
+import { Effect } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { isDiscoveryLexicalProof } from '../integration/support/commerce-search-discovery-lexical.mts';
+import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
+import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
+import { runLexical } from './support/commerce-search-discovery-lexical.spec.mts';
+import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
+
+const token = 'offline-category-bearer';
+const { catalog, limitProductIds } = groupFixture;
+const projectionRevision = `${randomUUID()}:2:4:0`;
+const fixture = Effect.gen(function* fixture() {
+  const { configurationProof, groupsProof, productsOnlyProof } = yield* exerciseRefusal(undefined, projectionRevision)
+    .run;
+  return {
+    catalog,
+    configurationProof,
+    englishProjectionRevision: `${randomUUID()}:2:4:0`,
+    groupsProof,
+    limitProductIds,
+    productsOnlyProof,
+    projectionRevision,
+  };
+});
+const reject = (input: Parameters<typeof runLexical>[0], at: number, change: (reply: Reply) => Reply) =>
+  Effect.gen(function* refusal() {
+    const calls: number[] = [];
+    const failure = yield* Effect.flip(
+      runLexical(input, (index, reply) => {
+        calls.push(index);
+        return index === at ? change(reply) : reply;
+      }),
+    );
+    expect(calls).toHaveLength(at + 1);
+    return failure;
+  });
+
+describe('D24 lexical discovery across policy activation', () => {
+  it.effect('binds evidence to both publications and the original receipts', () =>
+    Effect.gen(function* binding() {
+      const input = yield* fixture;
+      const other = yield* fixture;
+      const proof = yield* runLexical(input);
+      expect(Reflect.ownKeys(proof)).toStrictEqual([]);
+      expect(isDiscoveryLexicalProof(proof, input)).toBe(true);
+      expect(isDiscoveryLexicalProof({ ...proof }, input)).toBe(false);
+      for (const patch of [
+        { catalog: { ...catalog } },
+        { projectionRevision: other.englishProjectionRevision },
+        { englishProjectionRevision: other.englishProjectionRevision },
+        { limitProductIds: limitProductIds.toReversed() },
+        { groupsProof: other.groupsProof },
+        { configurationProof: other.configurationProof },
+        { productsOnlyProof: other.productsOnlyProof },
+      ]) {
+        expect(isDiscoveryLexicalProof(proof, { ...input, ...patch })).toBe(false);
+      }
+      for (const patch of [
+        { groupsProof: { ...input.groupsProof } },
+        { configurationProof: other.configurationProof },
+        { productsOnlyProof: { ...input.productsOnlyProof } },
+      ]) {
+        expect(yield* Effect.isFailure(runLexical({ ...input, ...patch }))).toBe(true);
+      }
+    }),
+  );
+  it.effect('rejects premature synonyms, partial matches, cross-language hits and incorrect attribution', () =>
+    Effect.gen(function* matches() {
+      const input = yield* fixture;
+      const direct = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' };
+      const description = { ...direct, field: 'PRODUCT_DESCRIPTION' };
+      const hit = { matches: [direct], name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] };
+      const english = { ...hit, name: 'Stoneware set yellow - phone', productId: limitProductIds[4] };
+      const morphology = { ...description, mechanism: 'MORPHOLOGY' };
+      for (const [question, items] of [
+        [0, [hit]],
+        [1, [{ ...english, matches: [{ ...direct, mechanism: 'SYNONYM' }] }]],
+        [2, []],
+        [3, [{ ...hit, matches: [direct, description] }]],
+        [4, [{ ...hit, matches: [description] }]],
+        [5, [{ ...hit, matches: [morphology, morphology] }]],
+        [6, [hit]],
+        [7, [hit]],
+        [8, [hit]],
+        [15, [english]],
+        [17, [english]],
+        [18, [hit]],
+        [19, [english]],
+        [22, [hit]],
+      ] as const) {
+        yield* reject(input, question * 3, (reply) => ({
+          ...reply,
+          body: { ...reply.body, items: [...items], total: items.length },
+        }));
+      }
+      yield* reject(input, 7, (reply) => ({ ...reply, body: { ...reply.body, products: { items: [hit], total: 2 } } }));
+      yield* reject(input, 8, (reply) => ({
+        ...reply,
+        body: { ...reply.body, groups: [{ group: 'PRODUCTS', items: [] }] },
+      }));
+    }),
+  );
+  it.effect('stops at unsafe responses and keeps private data out of errors', () =>
+    Effect.gen(function* privacy() {
+      const input = yield* fixture;
+      for (const [name, value] of [
+        ['cache-control', 'public'],
+        ['set-cookie', 'session=unexpected'],
+        ['x-debug', catalog.hiddenVariant],
+        ['x-debug', token],
+      ] as const) {
+        yield* reject(input, 6, (reply) => {
+          reply.headers.set(name, value);
+          return reply;
+        });
+      }
+      for (const at of [1, 8]) {
+        const issue = yield* reject(input, at, (reply) => ({
+          ...reply,
+          body: { detail: catalog.hidden, token },
+          status: 503,
+        }));
+        expect(issue.message).not.toContain(catalog.hidden);
+        expect(issue.message).not.toContain(token);
+      }
+    }),
+  );
+});

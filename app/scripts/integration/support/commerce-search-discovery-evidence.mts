@@ -42,6 +42,8 @@ import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { discoveryLexicalCounts, isDiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
+import type { DiscoveryLexicalProof } from './commerce-search-discovery-lexical.mts';
 import { isDiscoveryLossProof } from './commerce-search-discovery-loss.mts';
 import type { DiscoveryLossProof } from './commerce-search-discovery-loss.mts';
 import { isDiscoveryPrivateFactsProof } from './commerce-search-discovery-private-facts.mts';
@@ -108,6 +110,8 @@ export const unavailableScenarioKey = 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITI
 export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 export const retryScenarioKey = 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION';
 export const relevanceScenarioKey = 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION';
+export const czechLexicalScenarioKey = 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION';
+export const englishLexicalScenarioKey = 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION';
 export const defaultMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION';
 export const configuredMembershipScenarioKey = 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION';
 export const lossScenarioKey = 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION';
@@ -122,11 +126,13 @@ const scenarios = {
   compatibility: { ...correctness, key: compatibilityScenarioKey },
   configuredMembership: { ...correctness, key: configuredMembershipScenarioKey },
   cursor: { ...isolation, key: cursorScenarioKey },
+  czechLexical: { ...correctness, key: czechLexicalScenarioKey },
   defaultGroups: { ...ownerJourney, key: defaultGroupsScenarioKey },
   defaultMembership: { ...correctness, key: defaultMembershipScenarioKey },
   detail: { ...ownerJourney, key: detailScenarioKey },
   dualMatch: { ...correctness, key: dualMatchScenarioKey },
   empty: { ...outcomes, key: emptyScenarioKey },
+  englishLexical: { ...correctness, key: englishLexicalScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
   historicalSku: { ...correctness, key: historicalSkuScenarioKey },
@@ -221,6 +227,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
     readonly detailProof: DiscoveryDetailProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly lexicalProof: DiscoveryLexicalProof;
     readonly omissionProof: DiscoveryOmissionProof;
     readonly orderProof: DiscoveryOrderProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
@@ -305,6 +312,10 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (ProductsOnlyObservation & CompatibilityObservation & { readonly scenario: 'compatibility' })
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
+          | ({ readonly englishProjectionRevision: string; readonly lexicalProof: DiscoveryLexicalProof } & (
+              | { readonly scenario: 'czechLexical' }
+              | { readonly scenario: 'englishLexical' }
+            ))
           | { readonly scenario: 'configuredMembership' }
           | { readonly scenario: 'defaultMembership' }
         ))
@@ -322,7 +333,9 @@ const colorControls = ['redVariant', 'blueVariant', 'colorAxis', 'redValue', 'bl
 const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
   ['compatibility', ['setProduct6', ...colorControls]],
+  ['czechLexical', ['setProduct4', 'czechRule']],
   ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
+  ['englishLexical', ['setProduct4', 'setProduct5', 'permitted', 'englishRule']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
   ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
@@ -391,6 +404,8 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     return activated !== null && input.scenario === 'defaultMembership' ? input.composition.revision : activated;
   }
   return input.scenario === 'productsOnly' ||
+    input.scenario === 'czechLexical' ||
+    input.scenario === 'englishLexical' ||
     input.scenario === 'unavailable' ||
     input.scenario === 'policyIsolation' ||
     input.scenario === 'detail' ||
@@ -410,7 +425,13 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   if (input.scenario === 'loss') {
     return `before:${input.initialProjectionRevision}:after:${input.projectionRevision}`;
   }
-  if (input.scenario === 'localeChanged' || input.scenario === 'publication' || input.scenario === 'retry') {
+  if (
+    input.scenario === 'czechLexical' ||
+    input.scenario === 'englishLexical' ||
+    input.scenario === 'localeChanged' ||
+    input.scenario === 'publication' ||
+    input.scenario === 'retry'
+  ) {
     return `${facts.intent.languageTag}:${input.projectionRevision}:${discoveryEnglish.languageTag}:${input.englishProjectionRevision}`;
   }
   return input.projectionRevision;
@@ -430,7 +451,10 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  const locale = input.scenario === 'localeChanged' ? discoveryEnglish.languageTag : facts.intent.languageTag;
+  const locale =
+    input.scenario === 'englishLexical' || input.scenario === 'localeChanged'
+      ? discoveryEnglish.languageTag
+      : facts.intent.languageTag;
   const projectionRevision = projectionPin(input);
   yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
   if (
@@ -581,11 +605,23 @@ const verifyLocaleAnswers = Effect.fnUntraced(function* verifyLocaleAnswers(
   return { caseCount: 4, observations: {} };
 });
 
+const verifyLexicalAnswers = Effect.fnUntraced(function* verifyLexicalAnswers(
+  input: Extract<DiscoveryAnswers, { readonly lexicalProof: DiscoveryLexicalProof }>,
+) {
+  if (!servingRevision(input.englishProjectionRevision) || !isDiscoveryLexicalProof(input.lexicalProof, input)) {
+    return yield* rejected();
+  }
+  return { caseCount: discoveryLexicalCounts[input.scenario], observations: { httpStatus: 200 } };
+});
+
 const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnswers(
   input: Extract<DiscoveryAnswers, ProductsOnlyObservation>,
 ) {
   if (!isDiscoveryProductsOnlyProof(input.productsOnlyProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
+  }
+  if (input.scenario === 'czechLexical' || input.scenario === 'englishLexical') {
+    return yield* verifyLexicalAnswers(input);
   }
   if (input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership') {
     if (!isDiscoveryMembershipProof(input)) {
@@ -815,6 +851,8 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
     [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
     [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+    [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', 'h5-r03.jsonl'],
+    [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
     [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
     [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
     [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],

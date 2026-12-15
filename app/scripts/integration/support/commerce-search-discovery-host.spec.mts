@@ -57,6 +57,7 @@ import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-
 import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
+import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
@@ -449,10 +450,12 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const finishCompatibility = yield* startDiscoveryCompatibility({ ...groups, axis, groupsProof });
   const cursor = yield* startDiscoveryCursor({ ...groups, axis });
   const configuration = { ...access, groupsProof, storefrontAppId };
+  const finishLexical = yield* startDiscoveryLexical({ ...groups, englishProjectionRevision, groupsProof });
   const configurationProof = yield* activateDiscoveryProductsOnly(configuration);
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
+  const lexicalProof = yield* finishLexical({ configurationProof, productsOnlyProof });
   const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision);
   const refusedPolicyProof = yield* rejectDiscoveryPrivatePolicy({
     ...configuration,
@@ -509,6 +512,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     gtinVariantId,
     guestProof,
     initialProjectionRevision: initial.projectionRevision,
+    lexicalProof,
     limitProductIds,
     localeProof,
     lossProof,
