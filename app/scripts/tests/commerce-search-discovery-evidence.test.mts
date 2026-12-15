@@ -16,7 +16,9 @@ import {
   blankScenarioKey,
   emptyScenarioKey,
   invalidScenarioKey,
+  historicalSkuScenarioKey,
   normalizedSkuScenarioKey,
+  orderScenarioKey,
   subtreeScenarioKey,
   revokedScenarioKey,
   cursorScenarioKey,
@@ -540,6 +542,41 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
+  it.effect('binds stale ordered-page evidence to both the live traversal and that same denial', () =>
+    Effect.gen(function* order() {
+      const basis = yield* input();
+      const host = { ...basis, ...(yield* observations(basis)), scenario: 'order' as const };
+      const { manifest, row } = yield* produceDiscoveryEvidence(host);
+      const result = yield* admit(manifest, JSON.stringify(row), orderScenarioKey);
+      expect(result.exitCode).toBe(0);
+      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+        orderScenarioKey,
+      ]);
+      expect(row).toMatchObject({
+        caseCount: 5,
+        fixtureId: 'truthful-outcomes',
+        observedSafeFields: { httpStatus: 409, outcomeCode: 'RESTART_REQUIRED' },
+      });
+      expect(row.observedSafeFields.total).toBeUndefined();
+      expect(row.configRevision).not.toBe(host.composition.revision);
+      const other = yield* observations(basis);
+      for (const patch of [
+        { orderProof: { ...host.orderProof } },
+        { orderProof: other.orderProof },
+        { revocationProof: other.revocationProof },
+        { cursorProof: other.cursorProof },
+        { detailProof: other.detailProof },
+        { configurationProof: other.configurationProof },
+      ]) {
+        yield* Effect.flip(produceDiscoveryEvidence({ ...host, ...patch }));
+      }
+      const serialized = JSON.stringify({ manifest, row });
+      for (const value of [...groupFixture.limitProductIds, 'Kameninová sada', 'nextCursor', 'orderProof']) {
+        expect(serialized).not.toContain(value);
+      }
+    }),
+  );
+
   it.effect('admits exact-code and outcome rows only on the tested publication and with matching controls', () =>
     Effect.gen(function* questionEvidence() {
       const basis = yield* input();
@@ -552,6 +589,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
       for (const [scenario, key, count, status, outcomeCode] of [
         ['normalizedSku', normalizedSkuScenarioKey, 12, 200, undefined],
         ['attributedGtin', attributedGtinScenarioKey, 9, 200, undefined],
+        ['historicalSku', historicalSkuScenarioKey, 3, 200, undefined],
         ['subtree', subtreeScenarioKey, 3, 200, undefined],
         ['blank', blankScenarioKey, 4, 200, 'EMPTY_QUERY'],
         ['invalid', invalidScenarioKey, 3, 400, 'INVALID'],
@@ -578,6 +616,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
           facts.packageGtin.query,
           browseCategory,
           browseChild,
+          'LEGACY-CUP-7149',
           'zzqvnotfound',
           'questionsProof',
         ]) {
@@ -597,7 +636,7 @@ describe('H1–H4 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 40 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 44 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const host = {
@@ -661,10 +700,12 @@ describe('H1–H4 native D24 scenario evidence', () => {
         ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
         ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
         ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+        ['historicalSku', 'historical-sku-manifest.json', 'h3-03.jsonl'],
         ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
         ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
         ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
         ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
+        ['order', 'order-manifest.json', 'h4-09.jsonl'],
       ] as const) {
         const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', scenario });
         expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);

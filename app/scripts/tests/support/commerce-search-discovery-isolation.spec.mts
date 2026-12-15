@@ -7,6 +7,7 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import {
   startDiscoveryCursor,
+  startDiscoveryOrder,
   verifyDiscoveryLocaleChange,
   verifyDiscoveryRevocation,
 } from '../../integration/support/commerce-search-discovery-cursor.mts';
@@ -27,6 +28,14 @@ const page = (offset: number, suffix: string) => ({
   state: 'results',
   total: 6,
 });
+
+const orderedProducts = [0, 2, 5, 1, 3, 4].map((index) => limitHits.products[index]);
+const orderPage = (offset: number) => ({
+  items: orderedProducts.slice(offset, offset + 2),
+  sort: 'TITLE_ASC',
+  state: 'results',
+});
+const healthyOrder = { facets: ready, total: 6 };
 
 const replies = (answer: (url: URL) => object | 'REQUEST_INVALID' | 'SEARCH_RESTART_REQUIRED') =>
   Effect.provideService(
@@ -74,9 +83,14 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     restart,
     { ...denied, total: 0 },
     { ...denied, items: [{ ...exactSku, name: 'Highland mug - visible' }], total: 1 },
+    { ...orderPage(0), ...healthyOrder, nextCursor: 'v1.fixture.0123456789abcdef.Abcd-ef_g7' },
+    { ...orderPage(2), ...healthyOrder, nextCursor: 'v1.fixture.0123456789abcdef.Abcd-ef_g8' },
+    { ...orderPage(4), ...healthyOrder },
     restart,
     denied,
     denied,
+    restart,
+    { ...orderPage(0), facets: { state: 'unavailable' } },
   ] as const;
   let index = 0;
   const cursorClient = replies(() => {
@@ -91,13 +105,19 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
   const cursorProof = yield* afterActivation(configurationProof).pipe(cursorClient);
   const englishProjectionRevision = `${randomUUID()}:2:4:0`;
   const localeProof = yield* verifyDiscoveryLocaleChange(cursorProof, englishProjectionRevision).pipe(cursorClient);
+  const finishOrder = yield* startDiscoveryOrder(cursorProof).pipe(cursorClient);
   const detailProof = yield* detailJourney(projectionRevision).run;
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof).pipe(cursorClient);
+  const orderProof = yield* finishOrder(revocationProof).pipe(cursorClient);
+  if (index !== pages.length) {
+    throw new Error('Unused cursor replies');
+  }
   return {
     cursorProof,
     detailProof,
     englishProjectionRevision,
     localeProof,
+    orderProof,
     privateFactsProof,
     revocationProof,
     staffRefusalProof,

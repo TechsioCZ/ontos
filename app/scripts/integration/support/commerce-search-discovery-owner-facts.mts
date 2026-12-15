@@ -23,6 +23,7 @@ import { SetProductTypeActionApi } from '../../../verticals/catalog/shared/apis/
 import { SetProductUnitTargetDivisibilityActionApi } from '../../../verticals/catalog/shared/apis/set-product-unit-target-divisibility-action.ts';
 import { UpdateProductActionApi } from '../../../verticals/catalog/shared/apis/update-product-action.ts';
 import { AssignSkuActionApi } from '../../../verticals/catalog/shared/apis/assign-sku-action.ts';
+import { RenameSkuActionApi } from '../../../verticals/catalog/shared/apis/rename-sku-action.ts';
 import { GovernDiscoveryAuthorityActionApi } from '../../../verticals/catalog/shared/apis/govern-discovery-authority-action.ts';
 import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/create-rule-action.ts';
 import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
@@ -90,6 +91,7 @@ const actionApis = {
   'publish-revision': actionContract(PublishRevisionActionApi),
   'register-storefront-application': actionContract(RegisterStorefrontApplicationActionApi),
   'register-storefront-client-binding': actionContract(RegisterStorefrontClientBindingActionApi),
+  'rename-sku': actionContract(RenameSkuActionApi),
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),

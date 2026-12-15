@@ -8,6 +8,7 @@ import {
   executeCreatePackageDefinitionWithAuthorization,
   executeCreateProductUnitWithAuthorization,
   executeAssignSkuWithAuthorization,
+  executeRenameSkuWithAuthorization,
   executeConfirmVariantCombinationWithAuthorization,
   executeCreateProductCategoryWithAuthorization,
   executeCreateProductWithAuthorization,
@@ -35,6 +36,7 @@ import { ConfirmGtinResultSchema } from '../../../verticals/catalog/shared/actio
 import { CreateAttributeDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-attribute-definition.ts';
 import { CreatePackageDefinitionResultSchema } from '../../../verticals/catalog/shared/actions/create-package-definition.ts';
 import { CreateProductUnitResultSchema } from '../../../verticals/catalog/shared/actions/create-product-unit.ts';
+import { RenameSkuResultSchema } from '../../../verticals/catalog/shared/actions/rename-sku.ts';
 import { AssignSkuResultSchema } from '../../../verticals/catalog/shared/actions/assign-sku.ts';
 import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
 import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
@@ -55,6 +57,7 @@ import {
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryFormerSku,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
@@ -346,8 +349,9 @@ const assignCurrentSku = Effect.fn('Discovery.assignCurrentSku')(function* assig
     ),
   );
   if (assigned.revision !== 1) {
-    yield* unexpected('assign-sku');
+    return yield* unexpected('assign-sku');
   }
+  return assigned.revision;
 });
 
 export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
@@ -379,7 +383,23 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
   // Both localized Products must be candidates. Only Assortment decides which one a Guest can see.
   const permittedSources = yield* activateMug(act, permitted, discoveryEnglish.permittedTitle);
   yield* activateMug(act, hidden, discoveryEnglish.hiddenTitle);
-  yield* assignCurrentSku(act, permitted.variantRef, intent.permittedSku);
+  const expectedRevision = yield* assignCurrentSku(act, permitted.variantRef, discoveryFormerSku);
+  const renamed = yield* act('rename-sku', RenameSkuResultSchema, (...args) =>
+    executeRenameSkuWithAuthorization(
+      {
+        code: intent.permittedSku,
+        evidenceRefs,
+        expectedRevision,
+        oldCode: discoveryFormerSku,
+        reason,
+        target: { kind: 'VARIANT', tenantId: access.tenantId, variantId: ids.permittedVariant },
+      },
+      ...args,
+    ),
+  );
+  if (renamed.revision !== 1) {
+    return yield* unexpected('rename-sku');
+  }
   yield* grantCode(act, permitted.variantRef, ids.permittedVariant);
   return { catalog: ids, permittedSources };
 });

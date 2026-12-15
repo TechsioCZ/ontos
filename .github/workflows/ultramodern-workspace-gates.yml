@@ -1356,10 +1356,12 @@ jobs:
           verify_discovery 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION' cursor-manifest.json h2-10.jsonl
           verify_discovery 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION' normalized-sku-manifest.json h3-01.jsonl
           verify_discovery 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION' attributed-gtin-manifest.json h3-02.jsonl
+          verify_discovery 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION' historical-sku-manifest.json h3-03.jsonl
           verify_discovery 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION' subtree-manifest.json h3-06.jsonl
           verify_discovery 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION' blank-manifest.json h4-01.jsonl
           verify_discovery 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION' invalid-manifest.json h4-02.jsonl
           verify_discovery 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION' empty-manifest.json h4-03.jsonl
+          verify_discovery 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION' order-manifest.json h4-09.jsonl
 
       - name: Upload the verified native discovery and disclosure isolation evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
@@ -1399,6 +1401,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h3-01.jsonl
             ${{ runner.temp }}/commerce-search-evidence/attributed-gtin-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-02.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/historical-sku-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-03.jsonl
             ${{ runner.temp }}/commerce-search-evidence/subtree-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h3-06.jsonl
             ${{ runner.temp }}/commerce-search-evidence/blank-manifest.json
@@ -1407,6 +1411,8 @@ jobs:
             ${{ runner.temp }}/commerce-search-evidence/h4-02.jsonl
             ${{ runner.temp }}/commerce-search-evidence/empty-manifest.json
             ${{ runner.temp }}/commerce-search-evidence/h4-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/order-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-09.jsonl
           if-no-files-found: error
           retention-days: 90
 

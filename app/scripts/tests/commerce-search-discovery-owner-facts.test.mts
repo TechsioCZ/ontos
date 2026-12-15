@@ -143,6 +143,25 @@ describe('Discovery fixture governed Action receipts', () => {
       }
     }),
   );
+  it.effect('only reveals declared SKU rename conflicts without exposing private SKU details', () =>
+    Effect.gen(function* renameConflicts() {
+      const unknownProblem = 'unknown problem';
+      const conflict = { ...stale, _tag: 'RenameSkuActionConflictProblem', code: 'sku_action_stale' };
+      for (const [body, category] of [
+        [conflict, 'RenameSkuActionConflictProblem/sku_action_stale'],
+        [{ ...conflict, _tag: 'AssignSkuActionConflictProblem' }, unknownProblem],
+        [{ ...conflict, code: 'private SKU' }, unknownProblem],
+        [{ ...conflict, sku: 'private SKU' }, unknownProblem],
+      ] as const) {
+        const refusal = yield* decodeDiscoveryOwnerResponse(
+          'rename-sku',
+          Response.json(body, { status: 409 }),
+          Schema.Never,
+        ).pipe(Effect.flip);
+        expect(refusal.message).toBe(`Discovery fixture rename-sku: HTTP 409 (${category})`);
+      }
+    }),
+  );
   it.effect('isolates concurrent invocations of the same Action and requires an actual reply', () =>
     Effect.gen(function* isolate() {
       const receipts = [{ requestId: randomUUID() }, { requestId: randomUUID() }];

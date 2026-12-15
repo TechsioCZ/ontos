@@ -1,6 +1,7 @@
 const fixtureId = 'guest-czech-mug';
 const revision = 1;
 const permittedSku = 'NATIVE-MUG-CS-001';
+export const discoveryFormerSku = 'LEGACY-CUP-7149';
 const visibleProducts = Object.freeze(['permitted'] as const);
 
 /** Product and Variant labels must resolve to owner-issued IDs, never IDs learned from Search. */

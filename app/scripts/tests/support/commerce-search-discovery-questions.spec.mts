@@ -7,10 +7,11 @@ import { expect } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { runDiscoveryQuestions } from '../../integration/support/commerce-search-discovery-questions.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
-import { exactSku, title } from './commerce-search-discovery-retail.spec.mts';
+import { attributionReader, catalog, exactSku, title } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
 export const sku = '  NaTiVe-MuG-Cs-001  ';
+export const formerSku = 'LEGACY-CUP-7149';
 export const gtin = '  4006381333931  ';
 export const invalid = 'x'.repeat(201);
 export const routes = ['product-searches', 'searches', 'search-suggestions'] as const;
@@ -22,6 +23,7 @@ const queries = [
   gtin,
   '4006381333948',
   '4006381333932',
+  formerSku,
   '   ',
   invalid,
   'zzqvnotfound',
@@ -48,6 +50,9 @@ const answer = (route: string, query: string | undefined): Schema.JsonObject => 
   }
   if (query === sku) {
     items.push(exactSku);
+  }
+  if (query === formerSku) {
+    items.push({ ...title, matches: [{ code: 'SKU', historical: true, kind: 'code' }] });
   }
   if (query === gtin) {
     items.push(attributed);
@@ -79,6 +84,7 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
     category: string | undefined,
   ) => Reply,
   child: string = browseChild,
+  refused?: 'before' | 'after',
 ) {
   const remaining = matrix(child);
   const seen = new Set<string>();
@@ -127,9 +133,35 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       );
     }),
   );
-  const input = { ...groupFixture, browseCategory, browseChild: child, projectionRevision };
+  const tenantId = randomUUID();
+  const checks: number[] = [];
+  const admin = attributionReader((params) => {
+    checks.push(seen.size);
+    expect(params).toContain(projectionRevision);
+    expect(params).toContain(catalog.permitted);
+    expect(params).toContain(
+      `display/${tenantId}/commerce.catalog/commerce.catalog.variant/${catalog.permittedVariant}`,
+    );
+    expect(params).toContain(`1/v/1/${catalog.permittedVariant}`);
+    expect(params).toContain('sku');
+    expect(params).toContain('historical');
+    expect(params).toContain(formerSku);
+    return refused !== (seen.size === 0 ? 'before' : 'after');
+  });
+  const input = {
+    ...groupFixture,
+    admin,
+    browseCategory,
+    browseChild: child,
+    legalEntityId: randomUUID(),
+    marketId: randomUUID(),
+    projectionRevision,
+    storefrontAppId: randomUUID(),
+    tenantId,
+  };
   const proof = yield* runDiscoveryQuestions(input).pipe(Effect.provideService(HttpClient.HttpClient, client));
   expect(remaining).toStrictEqual([]);
+  expect(checks).toStrictEqual([0, 36]);
   return proof;
 });
 

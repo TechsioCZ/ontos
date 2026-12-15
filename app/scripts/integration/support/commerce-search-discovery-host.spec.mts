@@ -40,6 +40,7 @@ import {
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import {
   startDiscoveryCursor,
+  startDiscoveryOrder,
   verifyDiscoveryLocaleChange,
   verifyDiscoveryRevocation,
 } from './commerce-search-discovery-cursor.mts';
@@ -50,7 +51,7 @@ import {
   verifyDiscoveryPolicyIsolation,
 } from './commerce-search-discovery-groups.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
-import { runDiscoveryPackage, verifyDiscoveryGtinAttribution } from './commerce-search-discovery-gtin-evidence.mts';
+import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
 import { runDiscoveryGuest } from './commerce-search-discovery-guest.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
@@ -328,15 +329,27 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     tenantId,
   };
   // Check that the first enrollment is still serving under the same seal after the second worker exited.
-  const attribution = { ...gtin, productId: catalog.permitted, variantId: catalog.permittedVariant };
-  const englishAttribution = verifyDiscoveryGtinAttribution({
+  const attribution = {
+    ...gtin,
+    kind: 'gtin' as const,
+    productId: catalog.permitted,
+    variantId: catalog.permittedVariant,
+  };
+  const englishAttribution = verifyDiscoveryCodeAttribution({
     ...attribution,
     languageTag: discoveryEnglish.languageTag,
     projectionRevision: englishProjectionRevision,
   });
   yield* englishAttribution;
   const gtinProof = yield* runDiscoveryPackage(gtin);
-  const questionsProof = yield* runDiscoveryQuestions(groups);
+  const questionsProof = yield* runDiscoveryQuestions({
+    ...groups,
+    admin,
+    legalEntityId,
+    marketId,
+    storefrontAppId,
+    tenantId,
+  });
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
   const retailProof = yield* runDiscoveryRetail({
     ...client,
@@ -376,8 +389,9 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     productsOnlyProof,
     refusedPolicyProof,
   });
+  const finishOrder = yield* startDiscoveryOrder(cursorProof);
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.
-  yield* verifyDiscoveryGtinAttribution(attribution);
+  yield* verifyDiscoveryCodeAttribution(attribution);
   yield* englishAttribution;
   // Replacing the Allow invalidates the search population. Do it only after every positive Search read.
   const detailProof = yield* runDiscoveryDetail({
@@ -391,6 +405,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     ),
   });
   const revocationProof = yield* verifyDiscoveryRevocation(cursorProof, detailProof);
+  const orderProof = yield* finishOrder(revocationProof);
   return {
     browseCategory: categories.browseCategory,
     browseChild: categories.browseChild,
@@ -404,6 +419,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     gtinProof,
     guestProof,
     localeProof,
+    orderProof,
     policyIsolationProof,
     privateFactsProof,
     productsOnlyProof,

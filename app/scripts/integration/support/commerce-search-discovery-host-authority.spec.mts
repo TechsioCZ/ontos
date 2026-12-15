@@ -56,6 +56,7 @@ const capabilityKeys = [
   'commerce.catalog.product-localized-facts.set',
   'commerce.catalog.product.update',
   'commerce.catalog.sku.assign',
+  'commerce.catalog.sku.rename',
   'commerce.catalog.product-unit.create',
   'commerce.catalog.product-unit-target-divisibility.set',
   'commerce.catalog.package-definition.create',

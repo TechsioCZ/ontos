@@ -5,28 +5,39 @@ import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { readDiscoveryPackage } from './commerce-search-discovery-retail.mts';
 
-interface DiscoveryGtinInput {
+export interface DiscoveryCodeSlice {
   readonly admin: Statement.Constructor;
-  readonly contentRevision: number;
-  readonly gtin: string;
   readonly languageTag: string;
   readonly legalEntityId: string;
   readonly marketId: string;
-  readonly packageDefinitionId: string;
-  readonly productId: string;
   readonly projectionRevision: string;
   readonly storefrontAppId: string;
   readonly tenantId: string;
-  readonly variantId: string;
 }
+interface DiscoveryGtinInput extends DiscoveryCodeSlice {
+  readonly contentRevision: number;
+  readonly gtin: string;
+  readonly packageDefinitionId: string;
+}
+type DiscoveryCodeInput = (
+  | (DiscoveryGtinInput & { readonly kind: 'gtin' })
+  | (DiscoveryCodeSlice & { readonly formerSku: string; readonly kind: 'sku' })
+) & {
+  readonly productId: string;
+  readonly variantId: string;
+};
 
-export const discoveryGtinStatement = (input: DiscoveryGtinInput) => {
+export const discoveryCodeStatement = (input: DiscoveryCodeInput) => {
   const member = `display/${input.tenantId}/commerce.catalog/commerce.catalog.variant/${input.variantId}`;
-  // Target grammar v1: package level, display granted, definition and receipt revision. Options carry a role revision.
-  const target = `1/l/1/${input.packageDefinitionId}/${input.contentRevision}`;
+  // Target grammar v1: the displayed original Variant, or a displayed package level with its receipt revision.
+  const [kind, state, value, target] =
+    input.kind === 'sku'
+      ? (['sku', 'historical', input.formerSku, `1/v/1/${input.variantId}`] as const)
+      : (['gtin', 'current', input.gtin, `1/l/1/${input.packageDefinitionId}/${input.contentRevision}`] as const);
   // Compare attribution in SELECT, not WHERE: a second owner must fail even when the expected owner matches.
   return input.admin<{ readonly attributed: boolean | null }>`
-    select e.resource_id = ${input.productId} and m.member_key = ${member} and c.target = ${target} as attributed
+    select e.resource_id = ${input.productId} and m.member_key = ${member} and c.target = ${target}
+      and c.code_kind = ${kind} and c.state = ${state} as attributed
     from commerce_search.discovery_slices s
     join commerce_search.slice_lanes l
       on l.tenant_id = s.tenant_id and l.slice_id = s.slice_id and l.lane_id = s.serving_lane_id
@@ -62,22 +73,21 @@ export const discoveryGtinStatement = (input: DiscoveryGtinInput) => {
         join commerce_search.slice_lanes candidate on candidate.tenant_id = b.tenant_id and candidate.lane_id = b.lane_id
         where candidate.tenant_id = s.tenant_id and candidate.slice_id = s.slice_id and b.status = 'RUNNING'
       )
-      and c.code_kind = 'gtin' and c.state = 'current' and c.code_value = ${input.gtin}
+      and c.code_value = ${value}
     limit 2
   `;
 };
 
-const failure = () => new Error('Discovery did not prove unique serving package-level GTIN attribution');
+const failure = () => new Error('Discovery did not prove unique serving code attribution');
 
-export const checkDiscoveryGtinRows = (rows: readonly { readonly attributed: boolean | null }[]) =>
+export const checkDiscoveryCodeRows = (rows: readonly { readonly attributed: boolean | null }[]) =>
   rows.length === 1 && rows[0]?.attributed === true ? Effect.void : Effect.fail(failure());
 
-export const verifyDiscoveryGtinAttribution = (input: DiscoveryGtinInput): Effect.Effect<void, Error> =>
-  discoveryGtinStatement(input).pipe(Effect.mapError(failure), Effect.flatMap(checkDiscoveryGtinRows));
+export const verifyDiscoveryCodeAttribution = (input: DiscoveryCodeInput): Effect.Effect<void, Error> =>
+  discoveryCodeStatement(input).pipe(Effect.mapError(failure), Effect.flatMap(checkDiscoveryCodeRows));
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
-type PackageJourney = Omit<DiscoveryGtinInput, 'productId' | 'variantId'> &
-  Parameters<typeof readDiscoveryPackage>[0] & { readonly catalog: Catalog };
+type PackageJourney = DiscoveryGtinInput & Parameters<typeof readDiscoveryPackage>[0] & { readonly catalog: Catalog };
 const GtinProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryGtinProof'));
 export type DiscoveryGtinProof = typeof GtinProof.Type;
 const verified = new WeakMap<object, { readonly catalog: WeakRef<Catalog>; readonly revision: string }>();
@@ -93,8 +103,9 @@ export const runDiscoveryPackage = Effect.fn('Discovery.runPackage')(function* r
   if (gtin !== discoveryExpectedFacts['guest-czech-mug'][1].packageGtin.query) {
     return yield* Effect.fail(failure());
   }
-  const attribution = verifyDiscoveryGtinAttribution({
+  const attribution = verifyDiscoveryCodeAttribution({
     ...input,
+    kind: 'gtin',
     productId: catalog.permitted,
     variantId: catalog.permittedVariant,
   });

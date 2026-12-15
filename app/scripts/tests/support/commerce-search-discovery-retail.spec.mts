@@ -10,7 +10,7 @@ import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
-import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-gtin-evidence.mts';
+import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-code-evidence.mts';
 import { runDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
 import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
 
@@ -78,6 +78,21 @@ export interface Reply {
 }
 
 const unexpected = () => Effect.die('Unexpected statement');
+
+export const attributionReader = (matches: (params: readonly unknown[]) => boolean) =>
+  Statement.make(
+    Effect.succeed({
+      execute: (_sql, params) => Effect.sync(() => [{ attributed: matches(params) }]),
+      executeRaw: unexpected,
+      executeStream: () => Stream.die('Unexpected stream'),
+      executeUnprepared: unexpected,
+      executeValues: unexpected,
+      executeValuesUnprepared: unexpected,
+    }),
+    PgClient.makeCompiler(),
+    [],
+    (rows) => rows,
+  );
 
 /** Only the network is scripted. Identify requests by what crossed the wire, not by their position. */
 export const journey = (
@@ -171,27 +186,14 @@ export const journey = (
     verifyDisclosure: step('disclosure'),
   };
   const packaging = (projectionRevision: string, refused?: 'before' | 'after') => {
-    const admin = Statement.make(
-      Effect.succeed({
-        execute: (_sql, params) =>
-          Effect.sync(() => {
-            const stage = events.includes('guest:packageGtin') ? 'after' : 'before';
-            expect(params).toContain(projectionRevision);
-            expect(params).toContain(catalog.permitted);
-            expect(params).toContain(facts.packageGtin.query);
-            events.push(stage);
-            return [{ attributed: stage !== refused }];
-          }),
-        executeRaw: unexpected,
-        executeStream: () => Stream.die('Unexpected stream'),
-        executeUnprepared: unexpected,
-        executeValues: unexpected,
-        executeValuesUnprepared: unexpected,
-      }),
-      PgClient.makeCompiler(),
-      [],
-      (rows) => rows,
-    );
+    const admin = attributionReader((params) => {
+      const stage = events.includes('guest:packageGtin') ? 'after' : 'before';
+      expect(params).toContain(projectionRevision);
+      expect(params).toContain(catalog.permitted);
+      expect(params).toContain(facts.packageGtin.query);
+      events.push(stage);
+      return stage !== refused;
+    });
     return runDiscoveryPackage({
       ...storefront,
       admin,

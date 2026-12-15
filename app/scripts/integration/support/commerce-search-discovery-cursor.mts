@@ -34,6 +34,7 @@ const verified = new WeakMap<
     readonly checkRevocation: Effect.Effect<void, Error, HttpClient.HttpClient>;
     readonly configuration: DiscoveryConfigurationProof;
     readonly revision: string;
+    readonly startOrder: Effect.Effect<Effect.Effect<void, Error, HttpClient.HttpClient>, Error, HttpClient.HttpClient>;
   }
 >();
 export const isDiscoveryCursorProof = (
@@ -65,13 +66,47 @@ export const isDiscoveryRevocationProof = (
   return receipt?.cursor === cursor && receipt.detail === detail;
 };
 
+const failure = () => new Error('D24 Guest: invalid cursor exchange');
+const OrderProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryOrderProof'));
+export type DiscoveryOrderProof = typeof OrderProof.Type;
+const orders = new WeakMap<
+  object,
+  { readonly cursor: DiscoveryCursorProof; readonly revocation: DiscoveryRevocationProof }
+>();
+export const isDiscoveryOrderProof = (
+  proof: typeof Schema.Unknown.Type,
+  cursor: DiscoveryCursorProof,
+  revocation: DiscoveryRevocationProof,
+) => {
+  const receipt = Schema.is(OrderProof)(proof) ? orders.get(proof) : undefined;
+  return receipt?.cursor === cursor && receipt.revocation === revocation;
+};
+
+export const startDiscoveryOrder = Effect.fnUntraced(function* startDiscoveryOrder(cursor: DiscoveryCursorProof) {
+  const receipt = verified.get(cursor);
+  if (receipt === undefined) {
+    return yield* Effect.fail(failure());
+  }
+  const replay = yield* receipt.startOrder;
+  return Effect.fnUntraced(function* finishOrder(revocation: DiscoveryRevocationProof) {
+    if (revocations.get(revocation)?.cursor !== cursor) {
+      return yield* Effect.fail(failure());
+    }
+    yield* replay;
+    const proof = OrderProof.make(Object.freeze({}));
+    orders.set(proof, { cursor, revocation });
+    return proof;
+  });
+});
+
 const paginationLimit = { limit: 2 };
+const opaqueCursor = /^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u;
+const ordered = { ...paginationLimit, facets: true, sort: 'TITLE_ASC' };
 const { products, query } = discoveryLimitCorpus;
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
 const results = Schema.decodeUnknownOption(StorefrontProductSearchResultsSchema, { onExcessProperty: 'error' });
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
-const failure = () => new Error('D24 Guest: invalid cursor exchange');
 
 const LocaleProof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryLocaleProof'));
 export type DiscoveryLocaleProof = typeof LocaleProof.Type;
@@ -147,7 +182,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     text: string,
     status: 200 | 409,
     cursor?: string,
-    pagination: { readonly limit?: number } = paginationLimit,
+    pagination: Partial<typeof ordered> = paginationLimit,
     locale: string = facts.intent.languageTag,
   ) {
     const correlation = randomUUID();
@@ -215,6 +250,44 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     }
     return body;
   });
+  const startOrder = Effect.gen(function* startOrder() {
+    const hits = [0, 2, 5, 1, 3, 4].map((index) => ({
+      matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+      name: products[index],
+      productId: limitProductIds[index],
+    }));
+    const listing = (offset: number) => ({
+      items: hits.slice(offset, offset + 2),
+      sort: 'TITLE_ASC',
+      state: 'results',
+    });
+    const ready = (offset: number) => ({ ...listing(offset), facets: { items: [], state: 'ready' }, total: 6 });
+    const advance = Effect.fnUntraced(function* advance(offset: number, cursor?: string) {
+      const body = yield* ask(query, 200, cursor, ordered);
+      const next = body['nextCursor'];
+      if (
+        !Schema.is(Schema.String)(next) ||
+        !opaqueCursor.test(next) ||
+        !isDeepStrictEqual(body, { ...ready(offset), nextCursor: next })
+      ) {
+        return yield* Effect.fail(failure());
+      }
+      privateValues.add(next);
+      return next;
+    });
+    const first = yield* advance(0);
+    const second = yield* advance(2, first);
+    if (!isDeepStrictEqual(yield* ask(query, 200, second, ordered), ready(4))) {
+      return yield* Effect.fail(failure());
+    }
+    return Effect.gen(function* replayOrder() {
+      yield* ask(query, 409, first, ordered);
+      const fresh = yield* ask(query, 200, undefined, ordered);
+      if (!isDeepStrictEqual(fresh, { ...listing(0), facets: { state: 'unavailable' } })) {
+        yield* Effect.fail(failure());
+      }
+    });
+  });
   const page = Effect.fnUntraced(function* page(cursor?: string) {
     const answer = Option.getOrUndefined(results(yield* ask(query, 200, cursor)));
     if (
@@ -223,7 +296,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       answer.sort !== 'RELEVANCE' ||
       answer.facets !== undefined ||
       answer.nextCursor === undefined ||
-      !/^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u.test(answer.nextCursor) ||
+      !opaqueCursor.test(answer.nextCursor) ||
       !answer.items.every(
         ({ exactTarget, matches, name, productId }) =>
           names.get(productId) === name &&
@@ -300,6 +373,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       checkRevocation,
       configuration,
       revision: projectionRevision,
+      startOrder,
     });
     return proof;
   });

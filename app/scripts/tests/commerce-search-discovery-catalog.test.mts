@@ -109,6 +109,7 @@ const receipts = [
   ...activation(permitted),
   ...activation(hidden),
   ['assign-sku', { revision: 1 }],
+  ['rename-sku', { revision: 1 }],
   [authorityAction, { changes }],
 ] as const;
 
@@ -216,15 +217,26 @@ describe('Guest Czech mug Catalog setup', () => {
       }),
   );
 
-  it.effect('assigns the Current SKU only to the permitted Variant and grants lookup, explanation and navigation', () =>
+  it.effect('renames the permitted Variant SKU before granting lookup, explanation and navigation', () =>
     Effect.gen(function* seedSku() {
       const { calls, seed } = exercise();
       const effectiveFrom = DateTime.formatIso(yield* DateTime.now);
       const { permittedVariant } = (yield* seed).catalog;
-      expect(calls.at(-2)?.body).toMatchObject({
-        code: 'NATIVE-MUG-CS-001',
+      const target = { kind: 'VARIANT', tenantId, variantId: permittedVariant };
+      expect(calls.at(-3)?.body).toStrictEqual({
+        code: 'LEGACY-CUP-7149',
+        evidenceRefs,
         expectedRevision: 0,
-        target: { kind: 'VARIANT', tenantId, variantId: permittedVariant },
+        reason,
+        target,
+      });
+      expect(calls.at(-2)?.body).toStrictEqual({
+        code: 'NATIVE-MUG-CS-001',
+        evidenceRefs,
+        expectedRevision: 1,
+        oldCode: 'LEGACY-CUP-7149',
+        reason,
+        target,
       });
       const grant = (field: string, use: string) => ({
         decision: {
@@ -282,8 +294,14 @@ describe('Guest Czech mug Catalog setup', () => {
     ['a noninitial hidden English revision', 11, { changed: true, revision: 2 }],
     ['the wrong Product on activation', 7, hidden.active],
     ['a noninitial SKU revision', 13, { revision: 2 }],
-    ['a partial authority batch', 14, { changes: changes.slice(1) }],
-    ['duplicate grants', 14, { changes: changes.map(() => changes[0]) }],
+    ['a noninitial renamed SKU revision', 14, { revision: 2 }],
+    [
+      'an unexpected rename target',
+      14,
+      { revision: 1, target: { kind: 'VARIANT', tenantId, variantId: hidden.variantRef.resourceId } },
+    ],
+    ['a partial authority batch', 15, { changes: changes.slice(1) }],
+    ['duplicate grants', 15, { changes: changes.map(() => changes[0]) }],
   ] as const) {
     it.effect(`stops at ${label}`, () =>
       Effect.gen(function* rejectReceipt() {

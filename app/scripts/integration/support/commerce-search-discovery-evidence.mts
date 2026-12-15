@@ -32,8 +32,8 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
 } from './commerce-search-discovery-expected.mts';
-import { isDiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
-import type { DiscoveryGtinProof } from './commerce-search-discovery-gtin-evidence.mts';
+import { isDiscoveryGtinProof } from './commerce-search-discovery-code-evidence.mts';
+import type { DiscoveryGtinProof } from './commerce-search-discovery-code-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -47,11 +47,13 @@ import type { DiscoveryStaffRefusalProof } from './commerce-search-discovery-sta
 import {
   isDiscoveryCursorProof,
   isDiscoveryLocaleProof,
+  isDiscoveryOrderProof,
   isDiscoveryRevocationProof,
 } from './commerce-search-discovery-cursor.mts';
 import type {
   DiscoveryCursorProof,
   DiscoveryLocaleProof,
+  DiscoveryOrderProof,
   DiscoveryRevocationProof,
 } from './commerce-search-discovery-cursor.mts';
 import {
@@ -79,10 +81,12 @@ export const localeChangedScenarioKey = 'commerce/#1705/H2-05/d24-locale-changed
 export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION';
 export const normalizedSkuScenarioKey = 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION';
 export const attributedGtinScenarioKey = 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION';
+export const historicalSkuScenarioKey = 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION';
 export const subtreeScenarioKey = 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION';
 export const blankScenarioKey = 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION';
 export const invalidScenarioKey = 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION';
 export const emptyScenarioKey = 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION';
+export const orderScenarioKey = 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION';
 const ownerJourney = { fixtureId: 'd24-owner-journey', subject: 'guest' };
 const isolation = { fixtureId: 'disclosure-isolation', subject: 'guest' };
 const correctness = { fixtureId: 'structured-correctness', subject: 'guest' };
@@ -96,9 +100,11 @@ const scenarios = {
   empty: { ...outcomes, key: emptyScenarioKey },
   groups: { ...ownerJourney, key: groupsScenarioKey },
   guest: { ...ownerJourney, key: guestScenarioKey },
+  historicalSku: { ...correctness, key: historicalSkuScenarioKey },
   invalid: { ...outcomes, key: invalidScenarioKey },
   localeChanged: { ...isolation, key: localeChangedScenarioKey },
   normalizedSku: { ...correctness, key: normalizedSkuScenarioKey },
+  order: { ...outcomes, key: orderScenarioKey },
   packaging: { ...ownerJourney, key: gtinScenarioKey },
   policyIsolation: { ...isolation, key: policyIsolationScenarioKey },
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
@@ -169,6 +175,7 @@ type DiscoveryJourney = Omit<DiscoveryBasis, 'artifactRef' | 'buildSha' | 'runId
     readonly detailProof: DiscoveryDetailProof;
     readonly gtinProof: DiscoveryGtinProof;
     readonly guestProof: DiscoveryGuestProof;
+    readonly orderProof: DiscoveryOrderProof;
     readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
     readonly privateFactsProof: DiscoveryPrivateFactsProof;
     readonly questionsProof: DiscoveryQuestionsProof;
@@ -204,14 +211,14 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly cursorProof: DiscoveryCursorProof;
         readonly detailProof: DiscoveryDetailProof;
         readonly revocationProof: DiscoveryRevocationProof;
-        readonly scenario: 'revoked';
-      })
+      } & ({ readonly scenario: 'revoked' } | { readonly orderProof: DiscoveryOrderProof; readonly scenario: 'order' }))
     | ({
         readonly groupsProof: DiscoveryGroupsProof;
         readonly guestProof: DiscoveryGuestProof;
         readonly questionsProof: DiscoveryQuestionsProof;
       } & (
         | { readonly scenario: 'normalizedSku' }
+        | { readonly scenario: 'historicalSku' }
         | (BrowseObservation & { readonly scenario: 'subtree' })
         | { readonly scenario: 'blank' }
         | { readonly scenario: 'empty' }
@@ -257,12 +264,15 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
       ...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`),
     ];
   }
-  if (scenario === 'cursor') {
+  if (scenario === 'cursor' || scenario === 'order') {
     return discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`);
   }
   const labels: string[] = [...facts.exactSku.visibleProducts, facts.exactSku.exactTarget.variantId];
   if (scenario === 'revoked' || scenario === 'localeChanged') {
     labels.push(...discoveryLimitCorpus.products.map((_, index) => `setProduct${index + 1}`));
+  }
+  if (scenario === 'historicalSku') {
+    labels.push('formerSku');
   }
   if (scenario === 'blank') {
     labels.push('browseCategory');
@@ -282,6 +292,17 @@ const fixtureLabels = (scenario: DiscoveryAnswers['scenario']) => {
   }
   return labels;
 };
+
+const verifiedConfiguration = (input: DiscoveryEvidenceInput) =>
+  input.scenario === 'productsOnly' ||
+  input.scenario === 'policyIsolation' ||
+  input.scenario === 'detail' ||
+  input.scenario === 'cursor' ||
+  input.scenario === 'revoked' ||
+  input.scenario === 'order' ||
+  input.scenario === 'localeChanged'
+    ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
+    : input.composition.revision;
 
 /** Each independently selectable scenario pins the same checkout, serving lane and published contracts. */
 const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: DiscoveryEvidenceInput) {
@@ -319,15 +340,7 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
       `${publicContract.version}:${publicContract.sha256}`,
     ]),
   );
-  const configRevision =
-    input.scenario === 'productsOnly' ||
-    input.scenario === 'policyIsolation' ||
-    input.scenario === 'detail' ||
-    input.scenario === 'cursor' ||
-    input.scenario === 'revoked' ||
-    input.scenario === 'localeChanged'
-      ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, composition.revision)
-      : composition.revision;
+  const configRevision = verifiedConfiguration(input);
   if (configRevision === null) {
     return yield* rejected();
   }
@@ -350,6 +363,7 @@ const questionOutcomes = {
   attributedGtin: { httpStatus: 200 },
   blank: { httpStatus: 200, outcomeCode: 'EMPTY_QUERY' },
   empty: { httpStatus: 200, outcomeCode: 'HEALTHY_EMPTY' },
+  historicalSku: { httpStatus: 200 },
   invalid: { httpStatus: 400, outcomeCode: 'INVALID' },
   normalizedSku: { httpStatus: 200 },
   subtree: { httpStatus: 200 },
@@ -409,12 +423,19 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
   if (!isDiscoveryDetailProof(input.detailProof, input.catalog, input.projectionRevision)) {
     return yield* rejected();
   }
-  if (input.scenario === 'revoked') {
+  if (input.scenario === 'revoked' || input.scenario === 'order') {
     if (
       !isDiscoveryCursorProof(input.cursorProof, input.catalog, input.projectionRevision, input.configurationProof) ||
       !isDiscoveryRevocationProof(input.revocationProof, input.cursorProof, input.detailProof)
     ) {
       return yield* rejected();
+    }
+    if (input.scenario === 'order') {
+      if (!isDiscoveryOrderProof(input.orderProof, input.cursorProof, input.revocationProof)) {
+        return yield* rejected();
+      }
+      // All three globally ordered pages, replay refused, then the fresh page with no partial aggregates.
+      return { caseCount: 5, observations: { httpStatus: 409, outcomeCode: 'RESTART_REQUIRED' } };
     }
     return { caseCount: 3, observations: {} };
   }
@@ -486,6 +507,7 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
   }
   if (
     input.scenario === 'subtree' ||
+    input.scenario === 'historicalSku' ||
     input.scenario === 'normalizedSku' ||
     input.scenario === 'attributedGtin' ||
     input.scenario === 'blank' ||
@@ -558,10 +580,12 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     ['cursor', 'cursor-manifest.json', 'h2-10.jsonl'],
     ['normalizedSku', 'normalized-sku-manifest.json', 'h3-01.jsonl'],
     ['attributedGtin', 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+    ['historicalSku', 'historical-sku-manifest.json', 'h3-03.jsonl'],
     ['subtree', 'subtree-manifest.json', 'h3-06.jsonl'],
     ['blank', 'blank-manifest.json', 'h4-01.jsonl'],
     ['invalid', 'invalid-manifest.json', 'h4-02.jsonl'],
     ['empty', 'empty-manifest.json', 'h4-03.jsonl'],
+    ['order', 'order-manifest.json', 'h4-09.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
     if (

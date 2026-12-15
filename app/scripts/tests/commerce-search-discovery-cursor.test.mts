@@ -7,6 +7,8 @@ import { describe, expect, it } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import {
   isDiscoveryCursorProof,
+  isDiscoveryOrderProof,
+  startDiscoveryOrder,
   isDiscoveryLocaleProof,
   verifyDiscoveryLocaleChange,
   isDiscoveryRevocationProof,
@@ -59,11 +61,42 @@ const localeResponses: readonly (Schema.JsonObject | undefined)[] = [
   { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
   { items: [englishItem], sort: 'RELEVANCE', state: 'results', total: 1 },
 ];
+const orderedQuestion = { ...question, facets: true, sort: 'TITLE_ASC' };
+const firstToken = 'v1.fixture.0123456789abcdef.orderOne';
+const secondToken = 'v1.fixture.0123456789abcdef.orderTwo';
+const orderedContinuation = { ...orderedQuestion, cursor: firstToken };
+const orderedRequests = [
+  ...requests.slice(0, 6),
+  orderedQuestion,
+  orderedContinuation,
+  { ...orderedQuestion, cursor: secondToken },
+  ...requests.slice(6),
+  orderedContinuation,
+  orderedQuestion,
+];
+const orderedHits = limitHits.products.toSorted((left, right) => left.name.localeCompare(right.name, 'cs-CZ'));
+const orderedPage = (offset: number) => ({
+  items: orderedHits.slice(offset, offset + 2),
+  sort: 'TITLE_ASC',
+  state: 'results',
+});
+const ready = { facets: { items: [], state: 'ready' }, total: 6 };
+const orderedResponses = new Map<number, Schema.JsonObject>([
+  [6, { ...orderedPage(0), ...ready, nextCursor: firstToken }],
+  [7, { ...orderedPage(2), ...ready, nextCursor: secondToken }],
+  [8, { ...orderedPage(4), ...ready }],
+  [13, { ...orderedPage(0), facets: { state: 'unavailable' } }],
+]);
 const journey = (
   change?: (index: number, headers: Headers, body: Readonly<Record<string, Schema.Json>>) => Schema.JsonObject,
   unavailableAt?: number,
-  localized = false,
+  localized: boolean | 'order' = false,
 ) => {
+  const ordered = localized === 'order';
+  const ordinaryRequests = localized === true ? localizedRequests : requests;
+  const expectedRequests = ordered ? orderedRequests : ordinaryRequests;
+  const ordinaryRefusals = localized === true ? [7, 10] : [6];
+  const refusals = ordered ? [9, 12] : ordinaryRefusals;
   let calls = 0;
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
@@ -79,17 +112,18 @@ const journey = (
         Match.orElse(() => ''),
       );
       expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(raw)).toStrictEqual(
-        (localized ? localizedRequests : requests)[index],
+        expectedRequests[index],
       );
       const id = randomUUID();
-      const refusal = (index >= 2 && index <= 4) || (localized ? index === 7 || index === 10 : index === 6);
+      const refusal = (index >= 2 && index <= 4) || refusals.includes(index);
       const headers = new Headers({
         'cache-control': 'no-store',
         'content-type': refusal ? 'application/problem+json' : 'application/json',
         'x-correlation-id': id,
       });
       const success =
-        (localized ? localeResponses[index - 6] : undefined) ??
+        (ordered ? orderedResponses.get(index) : undefined) ??
+        (localized === true ? localeResponses[index - 6] : undefined) ??
         (index > 6 ? { items: [], sort: 'RELEVANCE', state: 'results' } : page(index));
       const body = refusal ? yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, id) : success;
       const status = refusal ? 409 : 200;
@@ -117,6 +151,75 @@ const journey = (
 };
 
 describe('Guest discovery cursor', () => {
+  it.effect('binds three title pages and the post-denial replay to the same activated cursor', () =>
+    Effect.gen(function* verify() {
+      const { count, proof, provide, revoke } = yield* journey(undefined, undefined, 'order');
+      yield* Effect.flip(startDiscoveryOrder({ ...proof }).pipe(provide));
+      expect(count()).toBe(6);
+      const finish = yield* startDiscoveryOrder(proof).pipe(provide);
+      expect(count()).toBe(9);
+      const detail = yield* detailJourney(input.projectionRevision).run;
+      const other = yield* journey();
+      const unrelated = yield* other.revoke(detail);
+      yield* Effect.flip(finish(unrelated).pipe(provide));
+      expect(count()).toBe(9);
+      const denial = yield* revoke(detail);
+      yield* Effect.flip(finish({ ...denial }).pipe(provide));
+      expect(count()).toBe(12);
+      const receipt = yield* finish(denial).pipe(provide);
+      expect(count()).toBe(14);
+      expect(Reflect.ownKeys(receipt)).toStrictEqual([]);
+      expect(isDiscoveryOrderProof(receipt, proof, denial)).toBe(true);
+      expect(isDiscoveryOrderProof({ ...receipt }, proof, denial)).toBe(false);
+      expect(isDiscoveryOrderProof(receipt, other.proof, denial)).toBe(false);
+      expect(isDiscoveryOrderProof(receipt, proof, unrelated)).toBe(false);
+      expect(isDiscoveryOrderProof(receipt, proof, { ...denial })).toBe(false);
+    }),
+  );
+  it.effect.each([6, 7, 8, 12, 13])('requires the exact status for order step %i', (step) =>
+    Effect.gen(function* verify() {
+      const { count, proof, provide, revoke } = yield* journey(undefined, step, 'order');
+      const run = Effect.gen(function* run() {
+        const finish = yield* startDiscoveryOrder(proof);
+        return yield* finish(yield* revoke(yield* detailJourney(input.projectionRevision).run));
+      });
+      expect((yield* Effect.flip(run.pipe(provide))).message).toBe(invalid);
+      expect(count()).toBe(step + 1);
+    }),
+  );
+  it.effect.each([
+    { patch: { nextCursor: 'plain' }, step: 6 },
+    { patch: { total: 5 }, step: 6 },
+    { patch: { sort: 'RELEVANCE' }, step: 6 },
+    { patch: { items: orderedPage(0).items.toReversed() }, step: 6 },
+    { patch: { nextCursor: firstToken }, step: 7 },
+    { patch: { items: orderedPage(1).items }, step: 7 },
+    { patch: { facets: { state: 'unavailable' } }, step: 7 },
+    { patch: { nextCursor: 'unexpected' }, step: 8 },
+    { patch: { items: orderedPage(4).items.map((item) => ({ ...item, name: 'wrong' })) }, step: 8 },
+    { patch: { items: orderedPage(4).items.map((item) => ({ ...item, productId: randomUUID() })) }, step: 8 },
+    { patch: { items: orderedPage(4).items.map((item) => ({ ...item, matches: [] })) }, step: 8 },
+    { patch: { items: orderedPage(4).items.map((item) => ({ ...item, exactTarget: exactSku.exactTarget })) }, step: 8 },
+    { patch: { code: 'CONFLICT' }, step: 12 },
+    { patch: { total: 6 }, step: 13 },
+    { patch: { nextCursor: 'unexpected' }, step: 13 },
+    { patch: { facets: ready.facets }, step: 13 },
+    { patch: { items: orderedPage(2).items }, step: 13 },
+  ] as const)('rejects altered order step $step case %#', ({ patch, step }) =>
+    Effect.gen(function* verify() {
+      const { count, proof, provide, revoke } = yield* journey(
+        (index, _, body) => (index === step ? { ...body, ...patch } : body),
+        undefined,
+        'order',
+      );
+      const run = Effect.gen(function* run() {
+        const finish = yield* startDiscoveryOrder(proof);
+        return yield* finish(yield* revoke(yield* detailJourney(input.projectionRevision).run));
+      });
+      expect((yield* Effect.flip(run.pipe(provide))).message).toBe(invalid);
+      expect(count()).toBe(step + 1);
+    }),
+  );
   it.effect('binds the language switch to the exact cursor and revision without consuming denial', () =>
     Effect.gen(function* verify() {
       const { count, locale, proof, revoke } = yield* journey(undefined, undefined, true);

@@ -11,6 +11,7 @@ import {
 import {
   browseCategory,
   browseChild,
+  formerSku,
   gtin,
   invalid,
   observeQuestions,
@@ -39,6 +40,7 @@ describe('D24 Guest discovery questions', () => {
         attributedGtin: 9,
         blank: 4,
         empty: 3,
+        historicalSku: 3,
         invalid: 3,
         normalizedSku: 12,
         subtree: 3,
@@ -84,6 +86,21 @@ describe('D24 Guest discovery questions', () => {
         { ...results, items: [], sort: 'PRICE_ASC', total: 0 },
       ]) {
         yield* reject(routes[0], syntheticQuery, (reply) => ({ ...reply, body }));
+      }
+    }),
+  );
+  it.effect('requires the original historical owner around every read and forbids successor hints', () =>
+    Effect.gen(function* history() {
+      for (const stage of ['before', 'after'] as const) {
+        yield* Effect.flip(observeQuestions(revision, (_route, _query, reply) => reply, browseChild, stage));
+      }
+      for (const item of [
+        exactSku,
+        { ...exactSku, matches: [{ code: 'SKU', historical: true, kind: 'code' }] },
+        { ...title, matches: [{ code: 'SKU', historical: true, kind: 'code', originalTarget: exactSku.exactTarget }] },
+        { ...title, matches: [{ code: 'SKU', historical: true, kind: 'code' }], productId: catalog.hidden },
+      ]) {
+        yield* reject(routes[0], formerSku, (reply) => ({ ...reply, body: { ...reply.body, items: [item] } }));
       }
     }),
   );
@@ -171,7 +188,7 @@ describe('D24 Guest discovery questions', () => {
         ...reply,
         body: { detail: catalog.hidden },
       }));
-      expect(mismatch.message).toBe('D24 Guest subtree #33 product-searches: body mismatch');
+      expect(mismatch.message).toBe('D24 Guest subtree #36 product-searches: body mismatch');
     }),
   );
   it.effect('requires fresh edge IDs, no-store and no hidden echoes', () =>

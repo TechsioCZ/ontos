@@ -5,17 +5,22 @@ import { Effect, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import { verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
+import type { DiscoveryCodeSlice } from './commerce-search-discovery-code-evidence.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryFormerSku,
+  discoveryLimitCorpus,
+} from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
-interface Input {
+interface Input extends Omit<DiscoveryCodeSlice, 'languageTag'> {
   readonly bearer: Redacted.Redacted;
   readonly browseCategory: string;
   readonly browseChild: string;
   readonly catalog: Catalog;
   readonly d24BaseUrl: string;
-  readonly projectionRevision: string;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryQuestionsProof'));
 export type DiscoveryQuestionsProof = typeof Proof.Type;
@@ -52,6 +57,7 @@ const queries = [
   ['attributedGtin', `  ${facts.packageGtin.query}  `, 'packageGtin'],
   ['attributedGtin', '4006381333948', 'empty'],
   ['attributedGtin', '4006381333932', 'empty'],
+  ['historicalSku', discoveryFormerSku, 'formerSku'],
   ['blank', '   ', 'blank'],
   ['invalid', 'x'.repeat(201), 'invalid'],
   ['empty', 'zzqvnotfound', 'empty'],
@@ -80,6 +86,7 @@ export const discoveryQuestionCounts = Object.freeze({
   attributedGtin: count('attributedGtin'),
   blank: count('blank'),
   empty: count('empty'),
+  historicalSku: count('historicalSku'),
   invalid: count('invalid'),
   normalizedSku: count('normalizedSku'),
   subtree: subtree.length,
@@ -120,6 +127,7 @@ const expected = (
         matches: facts.exactSku.codeMatches,
       },
     ],
+    formerSku: [{ ...product, matches: [{ code: 'SKU', historical: true, kind: 'code' }] }],
     packageGtin: [{ ...product, matches: facts.packageGtin.codeMatches }],
   }[answer];
   if (route === 'search-suggestions') {
@@ -162,6 +170,16 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input
   ) {
     return yield* Effect.fail(new Error('D24 Guest questions: invalid fixture identities'));
   }
+  // The Guest wire withholds the original Variant. Prove it at the serving generation around these reads.
+  const history = verifyDiscoveryCodeAttribution({
+    ...input,
+    formerSku: discoveryFormerSku,
+    kind: 'sku',
+    languageTag: facts.intent.languageTag,
+    productId: catalog.permitted,
+    variantId: catalog.permittedVariant,
+  });
+  yield* history;
   for (const [index, question] of cases.entries()) {
     const { group, route } = question;
     const invalid = (reason: string) => new Error(`D24 Guest ${group} #${index + 1} ${route}: ${reason}`);
@@ -204,6 +222,7 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(input
     }
     seen.add(id.toLowerCase());
   }
+  yield* history;
   const proof = Proof.make(Object.freeze({}));
   verified.set(proof, { browseCategory, browseChild, catalog: new WeakRef(catalog), revision: projectionRevision });
   return proof;
