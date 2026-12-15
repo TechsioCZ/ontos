@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Contract test reads checked-in generated SQL; expires: 2027-03-31.
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Order, Schema } from 'effect';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -42,6 +42,17 @@ const migrations = () =>
     .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8'))
     .join('\n');
 
+// The admission consistency trigger reads the set, its entries and the referenced collection revision.
+const lifecycleTables = [
+  ['assortment_rule_retirement_facts', 'assortment_rule_retirement_facts', ['insert']],
+  ['assortment_applicability_binding_end_facts', 'assortment_binding_end_facts', ['insert']],
+  ['assortment_closed_boundaries', 'assortment_closed_boundaries', ['insert']],
+  ['assortment_closed_boundary_end_facts', 'assortment_boundary_end_facts', ['insert']],
+  ['assortment_admission_sets', 'assortment_admission_sets', ['insert', 'select']],
+  ['assortment_admission_set_entries', 'assortment_admission_entries', ['insert', 'select']],
+  ['assortment_collection_revisions', 'assortment_collection_revisions', ['insert', 'select']],
+] as const;
+
 it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog', () => {
   const names = EffectArray.sort(
     ASSORTMENT_TABLES.map((table) => {
@@ -76,7 +87,10 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
     const requestCommands =
       config.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'];
     expect(request.map((policy) => policy.for)).toEqual(isRoutineOnly ? [] : requestCommands);
-    expect(regularPolicies).toHaveLength(legacy.length + request.length + (isFence ? 1 : 0));
+    const lifecycle = lifecycleTables.find(([name]) => name === config.name);
+    expect(regularPolicies, config.name).toHaveLength(
+      legacy.length + request.length + (isFence ? 1 : 0) + (lifecycle?.[2].length ?? 0),
+    );
   }
 });
 
@@ -323,6 +337,50 @@ const deparsedPolicy = (predicate: string, table: string): string =>
     .replaceAll(/\(select trust\.(?<name>[a-z_]+)\(\)\)/gu, '(( SELECT trust.$<name>() AS $<name>))')
     .replaceAll(' and ', ' AND ')
     .replaceAll(' or ', ' OR ');
+
+it('limits lifecycle writes and admission trigger reads to the scoped table owner', () => {
+  const dialect = new PgDialect();
+  const migration = onlyMigration('_policy_lifecycle_routines');
+  expect(migration.match(/CREATE POLICY /gu)).toHaveLength(10);
+  const configs = ASSORTMENT_TABLES.map(getTableConfig);
+  for (const [table, prefix, commands] of lifecycleTables) {
+    const config = configs.find(({ name }) => name === table);
+    const policies = config?.policies.filter(({ name }) => name.includes('_lifecycle_'));
+    const scope =
+      table === 'assortment_rule_retirement_facts'
+        ? `"assortment"."${table}"."tenant_id" = (select trust.current_tenant_id()) and (select trust.current_legal_entity_id()) is null`
+        : scopedPredicate(table, 'and');
+    const predicate = `session_user = 'assortment_runtime' and current_user <> session_user and current_user = (select pg_catalog.pg_get_userbyid(relowner) from pg_catalog.pg_class where oid = 'assortment.${table}'::regclass) and ${scope}`;
+    expect(
+      policies?.map((policy) => ({
+        command: policy.for,
+        name: policy.name,
+        role: policy.to,
+        using: policy.using && dialect.sqlToQuery(policy.using).sql,
+        withCheck: policy.withCheck && dialect.sqlToQuery(policy.withCheck).sql,
+      })),
+      table,
+    ).toEqual(
+      commands.map((command) => ({
+        command,
+        name: `${prefix}_scope_lifecycle_${command}`,
+        role: 'public',
+        using: command === 'select' ? predicate : undefined,
+        withCheck: command === 'insert' ? predicate : undefined,
+      })),
+    );
+    for (const command of commands) {
+      const clause = command === 'insert' ? 'INSERT TO public WITH CHECK' : 'SELECT TO public USING';
+      expect(migration).toContain(
+        `CREATE POLICY "${prefix}_scope_lifecycle_${command}" ON "assortment"."${table}" AS PERMISSIVE FOR ${clause} (${predicate});`,
+      );
+    }
+    const grants = ASSORTMENT_REQUEST_DATABASE_GRANTS.tables.filter((grant) => grant.table === `assortment.${table}`);
+    expect(grants, table).toHaveLength(1);
+    expect(grants[0]?.privileges, table).toEqual(['select']);
+    expect(grants[0]?.columns, table).toBeUndefined();
+  }
+});
 
 it('stores Guest coverage as four scoped tables outside the policy catalog', () => {
   expect(GUEST_COVERAGE_TABLES.map((table) => `${getTableConfig(table).schema}.${getTableConfig(table).name}`)).toEqual(
