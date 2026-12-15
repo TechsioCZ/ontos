@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Real pinned Lefthook, tiny commands: no workspace linter or whole-tree check.
-set -euo pipefail
+set -Eeuo pipefail
+# CI captures stdout and removes the temporary checkout. Name the failed assertion without
+# echoing the hook command (the quoted-path case deliberately uses a 130 kB argument).
+trap 'printf "Lint regression: %s line %s failed (status %s)\n" "${FUNCNAME[0]:-setup}" "$LINENO" "$?" >&2' ERR
 root="$(git rev-parse --show-toplevel)"
 hook="$root/app/node_modules/.bin/lefthook"
 runner="$root/app/scripts/ci/lint-files.sh"
