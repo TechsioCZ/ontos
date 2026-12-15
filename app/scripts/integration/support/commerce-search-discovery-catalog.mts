@@ -564,7 +564,7 @@ const sameApplicability = Schema.toEquivalence(GovernProductAttributeApplicabili
 const typeMug = Effect.fn('Discovery.typeMug')(function* typeMug(
   act: ReturnType<typeof catalogActions>,
   mug: Mug,
-  attributeDefinitionRef: PrivateDefinition,
+  definitions: readonly PrivateDefinition[],
   generation: string,
   level: 'PRODUCT' | 'VARIANT',
 ) {
@@ -574,7 +574,11 @@ const typeMug = Effect.fn('Discovery.typeMug')(function* typeMug(
       {
         name: level === 'PRODUCT' ? 'Hrnky s obkladem' : 'Barevná glazura',
         reason,
-        rules: [{ attributeDefinitionRef, level, required: level === 'VARIANT' }],
+        rules: definitions.map((attributeDefinitionRef) => ({
+          attributeDefinitionRef,
+          level,
+          required: level === 'VARIANT',
+        })),
       },
       ...args,
     ),
@@ -703,97 +707,115 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     identities.add(id);
     return true;
   };
-  const { attributeDefinitionRef, revision: definitionRevision } = yield* act(
-    definitionAction,
-    CreateAttributeDefinitionResultSchema,
-    (...args) =>
-      executeCreateAttributeDefinitionWithAuthorization(
-        {
-          controlledValueKind: 'COLOR',
-          label: 'Glaze',
-          levels: ['VARIANT'],
-          meaning: 'Glaze color',
-          multiplicity: 'SINGLE',
-          reason,
-          specialStates: [],
-          valueKind: 'CONTROLLED',
-        },
-        ...args,
-      ),
-  );
-  if (
-    definitionRevision !== 1 ||
-    attributeDefinitionRef.tenantId !== tenantId ||
-    !fresh(attributeDefinitionRef.resourceId)
-  ) {
-    return yield* unexpected(definitionAction);
-  }
-  const color = (label: string) =>
-    Effect.gen(function* createColor() {
-      const { controlledValueRef, revision } = yield* act(
-        'create-controlled-attribute-value',
-        CreateControlledAttributeValueResultSchema,
-        (...args) =>
-          executeCreateControlledAttributeValueWithAuthorization(
-            {
-              attributeDefinitionRef,
+  const value = (attributeDefinitionRef: PrivateDefinition, specialization: 'COLOR' | 'SIZE', label: string) =>
+    Effect.gen(function* createValue() {
+      const meaning = specialization === 'COLOR' ? `${label} glaze` : `${label} size`;
+      const base = { attributeDefinitionRef, label, meaning, reason, specialization };
+      const payload =
+        specialization === 'COLOR'
+          ? ({
+              ...base,
               color: {
                 distinctionEvidence: {
-                  description: `${label} glaze`,
+                  description: meaning,
                   kind: 'OTHER',
                   source: evidenceRefs[0],
                   sourceScope: 'Discovery fixture',
                 },
               },
-              label,
-              meaning: `${label} glaze`,
-              reason,
-              specialization: 'COLOR',
-            },
-            ...args,
-          ),
+            } as const)
+          : base;
+      const { controlledValueRef, revision } = yield* act(
+        'create-controlled-attribute-value',
+        CreateControlledAttributeValueResultSchema,
+        (...args) => executeCreateControlledAttributeValueWithAuthorization(payload, ...args),
       );
       if (revision !== 1 || controlledValueRef.tenantId !== tenantId || !fresh(controlledValueRef.resourceId)) {
         return yield* unexpected('create-controlled-attribute-value');
       }
       return { kind: 'CONTROLLED', valueRef: controlledValueRef } as const;
     });
-  const redValue = yield* color('Red');
-  const blueValue = yield* color('Blue');
-  const typed = yield* typeMug(act, mug, attributeDefinitionRef, generation, 'VARIANT');
+  const createAxis = (specialization: 'COLOR' | 'SIZE', firstLabel: string, secondLabel: string) =>
+    Effect.gen(function* createAxisDefinition() {
+      const { attributeDefinitionRef, revision: definitionRevision } = yield* act(
+        definitionAction,
+        CreateAttributeDefinitionResultSchema,
+        (...args) =>
+          executeCreateAttributeDefinitionWithAuthorization(
+            {
+              controlledValueKind: specialization,
+              label: specialization === 'COLOR' ? 'Glaze' : 'Velikost',
+              levels: ['VARIANT'],
+              meaning: specialization === 'COLOR' ? 'Glaze color' : 'Mug size',
+              multiplicity: 'SINGLE',
+              reason,
+              specialStates: [],
+              valueKind: 'CONTROLLED',
+            },
+            ...args,
+          ),
+      );
+      if (
+        definitionRevision !== 1 ||
+        attributeDefinitionRef.tenantId !== tenantId ||
+        !fresh(attributeDefinitionRef.resourceId)
+      ) {
+        return yield* unexpected(definitionAction);
+      }
+      const first = yield* value(attributeDefinitionRef, specialization, firstLabel);
+      const second = yield* value(attributeDefinitionRef, specialization, secondLabel);
+      return {
+        basis: { attributeDefinitionRef, definitionRevision, expectedAllowanceRevision: 0 },
+        values: [first, second],
+      } as const;
+    });
+  const color = yield* createAxis('COLOR', 'Red', 'Blue');
+  const size = yield* createAxis('SIZE', 'Malá', 'Velká');
+  const dimensions = [color, size];
+  const definitions = dimensions.map(({ basis }) => basis.attributeDefinitionRef);
+  const typed = yield* typeMug(act, mug, definitions, generation, 'VARIANT');
   const blue = yield* createBlue(act, typed);
   if (!fresh(blue.resourceId)) {
     return yield* unexpected(variantAction);
   }
-  yield* applyAttribute(act, typed, attributeDefinitionRef, true);
-  for (const [variantRef, value] of [
-    [red, redValue],
-    [blue, blueValue],
+  for (const definition of definitions) {
+    yield* applyAttribute(act, typed, definition, true);
+  }
+  for (const [variantRef, index] of [
+    [red, 0],
+    [blue, 1],
   ] as const) {
-    const override = yield* act('set-variant-attribute-override', SetVariantAttributeOverrideResultSchema, (...args) =>
-      executeSetVariantAttributeOverrideWithAuthorization(
-        {
-          attributeDefinitionRef,
-          classification: { evidenceRefs, kind: 'NON_MATERIAL', reason },
-          evidenceRefs,
-          expectedRevision: null,
-          productRef,
-          reason,
-          values: [value],
-          variantRef,
-        },
-        ...args,
-      ),
-    );
-    if (override.revision !== 1 || override.state !== 'SET' || !fresh(override.attributeValueSetId)) {
-      return yield* unexpected('set-variant-attribute-override');
+    for (const {
+      basis: { attributeDefinitionRef },
+      values,
+    } of dimensions) {
+      const override = yield* act(
+        'set-variant-attribute-override',
+        SetVariantAttributeOverrideResultSchema,
+        (...args) =>
+          executeSetVariantAttributeOverrideWithAuthorization(
+            {
+              attributeDefinitionRef,
+              classification: { evidenceRefs, kind: 'NON_MATERIAL', reason },
+              evidenceRefs,
+              expectedRevision: null,
+              productRef,
+              reason,
+              values: [values[index]],
+              variantRef,
+            },
+            ...args,
+          ),
+      );
+      if (override.revision !== 1 || override.state !== 'SET' || !fresh(override.attributeValueSetId)) {
+        return yield* unexpected('set-variant-attribute-override');
+      }
     }
   }
-  const basis = { attributeDefinitionRef, definitionRevision, expectedAllowanceRevision: 0 };
   const axes = yield* act(axesAction, GovernVariantAxesResultSchema, (...args) =>
     executeGovernVariantAxesWithAuthorization(
       {
-        axes: [basis],
+        axes: dimensions.map(({ basis }) => basis),
         classification: { evidenceRefs, kind: 'AXIS_ADDITION', reason },
         expectedAxisRevision: 0,
         productRef,
@@ -805,21 +827,23 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   if (!axes.changed || axes.axisRevision !== 1 || !sameProduct(axes.productRef, productRef)) {
     return yield* unexpected(axesAction);
   }
-  const allowed = yield* act('govern-variant-allowed-values', GovernVariantAllowedValuesResultSchema, (...args) =>
-    executeGovernVariantAllowedValuesWithAuthorization(
-      {
-        ...basis,
-        evidenceRefs,
-        expectedAxisRevision: axes.axisRevision,
-        productRef,
-        reason,
-        values: [redValue, blueValue],
-      },
-      ...args,
-    ),
-  );
-  if (!allowed.changed || allowed.allowanceRevision !== 1 || !sameProduct(allowed.productRef, productRef)) {
-    return yield* unexpected('govern-variant-allowed-values');
+  for (const { basis, values } of dimensions) {
+    const allowed = yield* act('govern-variant-allowed-values', GovernVariantAllowedValuesResultSchema, (...args) =>
+      executeGovernVariantAllowedValuesWithAuthorization(
+        {
+          ...basis,
+          evidenceRefs,
+          expectedAxisRevision: axes.axisRevision,
+          productRef,
+          reason,
+          values,
+        },
+        ...args,
+      ),
+    );
+    if (!allowed.changed || allowed.allowanceRevision !== 1 || !sameProduct(allowed.productRef, productRef)) {
+      return yield* unexpected('govern-variant-allowed-values');
+    }
   }
   const first = yield* confirmMember(act, productRef, red, mug.initialVariantRevision, axes.axisRevision);
   const second = yield* confirmMember(act, productRef, blue, 1, axes.axisRevision);
@@ -829,32 +853,37 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   yield* publishMug(act, typed, englishTitle, [red, blue]);
   yield* assignCurrentSku(act, red, discoveryAxisSku);
   yield* grantCode(act, red, red.resourceId, 'SKU');
-  const attributeId = attributeDefinitionRef.resourceId;
+  const attributeId = color.basis.attributeDefinitionRef.resourceId;
+  const sizeAttributeId = size.basis.attributeDefinitionRef.resourceId;
   const effectiveFrom = yield* DateTime.now;
-  const grant = ({ resourceId, resourceType }: Mug['variantRef'], field: 'VARIANT_IDENTITY' | 'VARIANT_AXIS_VALUE') =>
+  const grant = ({ resourceId, resourceType }: Mug['variantRef'], attributeDefinitionId?: string) =>
     ({
       decision: {
         effectiveFrom,
         revision: 1,
         state: 'GRANTED',
         target: {
-          ...(field === 'VARIANT_AXIS_VALUE' ? { attributeDefinitionId: attributeId, field } : { field }),
+          ...(attributeDefinitionId === undefined
+            ? { field: 'VARIANT_IDENTITY' as const }
+            : { attributeDefinitionId, field: 'VARIANT_AXIS_VALUE' as const }),
           memberVariantId: resourceId,
           resourceId,
           resourceType,
           scope: 'B2C_GUEST_DISCOVERY',
           tenantId,
         },
-        use: field === 'VARIANT_IDENTITY' ? 'DISPLAY' : 'FACET',
+        use: attributeDefinitionId === undefined ? 'DISPLAY' : 'FACET',
       },
       evidenceRefs,
       expectedRevision: 0,
       kind: 'FIELD_GRANT',
     }) as const;
   const changes = [
-    grant(blue, 'VARIANT_IDENTITY'),
-    grant(red, 'VARIANT_AXIS_VALUE'),
-    grant(blue, 'VARIANT_AXIS_VALUE'),
+    grant(blue),
+    grant(red, attributeId),
+    grant(blue, attributeId),
+    grant(red, sizeAttributeId),
+    grant(blue, sizeAttributeId),
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
     executeGovernDiscoveryAuthorityWithAuthorization({ changes, reason }, ...args),
@@ -868,11 +897,14 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   }
   return {
     attributeId,
-    blueId: blueValue.valueRef.resourceId,
+    blueId: color.values[1].valueRef.resourceId,
     blueVariantId: blue.resourceId,
+    largeId: size.values[1].valueRef.resourceId,
     productId: productRef.resourceId,
-    redId: redValue.valueRef.resourceId,
+    redId: color.values[0].valueRef.resourceId,
     redVariantId: red.resourceId,
+    sizeAttributeId,
+    smallId: size.values[0].valueRef.resourceId,
   };
 });
 
@@ -952,7 +984,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   let axis: DiscoveryAxis | undefined;
   const dualVariantId = dual.variantRef.resourceId;
   for (const [index, product] of products.entries()) {
-    const draft = index === 0 ? yield* typeMug(act, product, definitionRef, generation, 'PRODUCT') : product;
+    const draft = index === 0 ? yield* typeMug(act, product, [definitionRef], generation, 'PRODUCT') : product;
     const englishTitle = discoveryEnglish.products[index];
     if (englishTitle === undefined) {
       return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));

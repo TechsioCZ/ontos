@@ -22,6 +22,12 @@ import {
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
+const axesAction = 'govern-variant-axes';
+const controlledResource = 'controlled-attribute-value';
+const createTypeAction = 'create-product-type';
+const assignTypeAction = 'set-product-type';
+const definitionAction = 'create-attribute-definition';
+const createValueAction = 'create-controlled-attribute-value';
 const updateAction = 'update-product';
 const gtinAction = 'confirm-gtin';
 const confirmAction = 'confirm-variant-combination';
@@ -109,7 +115,7 @@ const changes = [
 const partial = (at: number) => ({ at, reply: Response.json({ changes: changes.slice(1) }) });
 const activation = (item: typeof permitted) =>
   [
-    ['govern-variant-axes', item.axes],
+    [axesAction, item.axes],
     [confirmAction, item.confirmed],
     [localizeAction, { changed: true, revision: 1 }],
     [localizeAction, { changed: true, revision: 1 }],
@@ -133,7 +139,6 @@ interface Override {
   readonly at: number;
   readonly reply: Response;
 }
-const proposal = (bodies: readonly Schema.Json[]) => Schema.decodeUnknownSync(CreateVariantPayloadSchema)(bodies[45]);
 type DynamicReceipt = (bodies: readonly Schema.Json[]) => Schema.Json;
 const exerciseSeed = <A,>(
   run: (access: Parameters<typeof seedDiscoveryCatalog>[0]) => Effect.Effect<A, Error>,
@@ -624,16 +629,17 @@ describe('Guest Czech result limit', () => {
   const last = mug(discoveryLimitCorpus.products[5], fixtureId(10), fixtureId(11));
   const glaze = ref(definitionResource, fixtureId(90));
   const glazeType = ref(typeResource, fixtureId(91));
-  const red = ref('controlled-attribute-value', fixtureId(92));
-  const blue = ref('controlled-attribute-value', fixtureId(93));
-  const blueMember = (bodies: readonly Schema.Json[]) => {
-    const { variantRef } = proposal(bodies);
-    return { ...last.confirmed.variant, variantId: variantRef.resourceId, variantRef };
-  };
-  const replies = [
+  const red = ref(controlledResource, fixtureId(92));
+  const blue = ref(controlledResource, fixtureId(93));
+  const size = ref(definitionResource, fixtureId(96));
+  const small = ref(controlledResource, fixtureId(97));
+  const large = ref(controlledResource, fixtureId(98));
+  const definitions = [glaze, size];
+  const axisChanges = [...changes, { id: fixtureId(99), kind: 'FIELD_GRANT', revision: 1 }];
+  const beforeVariant = [
     ...products.map(({ created }) => [createProductAction, created] as const),
-    ['create-product-type', { productTypeRef, revision: 1 }] as const,
-    ['set-product-type', assigned] as const,
+    [createTypeAction, { productTypeRef, revision: 1 }] as const,
+    [assignTypeAction, assigned] as const,
     ['govern-product-attribute-applicability', applicability] as const,
     ['set-product-attribute-values', values] as const,
     ...products
@@ -649,11 +655,26 @@ describe('Guest Czech result limit', () => {
     [gtinAction, { revision: 1 }] as const,
     [authorityAction, { changes }] as const,
     ...([
-      ['create-attribute-definition', { attributeDefinitionRef: glaze, revision: 1 }],
-      ['create-controlled-attribute-value', { controlledValueRef: red, revision: 1 }],
-      ['create-controlled-attribute-value', { controlledValueRef: blue, revision: 1 }],
-      ['create-product-type', { productTypeRef: glazeType, revision: 1 }],
-      ['set-product-type', { ...assigned, currentProductTypeRef: glazeType, productRef: last.productRef }],
+      [definitionAction, { attributeDefinitionRef: glaze, revision: 1 }],
+      [createValueAction, { controlledValueRef: red, revision: 1 }],
+      [createValueAction, { controlledValueRef: blue, revision: 1 }],
+      [definitionAction, { attributeDefinitionRef: size, revision: 1 }],
+      [createValueAction, { controlledValueRef: small, revision: 1 }],
+      [createValueAction, { controlledValueRef: large, revision: 1 }],
+      [createTypeAction, { productTypeRef: glazeType, revision: 1 }],
+      [assignTypeAction, { ...assigned, currentProductTypeRef: glazeType, productRef: last.productRef }],
+    ] as const),
+  ];
+  const variantAt = beforeVariant.length;
+  const proposal = (bodies: readonly Schema.Json[]): typeof CreateVariantPayloadSchema.Type =>
+    Schema.decodeUnknownSync(CreateVariantPayloadSchema)(bodies[variantAt]);
+  const blueMember = (bodies: readonly Schema.Json[]) => {
+    const { variantRef } = proposal(bodies);
+    return { ...last.confirmed.variant, variantId: variantRef.resourceId, variantRef };
+  };
+  const replies = [
+    ...beforeVariant,
+    ...([
       [
         'create-variant',
         (bodies: readonly Schema.Json[]) => ({
@@ -661,19 +682,24 @@ describe('Guest Czech result limit', () => {
           variant: { ...blueMember(bodies), lifecycle: 'WORK_IN_PROGRESS' },
         }),
       ],
-      [
-        'govern-product-attribute-applicability',
-        {
-          attributeDefinitionRef: glaze,
-          productLevel: false,
-          productRef: last.productRef,
-          revision: 1,
-          variantLevel: true,
-        },
-      ],
-      ['set-variant-attribute-override', { ...values, attributeValueSetId: fixtureId(94) }],
-      ['set-variant-attribute-override', { ...values, attributeValueSetId: fixtureId(95) }],
-      ['govern-variant-axes', last.axes],
+      ...definitions.map(
+        (definition) =>
+          [
+            'govern-product-attribute-applicability',
+            {
+              attributeDefinitionRef: definition,
+              productLevel: false,
+              productRef: last.productRef,
+              revision: 1,
+              variantLevel: true,
+            },
+          ] as const,
+      ),
+      ...[94, 100, 95, 101].map(
+        (id) => ['set-variant-attribute-override', { ...values, attributeValueSetId: fixtureId(id) }] as const,
+      ),
+      [axesAction, last.axes],
+      ['govern-variant-allowed-values', { allowanceRevision: 1, changed: true, productRef: last.productRef }],
       ['govern-variant-allowed-values', { allowanceRevision: 1, changed: true, productRef: last.productRef }],
       [confirmAction, last.confirmed],
       [
@@ -695,9 +721,14 @@ describe('Guest Czech result limit', () => {
       ],
       [assignSkuAction, { revision: 1 }],
       [authorityAction, { changes }],
-      [authorityAction, { changes: changes.slice(0, 3) }],
+      [authorityAction, { changes: axisChanges }],
     ] as const),
   ];
+  const lastAction = (name: string): number => replies.findLastIndex(([action]) => action === name);
+  const sizeAt = lastAction(definitionAction);
+  const axesAt = lastAction(axesAction);
+  const overrideAt = replies.findIndex(([action]) => action === 'set-variant-attribute-override');
+  const blueAt = lastAction(confirmAction);
 
   it.effect('keeps the private and dual controls and grants only red a SKU on the sixth Product', () =>
     Effect.gen(function* seedLimit() {
@@ -714,9 +745,12 @@ describe('Guest Czech result limit', () => {
           attributeId: glaze.resourceId,
           blueId: blue.resourceId,
           blueVariantId: variantRef.resourceId,
+          largeId: large.resourceId,
           productId: last.productRef.resourceId,
           redId: red.resourceId,
           redVariantId: last.variantRef.resourceId,
+          sizeAttributeId: size.resourceId,
+          smallId: small.resourceId,
         },
         dualVariantId,
         gtinVariantId,
@@ -741,45 +775,92 @@ describe('Guest Czech result limit', () => {
         target: { kind: 'VARIANT', tenantId, variantId: gtinVariantId },
       });
       expect(bodies[39]).toStrictEqual(variantGrants(gtinVariantId, effectiveAt, 'GTIN'));
-      expect(bodies[40]).toMatchObject({ controlledValueKind: 'COLOR', levels: ['VARIANT'], valueKind: 'CONTROLLED' });
-      expect(bodies[44]).toMatchObject({
+      expect(bodies[sizeAt - 3]).toMatchObject({
+        controlledValueKind: 'COLOR',
+        levels: ['VARIANT'],
+        valueKind: 'CONTROLLED',
+      });
+      expect(bodies[sizeAt]).toMatchObject({
+        controlledValueKind: 'SIZE',
+        label: 'Velikost',
+        levels: ['VARIANT'],
+        multiplicity: 'SINGLE',
+        valueKind: 'CONTROLLED',
+      });
+      for (const [index, label] of ['Malá', 'Velká'].entries()) {
+        const body = bodies[sizeAt + 1 + index];
+        expect(body).toMatchObject({ attributeDefinitionRef: size, label, specialization: 'SIZE' });
+        expect(body).not.toHaveProperty('color');
+      }
+      expect(bodies[lastAction(createTypeAction)]).toMatchObject({
+        rules: definitions.map((definition) => ({
+          attributeDefinitionRef: definition,
+          level: 'VARIANT',
+          required: true,
+        })),
+      });
+      expect(bodies[lastAction(assignTypeAction)]).toMatchObject({
         expectedProductRevision: 1,
         impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
         nextProductTypeRef: glazeType,
         productRef: last.productRef,
       });
-      expect(bodies[45]).toMatchObject({
+      expect(bodies[variantAt]).toMatchObject({
         classification: { kind: 'NEW_REALIZATION', newVariantRef: variantRef },
         expectedProductRevision: 2,
         productRef: last.productRef,
       });
-      const controlled = [red, blue].map((valueRef) => ({ kind: 'CONTROLLED', valueRef }));
-      expect(bodies[49]).toMatchObject({
-        axes: [{ attributeDefinitionRef: glaze, definitionRevision: 1, expectedAllowanceRevision: 0 }],
+      expect(bodies[axesAt]).toMatchObject({
+        axes: definitions.map((definition) => ({
+          attributeDefinitionRef: definition,
+          definitionRevision: 1,
+          expectedAllowanceRevision: 0,
+        })),
         classification: { kind: 'AXIS_ADDITION' },
         expectedAxisRevision: 0,
       });
-      expect(bodies[50]).toMatchObject({ expectedAxisRevision: 1, values: controlled });
-      for (const [index, member] of [last.variantRef, variantRef].entries()) {
-        expect(bodies[47 + index]).toMatchObject({
-          attributeDefinitionRef: glaze,
-          values: [controlled[index]],
-          variantRef: member,
+      for (const [axis, definition] of definitions.entries()) {
+        expect(bodies[variantAt + 1 + axis]).toMatchObject({
+          attributeDefinitionRef: definition,
+          productLevel: false,
+          productRef: last.productRef,
+          variantLevel: true,
         });
-        expect(bodies[51 + index]).toMatchObject({
+        const controlled = (axis === 0 ? [red, blue] : [small, large]).map((valueRef) => ({
+          kind: 'CONTROLLED',
+          valueRef,
+        }));
+        expect(bodies[axesAt + 1 + axis]).toMatchObject({
+          attributeDefinitionRef: definition,
+          expectedAxisRevision: 1,
+          values: controlled,
+        });
+        for (const [index, member] of [last.variantRef, variantRef].entries()) {
+          expect(bodies[overrideAt + index * definitions.length + axis]).toMatchObject({
+            attributeDefinitionRef: definition,
+            values: [controlled[index]],
+            variantRef: member,
+          });
+        }
+      }
+      for (const [index, member] of [last.variantRef, variantRef].entries()) {
+        expect(bodies[blueAt - 1 + index]).toMatchObject({
           expectedAxisRevision: 1,
           expectedVariantRevision: 1,
           variantRef: member,
         });
       }
-      expect(bodies[56]).toMatchObject({ code: 'GLAZE-RED-671', target: { variantId: last.variantRef.resourceId } });
-      expect(bodies[57]).toStrictEqual(
+      expect(bodies[lastAction(assignSkuAction)]).toMatchObject({
+        code: 'GLAZE-RED-671',
+        target: { variantId: last.variantRef.resourceId },
+      });
+      expect(bodies.at(-2)).toStrictEqual(
         variantGrants(last.variantRef.resourceId, DateTime.formatIso(yield* DateTime.now)),
       );
-      const facet = (resourceId: string) => ({
+      const facet = (resourceId: string, attributeDefinitionId: string) => ({
         decision: {
           target: {
-            attributeDefinitionId: glaze.resourceId,
+            attributeDefinitionId,
             field: 'VARIANT_AXIS_VALUE',
             memberVariantId: resourceId,
             resourceId,
@@ -789,7 +870,7 @@ describe('Guest Czech result limit', () => {
           use: 'FACET',
         },
       });
-      expect(bodies[58]).toMatchObject({
+      expect(bodies.at(-1)).toMatchObject({
         changes: [
           {
             decision: {
@@ -801,8 +882,10 @@ describe('Guest Czech result limit', () => {
               use: 'DISPLAY',
             },
           },
-          facet(last.variantRef.resourceId),
-          facet(variantRef.resourceId),
+          ...definitions.flatMap(({ resourceId }) => [
+            facet(last.variantRef.resourceId, resourceId),
+            facet(variantRef.resourceId, resourceId),
+          ]),
         ],
       });
       const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
@@ -830,10 +913,15 @@ describe('Guest Czech result limit', () => {
         target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
       });
       expect(calls[15]?.headers.get('authorization')).toBe('Bearer catalog-tenant-16');
+      const updates = replies.flatMap(([action], at) => (action === updateAction ? [at] : []));
+      expect(updates).toHaveLength(products.length);
       for (const [index, { name, productRef: currentRef }] of products.entries()) {
         expect(calls[index]?.body).toMatchObject({ classification: { kind: 'INDEPENDENT_PRODUCT' }, name });
-        const start = index === 5 ? 51 : products.length + 4 + index * 5 + Number(index > 0) + 2 * Number(index > 1);
-        expect(calls[start + 2]?.body).toStrictEqual({
+        const updateAt = updates[index];
+        if (updateAt === undefined) {
+          throw new Error(`Missing activation for ${name}`);
+        }
+        expect(calls[updateAt - 2]?.body).toStrictEqual({
           evidenceRefs,
           expectedRevision: 0,
           facts:
@@ -844,7 +932,7 @@ describe('Guest Czech result limit', () => {
           productRef: currentRef,
           reason,
         });
-        expect(calls[start + 3]?.body).toStrictEqual({
+        expect(calls[updateAt - 1]?.body).toStrictEqual({
           evidenceRefs,
           expectedRevision: 0,
           facts: { name: discoveryEnglish.products[index] },
@@ -852,7 +940,7 @@ describe('Guest Czech result limit', () => {
           productRef: currentRef,
           reason,
         });
-        expect(calls[start + 4]?.body).toMatchObject({
+        expect(calls[updateAt]?.body).toMatchObject({
           expectedRevision: index === 0 || index === 5 ? 2 : 1,
           productRef: currentRef,
           targetLifecycle: 'ACTIVE',
@@ -868,25 +956,47 @@ describe('Guest Czech result limit', () => {
   it.effect('rejects a matching blue identity attested with unrelated evidence', () =>
     Effect.gen(function* wrongEvidence() {
       const { calls, seed } = exerciseSeed(seedLimits, [
-        ...replies.slice(0, 45),
+        ...replies.slice(0, variantAt),
         ['create-variant', wrongBlueEvidence],
       ]);
       expect((yield* Effect.flip(seed)).message).toBe(
         'Discovery fixture catalog-create-variant: unexpected owner receipt',
       );
-      expect(calls).toHaveLength(46);
+      expect(calls).toHaveLength(variantAt + 1);
     }),
   );
 
   for (const [label, at, body] of [
-    ['duplicate color', 42, { controlledValueRef: red, revision: 1 }],
-    ['unconfirmed blue proposal', 45, { variant: last.created.product.variants[0] }],
-    ['repeated override', 48, { ...values, attributeValueSetId: fixtureId(94) }],
-    ['stale axis', 49, { ...last.axes, axisRevision: 2 }],
-    ['foreign allowance', 50, { allowanceRevision: 1, changed: true, productRef }],
-    ['wrong blue confirmation', 52, last.confirmed],
-    ['missing active blue', 55, { changed: true, product: { ...last.active.product, revision: 3 } }],
-    ['partial axis grants', 58, { changes: changes.slice(0, 2) }],
+    ['duplicate color', sizeAt - 1, { controlledValueRef: red, revision: 1 }],
+    ['reused size definition', sizeAt, { attributeDefinitionRef: glaze, revision: 1 }],
+    ['stale size definition', sizeAt, { attributeDefinitionRef: size, revision: 2 }],
+    ['color reused as small', sizeAt + 1, { controlledValueRef: red, revision: 1 }],
+    ['duplicate size', sizeAt + 2, { controlledValueRef: small, revision: 1 }],
+    ['unconfirmed blue proposal', variantAt, { variant: last.created.product.variants[0] }],
+    [
+      'size applicability for color',
+      overrideAt - 1,
+      {
+        ...applicability,
+        attributeDefinitionRef: glaze,
+        productLevel: false,
+        productRef: last.productRef,
+        variantLevel: true,
+      },
+    ],
+    ['repeated override', overrideAt + 2, { ...values, attributeValueSetId: fixtureId(94) }],
+    ['repeated size override', overrideAt + 3, { ...values, attributeValueSetId: fixtureId(100) }],
+    ['stale axis', axesAt, { ...last.axes, axisRevision: 2 }],
+    ['foreign allowance', axesAt + 1, { allowanceRevision: 1, changed: true, productRef }],
+    ['stale size allowance', axesAt + 2, { allowanceRevision: 2, changed: true, productRef: last.productRef }],
+    ['wrong blue confirmation', blueAt, last.confirmed],
+    [
+      'missing active blue',
+      lastAction(updateAction),
+      { changed: true, product: { ...last.active.product, revision: 3 } },
+    ],
+    ['partial axis grants', lastAction(authorityAction), { changes }],
+    ['duplicate size grant', lastAction(authorityAction), { changes: [...changes, changes[3]] }],
     ['noninitial English title revision', 13, { changed: true, revision: 2 }],
     ['foreign type', 6, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
     ['stale assignment', 7, { ...assigned, revision: 1 }],
@@ -1275,17 +1385,16 @@ describe('Guest Czech categories', () => {
 });
 
 describe('Private Product Attribute Definition', () => {
-  const action = 'create-attribute-definition';
   const definition = ref(definitionResource, fixtureId(80));
   const exerciseDefinition = (attributeDefinitionRef = definition, revision = 1) =>
-    exerciseSeed(seedDiscoveryPrivateDefinition, [[action, { attributeDefinitionRef, revision }]]);
+    exerciseSeed(seedDiscoveryPrivateDefinition, [[definitionAction, { attributeDefinitionRef, revision }]]);
 
   it.effect('returns only the owner ref without assigning a value or granting discovery rights', () =>
     Effect.gen(function* seedDefinition() {
       const { calls, seed } = exerciseDefinition();
       expect(yield* seed).toStrictEqual(definition);
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url.split('/').at(-1)).toBe(action);
+      expect(calls[0]?.url.split('/').at(-1)).toBe(definitionAction);
       expect(calls[0]?.headers.get('authorization')).toBe('Bearer catalog-tenant-1');
       expect(calls[0]?.body).toStrictEqual({
         label: 'Interníkartonáž',
@@ -1307,7 +1416,7 @@ describe('Private Product Attribute Definition', () => {
     it.effect(`rejects ${label}`, () =>
       Effect.gen(function* rejectDefinition() {
         const { calls, seed } = exerciseDefinition(resource, revision);
-        expect((yield* Effect.flip(seed)).message).toContain(action);
+        expect((yield* Effect.flip(seed)).message).toContain(definitionAction);
         expect(calls).toHaveLength(1);
       }),
     );

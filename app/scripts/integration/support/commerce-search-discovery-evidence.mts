@@ -365,7 +365,7 @@ const setProducts = discoveryLimitCorpus.products.map((_, index) => `setProduct$
 const czechLabels = ['setProduct4', 'czechRule'];
 const englishLabels = ['setProduct4', 'setProduct5', 'permitted', 'englishRule'];
 const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>([
-  ['compatibility', ['setProduct6', ...colorControls]],
+  ['compatibility', ['setProduct6', ...colorControls, 'sizeAxis', 'smallValue', 'largeValue']],
   ['czechLexical', czechLabels],
   ['czechSlots', czechLabels],
   ['dualMatch', ['setProduct2', 'setVariant2', 'dualSku']],
@@ -708,8 +708,8 @@ const verifyConfiguredAnswers = Effect.fnUntraced(function* verifyConfiguredAnsw
       return yield* rejected();
     }
     if (input.scenario === 'compatibility') {
-      // Blue browse, matching red SKU and split red/blue witnesses on both sides of the activation.
-      return { caseCount: 6, observations: { httpStatus: 200 } };
+      // Three SKU/browse controls and five color/size facet queries under each policy.
+      return { caseCount: 16, observations: { httpStatus: 200 } };
     }
   }
   if (input.scenario === 'localeChanged' || input.scenario === 'retry') {

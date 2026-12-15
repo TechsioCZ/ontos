@@ -4,6 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { attributeFilter, axisQuestions, matchesAxisListing } from './commerce-search-discovery-axis.mts';
+import type { AxisQuestion } from './commerce-search-discovery-axis.mts';
 import { isDiscoveryActivationFor } from './commerce-search-discovery-configuration.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import {
@@ -42,8 +44,16 @@ const {
   1: { exactSku, intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
 
+const facetIds = (axis: DiscoveryAxis) => [
+  axis.attributeId,
+  axis.redId,
+  axis.blueId,
+  axis.sizeAttributeId,
+  axis.smallId,
+  axis.largeId,
+];
 const validIds = ({ axis, limitProductIds }: Publication) => {
-  const ids = [...limitProductIds, axis.attributeId, axis.redId, axis.blueId, axis.redVariantId, axis.blueVariantId];
+  const ids = [...limitProductIds, ...facetIds(axis), axis.redVariantId, axis.blueVariantId];
   return (
     limitProductIds.length === discoveryLimitCorpus.products.length &&
     axis.productId === limitProductIds[5] &&
@@ -69,6 +79,7 @@ const browse = 'blue browse';
 const red = 'SKU + red';
 const blue = 'SKU + blue';
 const questions = [browse, red, blue] as const;
+const isListing = Schema.is(Schema.Literals(questions));
 type Question = (typeof questions)[number];
 const PolicySchema = Schema.Literals(['strict', 'broad']);
 type Policy = typeof PolicySchema.Type;
@@ -88,20 +99,22 @@ const ask = Effect.fnUntraced(function* ask(
   input: Input,
   correlations: Set<string>,
   policy: Policy,
-  question: Question,
+  question: Question | AxisQuestion,
 ) {
   const { axis, catalog } = input;
-  const failure = (reason: string) => new Error(`D24 compatibility ${policy} ${question}: ${reason}`);
+  const label = isListing(question) ? question : question.label;
+  const failure = (reason: string) => new Error(`D24 compatibility ${policy} ${label}: ${reason}`);
   const transport = () => failure('transport failure');
   const correlation = randomUUID();
   correlations.add(correlation);
   const bearer = Redacted.value(input.bearer);
-  const valueId = question === red ? axis.redId : axis.blueId;
-  const request = {
-    filters: { attributes: [{ attributeId: axis.attributeId, values: [{ kind: 'controlled', valueId }] }] },
-    locale: intent.languageTag,
-  };
-  const response = yield* HttpBody.json(question === browse ? request : { ...request, query: discoveryAxisSku }).pipe(
+  const attributes = isListing(question)
+    ? [attributeFilter(axis.attributeId, [question === red ? axis.redId : axis.blueId])]
+    : question.attributes;
+  const base = { filters: { attributes }, locale: intent.languageTag };
+  const listing = question === browse ? base : { ...base, query: discoveryAxisSku };
+  const request = isListing(question) ? listing : { ...base, facets: true };
+  const response = yield* HttpBody.json(request).pipe(
     Effect.flatMap((body) =>
       HttpClient.post(`${input.d24BaseUrl}/storefront/v1/product-searches`, {
         body,
@@ -126,10 +139,16 @@ const ask = Effect.fnUntraced(function* ask(
   correlations.add(received.toLowerCase());
   const body = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(transport));
   const answer = Option.getOrUndefined(decode(body));
-  if (!isDeepStrictEqual(answer, expected(axis, policy, question))) {
+  if (
+    isListing(question)
+      ? !isDeepStrictEqual(answer, expected(axis, policy, question))
+      : !matchesAxisListing(answer, question.expected)
+  ) {
     return yield* Effect.fail(failure('unexpected Product listing'));
   }
-  const fields = [body, ...Object.keys(headers), ...Object.values(headers)].map(normalize);
+  const headerFields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
+  const publicIds = new Set(isListing(question) ? [] : question.publicIds);
+  const normalizedBody = normalize(body);
   const secrets = [
     bearer,
     catalog.hidden,
@@ -138,12 +157,13 @@ const ask = Effect.fnUntraced(function* ask(
     ...Object.values(discoveryPrivateFacts),
     input.projectionRevision,
     axis.blueVariantId,
-    axis.attributeId,
-    axis.redId,
-    axis.blueId,
+    ...facetIds(axis).filter((id) => !publicIds.has(id)),
     ...(question === red ? [] : [axis.redVariantId]),
   ];
-  if (secrets.some((secret) => fields.some((field) => field.includes(normalize(secret))))) {
+  if (
+    secrets.some((secret) => normalizedBody.includes(normalize(secret))) ||
+    [...secrets, ...publicIds].some((secret) => headerFields.some((field) => field.includes(normalize(secret))))
+  ) {
     return yield* Effect.fail(failure('private data in public response'));
   }
   return yield* Effect.void;
@@ -168,7 +188,7 @@ export const startDiscoveryCompatibility = Effect.fn('Discovery.startCompatibili
   const correlations = new Set<string>();
   const observe = (policy: Policy) =>
     Effect.forEach(
-      questions,
+      [...questions, ...axisQuestions(publication.axis)],
       (question) => ask({ ...publication, bearer, d24BaseUrl }, correlations, policy, question),
       { concurrency: 1, discard: true },
     );

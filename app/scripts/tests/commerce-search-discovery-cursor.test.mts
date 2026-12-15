@@ -30,9 +30,12 @@ const axis = {
   attributeId: randomUUID(),
   blueId: randomUUID(),
   blueVariantId: randomUUID(),
+  largeId: randomUUID(),
   productId: groupFixture.limitProductIds[5],
   redId: randomUUID(),
   redVariantId: randomUUID(),
+  sizeAttributeId: randomUUID(),
+  smallId: randomUUID(),
 };
 const input = { ...groupFixture, axis, projectionRevision: randomUUID() };
 const cursor = 'v1.fixture.0123456789abcdef.Abcd-ef_gh';
@@ -94,15 +97,31 @@ const orderedPage = (offset: number) => ({
 const bucket = (valueId: string) => ({ count: 1, value: { kind: 'controlled', valueId } });
 const red = bucket(axis.redId);
 const blue = bucket(axis.blueId);
-const facets = (values: readonly Schema.JsonObject[], attributeId: string = axis.attributeId) => ({
-  items: [{ key: { attributeId, kind: 'attribute' }, kind: 'values', values }],
-  state: 'ready',
+const small = bucket(axis.smallId);
+const large = bucket(axis.largeId);
+const group = (attributeId: string, values: readonly Schema.JsonObject[]) => ({
+  key: { attributeId, kind: 'attribute' },
+  kind: 'values',
+  values,
 });
-const ready = { facets: facets([red, blue]), total: 6 };
+const color = group(axis.attributeId, [red, blue]);
+const size = group(axis.sizeAttributeId, [small, large]);
+const groups = (...items: readonly Schema.JsonObject[]) => ({ items, state: 'ready' });
+const facets = (values: readonly Schema.JsonObject[], attributeId: string = axis.attributeId) =>
+  groups(group(attributeId, values), size);
+const ready = { facets: groups(color, size), total: 6 };
 const orderedResponses = new Map<number, Schema.JsonObject>([
   [6, { ...orderedPage(0), ...ready, nextCursor: firstToken }],
-  [7, { ...orderedPage(2), ...ready, facets: facets([blue, red]), nextCursor: secondToken }],
-  [8, { ...orderedPage(4), ...ready }],
+  [
+    7,
+    {
+      ...orderedPage(2),
+      ...ready,
+      facets: groups(group(axis.sizeAttributeId, [large, small]), color),
+      nextCursor: secondToken,
+    },
+  ],
+  [8, { ...orderedPage(4), ...ready, facets: facets([blue, red]) }],
   [14, orderedPage(0)],
   [15, { ...orderedPage(0), items: orderedHits.slice(1, 2) }],
   [16, { ...orderedPage(0), items: [] }],
@@ -322,6 +341,15 @@ describe('Guest discovery cursor', () => {
   );
   it.effect.each([
     { patch: { facets: { items: [], state: 'ready' } }, step: 6 },
+    { patch: { facets: groups(color) }, step: 6 },
+    { patch: { facets: groups(size, size) }, step: 7 },
+    { patch: { facets: groups(color, size, size) }, step: 8 },
+    {
+      patch: { facets: groups(group(axis.attributeId, [red, large]), group(axis.sizeAttributeId, [small, blue])) },
+      step: 7,
+    },
+    { patch: { facets: groups(color, group(axis.sizeAttributeId, [small, small])) }, step: 8 },
+    { patch: { facets: groups(color, group(axis.sizeAttributeId, [small, { ...large, count: 2 }])) }, step: 6 },
     { patch: { facets: facets([red]) }, step: 6 },
     { patch: { facets: facets([red, blue], randomUUID()) }, step: 6 },
     { patch: { facets: facets([red, bucket(axis.blueVariantId)]) }, step: 7 },

@@ -14,9 +14,12 @@ export const axis: DiscoveryAxis = {
   attributeId: randomUUID(),
   blueId: randomUUID(),
   blueVariantId: randomUUID(),
+  largeId: randomUUID(),
   productId: groupFixture.limitProductIds[5],
   redId: randomUUID(),
   redVariantId: randomUUID(),
+  sizeAttributeId: randomUUID(),
+  smallId: randomUUID(),
 };
 const question = (valueId: string) => ({
   filters: { attributes: [{ attributeId: axis.attributeId, values: [{ kind: 'controlled', valueId }] }] },
@@ -27,7 +30,36 @@ const questions = [question(axis.blueId), { ...question(axis.redId), query }, { 
 export const browse = { matches: [], name: 'Kameninová sada červená', productId: axis.productId };
 export const broad = { ...browse, matches: [{ code: 'SKU', historical: false, kind: 'code' }] };
 export const red = { ...broad, exactTarget: { kind: 'variant', variantId: axis.redVariantId } };
-const answers = [[browse], [red], [], [browse], [red], [broad]];
+const controlled = (valueId: string) => ({ kind: 'controlled', valueId });
+const filter = (attributeId: string, ids: string[]) => ({ attributeId, values: ids.map(controlled) });
+export const group = (attributeId: string, ...ids: string[]) => ({
+  key: { attributeId, kind: 'attribute' },
+  kind: 'values',
+  values: ids.map((id) => ({ count: 1, value: controlled(id) })),
+});
+const { attributeId, blueId, largeId, redId, sizeAttributeId, smallId } = axis;
+const matrix = [
+  { colors: [redId, blueId], colorsOut: [redId, blueId], hits: [browse], sizes: [], sizesOut: [smallId, largeId] },
+  { colors: [redId], colorsOut: [redId], hits: [browse], sizes: [smallId], sizesOut: [smallId] },
+  { colors: [blueId], colorsOut: [blueId], hits: [browse], sizes: [largeId], sizesOut: [largeId] },
+  { colors: [redId], colorsOut: [blueId], hits: [], sizes: [largeId], sizesOut: [smallId] },
+  { colors: [redId, blueId], colorsOut: [blueId], hits: [browse], sizes: [largeId], sizesOut: [smallId, largeId] },
+];
+const phase = (crossVariant: (typeof broad)[]) => [
+  ...[[browse], [red], crossVariant].map((items, index) => ({ extra: {}, items, payload: questions[index] })),
+  ...matrix.map(({ colors, colorsOut, hits, sizes, sizesOut }) => ({
+    extra: {
+      facets: { items: [group(attributeId, ...colorsOut), group(sizeAttributeId, ...sizesOut)], state: 'ready' },
+    },
+    items: hits,
+    payload: {
+      facets: true,
+      filters: { attributes: [filter(attributeId, colors), ...(sizes.length ? [filter(sizeAttributeId, sizes)] : [])] },
+      locale: 'cs-CZ',
+    },
+  })),
+];
+const answers = [...phase([]), ...phase([broad])];
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 type Input = Omit<Parameters<typeof startDiscoveryCompatibility>[0], 'bearer' | 'd24BaseUrl'> & {
   readonly configurationProof: DiscoveryConfigurationProof;
@@ -54,14 +86,15 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
         Match.tag('Uint8Array', (encoded) => Effect.succeed(decode(new TextDecoder().decode(encoded.body)))),
         Match.orElse(() => Effect.die('Expected JSON compatibility question')),
       );
-      expect(payload).toStrictEqual(questions[index % 3]);
-      const items = answers[index];
-      if (items === undefined) {
+      const answer = answers[index];
+      if (answer === undefined) {
         return yield* Effect.die('Repeated compatibility question');
       }
+      expect(payload).toStrictEqual(answer.payload);
+      const { extra, items } = answer;
       const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
       const reply = change(index, {
-        body: { items, sort: 'RELEVANCE', state: 'results', total: items.length },
+        body: { ...extra, items, sort: 'RELEVANCE', state: 'results', total: items.length },
         headers,
         status: 200,
       });
@@ -78,8 +111,8 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
     bearer: groupFixture.bearer,
     d24BaseUrl: groupFixture.d24BaseUrl,
   }).pipe(provide);
-  expect(seen.size).toBe(3);
+  expect(seen.size).toBe(8);
   const proof = yield* finish(configurationProof).pipe(provide);
-  expect(seen.size).toBe(6);
+  expect(seen.size).toBe(16);
   return proof;
 });

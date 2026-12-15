@@ -4,7 +4,14 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { isDiscoveryCompatibilityProof } from '../integration/support/commerce-search-discovery-compatibility.mts';
-import { axis, broad, browse, red, runCompatibility } from './support/commerce-search-discovery-compatibility.spec.mts';
+import {
+  axis,
+  broad,
+  browse,
+  group,
+  red,
+  runCompatibility,
+} from './support/commerce-search-discovery-compatibility.spec.mts';
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
@@ -30,7 +37,7 @@ const reject = (input: Parameters<typeof runCompatibility>[0], at: number, chang
   });
 
 describe('D24 variant compatibility across policy activation', () => {
-  it.effect('binds both three-question stages to the same catalog, projection, receipts and axis', () =>
+  it.effect('binds both eight-question stages to the same catalog, projection, receipts and axis', () =>
     Effect.gen(function* binding() {
       const input = yield* fixture;
       const other = yield* fixture;
@@ -68,6 +75,8 @@ describe('D24 variant compatibility across policy activation', () => {
       const input = yield* fixture;
       for (const patch of [
         { blueId: axis.redId },
+        { smallId: axis.largeId },
+        { sizeAttributeId: axis.attributeId },
         { redVariantId: axis.blueVariantId },
         { productId: limitProductIds[0] },
       ]) {
@@ -86,26 +95,98 @@ describe('D24 variant compatibility across policy activation', () => {
       const historical = [{ code: 'SKU', historical: true, kind: 'code' }];
       for (const [at, items] of [
         [0, [broad]],
-        [3, [{ ...browse, exactTarget: red.exactTarget }]],
+        [8, [{ ...browse, exactTarget: red.exactTarget }]],
         [0, [{ ...browse, name: 'Kameninová sada modrá' }]],
-        [3, [{ ...browse, productId: limitProductIds[1] }]],
+        [8, [{ ...browse, productId: limitProductIds[1] }]],
         [1, [broad]],
-        [4, [wrongTarget]],
+        [9, [wrongTarget]],
         [1, [{ ...red, matches: historical }]],
         [2, [broad]],
         [2, [red]],
-        [5, []],
-        [5, [red]],
-        [5, [wrongTarget]],
-        [5, [browse]],
-        [5, [{ ...broad, matches: historical }]],
-        [5, [broad, broad]],
-        [4, [red, wrongTarget]],
+        [10, []],
+        [10, [red]],
+        [10, [wrongTarget]],
+        [10, [browse]],
+        [10, [{ ...broad, matches: historical }]],
+        [10, [broad, broad]],
+        [9, [red, wrongTarget]],
       ] as const) {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items, total: items.length } }));
       }
-      for (const at of [0, 1, 2, 3, 4, 5]) {
+      for (const at of Array.from({ length: 16 }, (_, index) => index)) {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, total: 2 } }));
+      }
+    }),
+  );
+  it.effect('requires positive prospective counts even when no single variant satisfies red and large', () =>
+    Effect.gen(function* prospective() {
+      const input = yield* fixture;
+      const blue = group(axis.attributeId, axis.blueId);
+      const small = group(axis.sizeAttributeId, axis.smallId);
+      for (const at of [6, 14]) {
+        yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items: [browse], total: 1 } }));
+        yield* reject(input, at, (reply) => ({
+          ...reply,
+          body: { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
+        }));
+        for (const field of ['sort', 'state', 'variantId']) {
+          yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, [field]: axis.blueVariantId } }));
+        }
+        yield* reject(input, at, (reply) => ({
+          ...reply,
+          body: { ...reply.body, facets: { items: [blue, small], state: 'disabled' } },
+        }));
+        for (const items of [
+          [],
+          [blue],
+          [small],
+          [blue, blue, small],
+          [blue, small, group(randomUUID(), randomUUID())],
+          [group(axis.attributeId, axis.blueId, axis.blueId), small],
+          [blue, group(axis.sizeAttributeId, axis.smallId, axis.largeId)],
+          [group(axis.attributeId, axis.redId), small],
+          [blue, group(axis.sizeAttributeId, axis.largeId)],
+          [blue, { ...small, values: small.values.map(({ value }) => ({ value })) }],
+          ...[0, 2].map((count) => [{ ...blue, values: blue.values.map((bucket) => ({ ...bucket, count })) }, small]),
+          [blue, { ...small, variantId: axis.redVariantId }],
+          [blue, { ...small, values: small.values.map((bucket) => ({ ...bucket, productId: catalog.hidden })) }],
+        ]) {
+          yield* reject(input, at, (reply) => ({
+            ...reply,
+            body: { ...reply.body, facets: { items, state: 'ready' } },
+          }));
+        }
+      }
+    }),
+  );
+  it.effect('accepts reordered groups and buckets but not extra identities or match evidence', () =>
+    Effect.gen(function* permutations() {
+      const input = yield* fixture;
+      yield* runCompatibility(input, (index, reply) =>
+        index % 8 === 3
+          ? {
+              ...reply,
+              body: {
+                ...reply.body,
+                facets: {
+                  items: [
+                    group(axis.sizeAttributeId, axis.largeId, axis.smallId),
+                    group(axis.attributeId, axis.blueId, axis.redId),
+                  ],
+                  state: 'ready',
+                },
+              },
+            }
+          : reply,
+      );
+      for (const at of [3, 4, 5, 7, 11, 12, 13, 15]) {
+        for (const item of [
+          broad,
+          { ...browse, exactTarget: red.exactTarget },
+          { ...browse, variantId: axis.blueVariantId },
+        ]) {
+          yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items: [item] } }));
+        }
       }
     }),
   );
@@ -120,7 +201,7 @@ describe('D24 variant compatibility across policy activation', () => {
         ['x-debug', catalog.hiddenVariant],
         ['x-debug', token],
       ] as const) {
-        yield* reject(input, 4, (reply) => {
+        yield* reject(input, 9, (reply) => {
           reply.headers.set(name, value);
           return reply;
         });
@@ -128,13 +209,13 @@ describe('D24 variant compatibility across policy activation', () => {
       const repeated = randomUUID();
       yield* Effect.flip(
         runCompatibility(input, (index, reply) => {
-          if (index === 0 || index === 3) {
+          if (index === 0 || index === 8) {
             reply.headers.set('x-correlation-id', repeated);
           }
           return reply;
         }),
       );
-      for (const at of [2, 5]) {
+      for (const at of [2, 10]) {
         const issue = yield* reject(input, at, (reply) => ({
           ...reply,
           body: { detail: catalog.hidden, token },

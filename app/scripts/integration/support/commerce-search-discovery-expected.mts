@@ -5,9 +5,12 @@ export interface DiscoveryAxis {
   readonly attributeId: string;
   readonly blueId: string;
   readonly blueVariantId: string;
+  readonly largeId: string;
   readonly productId: string;
   readonly redId: string;
   readonly redVariantId: string;
+  readonly sizeAttributeId: string;
+  readonly smallId: string;
 }
 export const discoveryAxisSku = 'GLAZE-RED-671';
 export const discoveryVariantGtin = '5901234123457';

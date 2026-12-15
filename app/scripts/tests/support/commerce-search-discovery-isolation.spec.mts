@@ -45,6 +45,11 @@ const healthyOrder = {
         kind: 'values',
         values: [axis.redId, axis.blueId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } })),
       },
+      {
+        key: { attributeId: axis.sizeAttributeId, kind: 'attribute' },
+        kind: 'values',
+        values: [axis.smallId, axis.largeId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } })),
+      },
     ],
     state: 'ready',
   },

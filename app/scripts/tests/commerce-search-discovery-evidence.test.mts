@@ -510,7 +510,7 @@ describe('H1–H5 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('requires the split Variant witnesses on both sides of that same policy activation', () =>
+  it.effect('requires split SKU witnesses and coherent two-axis facets on both sides of the same activation', () =>
     Effect.gen(function* compatibility() {
       const basis = yield* input();
       const host = {
@@ -526,11 +526,25 @@ describe('H1–H5 native D24 scenario evidence', () => {
         compatibilityScenarioKey,
       ]);
       expect(row).toMatchObject({
-        caseCount: 6,
+        caseCount: 16,
         fixtureId: structuredCorrectness,
         observedSafeFields: { httpStatus: 200 },
         projectionRevision: host.projectionRevision,
       });
+      expect(row.observedSafeFields.fixtureRecordRefs).toEqual(
+        [
+          'setProduct6',
+          'redVariant',
+          'blueVariant',
+          'colorAxis',
+          'redValue',
+          'blueValue',
+          'redSku',
+          'sizeAxis',
+          'smallValue',
+          'largeValue',
+        ].map((label) => `fixture:guest-czech-mug:1:${label}`),
+      );
       expect(row.configRevision).not.toBe(host.composition.revision);
       expect(row.observedSafeFields.total).toBeUndefined();
       const other = yield* observations(basis);
@@ -538,6 +552,8 @@ describe('H1–H5 native D24 scenario evidence', () => {
         { compatibilityProof: { ...host.compatibilityProof } },
         { compatibilityProof: other.compatibilityProof },
         { axis: { ...axis, blueId: axis.redId, redId: axis.blueId } },
+        { axis: { ...axis, sizeAttributeId: randomUUID() } },
+        { axis: { ...axis, largeId: axis.smallId, smallId: axis.largeId } },
         { axis: { ...axis, redVariantId: randomUUID() } },
         { limitProductIds: host.limitProductIds.toReversed() },
         { productsOnlyProof: other.productsOnlyProof },

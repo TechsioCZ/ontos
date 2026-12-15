@@ -6,6 +6,7 @@ import { HttpBody, HttpClient } from 'effect/http';
 
 import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { axisGroup, matchesAxisListing } from './commerce-search-discovery-axis.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import { isDiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
 import type { DiscoveryDetailProof } from './commerce-search-discovery-detail.mts';
@@ -208,7 +209,8 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
   const names = new Map(limitProductIds.map((id, index) => [id, products[index]]));
   if (
     axis.productId !== limitProductIds[5] ||
-    axis.redId === axis.blueId ||
+    axis.attributeId === axis.sizeAttributeId ||
+    new Set([axis.redId, axis.blueId, axis.smallId, axis.largeId]).size !== 4 ||
     names.size !== products.length ||
     limitProductIds.length !== products.length
   ) {
@@ -335,18 +337,17 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       yield* Effect.fail(failure());
     }
   });
-  const key = { attributeId: axis.attributeId, kind: 'attribute' };
-  const buckets = [axis.redId, axis.blueId].map((valueId) => ({ count: 1, value: { kind: 'controlled', valueId } }));
-  // SQL breaks count ties by value key, but the storefront contract assigns no bucket order.
-  const ready = (body: Schema.JsonObject, offset: number, nextCursor?: string) =>
-    [buckets, buckets.toReversed()].some((values) => {
-      const expected = {
-        ...listing(offset),
-        facets: { items: [{ key, kind: 'values', values }], state: 'ready' },
-        total: 6,
-      };
-      return isDeepStrictEqual(body, nextCursor === undefined ? expected : { ...expected, nextCursor });
-    });
+  const facets = {
+    items: [
+      axisGroup(axis.attributeId, [axis.redId, axis.blueId]),
+      axisGroup(axis.sizeAttributeId, [axis.smallId, axis.largeId]),
+    ],
+    state: 'ready',
+  };
+  const ready = (body: Schema.JsonObject, offset: number, nextCursor?: string) => {
+    const expected = { ...listing(offset), facets, total: products.length };
+    return matchesAxisListing(body, nextCursor === undefined ? expected : { ...expected, nextCursor });
+  };
   const startOrder = Effect.gen(function* startOrder() {
     const advance = Effect.fnUntraced(function* advance(offset: number, cursor?: string) {
       const body = yield* ask(query, 200, cursor, ordered);
