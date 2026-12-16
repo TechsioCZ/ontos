@@ -1460,11 +1460,16 @@ revision against the same purchase, destination and applicable terms. A material
 a price change in either direction, requires renewed confirmation or selection. Expired evidence
 cannot establish unchanged terms. **Accepted** terms survive later changes.
 
-**Shipping Tariff** — Merchant-approved fixed price or weight schedule for a **Delivery Method**,
-destination country and applicable B2B or B2C Channel in the selling scope. Tariff weight uses
-the shipping weight and quantity of each selection in compatible units, without an extra
-packaging allowance. It establishes neither
-the packed dimensions nor the actual parcel weight required by a **Carrier Service**.
+**Shipping Tariff** — Merchant-approved fixed price or price per applicable weight band for a
+**Delivery Method** and destination country in the selling scope. The shared tariff is the
+default. A manually configured B2B tariff takes precedence for matching purchases in the
+**B2B Channel**. It cannot authorize an ineligible service.
+
+For a carrier's weight-based method, the **Carrier Service** determines the applicable band,
+including its exact boundaries, and service eligibility. The merchant sets the customer price
+for that band. Tariff weight is the sum of each selection's shipping weight times the requested
+quantity in compatible units, without an extra packaging allowance. It does not establish
+the packed dimensions or actual parcel weight required by the service.
 
 **Carrier Cost** — Merchant expense for a **Carrier Service**, separate from the customer price.
 
