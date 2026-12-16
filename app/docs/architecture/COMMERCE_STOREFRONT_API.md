@@ -122,11 +122,11 @@ the headers would answer a request the edge accepts today as another problem. Th
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
 (optional) on all 56 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
-`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 25 changes
+`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. The two documentation routes are tokenless and not operations of the document. Eight changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
 `.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
-`customer-enrollments.start` and `guest-sessions.issue`; `storefront-rest-conventions.test.ts` lists them, so a ninth
+`customer-enrollments.start`; `storefront-rest-conventions.test.ts` lists them, so an eighth
 fails there. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
@@ -415,7 +415,7 @@ refuses it and answers as it does when none is presented. A customer route refus
    ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)). The server guard
    answers an `OPTIONS` preflight of a published path itself, for any well-formed origin.
 6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`:
-   `POST /storefront/v1/customer-enrollments` and `POST /storefront/v1/guest-sessions`) does not verify it, and only the
+   `POST /storefront/v1/customer-enrollments`) does not verify it, and only the
    enrollment of an existing account hands it to the realm; a change of either kind needs `Idempotency-Key`.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
@@ -966,13 +966,8 @@ stay unpublished.
 Decided by the implementing agent under owner delegation, not approved by a Product Owner
 ([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
 
-- `POST guest-sessions` (`guest-sessions.issue`, `B2C`, `Idempotency-Key`) runs Customer Context's
-  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
-  `issuedAt`, `expiresAt` and `channel`. It names no person and opens no Account.
-- All visitors of a storefront share its key namespace and the request has no body, so a reused key answers the
-  earlier session, even an expired or revoked one. Send a fresh random `Idempotency-Key` for each visitor and each new
-  session, and repeat it only to retry that one request.
-- Both are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
+- Customer Context owns session issuance. The Storefront API only accepts existing references.
+- Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
   listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
 - The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability; no
   other route reads it, the Market list included. The

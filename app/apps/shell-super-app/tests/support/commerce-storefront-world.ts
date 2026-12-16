@@ -1555,6 +1555,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     snapshot,
     sql,
     storefront,
+    storefrontAppId,
     storefrontCall,
     tenantA,
     unregistered,

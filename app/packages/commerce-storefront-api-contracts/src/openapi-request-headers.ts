@@ -92,7 +92,7 @@ const headerDescriptions = new Map(
     [storefrontHeaderNames.customerSession]:
       'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged.',
     [storefrontHeaderNames.guestSession]:
-      'The Guest session of this anonymous visitor, the `guestSessionRef` the Guest session route answered. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`.',
+      'The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`.',
     [storefrontHeaderNames.idempotencyKey]:
       'Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key.',
     [storefrontHeaderNames.ifMatch]:

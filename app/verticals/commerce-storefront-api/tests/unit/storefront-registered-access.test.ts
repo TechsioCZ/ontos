@@ -17,7 +17,6 @@ const sellerId = client.sellingLegalEntityId;
 const attemptId = '99999999-9999-4999-8999-999999999999';
 const czech = '11111111-1111-4111-8111-111111111111';
 const slovak = '22222222-2222-4222-8222-222222222222';
-const guestSessionRef = 'ccc:guest-session:33333333-3333-4333-8333-333333333333';
 
 const tuple = (marketId: string) => ({
   channel: 'B2C',
@@ -61,14 +60,6 @@ const owners: Owners = ({ body, pathname }) => {
     return JSON.stringify(body).includes(czech)
       ? json(200, issuedContext)
       : json(200, { outcome: 'CURRENCY_UNAVAILABLE' });
-  }
-  if (pathname.endsWith('/actions/issue-guest-session')) {
-    return json(200, {
-      expiresAt: '2026-12-11T10:00:00.000Z',
-      guestSessionRef,
-      issuedAt: '2026-12-10T10:00:00.000Z',
-      revision: 1,
-    });
   }
   return pathname.endsWith('/api/portal-auth/enrollment/start')
     ? json(200, {
@@ -145,27 +136,6 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
       ]).toStrictEqual([403, { code: 'ORIGIN_NOT_ALLOWED' }]);
       expect(answer.headers['access-control-allow-origin']).toBeUndefined();
       expect(wire.calls).toStrictEqual([]);
-    }),
-  );
-
-  it.live('holds a Guest session to the same allowlist: no owner for another origin, CORS for a listed one', () =>
-    Effect.gen(function* guestSessionOrigin() {
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
-      const issue = (origin: string) =>
-        wire.send({
-          channel: 'B2C',
-          headers: { 'idempotency-key': 'guest-1', origin },
-          method: 'POST',
-          path: '/guest-sessions',
-        });
-      const refused = yield* issue('https://evil.example');
-      expect(refused.status).toBe(403);
-      expect(refused.headers['access-control-allow-origin']).toBeUndefined();
-      expect(wire.calls).toStrictEqual([]);
-
-      const admitted = yield* issue(STOREFRONT_ORIGIN);
-      expect(admitted.status).toBe(201);
-      expect(admitted.headers['access-control-allow-origin']).toBe(STOREFRONT_ORIGIN);
     }),
   );
 
