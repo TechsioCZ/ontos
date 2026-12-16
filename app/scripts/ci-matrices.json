@@ -170,6 +170,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#15/26",
         "whole:preproposal-approval",
         "root:scripts/integration/symmy-c14-customer-assignment.test.mts",
         "./verticals/catalog#1/4",
@@ -212,7 +213,6 @@
         "./packages/core-runtime#2/4",
         "./verticals/party-registry#1/4",
         "./apps/shell-super-app#1/26",
-        "./apps/shell-super-app#2/26",
         "./verticals/symmy-integration#2/4",
         "./verticals/pricing#1/4",
         "./verticals/tax#2/4",
@@ -278,7 +278,6 @@
         "root:scripts/integration/symmy-c14-product-owner-conformance.test.mts",
         "./verticals/commerce-market-catalog#3/4",
         "./verticals/commerce-customer-context#5/56",
-        "./apps/shell-super-app#15/26",
         "./apps/shell-super-app#16/26",
         "./verticals/pricing#2/4",
         "./verticals/commerce-customer-context#23/56",
@@ -308,6 +307,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#2/26",
         "whole:organization-identity",
         "./verticals/privacy#5/8",
         "root:scripts/integration/outbox-dead-delivery-drain.test.mts",
