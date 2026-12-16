@@ -1953,10 +1953,12 @@ export const symmyJobStoreFactory = (
         input,
         template,
       );
+      // prepareAdmissionPlan already decoded the pinned JSON. Validate materialized values here:
+      // policy instants are DateTimes now, not the strings read from PostgreSQL.
       const plan =
         preparedPlan === null
           ? null
-          : yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, {
+          : yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema), {
               onExcessProperty: 'error',
             })(preparedPlan).pipe(Effect.mapError(unavailable));
       const selection = yield* authorizeNewJob(plan, input.routeKey, admissionInvocationId, beforeInsert);
