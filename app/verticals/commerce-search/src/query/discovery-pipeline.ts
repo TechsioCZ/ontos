@@ -395,9 +395,16 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
         : {
             kind: 'read',
             run: (discovery, services: DiscoveryQueryServices) =>
-              (context.servedPublication === undefined
-                ? Effect.void
-                : Ref.set(context.servedPublication, Option.some(discovery))
+              Effect.all(
+                [
+                  context.servedPublication === undefined
+                    ? Effect.void
+                    : Ref.set(context.servedPublication, Option.some(discovery)),
+                  context.servedMarket === undefined
+                    ? Effect.void
+                    : Ref.set(context.servedMarket, Option.some(discovery.guest.marketId)),
+                ],
+                { concurrency: 1, discard: true },
               ).pipe(
                 Effect.andThen(readEffectiveConfiguration(discovery, services.configuration, context.scope)),
                 Effect.map((configuration): DiscoveryQueryBinding => ({

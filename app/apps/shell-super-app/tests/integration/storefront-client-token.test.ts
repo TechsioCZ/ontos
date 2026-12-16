@@ -113,10 +113,22 @@ interface Actor {
 interface RegistryBinding {
   readonly sellingLegalEntityIds: readonly string[];
   readonly storefrontAppId: string;
+  readonly storefrontApplicationId: string;
 }
 
+/** Registry's identity of the registration each Storefront id of this suite names. */
+const registrations = new Map<string, string>();
+const registrationOf = (storefrontAppId: string): string => {
+  const registration = registrations.get(storefrontAppId) ?? globalThis.crypto.randomUUID();
+  registrations.set(storefrontAppId, registration);
+  return registration;
+};
+
 const bindingOf = (actor: Actor, storefrontAppId: string, sellingLegalEntityIds: readonly string[]) =>
-  [`${actor.tenantId}:${actor.principalId}`, { sellingLegalEntityIds, storefrontAppId }] as const;
+  [
+    `${actor.tenantId}:${actor.principalId}`,
+    { sellingLegalEntityIds, storefrontAppId, storefrontApplicationId: registrationOf(storefrontAppId) },
+  ] as const;
 
 const AssertedPrincipalSchema = Schema.Struct({ principalId: PrincipalIdSchema, tenantId: TenantIdSchema });
 
@@ -136,7 +148,7 @@ const registryStandIn = (bindings: ReadonlyMap<string, RegistryBinding>) => asyn
         revision: 1,
         sellingLegalEntityIds: bound.sellingLegalEntityIds,
         storefrontAppId: bound.storefrontAppId,
-        storefrontApplicationId: globalThis.crypto.randomUUID(),
+        storefrontApplicationId: bound.storefrontApplicationId,
       });
 };
 
@@ -665,6 +677,7 @@ const issuesBoundTokens = Effect.fn('StorefrontClientToken.issuesBoundTokens')(f
       principalId: actor.principalId,
       tenantId: actor.tenantId,
       trustedStorefrontId: storefrontAppId,
+      trustedStorefrontResourceId: registrationOf(storefrontAppId),
     });
   }
 });
@@ -808,10 +821,12 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
     principalId: world.storefrontA1.principalId,
     tenantId: world.tenantA,
     trustedStorefrontId: 'storefront-a1',
+    trustedStorefrontResourceId: registrationOf('storefront-a1'),
   });
   const tenantScoped = yield* delegatedClaims(token, 'tenant');
   expect(tenantScoped.principal.legalEntityId).toBeUndefined();
   expect(tenantScoped.principal.trustedStorefrontId).toBeUndefined();
+  expect(tenantScoped.principal.trustedStorefrontResourceId).toBeUndefined();
   const foreign = yield* delegatedClaims(yield* world.accessTokenOf(world.storefrontB));
   expect(foreign.principal).toMatchObject({
     tenantId: world.tenantB,

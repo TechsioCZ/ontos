@@ -45,9 +45,12 @@ const revokePayload = Schema.decodeSync(RevokeStorefrontClientBindingPayloadSche
 const unexpected = () => Effect.die('unexpected Storefront administration service call');
 const unavailableServices: StorefrontAdministrationService = {
   bindClient: unexpected,
+  claimHost: unexpected,
   register: unexpected,
+  releaseHost: unexpected,
   revise: unexpected,
   revokeClient: unexpected,
+  transferHost: unexpected,
 };
 
 const handlerContext = <

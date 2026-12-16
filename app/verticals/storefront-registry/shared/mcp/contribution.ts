@@ -2,6 +2,11 @@ import { defineOntosMcpContribution } from '@app/core-runtime';
 
 export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
+    'change-storefront-address': 'hidden',
+    'change-storefront-language': 'hidden',
+    // A host decides which public domain reaches which application across every Tenant; no agent tool performs it.
+    'claim-storefront-host': 'hidden',
+    'manage-storefront-reader': 'hidden',
     'register-storefront-application': {
       title: {
         cs: 'Zaregistrovat aplikaci e-shopu',
@@ -11,6 +16,7 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     // Writes Core workload bindings over the administrative database identity; a human operator runs
     // `pnpm storefront:client register|revoke` instead.
     'register-storefront-client-binding': 'hidden',
+    'release-storefront-host': 'hidden',
     'revise-storefront-application': {
       title: {
         cs: 'Upravit registraci aplikace e-shopu',
@@ -18,6 +24,7 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
       },
     },
     'revoke-storefront-client-binding': 'hidden',
+    'transfer-storefront-host': 'hidden',
   },
   approvals: false,
   description: {
@@ -36,6 +43,8 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     // Search uses this narrower list authority; the public MCP list is storefront-applications.
     'list-storefront-applications': 'hidden',
     'resolve-storefront-client-binding': 'hidden',
+    'storefront-addresses': 'hidden',
+    'storefront-application-hosts': 'hidden',
     'storefront-applications': {
       title: {
         cs: 'Registrované aplikace e-shopů',

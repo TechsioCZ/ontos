@@ -113,6 +113,9 @@ const matchesGuestScope = (
   admitted.tenantId === scope.tenantId &&
   admitted.sellingLegalEntityId === scope.legalEntityId &&
   admitted.storefrontAppId === scope.trustedStorefrontId &&
+  (scope.trustedStorefrontResourceId === undefined ||
+    admitted.materialBasis === undefined ||
+    admitted.materialBasis.storefrontApplicationId === scope.trustedStorefrontResourceId) &&
   admitted.channel === 'B2C' &&
   admitted.languageTag === Intl.getCanonicalLocales(languageTag)[0] &&
   (requestedMarketId === undefined || admitted.marketId === requestedMarketId);

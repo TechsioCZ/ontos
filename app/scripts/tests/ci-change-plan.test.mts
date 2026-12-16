@@ -64,6 +64,7 @@ const taskDirectories = (row: { readonly tasks?: readonly string[] | undefined }
 const CATALOG = '@app/catalog';
 const PRICING = '@app/pricing';
 const CATALOG_SOURCE = 'app/verticals/catalog/src/service.ts';
+const PRICING_SOURCE = 'app/verticals/pricing/src/service.ts';
 const ANOTHER_DIRECTORY = 'verticals/another';
 const CUSTOMER_CONTEXT = '@app/commerce-customer-context';
 const SHELL = '@app/shell-super-app';
@@ -142,6 +143,7 @@ it('builds every delivery unit in exactly one build shard, and names each build 
     Schema.fromJsonString(
       Schema.Struct({
         shell: Schema.Struct({ path: Schema.String }),
+        storefrontApplications: Schema.Array(Schema.Struct({ path: Schema.String })),
         verticals: Schema.Array(Schema.Struct({ path: Schema.String })),
       }),
     ),
@@ -149,7 +151,7 @@ it('builds every delivery unit in exactly one build shard, and names each build 
   const units = templates.build.flatMap(({ units: shardUnits }) => shardUnits.split(/\s+/u).filter(Boolean));
   expect(EffectArray.sort(units, Order.String)).toEqual(
     EffectArray.sort(
-      [topology.shell, ...topology.verticals].map((unit) => unit.path),
+      [topology.shell, ...topology.verticals, ...topology.storefrontApplications].map((unit) => unit.path),
       Order.String,
     ),
   );
@@ -191,6 +193,27 @@ it('keeps building every shard in an affected plan and runs only the owner rows 
     templates.integration.filter(({ suite }) => suite === 'integration').length,
   );
   expect(outputs.integrationBuild.map(({ shard }) => shard)).toEqual(ALL_SHARDS);
+});
+
+it('narrows a storefront application source to its own unit tests and never narrows an unknown app', () => {
+  const storefront = planCiChecks({
+    changedPaths: ['app/apps/storefront-reference/src/routes/page.tsx'],
+    packages: workspacePackages,
+    templates,
+  });
+  expect(storefront.mode).toBe('affected');
+  expect(storefront.affectedPackages).toEqual(['@app/storefront-reference']);
+  // The storefront project of the browser suite runs against this application, so a storefront-only change keeps it.
+  expect(storefront.integration.map(({ suite }) => suite)).toContain('browser');
+  expect(storefront.unit.flatMap(({ commands }) => selectedDirectories(commands.split('\n')[0] ?? ''))).toEqual([
+    'apps/storefront-reference',
+  ]);
+  const unregistered = planCiChecks({
+    changedPaths: ['app/apps/unregistered/src/routes/page.tsx'],
+    packages: workspacePackages,
+    templates,
+  });
+  expect(unregistered.mode).toBe('full');
 });
 
 it('preserves the authored worker budget when affected selection narrows package filters', () => {
@@ -1085,7 +1108,11 @@ it('plans with no installed dependencies using the same tested impact algorithm'
       ['affected', []],
       ['full', ['--full']],
     ] as const) {
-      for (const changed of [CATALOG_SOURCE, 'app/scripts/check.mts']) {
+      for (const [changed, selective] of [
+        [PRICING_SOURCE, 'affected'],
+        ['app/apps/storefront-reference/src/routes/page.tsx', 'affected'],
+        ['app/scripts/check.mts', 'full'],
+      ] as const) {
         writeFileSync(paths, `${changed}\0`);
         const native = plan('/bin/bash', [NO_INSTALL_PLANNER, paths], fixture, { BOOTSTRAP_MODE: bootstrapMode });
         const installed = plan(
@@ -1095,9 +1122,8 @@ it('plans with no installed dependencies using the same tested impact algorithm'
           {},
         );
         expect(native).toEqual(installed);
-        if (bootstrapMode === 'full') {
-          expect(native['mode']).toBe('full');
-        }
+        // Both planners read the real documents: one owner they cannot place turns every selection off.
+        expect(native['mode'], changed).toBe(bootstrapMode === 'affected' ? selective : 'full');
       }
     }
     const invalidModes: readonly Readonly<Record<string, string>>[] = [

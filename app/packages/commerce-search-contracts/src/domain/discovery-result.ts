@@ -2,6 +2,7 @@ import { representationResourceKey } from '@app/core-runtime/search/representati
 import { Match, Schema } from 'effect';
 
 import { CommerceSearchProductIdentitySchema } from './identity.ts';
+import { StorefrontSearchLinkSchema } from './storefront-link.ts';
 import type { CommerceSearchResultIdentity } from './identity.ts';
 import {
   MatchReasonsSchema,
@@ -50,6 +51,7 @@ export const DiscoveryProductHitSchema = Schema.Struct({
     ...fields,
     productRef: fields.productRef.check(canonicalCatalogRefCheck),
   })),
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   matchReasons: MatchReasonsSchema,
   targetHint: Schema.optionalKey(TargetHintSchema),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed()),

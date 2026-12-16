@@ -130,7 +130,9 @@ const providerIdentityEnvironment = (id: string): readonly (readonly [string, st
         ...(requestServiceHoldsModuleCredential(configuration)
           ? [[GATEWAY_MODULE_API_KEY_VARIABLE, migratorReference(configuration.moduleCredentialVariable)] as const]
           : []),
-        ...configuration.credentialVariables.map((key) => [key, migratorReference(key)] as const),
+        ...[...configuration.credentialVariables, ...(configuration.requestServiceCredentialVariables ?? [])].map(
+          (key) => [key, migratorReference(key)] as const,
+        ),
         ...configuration.operatorValues.map(({ variable }) => [variable, migratorReference(variable)] as const),
       ];
 };

@@ -15,7 +15,9 @@ catalogs:
     '@modern-js/plugin-i18n': 'npm:@bleedingdev/modern-js-plugin-i18n@3.11.3-ultramodern.18'
     '@modern-js/plugin-tanstack': 'npm:@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18'
     '@modern-js/runtime': 'npm:@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18'
+    '@modern-js/runtime-extensions': 'npm:@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18'
     '@modern-js/runtime-renderer-extensions': 'npm:@bleedingdev/modern-js-runtime-renderer-extensions@3.11.3-ultramodern.18'
+    '@modern-js/server-runtime': 'npm:@bleedingdev/modern-js-server-runtime@3.11.3-ultramodern.18'
     '@modern-js/ultramodern-app-tools': 'npm:@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18'
     '@modern-js/ultramodern-create': 'npm:@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18'
 

@@ -15,6 +15,7 @@
     "./context": "./src/context.ts",
     "./customer-enrollment-detail": "./src/customer-enrollment-detail.ts",
     "./customer-enrollments": "./src/customer-enrollments.ts",
+    "./host-bindings": "./src/host-bindings.ts",
     "./markets": "./src/markets.ts",
     "./annotations": "./src/annotations.ts",
     "./deployment": "./src/deployment.ts",

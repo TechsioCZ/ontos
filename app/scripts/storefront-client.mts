@@ -1,18 +1,26 @@
 #!/usr/bin/env node
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { Console, Effect, Layer, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import { FetchHttpClient } from 'effect/http';
 
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../packages/core-runtime/src/access/ids.ts';
-import { GatewayContextResponseSchema, shellGatewayContextContract } from '../packages/shared-contracts/src/index.ts';
 import { StorefrontApplicationIdSchema } from '../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
 import { executeRegisterStorefrontClientBindingWithAuthorization } from '../verticals/storefront-registry/src/api/register-storefront-client-binding-action-client.ts';
 import { executeRevokeStorefrontClientBindingWithAuthorization } from '../verticals/storefront-registry/src/api/revoke-storefront-client-binding-action-client.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from './application-composition-authority-publication.mts';
 import { StorefrontClientCore, StorefrontClientCoreLive } from './storefront-client-core.mts';
 import { StorefrontClientCommandError } from './storefront-client-error.mts';
+import {
+  REASON_REQUIREMENT,
+  ReasonSchema,
+  ShellOriginSchema,
+  listed,
+  lowercase,
+  operatorRegistryContext,
+  sayWhy,
+} from './storefront-operator.mts';
 
 /*
  * The operator command that connects one Storefront Client, and ends it, in any deployment (#1417). The binding of the
@@ -25,24 +33,6 @@ import { StorefrontClientCommandError } from './storefront-client-error.mts';
 
 export { StorefrontClientCommandError } from './storefront-client-error.mts';
 
-const LOWERCASE_PATTERN = /^[^A-Z]*$/u;
-const MAX_REASON_LENGTH = 500;
-const REGISTRY_AUDIENCE = 'storefront-registry';
-
-const lowercase = Schema.isPattern(LOWERCASE_PATTERN);
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-/** The operator's API key travels to this origin, so clear text is for a Shell on this machine only. */
-const ShellOriginSchema = Schema.URLFromString.check(
-  Schema.makeFilter((url) =>
-    (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) &&
-    url.pathname === '/' &&
-    url.search === ''
-      ? undefined
-      : 'The Shell origin is a bare https origin, or http on localhost, 127.0.0.1 or ::1',
-  ),
-);
-const BoundedText = (maximum: number) =>
-  Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(maximum), Schema.isPattern(/^[^\r\n\t]*$/u));
 const distinct = Schema.makeFilter((values: readonly string[]) =>
   new Set(values).size === values.length ? undefined : 'Selling Legal Entities must be listed once',
 );
@@ -50,7 +40,7 @@ const distinct = Schema.makeFilter((values: readonly string[]) =>
 export const RegisterArgumentsSchema = Schema.Struct({
   legalEntityIds: Schema.Array(LegalEntityIdSchema.check(lowercase)).check(Schema.isMinLength(1), distinct),
   principalId: PrincipalIdSchema.check(lowercase),
-  reason: BoundedText(MAX_REASON_LENGTH),
+  reason: ReasonSchema,
   shellOrigin: ShellOriginSchema,
   storefrontAppId: StorefrontApplicationIdSchema,
   tenantId: TenantIdSchema.check(lowercase),
@@ -60,7 +50,7 @@ export type RegisterFlags = typeof RegisterArgumentsSchema.Encoded;
 export const RevokeArgumentsSchema = Schema.Struct({
   expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   principalId: PrincipalIdSchema.check(lowercase),
-  reason: BoundedText(MAX_REASON_LENGTH),
+  reason: ReasonSchema,
   shellOrigin: ShellOriginSchema,
   tenantId: TenantIdSchema.check(lowercase),
 });
@@ -70,7 +60,7 @@ const argumentsRefused = () =>
   new StorefrontClientCommandError({
     reason:
       'Expected lowercase --tenant-id, --principal-id and --legal-entity-id UUIDs, a bare https --shell-origin (http only on loopback), a ' +
-      `--storefront-app-id and a single-line --reason of at most ${String(MAX_REASON_LENGTH)} characters`,
+      `--storefront-app-id and ${REASON_REQUIREMENT}`,
   });
 
 /** Validates operator input before any connection is opened. */
@@ -79,67 +69,10 @@ export const decodeRegisterArguments = (flags: RegisterFlags) =>
 export const decodeRevokeArguments = (flags: RevokeFlags) =>
   Schema.decodeEffect(RevokeArgumentsSchema)(flags).pipe(Effect.mapError(argumentsRefused));
 
-const OperatorClaimsSchema = Schema.Struct({
-  principal: Schema.Struct({ principalId: PrincipalIdSchema, tenantId: TenantIdSchema }),
-});
-const decodeClaims = Schema.decodeUnknownEffect(Schema.fromJsonString(OperatorClaimsSchema));
-
-/** The Principal and Tenant the Shell signed into the operator's own assertion; the Registry checks them again. */
-const claimsOf = (token: string) =>
-  Effect.fromNullishOr(token.split('.')[1]).pipe(
-    Effect.flatMap((payload) => decodeClaims(Buffer.from(payload, 'base64url').toString('utf-8'))),
-    Effect.mapError(() => new StorefrontClientCommandError({ reason: 'The Shell issued an unreadable assertion' })),
-  );
-
-const unreachable = (what: string) => (error: { readonly _tag: string }) =>
-  new StorefrontClientCommandError({ reason: `${what} failed (${error._tag}); nothing was recorded by this step` });
-
-/** The operator's own context for the Registry: its API key, never a flag, so it cannot reach shell history. */
-const operatorRegistryContext = Effect.fn('StorefrontClientCommand.registryContext')(function* registryContext(input: {
-  readonly shellOrigin: URL;
-  readonly tenantId: string;
-}) {
-  const key = yield* Config.Redacted('ONTOS_OPERATOR_API_KEY').pipe(
-    Effect.mapError(
-      () =>
-        new StorefrontClientCommandError({
-          reason: 'Set ONTOS_OPERATOR_API_KEY to the operator’s own managed API key',
-        }),
-    ),
-  );
-  const core = yield* StorefrontClientCore;
-  const compositionRevision = yield* core.activeCompositionRevision;
-  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-  const request = HttpClientRequest.post(
-    new URL(shellGatewayContextContract.issueApiKeyGatewayContextPath, input.shellOrigin).toString(),
-  ).pipe(
-    HttpClientRequest.setHeader('x-api-key', Redacted.value(key)),
-    HttpClientRequest.bodyJsonUnsafe({ audience: REGISTRY_AUDIENCE, compositionRevision }),
-  );
-  const context = yield* client.execute(request).pipe(
-    Effect.flatMap((response) => response.json),
-    Effect.flatMap(Schema.decodeUnknownEffect(GatewayContextResponseSchema)),
-    Effect.mapError(unreachable('The Shell refused the operator’s API key or')),
-  );
-  const claims = yield* claimsOf(context.token);
-  if (claims.principal.tenantId !== input.tenantId) {
-    return yield* new StorefrontClientCommandError({
-      reason: 'The operator’s API key belongs to another Tenant than --tenant-id; nothing was changed',
-    });
-  }
-  return {
-    authorization: `Bearer ${context.token}`,
-    baseUrl: new URL(context.apiBaseUrl, input.shellOrigin).toString(),
-    compositionRevision: context.compositionRevision,
-  };
-});
-
 const newIdempotencyKey = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
 const registryRefused = (what: string) => (error: { readonly _tag: string }) =>
   new StorefrontClientCommandError({ reason: `Storefront Registry refused to ${what} (${error._tag})` });
-
-const listed = (workloadKeys: readonly string[]) => (workloadKeys.length === 0 ? 'none' : workloadKeys.join(', '));
 
 /**
  * Registers one client: Core's refusals first, so nothing final is recorded for a Principal that cannot be a client;
@@ -155,7 +88,10 @@ export const registerStorefrontClient = Effect.fn('StorefrontClientCommand.regis
     principalId: input.principalId,
     tenantId: input.tenantId,
   });
-  const context = yield* operatorRegistryContext(input);
+  const context = yield* operatorRegistryContext({
+    ...input,
+    activeCompositionRevision: core.activeCompositionRevision,
+  });
   const recorded = yield* executeRegisterStorefrontClientBindingWithAuthorization(
     {
       clientPrincipalId: input.principalId,
@@ -196,7 +132,10 @@ export const revokeStorefrontClient = Effect.fn('StorefrontClientCommand.revoke'
   input: typeof RevokeArgumentsSchema.Type,
 ) {
   const core = yield* StorefrontClientCore;
-  const context = yield* operatorRegistryContext(input);
+  const context = yield* operatorRegistryContext({
+    ...input,
+    activeCompositionRevision: core.activeCompositionRevision,
+  });
   const recorded = yield* executeRevokeStorefrontClientBindingWithAuthorization(
     { clientPrincipalId: input.principalId, expectedRevision: input.expectedRevision, reason: input.reason },
     context.authorization,
@@ -232,11 +171,6 @@ const identityFlags = {
   ),
   tenantId: Flag.String('tenant-id').pipe(Flag.withDescription('Tenant of the Principal and of the operator')),
 };
-
-/** The runtime logs a typed failure without its fields, so the operator is told the reason first. */
-const sayWhy = <Value, Failure extends { readonly reason: string }, Requirements>(
-  effect: Effect.Effect<Value, Failure, Requirements>,
-) => Effect.tapError(effect, ({ reason }) => Console.error(`Nothing was changed: ${reason}`));
 
 const commandServices = () =>
   Layer.mergeAll(

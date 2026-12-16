@@ -31,7 +31,7 @@ import {
   Struct,
 } from 'effect';
 import { TestClock } from 'effect/testing';
-import { Aead, SecureRandom } from 'effect/crypto';
+import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -233,8 +233,10 @@ describe('Content outcomes', () => {
 
 describe('Content discovery cursor', () => {
   const binding: ContentCursorBinding = {
+    channel: 'B2C',
     language: 'cs-CZ',
     marketSelector: null,
+    scope: 'TENANT',
     sellingLegalEntityId: company,
     storefrontAppId: 'shop-cz',
     tenantId,
@@ -366,6 +368,7 @@ const run = <Answer, Failure, Requirements>(
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.provide(ConfigProvider.layer(routeLimits)),
+      Effect.provide(Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
     );
     return { calls, replayed: yield* Ref.get(replayed), result, trail: yield* Ref.get(trail) };
   });

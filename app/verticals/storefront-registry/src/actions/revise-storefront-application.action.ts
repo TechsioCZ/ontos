@@ -34,6 +34,8 @@ export type { ReviseStorefrontApplicationPayload } from '../../shared/actions/re
 const RevisedEventSchema = Schema.Struct({
   allowedChannels: ReviseStorefrontApplicationPayloadSchema.fields.allowedChannels,
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
+  enabledLanguageCount: StorefrontAdministrationAuditEvidenceSchema.fields.enabledLanguageCount,
+  languageCount: StorefrontAdministrationAuditEvidenceSchema.fields.languageCount,
   lifecycle: StorefrontApplicationLifecycleSchema,
   previousRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(2)),
@@ -49,13 +51,21 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
   payload: ReviseStorefrontApplicationPayload,
   context: ActionHandlerContext<typeof domainEvents, StorefrontAdministrationService>,
 ) {
+  const command = {
+    // Only the language Action can submit an operation discriminator to the shared revision routine.
+    actionInvocationId: context.actionInvocationId,
+    allowedChannels: payload.allowedChannels,
+    allowedOrigins: payload.allowedOrigins,
+    effectiveInterval: payload.effectiveInterval,
+    expectedRevision: payload.expectedRevision,
+    lifecycle: payload.lifecycle,
+    principalId: context.scope.principalId,
+    reason: payload.reason,
+    recordedAt: yield* storefrontRecordedAt,
+    storefrontApplicationRef: payload.storefrontApplicationRef,
+  };
   const outcome = yield* context.services
-    .revise({
-      ...payload,
-      actionInvocationId: context.actionInvocationId,
-      principalId: context.scope.principalId,
-      recordedAt: yield* storefrontRecordedAt,
-    })
+    .revise(payload.routing === undefined ? command : { ...command, routing: payload.routing })
     .pipe(Effect.catchTag('PersistenceFailure', administrationPersistenceUnavailable));
   const result = yield* Match.value(outcome).pipe(
     Match.tag('revised', ({ generation, previousRevision, revision }) =>
@@ -79,6 +89,15 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
     Match.tag('application_not_found', () =>
       rejectStorefrontCommand('application_not_found', 'The Storefront application is not registered'),
     ),
+    Match.tag('routing_address_conflict', () =>
+      rejectStorefrontCommand('routing_address_conflict', 'The routing change would invalidate a reserved address'),
+    ),
+    Match.tag('routing_host_not_current', () =>
+      rejectStorefrontCommand(
+        'routing_host_not_current',
+        'An enabled language requires a current host of this application',
+      ),
+    ),
     Match.tag('revision_conflict', () =>
       rejectStorefrontCommand('revision_conflict', 'The observed Storefront application revision is stale'),
     ),
@@ -89,7 +108,15 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
       rejectStorefrontCommand('application_not_found', 'The Storefront application revision target is inconsistent'),
     ),
   );
+  const languageEvidence =
+    payload.routing === undefined
+      ? {}
+      : {
+          enabledLanguageCount: payload.routing.languages.filter(({ enabled }) => enabled).length,
+          languageCount: payload.routing.languages.length,
+        };
   yield* context.recordAuditEvidence({
+    ...languageEvidence,
     changed: result.changed,
     generation: result.generation,
     operation: 'REVISE',
@@ -99,6 +126,7 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
   yield* context.recordDataAccess(storefrontDataAccessEvidence('revise', result.storefrontApplicationRef.resourceId));
   if (result.changed) {
     const eventPayload = {
+      ...languageEvidence,
       allowedChannels: payload.allowedChannels,
       effectiveInterval: payload.effectiveInterval,
       lifecycle: payload.lifecycle,

@@ -15,7 +15,8 @@ import { ContentRefSchema } from '../resources/content.ts';
 /**
  * One use in one actual language, in the context the caller states. `context` is `{}` for the Tenant, `{ channel }` or
  * `{ channel, storefrontAppId }`; only its exact target is read, and Content never derives it. A machine client is
- * answered for the Tenant context only.
+ * answered for what its verified assertion allows: the Tenant context under one that names the Tenant alone, and a
+ * channel or its own Storefront context under one that carries its company and trusted Storefront.
  */
 export const PublishedContentRequestSchema = Schema.Struct({
   context: RequestContextSchema,

@@ -1,5 +1,10 @@
+import { MAXIMUM_ADDRESS_ALTERNATES } from '@app/commerce-storefront-api-contracts/host-bindings';
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
-import { channelEndpoints, decodeRouteLimit } from '@app/commerce-storefront-api-contracts/deployment';
+import {
+  channelEndpoints,
+  CONTENT_VISIBILITY_BATCH_BUDGET,
+  decodeRouteLimit,
+} from '@app/commerce-storefront-api-contracts/deployment';
 import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
 import { Config, Effect, Record, Schema } from 'effect';
@@ -83,6 +88,17 @@ export const channelRoutePath = (routeKey: ChannelRouteKey) => channelEndpoints[
 /** What a route's body is: `question` when the body is the whole free-text question of a public read. */
 export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['body'] =>
   channelRoutes[routeKey].body;
+
+// Registration and address inventory cost two calls. A Product-scoped Content page
+// needs Assortment, Catalog, Content and up to two visibility batches per language.
+export const requestOwnerAttempts = (route: ChannelRouteKey, configured: number, url: string) => {
+  if (route !== 'host-bindings.resolve') {
+    return configured;
+  }
+  const optIn = new URLSearchParams(url.split('?')[1]).get('alternates') === 'true';
+  const languages = optIn ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1;
+  return Math.min(configured, 2 + languages * (3 + CONTENT_VISIBILITY_BATCH_BUDGET));
+};
 
 /**
  * One entry of the deployment document as written: an object of scalars, not yet the limit of its route. A member that

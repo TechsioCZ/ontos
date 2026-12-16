@@ -22,6 +22,13 @@ import type { ApplicationMigrationPlan } from './application-migration-plan.mts'
 import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-deployment.mjs';
 import { OUTBOX_WORKER_HOST, OutboxWorkerModeSchema, outboxWorkerDelivery } from './outbox-worker-delivery.mjs';
 import type { OutboxWorkerMode } from './outbox-worker-delivery.mjs';
+import {
+  StorefrontApplicationOwnerSchema,
+  StorefrontApplicationSchema,
+  storefrontDependencyViolations,
+  storefrontTopologyViolations,
+} from './storefront-application-delivery.mts';
+import type { StorefrontApplication, StorefrontApplicationOwner } from './storefront-application-delivery.mts';
 
 export const DeploymentPhaseKindSchema = Schema.Literals(['infrastructure', 'provider', 'shell', 'worker']);
 export type DeploymentPhaseKind = typeof DeploymentPhaseKindSchema.Type;
@@ -74,6 +81,7 @@ const ReferenceTopologySchema = Schema.Struct({
       verticalRefs: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
+  storefrontApplications: Schema.optional(Schema.Array(StorefrontApplicationSchema)),
   verticals: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -96,6 +104,7 @@ type ReferenceTopology = typeof ReferenceTopologySchema.Type;
 
 const OwnershipSchema = Schema.Struct({
   owners: Schema.optional(Schema.Array(TopologyOwnerSchema)),
+  storefrontApplications: Schema.optional(Schema.Array(StorefrontApplicationOwnerSchema)),
 });
 
 type Ownership = typeof OwnershipSchema.Type;
@@ -479,6 +488,18 @@ const validateOwnershipCoverage = (
   }
 };
 
+const validateStorefrontApplications = (
+  applications: readonly StorefrontApplication[],
+  applicationOwners: readonly StorefrontApplicationOwner[],
+  reservedIds: ReadonlySet<string>,
+  workspaceOwners: readonly TopologyOwner[],
+): void => {
+  const [violation] = storefrontTopologyViolations({ applicationOwners, applications, reservedIds, workspaceOwners });
+  if (violation !== undefined) {
+    fail(violation);
+  }
+};
+
 const validateStageSetupCoverage = (units: readonly TopologyUnit[], stageSetups: ReadonlySet<string>): void => {
   for (const phase of [...Object.values(INFRASTRUCTURE_PHASES), ...units]) {
     if (!stageSetups.has(phase.stageSetup)) {
@@ -499,6 +520,12 @@ const buildTopologyUnits = (
   const verticalIds = collectVerticalIds(verticals);
   const sharedPackageIds = validateSharedPackages(topology.sharedPackages ?? [], ownersById);
   validateDistinctTopologyIds(shell.id, verticalIds, sharedPackageIds);
+  validateStorefrontApplications(
+    topology.storefrontApplications ?? [],
+    ownership.storefrontApplications ?? [],
+    new Set([shell.id, ...verticalIds, ...sharedPackageIds]),
+    ownerEntries,
+  );
   const units = addShellUnit(
     buildVerticalUnits(verticals, verticalIds, ownersById),
     shell,
@@ -735,9 +762,11 @@ const validateWorkspaceCompleteness = (
   workspaceProjects: readonly string[],
   units: readonly TopologyUnit[],
   sharedPackages: readonly TopologyOwner[],
+  storefrontApplications: readonly StorefrontApplication[],
 ): void => {
   const declaredPaths = new Set([
     ...units.map((unit) => unit.path),
+    ...storefrontApplications.map((application) => application.path),
     ...sharedPackages.flatMap((sharedPackage) => (sharedPackage.path === undefined ? [] : [sharedPackage.path])),
   ]);
   for (const project of workspaceProjects) {
@@ -787,13 +816,13 @@ const workspacePackageDependencies = (
   return localDependencies;
 };
 
-const readSharedPackageConsumers = (
+const readWorkspaceDependencies = (
   rootDirectory: string,
   workspaceProjects: readonly string[],
   owners: readonly TopologyOwner[],
   units: readonly TopologyUnit[],
 ) =>
-  Effect.gen(function* readSharedPackageConsumersEffect() {
+  Effect.gen(function* readWorkspaceDependenciesEffect() {
     const pathService = yield* Path.Path;
     const packages = yield* Effect.all(
       workspaceProjects.map((project) =>
@@ -831,22 +860,97 @@ const readSharedPackageConsumers = (
         return fail(`topology package "${name}" has no enumerated workspace manifest`);
       }
     }
-    const consumersByOwner = new Map<string, readonly string[]>();
-    for (const owner of owners) {
-      const affected = workspaceConsumerClosure(
-        [...dependencies].map(([name, required]) => ({
-          contractProducer: contractProducers.get(name),
-          dependencies: required,
-          name,
-        })),
-        [requireString(owner.package, `workspace owner ${String(owner.id)}.package`)],
-      );
-      consumersByOwner.set(
-        requireString(owner.id, 'workspace owner.id'),
-        units.flatMap((unit) => (affected.has(unit.packageName) ? [unit.id] : [])),
-      );
+    return [...dependencies].map(([name, required]) => ({
+      contractProducer: contractProducers.get(name),
+      dependencies: required,
+      name,
+    }));
+  });
+
+type WorkspaceDependencyGraph = Effect.Success<ReturnType<typeof readWorkspaceDependencies>>;
+
+const validateStorefrontDependencies = (
+  graph: WorkspaceDependencyGraph,
+  storefrontPackages: ReadonlySet<string>,
+  units: readonly TopologyUnit[],
+): void => {
+  const [violation] = storefrontDependencyViolations(
+    graph,
+    storefrontPackages,
+    new Set(units.map((unit) => unit.packageName)),
+  );
+  if (violation !== undefined) {
+    fail(violation);
+  }
+};
+
+/**
+ * Which units consume each owned package, and which owners only storefront applications consume:
+ * those deploy with their storefront and change no OntOS unit or infrastructure.
+ */
+const workspaceOwnerConsumers = (
+  graph: WorkspaceDependencyGraph,
+  owners: readonly TopologyOwner[],
+  units: readonly TopologyUnit[],
+  storefrontPackages: ReadonlySet<string>,
+) => {
+  const consumersByOwner = new Map<string, readonly string[]>();
+  const storefrontOnlyPaths: string[] = [];
+  for (const owner of owners) {
+    const ownerId = requireString(owner.id, 'workspace owner.id');
+    const affected = workspaceConsumerClosure(graph, [
+      requireString(owner.package, `workspace owner ${ownerId}.package`),
+    ]);
+    const consumers = units.flatMap((unit) => (affected.has(unit.packageName) ? [unit.id] : []));
+    consumersByOwner.set(ownerId, consumers);
+    if (
+      consumers.length === 0 &&
+      !COMMON_SHARED_PACKAGE_IDS.has(ownerId) &&
+      [...storefrontPackages].some((name) => affected.has(name))
+    ) {
+      storefrontOnlyPaths.push(requireString(owner.path, `workspace owner ${ownerId}.path`));
     }
-    return consumersByOwner;
+  }
+  return { consumersByOwner, storefrontOnlyPaths };
+};
+
+/**
+ * Reads the workspace dependency graph only when something needs it: a storefront application, whose
+ * dependency rules always hold, or a changed package that deploys its consumers.
+ */
+const planOwnerConsumption = (
+  rootDirectory: string,
+  {
+    changedPaths,
+    orderedUnits,
+    ownership,
+    topology,
+    workspaceProjects,
+  }: {
+    readonly changedPaths: readonly string[];
+    readonly orderedUnits: readonly TopologyUnit[];
+    readonly ownership: Ownership;
+    readonly topology: ReferenceTopology;
+    readonly workspaceProjects: readonly string[];
+  },
+) =>
+  Effect.gen(function* planOwnerConsumptionEffect() {
+    const storefrontPackages = new Set(
+      (topology.storefrontApplications ?? []).map((application) => application.package),
+    );
+    const scopedPackageChanged = (topology.sharedPackages ?? []).some(
+      (owner) =>
+        !COMMON_SHARED_PACKAGE_IDS.has(requireString(owner.id, 'shared package.id')) &&
+        owner.path !== undefined &&
+        changedPaths.some((changedPath) => isWithin(changedPath, owner.path ?? '')),
+    );
+    if (!scopedPackageChanged && storefrontPackages.size === 0) {
+      return { consumersByOwner: new Map<string, readonly string[]>(), storefrontOnlyPaths: [] };
+    }
+    const owners = [...(ownership.owners ?? []), ...(ownership.storefrontApplications ?? [])];
+    const graph = yield* readWorkspaceDependencies(rootDirectory, workspaceProjects, owners, orderedUnits);
+    validateStorefrontDependencies(graph, storefrontPackages, orderedUnits);
+    return workspaceOwnerConsumers(graph, owners, orderedUnits, storefrontPackages);
   });
 
 const orderUnits = (units: readonly TopologyUnit[]): readonly TopologyUnit[] => {
@@ -1070,6 +1174,7 @@ export const CONSERVATIVE_FULL_DEPLOY_PATHS: ReadonlySet<string> = new Set([
   // units the old rule skipped must deploy too.
   'scripts/plan-deployment-impact.mts',
   'scripts/workspace-consumer-closure.mts',
+  'scripts/storefront-application-delivery.mts',
   'scripts/install-zerops-node.sh',
   'scripts/verify-zerops-workspace-install.mts',
   'scripts/generate-outbox-worker-deployment.mjs',
@@ -1109,6 +1214,7 @@ interface DeploymentImpactState {
   migrator: boolean;
   readonly sharedPackageConsumers: ReadonlyMap<string, readonly string[]>;
   spicedb: boolean;
+  readonly storefrontOnlyPaths: readonly string[];
 }
 
 const addAllUnits = (impacted: Set<string>, orderedUnits: readonly TopologyUnit[]): void => {
@@ -1185,6 +1291,10 @@ const applyChangedPathImpact = (
   orderedUnits: readonly TopologyUnit[],
   state: DeploymentImpactState,
 ): void => {
+  // A storefront's own sources, schema and migrations never reach the OntOS migrator or any unit.
+  if (state.storefrontOnlyPaths.some((storefrontPath) => isWithin(changedPath, storefrontPath))) {
+    return;
+  }
   applyOwnedPathImpact(
     changedPath,
     ownerEntries,
@@ -1218,12 +1328,14 @@ const deriveDeploymentImpact = (
   ownerEntries: readonly TopologyOwner[],
   orderedUnits: readonly TopologyUnit[],
   sharedPackageConsumers: ReadonlyMap<string, readonly string[]>,
+  storefrontOnlyPaths: readonly string[],
 ): DeploymentImpactState => {
   const state: DeploymentImpactState = {
     impacted: new Set<string>(),
     migrator: fullDeploy,
     sharedPackageConsumers,
     spicedb: fullDeploy,
+    storefrontOnlyPaths,
   };
   if (fullDeploy) {
     addAllUnits(state.impacted, orderedUnits);
@@ -1379,7 +1491,12 @@ export const planDeploymentImpact = (options: PlanDeploymentImpactOptions = {}) 
       rootDirectory,
       yield* parseWorkspaceGlobs(yield* fileSystem.readFileString(pathService.join(rootDirectory, WORKSPACE_MANIFEST))),
     );
-    validateWorkspaceCompleteness(workspaceProjects, orderedUnits, topology.sharedPackages ?? []);
+    validateWorkspaceCompleteness(
+      workspaceProjects,
+      orderedUnits,
+      topology.sharedPackages ?? [],
+      topology.storefrontApplications ?? [],
+    );
     const workerDeliveries = yield* Effect.all(
       (topology.verticals ?? []).map((vertical) =>
         outboxWorkerDelivery(rootDirectory, {
@@ -1402,20 +1519,25 @@ export const planDeploymentImpact = (options: PlanDeploymentImpactOptions = {}) 
     );
 
     const ownerEntries = ownership.owners ?? [];
-    const scopedPackageChanged = (topology.sharedPackages ?? []).some(
-      (owner) =>
-        !COMMON_SHARED_PACKAGE_IDS.has(requireString(owner.id, 'shared package.id')) &&
-        owner.path !== undefined &&
-        changedPaths.some((changedPath) => isWithin(changedPath, owner.path ?? '')),
-    );
-    const sharedPackageConsumers = scopedPackageChanged
-      ? yield* readSharedPackageConsumers(rootDirectory, workspaceProjects, ownerEntries, orderedUnits)
-      : new Map<string, readonly string[]>();
+    const { consumersByOwner, storefrontOnlyPaths } = yield* planOwnerConsumption(rootDirectory, {
+      changedPaths,
+      orderedUnits,
+      ownership,
+      topology,
+      workspaceProjects,
+    });
     const {
       impacted,
       migrator: migrationTrigger,
       spicedb,
-    } = deriveDeploymentImpact(changedPaths, fullDeploy, ownerEntries, orderedUnits, sharedPackageConsumers);
+    } = deriveDeploymentImpact(
+      changedPaths,
+      fullDeploy,
+      ownerEntries,
+      orderedUnits,
+      consumersByOwner,
+      storefrontOnlyPaths,
+    );
     const migrator =
       migrationPlan === undefined
         ? migrationTrigger

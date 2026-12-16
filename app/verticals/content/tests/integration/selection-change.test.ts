@@ -20,7 +20,7 @@ import {
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, storefrontAnswers } from '../support/model.fixture.ts';
+import { contentModel, STOREFRONT_REGISTRATION, storefrontAnswers } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
 
 const shopCz: ContentScope = {
@@ -388,7 +388,7 @@ describe('selection change on native PostgreSQL', () => {
         verify: (context, { scope }) =>
           Effect.sync(() => {
             asked.push({ context, scopeTenantId: scope.tenantId });
-            return { verification: 'ELIGIBLE' as const };
+            return { storefrontApplicationId: STOREFRONT_REGISTRATION, verification: 'ELIGIBLE' as const };
           }),
       });
       const ineligible = yield* Effect.flip(
@@ -464,7 +464,11 @@ describe('selection change on native PostgreSQL', () => {
         .pipe(Effect.provide(services));
       const interrupted = Layer.succeed(StorefrontContextVerifier, {
         confirm: () => Effect.die('An Action asks through no read'),
-        verify: () => removal.pipe(Effect.orDie, Effect.as({ verification: 'ELIGIBLE' as const })),
+        verify: () =>
+          removal.pipe(
+            Effect.orDie,
+            Effect.as({ storefrontApplicationId: STOREFRONT_REGISTRATION, verification: 'ELIGIBLE' as const }),
+          ),
       });
 
       const late = yield* Effect.flip(
