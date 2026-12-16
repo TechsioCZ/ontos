@@ -972,6 +972,9 @@ const proveWithdrawals = Effect.fn('CatchUpProof.withdrawals')(function* proveWi
   expect(resourceIds(first)).toEqual([deltaId]);
   expect(first.total).toBe(1);
   expect(repeated).toEqual(first);
+
+  expect(yield* promote).toEqual(promoted);
+  expect(yield* read).toEqual(first);
   yield* expectInvalid(initial.activate(previous));
   expect(yield* read).toEqual(first);
   yield* Effect.logInfo({

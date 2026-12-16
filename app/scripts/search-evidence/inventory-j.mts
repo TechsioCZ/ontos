@@ -84,6 +84,7 @@ const annCompletenessScenario = 'J2-07';
 const lateExtractionScenario = 'J5-05';
 const representationsProofFile = 'search-representations.test.ts';
 const consistencyScenario = 'J7-03';
+const ownerSetScenario = 'J9-OWNER-SET';
 const recoveryScenario = 'J9-RECOVERY';
 const traversalLimitScenario = 'J8-08';
 const completeReadOperation = 'complete-read';
@@ -323,7 +324,7 @@ const gold: readonly IssueCases[] = [
         model,
       ],
       [
-        'J9-OWNER-SET',
+        ownerSetScenario,
         completeReadOperation,
         'Counts, pagination and aggregates match the independently judged authorized set.',
       ],
@@ -453,8 +454,13 @@ interface Scenario {
   readonly proof: { readonly files: readonly string[]; readonly suiteId?: string | undefined };
 }
 
+const coreSqlProof = new Map<string, readonly string[]>([
+  [ownerSetScenario, ['search-generations.test.ts']],
+  [recoveryScenario, ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts']],
+]);
+
 const evidenceBoundary = (consumer: string, scenarioId: string): SearchEvidenceBoundary => {
-  if (consumer === coreConsumer && scenarioId === recoveryScenario) {
+  if (consumer === coreConsumer && coreSqlProof.has(scenarioId)) {
     return sqlBoundary;
   }
   if (consumer === commerceConsumer && scenarioId === 'J9-03') {
@@ -480,7 +486,7 @@ const caseBlocker = (
       `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation, and verify the source and ${locus} with a scoped native read.`,
     );
   }
-  if (consumer !== coreConsumer && scenarioId === 'J9-OWNER-SET') {
+  if (consumer !== coreConsumer && scenarioId === ownerSetScenario) {
     return ownerRead;
   }
   if (scenarioId === 'J3-03' && consumer === commerceConsumer) {
@@ -533,11 +539,9 @@ const scenarioProof = (consumer: string, scenarioId: string, operation: Evaluati
   if (consumer !== coreConsumer) {
     return { files: [] };
   }
-  if (scenarioId === recoveryScenario) {
-    return {
-      files: ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts'],
-      suiteId: coreSqlSuite,
-    };
+  const sqlFiles = coreSqlProof.get(scenarioId);
+  if (sqlFiles !== undefined) {
+    return { files: sqlFiles, suiteId: coreSqlSuite };
   }
   const files =
     scenarioId === formatScenario && (operation === txtOperation || operation === csvOperation)

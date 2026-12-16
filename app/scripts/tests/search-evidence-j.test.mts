@@ -18,6 +18,7 @@ import {
 
 type Entry = (typeof acceptanceInventoryJ)[number];
 
+const ownerSetScenario = 'J9-OWNER-SET';
 const recoveryScenario = 'J9-RECOVERY';
 const modePolicyScenario = 'J2-MODE-POLICY';
 const planningFile = 'search-planning.test.ts';
@@ -33,6 +34,7 @@ const basis = {
 };
 type TestObservations =
   | { readonly total: number }
+  | { readonly ownerSet: Readonly<Record<string, number>> }
   | { readonly outcomeCode: string }
   | { readonly recovery: Readonly<Record<string, number | string>> };
 const decodePass = (reported: Entry, observedSafeFields: TestObservations) => {
@@ -47,14 +49,19 @@ const decodePass = (reported: Entry, observedSafeFields: TestObservations) => {
     status: 'PASS',
   });
 };
-const observe = (entry: Entry, reported: Entry = entry, observedSafeFields?: TestObservations) =>
+const observe = (
+  entry: Entry,
+  reported: Entry = entry,
+  observedSafeFields?: TestObservations,
+  recordRefs: readonly string[] = [],
+) =>
   Effect.gen(function* executeFixtureEvidence() {
     const row = yield* decodePass(reported, observedSafeFields ?? { total: 1 }).pipe(Effect.orDie);
     const selected = yield* decodeSearchEvidenceInventoryEntry(entry).pipe(Effect.orDie);
     const fixture = yield* decodeSearchEvidenceFixtureManifest({
       fixtureId: entry.fixtureId,
       fixtureRevision: entry.fixtureRevision,
-      recordRefs: [],
+      recordRefs,
     }).pipe(Effect.orDie);
     return yield* rollUpEvidence({
       basis,
@@ -337,7 +344,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v5');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v6');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -530,14 +537,61 @@ describe('Branch J acceptance inventory', () => {
     }
   });
 
-  it('requires native owner reads and never treats projection results as owner certification', () => {
-    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J9-OWNER-SET');
+  it.effect('accepts only the ordered, fixture-approved Core SQL owner set and exact aggregates', () =>
+    Effect.gen(function* verifyOwnerSet() {
+      const entry = yield* scenarioFor('core', ownerSetScenario);
+      const other = yield* scenarioFor('core', 'H5-R04');
+      const fixtureRecordRefs = ['item-x', 'item-b', 'item-c', 'item-d', 'item-z'];
+      const approved = ['item-b', 'item-c', 'item-d', 'item-x', 'item-z'];
+      const ownerSet = { blue: 4, red: 3 };
+      const fields = { facetCount: 2, fixtureRecordRefs, ownerSet, pageCount: 3, total: 5 };
+      expect((yield* observe(entry, entry, fields, approved)).passed).toBe(1);
+      expect((yield* observe(entry, entry, fields, approved.slice(1)).pipe(Effect.flip)).reason).toBe(
+        'UNSAFE_OBSERVATION',
+      );
+      expect((yield* observe(other, other, { ownerSet }).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
+      const { fixtureRecordRefs: _refs, ...withoutRefs } = fields;
+      const { ownerSet: _buckets, ...withoutBuckets } = fields;
+      const { total: _total, ...withoutTotal } = fields;
+      const { pageCount: _pages, ...withoutPages } = fields;
+      const { facetCount: _facets, ...withoutFacets } = fields;
+      for (const invalid of [
+        withoutRefs,
+        withoutBuckets,
+        withoutTotal,
+        withoutPages,
+        withoutFacets,
+        { ...fields, fixtureRecordRefs: fixtureRecordRefs.slice(1) },
+        { ...fields, fixtureRecordRefs: approved },
+        { ...fields, fixtureRecordRefs: ['item-other', ...fixtureRecordRefs.slice(1)] },
+        { ...fields, fixtureRecordRefs: ['item-b', ...fixtureRecordRefs.slice(1)] },
+        { ...fields, total: 4 },
+        { ...fields, pageCount: 2 },
+        { ...fields, facetCount: 3 },
+        { ...fields, ownerSet: { blue: 3, red: 4 } },
+        { ...fields, ownerSet: { blue: 4, red: 2 } },
+        { ...fields, sampleCount: 5 },
+      ]) {
+        expect((yield* observe(entry, entry, invalid, [...approved, 'item-other']).pipe(Effect.flip)).reason).toBe(
+          'UNSAFE_OBSERVATION',
+        );
+      }
+      for (const invalid of [{ blue: 4 }, { ...ownerSet, green: 1 }, { ...ownerSet, red: -1 }]) {
+        yield* decodePass(entry, { ...fields, ownerSet: invalid }).pipe(Effect.flip);
+      }
+    }),
+  );
+
+  it('binds owner-set SQL proof only to Core and keeps native owner reads blocked', () => {
+    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === ownerSetScenario);
     expect(rows.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
     for (const { blocker, entry, proof } of rows) {
-      expect(proof).toEqual({ files: [] });
       if (entry.consumer === 'core') {
+        expect(entry.boundary).toBe('POSTGRESQL');
+        expect(proof).toEqual({ files: ['search-generations.test.ts'], suiteId: 'core-search-integration' });
         expect(blocker).toBeUndefined();
       } else {
+        expect(proof).toEqual({ files: [] });
         expect(entry.boundary).toBe('NATIVE_COMPOSITION');
         expect(blocker).toMatchObject({ dependencyIssue: 1820, dependencyOwner: 'Complete-read domain owner' });
         expect(blocker).toEqual(

@@ -84,6 +84,7 @@ export const SearchEvidenceObservedSafeFieldsSchema = Schema.Struct({
   fixtureRecordRefs: Schema.optionalKey(Schema.Array(Identifier)),
   httpStatus: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 }))),
   outcomeCode: Schema.optionalKey(Code),
+  ownerSet: Schema.optionalKey(Schema.Struct({ blue: Count, red: Count }).annotate(strict)),
   p95Millis: Schema.optionalKey(Count),
   pageCount: Schema.optionalKey(Count),
   recovery: Schema.optionalKey(Recovery),

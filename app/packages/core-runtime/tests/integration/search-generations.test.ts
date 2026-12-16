@@ -10,6 +10,10 @@ import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import { makeCoreSearchIngestion } from '../../src/search/ingestion.ts';
+import { OwnerReadAccess } from '../../src/search/owner-coverage/access.ts';
+import type { OwnerReadRow } from '../../src/search/owner-coverage/contract.ts';
+import { makeOwnerCoverageReader } from '../../src/search/owner-coverage/runtime.ts';
+import type { OwnerReadPageInput } from '../../src/search/owner-coverage/runtime.ts';
 import { makePostgresCoreSearchProjectionStore } from '../../src/search/persistence.ts';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
@@ -21,6 +25,7 @@ import {
 } from '../../src/search/projection.ts';
 import type { CoreSearchProjectionRegistration, CoreSearchTextField } from '../../src/search/projection.ts';
 import { makeTestDatabaseFromClient, testDatabaseClients } from '../support/database.ts';
+import { assignedOwner } from '../support/search-assigned-owner.ts';
 import { installSearchTestAuthority } from '../support/search-authority.ts';
 
 const projection = {
@@ -198,6 +203,37 @@ const fixture = Effect.fn('SearchGenerationsTest.fixture')(function* makeGenerat
   };
 });
 
+const countAssignedColour = (rows: readonly OwnerReadRow[], colour: string) =>
+  rows.filter(({ fields }) => fields.some(({ key, value }) => key === colour && value === true)).length;
+
+const readAssignedOwner = Effect.fn('SearchGenerationsTest.readAssignedOwner')(function* readAssignedOwner({
+  admin,
+  scope,
+}: Effect.Success<ReturnType<typeof fixture>>) {
+  return yield* admin.withTransaction(
+    Effect.gen(function* assignedSnapshot() {
+      const { calls, context, policy, request } = yield* assignedOwner(admin, scope);
+      const reader = yield* makeOwnerCoverageReader();
+      const read = (input: OwnerReadPageInput, truncate = false) =>
+        reader
+          .readPage(input)
+          .pipe(Effect.provideService(OwnerReadAccess, { calls, context: context(truncate), policy }));
+      const early = yield* read(request, true);
+      const first = yield* read(request);
+      if (first.kind !== 'incomplete' || first.next.kind !== 'continue') {
+        return yield* Effect.die('Expected an owner continuation');
+      }
+      expect(first.rows).toHaveLength(3);
+      expect(early).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: first.rows });
+      const result = yield* read({ ...request, continuation: first.next.continuation });
+      if (result.kind !== 'complete') {
+        return yield* Effect.die('Owner did not certify the cumulative set');
+      }
+      return result.rows;
+    }).pipe(Effect.scoped),
+  );
+});
+
 it.layer(NodeCrypto.layer, {
   excludeTestServices: true,
 })('registered Core Search production relation', (suite) => {
@@ -319,9 +355,11 @@ it.layer(NodeCrypto.layer, {
     }),
   );
 
-  suite.effect('SQL keysets retain full matching totals and colours under an assignee filter', () =>
+  suite.effect('J9-OWNER-SET: SQL keysets, totals and colours match the independent assigned owner set', () =>
     Effect.gen(function* verifyFilteredGenerationPages() {
-      const { context, document, query, scope, store, unit } = yield* fixture();
+      const setup = yield* fixture();
+      const { context, document, query, scope, store, unit } = setup;
+      const assignedRows = yield* readAssignedOwner(setup);
       const principalId = PrincipalIdSchema.make(scope.principalId);
       const assigned = (id: string, title: string) => ({ ...document(id, title), assignedPrincipalId: principalId });
       const documents = [
@@ -369,12 +407,25 @@ it.layer(NodeCrypto.layer, {
         'other-assignee',
       ]);
       const holder = { _tag: 'Principal', principalId } as const;
-      const expected = ['item-x', 'item-b', 'item-c', 'item-d', 'item-z'].map((resourceId) => ({
-        moduleId,
-        resourceId,
-        resourceType,
-        tenantId: unit.tenantId,
+      const expected = assignedRows.map(({ ref }) => ref);
+      expect(expected).toEqual(
+        ['item-x', 'item-b', 'item-c', 'item-d', 'item-z'].map((resourceId) => ({
+          moduleId,
+          resourceId,
+          resourceType,
+          tenantId: unit.tenantId,
+        })),
+      );
+      const counts = input.countFacets.map((facet) => ({
+        ...facet,
+        count: countAssignedColour(assignedRows, facet.value),
       }));
+      expect(counts).toEqual([
+        { ...blue, count: 4 },
+        { ...red, count: 3 },
+      ]);
+      const fixtureRecordRefs: string[] = [];
+      let pageCount = 0;
       let after: typeof unrestricted.next;
       for (let offset = 0; offset < expected.length; offset += input.pageSize) {
         const page: typeof unrestricted = yield* runtime.searchPage(
@@ -385,14 +436,24 @@ it.layer(NodeCrypto.layer, {
           },
         );
         expect(page.total).toBe(expected.length);
-        expect(page.facetCounts).toEqual([
-          { ...blue, count: 4 },
-          { ...red, count: 3 },
-        ]);
+        expect(page.facetCounts).toEqual(counts);
         expect(page.hits.map(({ ref }) => ref)).toEqual(expected.slice(offset, offset + input.pageSize));
         expect(page.next === undefined).toBe(offset + input.pageSize >= expected.length);
+        fixtureRecordRefs.push(...page.hits.map(({ ref }) => ref.resourceId));
+        pageCount += 1;
         after = page.next;
       }
+      yield* Effect.logInfo({
+        event: 'search.generations.assigned-owner-set',
+        facetCount: counts.length,
+        fixtureRecordRefs,
+        ownerSet: {
+          blue: countAssignedColour(assignedRows, blue.value),
+          red: countAssignedColour(assignedRows, red.value),
+        },
+        pageCount,
+        total: expected.length,
+      });
     }),
   );
 

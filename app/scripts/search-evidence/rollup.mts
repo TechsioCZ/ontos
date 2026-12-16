@@ -1,6 +1,10 @@
 import { Effect, Schema } from 'effect';
 
-import { SearchEvidenceOwnerContractVersionsSchema, searchEvidenceRowKey } from './schema.mts';
+import {
+  SearchEvidenceObservedSafeFieldsSchema,
+  SearchEvidenceOwnerContractVersionsSchema,
+  searchEvidenceRowKey,
+} from './schema.mts';
 import type {
   SearchEvidenceFixtureManifest,
   SearchEvidenceInventoryEntry,
@@ -141,6 +145,35 @@ const applicabilityHolds = ({ row, scenario }: ReportedRow): boolean =>
 const reasonIsDeclared = ({ row, scenario: { entry } }: ReportedRow): boolean =>
   row.status === passStatus || entry.reasonCodes[row.status].includes(row.reasonCode);
 
+const sameObservations = Schema.toEquivalence(SearchEvidenceObservedSafeFieldsSchema);
+
+// This is the independent judgment for the fixed Core SQL fixture, not a result inferred from the reported page.
+const assignedOwnerSet = {
+  facetCount: 2,
+  fixtureRecordRefs: ['item-x', 'item-b', 'item-c', 'item-d', 'item-z'],
+  ownerSet: { blue: 4, red: 3 },
+  pageCount: 3,
+  total: 5,
+} as const;
+
+const matchesSqlProof = (
+  entry: SearchEvidenceInventoryEntry,
+  row: Extract<SearchEvidenceRow, { status: 'PASS' | 'FAIL' }>,
+): boolean => {
+  const fields = row.observedSafeFields;
+  const coreSql = entry.issue === 1822 && entry.consumer === 'core' && entry.boundary === 'POSTGRESQL';
+  if (coreSql && entry.scenarioId === 'J9-OWNER-SET') {
+    return row.status === passStatus ? sameObservations(fields, assignedOwnerSet) : fields.recovery === undefined;
+  }
+  if (fields.ownerSet !== undefined) {
+    return false;
+  }
+  if (coreSql && entry.scenarioId === 'J9-RECOVERY') {
+    return row.status === failStatus || fields.recovery !== undefined;
+  }
+  return fields.recovery === undefined;
+};
+
 /** An executed row reports only records of its approved fixture and outcomes its inventory entry declares. */
 const observationsAreSafe = (
   { row, scenario: { entry } }: ReportedRow,
@@ -149,13 +182,8 @@ const observationsAreSafe = (
   if (row.status !== passStatus && row.status !== failStatus) {
     return true;
   }
-  const { fixtureRecordRefs = [], outcomeCode, recovery } = row.observedSafeFields;
-  const measuresRecovery =
-    entry.issue === 1822 &&
-    entry.consumer === 'core' &&
-    entry.scenarioId === 'J9-RECOVERY' &&
-    entry.boundary === 'POSTGRESQL';
-  if (recovery === undefined ? measuresRecovery && row.status === passStatus : !measuresRecovery) {
+  const { fixtureRecordRefs = [], outcomeCode } = row.observedSafeFields;
+  if (!matchesSqlProof(entry, row)) {
     return false;
   }
   const approved = recordRefs.get(fixtureKey(entry));
