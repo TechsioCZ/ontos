@@ -2159,6 +2159,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
           // With no release, code alone cannot prove the path mapping.
           expect(Exit.isFailure(yield* Effect.exit(governed(['bonus'])))).toBe(true);
+          // A parent with no field group has no mapping to prove, so it is served before the first release.
+          expect(yield* stage.releasedFieldPaths.governed(SHELL_READ, [])).toEqual([]);
 
           const first = withSalaryGroup(FIRST_BUILD, ['bonus', 'salary']);
           yield* bootstrapTenant(stage, first, { offset: 0, tenantId: stage.tenantId });

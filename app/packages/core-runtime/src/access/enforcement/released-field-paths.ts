@@ -216,6 +216,11 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
   const newest = rows[0]?.snapshot;
   if (newest === undefined) {
+    // Before the first publication no release named a path. A parent without field groups has nothing to
+    // govern; with groups, the code alone cannot prove which paths the tenants reviewed.
+    if (groups.length === 0) {
+      return groups;
+    }
     return yield* readUnavailable();
   }
   const current = rows.flatMap(({ entry, snapshot }) => (snapshot === newest && entry !== null ? [entry] : []));
