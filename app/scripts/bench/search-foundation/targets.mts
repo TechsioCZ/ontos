@@ -646,22 +646,32 @@ export const runAttempt = (target: CapacityTarget, clients: CapacityClients, att
   prepareSend(target, clients, attempt).pipe(Effect.flatMap((send) => measureSend(target, attempt, send)));
 
 /** Bracket only the timed HTTP attempt (including a governed read's mint), never setup or the oracle. */
-const observeAttempt = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send, segment: { active: number }) =>
+const observeAttempt = (
+  target: CapacityTarget,
+  attempt: ScheduledAttempt,
+  send: Send,
+  segment: { active: number; started: number },
+) =>
   Effect.gen(function* observe() {
     let inFlightAtStart = 0;
+    let startOrdinal = -1;
+    let startsAtFinish = 0;
     const observed = Effect.suspend(() => {
       segment.active += 1;
       inFlightAtStart = segment.active;
+      startOrdinal = segment.started;
+      segment.started += 1;
       return send.pipe(
         Effect.ensuring(
           Effect.sync(() => {
+            startsAtFinish = segment.started;
             segment.active -= 1;
           }),
         ),
       );
     });
     const record = yield* measureSend(target, attempt, observed);
-    return { ...record, inFlightAtStart };
+    return { ...record, inFlightAtStart, startOrdinal, startsAtFinish };
   });
 
 /** One safety latch for the whole run, including failures separated by successes or segment boundaries. */
@@ -672,7 +682,7 @@ export const capacityDispatcher = (target: CapacityTarget, clients: CapacityClie
     Effect.gen(function* dispatchSegment() {
       const records: MeasuredAttempt[] = [];
       let next = 0;
-      const inFlight = { active: 0 };
+      const inFlight = { active: 0, started: 0 };
       const dispatch = Effect.gen(function* dispatchNext() {
         const attempt = segment.attempts[next];
         next += 1;

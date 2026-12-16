@@ -33,6 +33,7 @@ const record = (kind: string, moduleId: string, resourceType: string, ordinal: n
 
 const party = record('party', 'party.registry', 'party.registry.party', 0);
 const project = record('project', 'projects', 'projects.project', 1);
+const STAFF_FULL = 'staff.full';
 const STOREFRONT_FULL = 'storefront.full';
 const WRONG_ANSWER = 'wrong-answer';
 const CATALOG = 'commerce.catalog';
@@ -352,16 +353,16 @@ it.effect('requires a complete population, measured opens and sustained windows 
     };
     const plan = {
       attemptsPerClass: {
-        operator: 50,
-        'staff.full': 50,
-        'staff.suggestions': 50,
-        'storefront.full': 50,
-        'storefront.listing': 50,
-        'storefront.suggestions': 50,
+        operator: 300,
+        'staff.full': 1000,
+        'staff.suggestions': 1000,
+        'storefront.full': 1000,
+        'storefront.listing': 1000,
+        'storefront.suggestions': 1000,
       },
       interleaveSeed: 1599,
       questions: fixture.questions,
-      sustainedAttemptsPerClass: 50,
+      sustainedAttemptsPerClass: 500,
     };
     const schedule = buildCapacitySchedule(plan);
     const samplesOf = (workload: typeof schedule) =>
@@ -376,6 +377,8 @@ it.effect('requires a complete population, measured opens and sustained windows 
           questionId: question.id,
           route: question.class,
           sequence,
+          startOrdinal: sequence,
+          startsAtFinish: sequence - (sequence % 50) + 50,
           window,
         })),
       );
@@ -391,7 +394,53 @@ it.effect('requires a complete population, measured opens and sustained windows 
     };
     const evidence = { catalog, endedAtEpochMs: 2000, failedSignOuts: 0, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
+    expect(records).toHaveLength(24_900);
     expect(judge(records).outcome).toBe('PASS');
+    for (const reduction of [
+      { attemptsPerClass: { ...plan.attemptsPerClass, 'staff.full': 950 } },
+      { attemptsPerClass: { ...plan.attemptsPerClass, operator: 250 } },
+      { sustainedAttemptsPerClass: 450 },
+    ]) {
+      const reduced = buildCapacitySchedule({ ...plan, ...reduction });
+      const result = judgeCapacity(complete, reduced, samplesOf(reduced), null, evidence);
+      expect(result.outcome).toBe('BLOCKED');
+      expect(result.missing.some((reason) => reason.includes('insufficient'))).toBe(true);
+    }
+    const serialTail = judge(
+      records.map((sample) =>
+        sample.phase === 'sustained' &&
+        sample.window === 1 &&
+        sample.capacityClass === STAFF_FULL &&
+        sample.startOrdinal >= 50
+          ? { ...sample, inFlightAtStart: 1, startsAtFinish: sample.startOrdinal + 1 }
+          : sample,
+      ),
+    );
+    expect(serialTail.outcome).toBe('BLOCKED');
+    expect(serialTail.windows[1]?.segments.find(({ label }) => label === STAFF_FULL)).toMatchObject({
+      atFullLoad: 50,
+      completed: 500,
+      peakInFlight: 50,
+    });
+    // A worker can start later than its place in the plan. Only the actual timed intervals establish overlap.
+    const rolling = records.map((sample, index) => {
+      if (index >= 5300) {
+        return sample;
+      }
+      const startOrdinal = sample.sequence < 2 ? 1 - sample.sequence : sample.sequence;
+      return {
+        ...sample,
+        inFlightAtStart: Math.min(startOrdinal + 1, 50),
+        startOrdinal,
+        startsAtFinish: Math.min(startOrdinal + 50, 5300),
+      };
+    });
+    expect(judge(rolling).outcome).toBe('PASS');
+    for (const patch of [{ startOrdinal: 1 }, { startsAtFinish: 1 }, { startsAtFinish: 5301 }]) {
+      expect(judge(records.map((sample, index) => (index === 0 ? { ...sample, ...patch } : sample))).outcome).toBe(
+        'BLOCKED',
+      );
+    }
     const bounded = { ...evidence, catalog: { ...catalog, validUntilEpochMs: 2000 } };
     expect(judgeCapacity(complete, schedule, records, null, { ...bounded, endedAtEpochMs: 1999 }).outcome).toBe('PASS');
     expect(judgeCapacity(complete, schedule, records, null, bounded).outcome).toBe('BLOCKED');
@@ -459,7 +508,7 @@ it.effect('requires a complete population, measured opens and sustained windows 
     for (const phase of ['mixed', 'sustained'] as const) {
       const short = judge(
         records.map((sample) =>
-          sample.window === 1 && sample.phase === phase && (phase === 'mixed' || sample.capacityClass === 'staff.full')
+          sample.window === 1 && sample.phase === phase && (phase === 'mixed' || sample.capacityClass === STAFF_FULL)
             ? { ...sample, inFlightAtStart: Math.min(49, sample.inFlightAtStart) }
             : sample,
         ),
@@ -467,7 +516,7 @@ it.effect('requires a complete population, measured opens and sustained windows 
       expect(short.outcome).toBe('BLOCKED');
       expect(short.windows.map(({ complete: measured }) => measured)).toEqual([true, false, true]);
       expect(
-        short.windows[1]?.segments.find(({ label }) => label === (phase === 'mixed' ? 'mixed' : 'staff.full'))
+        short.windows[1]?.segments.find(({ label }) => label === (phase === 'mixed' ? 'mixed' : STAFF_FULL))
           ?.peakInFlight,
       ).toBe(49);
     }

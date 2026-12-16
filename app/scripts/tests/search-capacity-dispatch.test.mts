@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
+import type { CapacityStop, MeasuredAttempt } from '../bench/search-foundation/measure.mts';
 import { runWindows } from '../bench/search-foundation/run.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
 import { capacityDispatcher, observeEdge, runAttempt } from '../bench/search-foundation/targets.mts';
@@ -55,6 +56,28 @@ const schedule = buildCapacitySchedule({
   questions: [question],
   sustainedAttemptsPerClass: 50,
 });
+const judgeDispatch = (records: readonly MeasuredAttempt[], stop: CapacityStop | null) =>
+  judgeCapacity(
+    {
+      population: {
+        categoryDepth: 0,
+        locales: ['cs-CZ'],
+        longestTextCharacters: 0,
+        maxCodesPerProduct: 0,
+        maxVariantsPerProduct: 0,
+        products: 0,
+        staffUnits: 1,
+        variants: 0,
+      },
+      questions: [question],
+      unmeasured: [],
+    },
+    schedule,
+    records,
+    stop,
+    { catalog: null, endedAtEpochMs: 2500, failedSignOuts: 0, failedTokenRenewals: 0 },
+  );
+
 const clientsFor = (http: HttpClient.HttpClient) =>
   Effect.gen(function* clients() {
     const account = { email: 'staff@example.test', key: 'staff', purpose: 'offline' };
@@ -175,10 +198,17 @@ it.effect('observes timed sends, refills freed slots and drains the segment befo
     yield* TestClock.adjust(halfSecond);
     const segments = yield* Fiber.join(fiber);
     expect(segments.map(({ records }) => records.length)).toEqual([120, 50]);
+    const result = judgeDispatch(
+      segments.flatMap(({ records }) => records),
+      null,
+    );
+    expect(result.windows[0]?.segments.map(({ atFullLoad }) => atFullLoad)).toEqual([120, 50]);
     for (const { records, stop } of segments) {
       expect(stop).toBeNull();
       expect(records.every(({ outcome }) => outcome.kind === 'answered')).toBe(true);
-      expect(records[0]?.inFlightAtStart).toBe(1);
+      const starts = records.toSorted((a, b) => a.startOrdinal - b.startOrdinal);
+      expect(starts.map(({ startOrdinal }) => startOrdinal)).toEqual(records.map((_, index) => index));
+      expect(starts[0]?.inFlightAtStart).toBe(1);
       expect(Math.max(...records.map(({ inFlightAtStart }) => inFlightAtStart))).toBe(50);
       expect(new Set(records.map(({ sequence }) => sequence)).size).toBe(records.length);
     }
@@ -199,6 +229,8 @@ it.effect('does not count queued workers as simultaneous sends on synchronous tr
     const dispatch = capacityDispatcher(target, yield* clientsFor(http));
     const segments = yield* Effect.forEach(schedule.windows[0] ?? [], dispatch, { concurrency: 1 });
     expect(sent).toBe(3);
+    expect(segments[0]?.records.map(({ startOrdinal }) => startOrdinal)).toEqual([0, 1, 2]);
+    expect(segments[0]?.records.map(({ startsAtFinish }) => startsAtFinish)).toEqual([1, 2, 3]);
     expect(segments[0]?.records.map(({ inFlightAtStart }) => inFlightAtStart)).toEqual([1, 1, 1]);
     expect(segments[0]?.stop).toMatchObject({ failureCount: 3, outcome: 'transport' });
     expect(segments[1]?.records).toHaveLength(0);
@@ -276,26 +308,7 @@ it.effect(
       expect(records).toHaveLength(sent);
       expect(records.filter(({ outcome }) => outcome.kind === 'refused')).toHaveLength(3);
       expect(records.filter(({ outcome }) => outcome.kind === 'timeout')).toHaveLength(sent - 3);
-      const result = judgeCapacity(
-        {
-          population: {
-            categoryDepth: 0,
-            locales: ['cs-CZ'],
-            longestTextCharacters: 0,
-            maxCodesPerProduct: 0,
-            maxVariantsPerProduct: 0,
-            products: 0,
-            staffUnits: 1,
-            variants: 0,
-          },
-          questions: [question],
-          unmeasured: [],
-        },
-        schedule,
-        records,
-        stop,
-        { catalog: null, endedAtEpochMs: 2500, failedSignOuts: 0, failedTokenRenewals: 0 },
-      );
+      const result = judgeDispatch(records, stop);
       expect(result.outcome).toBe('FAIL');
       expect(result.windows[0]).toMatchObject({ complete: false, completed: sent, omitted: 170 - sent, planned: 170 });
       expect(result.windows[0]?.segments[0]).toMatchObject({ omitted: 120 - sent, peakInFlight: 50 });

@@ -30,7 +30,13 @@ import { capacityClasses, catalogEvidence, decodeCapacityFixtureManifest } from 
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
 import type { CapacityStop, MeasuredAttempt } from './measure.mts';
-import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
+import {
+  CAPACITY_FAILURE_STOP,
+  CAPACITY_IN_FLIGHT,
+  CAPACITY_MINIMUM,
+  CAPACITY_WINDOWS,
+  buildCapacitySchedule,
+} from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
   CapacityTargetError,
@@ -61,7 +67,7 @@ import type {
  *   failures of their class and rank above every latency.
  * - Pinned and recorded: the expected SHA against what DEV reports, the schema heads of this checkout, the fixture
  *   (seed, digest, population), the schedule digest, the pool limits and the edge's client limits the run needs.
- * - Verify the timed peak for every mixed and sustained segment. A safety stop drains only work already in flight.
+ * - Verify full-load overlap for every timed request. A safety stop drains only work already in flight.
  * - p50/p95/p99/max per phase, class, route, window and cohort, PASS only when the class failed no attempt and every
  *   p99 is inside the owner's bound: 800 ms full search and listing, 300 ms suggestions, under 1 s for operators.
  * - App CPU per request of every process per segment, when the operator gives a snapshot command (`--cpu-snapshot`).
@@ -415,8 +421,10 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     `DEV storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${pins.fixture.digest.slice(0, 12)}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}. Unconfirmed staff sign-outs: ${String(failedSignOuts)}.`,
     'D24 p95: use the sustained storefront rows (suggestions ≤300 ms, full and filtered listing with facets ≤800 ms). The uncached p99 gate is stricter.',
     ...windows.map(({ complete, completed, omitted, segments, window }) => {
-      const peaks = segments.map(({ label, peakInFlight }) => `${label} ${String(peakInFlight ?? 'unknown')}`);
-      return `Window ${String(window + 1)} ${complete ? 'complete' : 'INCOMPLETE'}: ${String(completed)} measured, ${String(omitted)} omitted. Timed peaks: ${peaks.join(', ')}.`;
+      const overlap = segments.map(
+        ({ atFullLoad, completed: count, label }) => `${label} ${String(atFullLoad ?? 'unknown')}/${String(count)}`,
+      );
+      return `Window ${String(window + 1)} ${complete ? 'complete' : 'INCOMPLETE'}: ${String(completed)} measured, ${String(omitted)} omitted. Requests overlapping full load: ${overlap.join(', ')}.`;
     }),
     layout === null
       ? 'Layout: not sampled.'
@@ -561,15 +569,15 @@ const cli = Command.make(
       Flag.withDescription('Explicitly run the approved 50-in-flight workload'),
     ),
     manifestPath: Flag.String('manifest').pipe(Flag.withDescription('The seeded fixture manifest with its oracles')),
-    operatorAttempts: integerFlag('operator-attempts', 300),
+    operatorAttempts: integerFlag('operator-attempts', CAPACITY_MINIMUM.operator),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
     reportPath: Flag.String('report').pipe(Flag.withDescription('Where the JSON report is written')),
-    searchAttempts: integerFlag('search-attempts', 1000),
+    searchAttempts: integerFlag('search-attempts', CAPACITY_MINIMUM.search),
     summaryPath: Flag.String('summary').pipe(
       Flag.optional,
       Flag.withDescription('A Markdown file the verdict table is appended to, such as GITHUB_STEP_SUMMARY'),
     ),
-    sustainedAttempts: integerFlag('sustained-attempts', 500).pipe(
+    sustainedAttempts: integerFlag('sustained-attempts', CAPACITY_MINIMUM.sustained).pipe(
       Flag.withDescription('Attempts of each class alone at 50 in flight, per window, after the mixed phase'),
     ),
     timeoutMs: integerFlag('timeout-ms', 10_000),

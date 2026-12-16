@@ -38,6 +38,10 @@ export interface AttemptRecord {
 /** Only full-load attempts carry a sample. Diagnostics and setup are never concurrency evidence. */
 export interface MeasuredAttempt extends AttemptRecord {
   readonly inFlightAtStart: number;
+  /** Zero-based timed send order within this segment, or -1 if the send never started. */
+  readonly startOrdinal: number;
+  /** Exclusive end of this request's interval in timed send order, sampled before leaving HTTP. */
+  readonly startsAtFinish: number;
 }
 
 export type CapacityStop =

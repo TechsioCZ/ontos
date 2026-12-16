@@ -1,9 +1,53 @@
 import { capacityClasses, capacityCohorts, variantCodeProbes } from './manifest.mts';
-import type { CapacityFixtureManifest, CatalogEvidence } from './manifest.mts';
+import type { CapacityClass, CapacityFixtureManifest, CatalogEvidence } from './manifest.mts';
 import { judgeAll, withinBudget } from './measure.mts';
 import type { CapacityStop, MeasuredAttempt } from './measure.mts';
-import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, capacityPhases } from './schedule.mts';
-import type { CapacitySchedule, ScheduleSegment } from './schedule.mts';
+import { CAPACITY_IN_FLIGHT, CAPACITY_MINIMUM, CAPACITY_WINDOWS, capacityPhases } from './schedule.mts';
+import type { CapacityPhase, CapacitySchedule, ScheduleSegment } from './schedule.mts';
+
+const minimumAttempts = (phase: CapacityPhase, capacityClass: CapacityClass) => {
+  if (phase === 'sustained') {
+    return CAPACITY_MINIMUM.sustained;
+  }
+  return capacityClass === 'operator' ? CAPACITY_MINIMUM.operator : CAPACITY_MINIMUM.search;
+};
+
+/**
+ * Replay timed sends, not worker pickup or completion order. Concurrency rises only on a start.
+ * A request was under full load iff the next full start lies inside its [start, finish) interval.
+ * Reconcile every rise and fall against the independently observed count at dispatch.
+ */
+const fullLoadCount = (records: readonly MeasuredAttempt[]) => {
+  const starts = records.toSorted((a, b) => a.startOrdinal - b.startOrdinal);
+  const finishes = new Map<number, number>();
+  for (const { startOrdinal, startsAtFinish } of starts) {
+    if (!Number.isSafeInteger(startsAtFinish) || startsAtFinish <= startOrdinal || startsAtFinish > starts.length) {
+      return null;
+    }
+    finishes.set(startsAtFinish, (finishes.get(startsAtFinish) ?? 0) + 1);
+  }
+  let nextFull = starts.length;
+  let count = 0;
+  for (let index = starts.length - 1; index >= 0; index -= 1) {
+    const sample = starts[index];
+    const active = (starts[index - 1]?.inFlightAtStart ?? 0) + 1 - (finishes.get(index) ?? 0);
+    if (
+      sample?.startOrdinal !== index ||
+      active !== sample.inFlightAtStart ||
+      active < 1 ||
+      active > CAPACITY_IN_FLIGHT
+    ) {
+      return null;
+    }
+    if (active === CAPACITY_IN_FLIGHT) {
+      nextFull = index;
+    }
+    if (nextFull < sample.startsAtFinish) {
+      count += 1;
+    }
+  }
+  return count;
+};
 
 const segmentEvidence = (segment: ScheduleSegment, records: readonly MeasuredAttempt[]) => {
   const own = records.filter(
@@ -25,6 +69,7 @@ const segmentEvidence = (segment: ScheduleSegment, records: readonly MeasuredAtt
   }
   const observed = own.every(({ inFlightAtStart }) => Number.isSafeInteger(inFlightAtStart) && inFlightAtStart > 0);
   return {
+    atFullLoad: fullLoadCount(own),
     completed: completed.size,
     label: segment.label,
     omitted: planned - completed.size,
@@ -44,8 +89,8 @@ const windowEvidence = (schedule: CapacitySchedule, records: readonly MeasuredAt
       (stop === null || window < stop.window) &&
       measured.length === capacityClasses.length + 1 &&
       measured.every(
-        ({ omitted, peakInFlight, unexpected }) =>
-          omitted === 0 && unexpected === 0 && peakInFlight === CAPACITY_IN_FLIGHT,
+        ({ atFullLoad, completed: count, omitted, peakInFlight, unexpected }) =>
+          omitted === 0 && unexpected === 0 && peakInFlight === CAPACITY_IN_FLIGHT && atFullLoad === count,
       );
     return { complete, completed, omitted: planned - completed, planned, segments: measured, window };
   });
@@ -75,6 +120,10 @@ const missingWindowEvidence = (windows: ReturnType<typeof windowEvidence>, stop:
       if (segment.peakInFlight !== CAPACITY_IN_FLIGHT) {
         missing.push(
           `Window ${String(window.window + 1)} ${segment.label}: observed peak ${String(segment.peakInFlight ?? 'unknown')}, required ${String(CAPACITY_IN_FLIGHT)}`,
+        );
+      } else if (segment.atFullLoad !== segment.completed) {
+        missing.push(
+          `Window ${String(window.window + 1)} ${segment.label}: full-load overlap not established for every timed request`,
         );
       }
     }
@@ -139,9 +188,10 @@ export const judgeCapacity = (
 ) => {
   const windows = windowEvidence(schedule, records, stop);
   const verdicts = judgeAll(records).map((verdict) => {
+    const minimum = minimumAttempts(verdict.phase, verdict.capacityClass);
     const samples = verdict.windows.map((sample) => ({
       ...sample,
-      pass: sample.pass && windows[sample.window]?.complete === true,
+      pass: sample.pass && sample.summary.attempts >= minimum && windows[sample.window]?.complete === true,
     }));
     return { ...verdict, pass: verdict.pass && samples.every(({ pass }) => pass), windows: samples };
   });
@@ -188,16 +238,9 @@ export const judgeCapacity = (
     const classes = verdicts.filter((verdict) => verdict.phase === phase);
     for (const capacityClass of capacityClasses) {
       const measured = classes.find((verdict) => verdict.capacityClass === capacityClass);
-      const minimum = phase === 'sustained' ? CAPACITY_IN_FLIGHT : 1;
+      const minimum = minimumAttempts(phase, capacityClass);
       if (!measured || measured.windows.some(({ summary }) => summary.attempts < minimum)) {
         missing.push(`${phase}: insufficient ${capacityClass} attempts in at least one window`);
-      }
-    }
-    if (phase === 'mixed') {
-      for (let window = 0; window < CAPACITY_WINDOWS; window += 1) {
-        if (phaseRecords.filter((record) => record.window === window).length < CAPACITY_IN_FLIGHT) {
-          missing.push(`Mixed window ${String(window + 1)} too small for 50 in flight`);
-        }
       }
     }
   }

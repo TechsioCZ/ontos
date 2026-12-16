@@ -16,8 +16,10 @@ import type { CapacityClass, CapacityCohort, CapacityQuestion } from './manifest
 
 /** The owner's three measurement windows; every window runs the whole schedule. */
 export const CAPACITY_WINDOWS = 3;
-/** Required observed peak of simultaneous timed sends in each segment (P-8). */
+/** Each timed request must overlap this many simultaneous sends, including itself (P-8). */
 export const CAPACITY_IN_FLIGHT = 50;
+/** Per window. Smaller diagnostic runs cannot establish the full capacity profile. */
+export const CAPACITY_MINIMUM = { operator: 300, search: 1000, sustained: 500 } as const;
 /** One bad answer already fails the run. Stop dispatch on the third to avoid driving a failing deployment. */
 export const CAPACITY_FAILURE_STOP = 3;
 
