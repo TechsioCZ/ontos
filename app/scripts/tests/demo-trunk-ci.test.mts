@@ -318,8 +318,9 @@ it('regenerates and stages both derived access artifacts on a production source 
   for (const fragment of [
     'authorization-catalog-artifact.mts',
     'staff-search-composition-artifact.mts',
-    'git add topology/authorization-catalog.json scripts/zerops/module-credential-callers.generated.mts',
-    'topology/staff-search-composition.json',
+    'git -C "$(git rev-parse --show-toplevel)" add app/topology/authorization-catalog.json',
+    'app/scripts/zerops/module-credential-callers.generated.mts',
+    'app/topology/staff-search-composition.json',
   ]) {
     expect(run).toContain(fragment);
   }
