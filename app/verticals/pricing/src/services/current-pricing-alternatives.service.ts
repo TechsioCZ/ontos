@@ -121,12 +121,14 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   purchase: CurrentPricingDecisionSubjectAuthorityVerified | undefined,
   confirmThrough: ScopedEvaluation['confirmThrough'],
   cut: string,
+  readClock: () => Effect.Effect<string, typeof unavailable>,
 ) {
   const [line] = projection.lines;
   const request = materialEvidence.sourceEvidence;
   const original = purchase?.input.request.decision;
   const choice = original?.lines[0];
   if (
+    purchase === undefined ||
     original === undefined ||
     choice === undefined ||
     !sameDecision(original, request.commercialTotal.decision) ||
@@ -137,16 +139,18 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   ) {
     return null;
   }
-  const confirmedThrough = yield* confirmThrough(request);
-  if (confirmedThrough < cut || confirmedThrough > DateTime.formatIso(yield* DateTime.now)) {
+  const [dispatchedAt, confirmedThrough, returnedAt] = yield* Effect.all(
+    [readClock(), confirmThrough(request), readClock()],
+    { concurrency: 1 },
+  );
+  if (confirmedThrough < cut || confirmedThrough < dispatchedAt || confirmedThrough > returnedAt) {
     return null;
   }
   const [nextApplicabilityBoundary] = [
+    purchase.evidence.currentness.validTo,
     catalogBoundary(choice),
     ...request.ownerFenceRequest.sources.map((source) =>
-      'sourceEvidence' in source
-        ? source.sourceEvidence.completeness.temporal.nextMaterialBoundary
-        : source.verificationMaterial.evidence.currentness.validTo,
+      'sourceEvidence' in source ? source.sourceEvidence.completeness.temporal.nextMaterialBoundary : undefined,
     ),
   ]
     .filter((instant) => instant !== null && instant !== undefined)
@@ -185,8 +189,18 @@ export const makeCurrentPricingAlternativesEvaluator = (
       ) {
         return unavailable;
       }
+      let latest = DateTime.formatIso(yield* DateTime.now);
+      const readClock = () =>
+        Effect.gen(function* monotonicObservation() {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          if (now < latest) {
+            return yield* Effect.fail(unavailable);
+          }
+          latest = now;
+          return now;
+        });
       const requests = decodePurchases(inputRequests);
-      if (Option.isNone(requests) || !comparable(requests.value, DateTime.formatIso(yield* DateTime.now))) {
+      if (Option.isNone(requests) || !comparable(requests.value, latest)) {
         return incomplete;
       }
       const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
@@ -209,7 +223,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
           ),
         { concurrency: 1 },
       );
-      if (!currentForSameSubject(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
+      if (!currentForSameSubject(purchases, scope, yield* readClock())) {
         return incomplete;
       }
       const { gateway, source } = yield* Effect.all(
@@ -231,16 +245,40 @@ export const makeCurrentPricingAlternativesEvaluator = (
         scope,
         currentPricingAlternativesRequirements,
       );
-      const results = yield* Effect.forEach(
-        purchases,
-        ({ evidence, input }) =>
-          evaluation.evaluate(input.request, {
-            purchaseContextEvidence: evidence,
-            sellingLegalEntityId: input.scope.sellingLegalEntityId,
-            tenantId: scope.tenantId,
-          }),
-        { concurrency: 1 },
-      );
+      const evaluatePurchase = Effect.fn('Pricing.evaluateAlternative')(function* evaluatePurchase({
+        evidence,
+        input,
+      }: CurrentPricingDecisionSubjectAuthorityVerified) {
+        const dispatchedAt = yield* readClock();
+        const [line] = input.request.decision.lines;
+        const { validTo } = evidence.currentness;
+        if (line === undefined || (validTo !== null && dispatchedAt >= validTo)) {
+          return yield* Effect.fail(unavailable);
+        }
+        const validUntil = catalogBoundary(line);
+        if (validUntil !== undefined && dispatchedAt >= validUntil) {
+          return yield* Effect.fail(unavailable);
+        }
+        const [result, returnedAt] = yield* Effect.all(
+          [
+            evaluation.evaluate(input.request, {
+              purchaseContextEvidence: evidence,
+              sellingLegalEntityId: input.scope.sellingLegalEntityId,
+              tenantId: scope.tenantId,
+            }),
+            readClock(),
+          ],
+          { concurrency: 1 },
+        );
+        if (result.kind === 'PRICE_RESOLVED') {
+          const { validatedAt } = result.materialEvidence;
+          if (validatedAt < dispatchedAt || validatedAt > returnedAt) {
+            return yield* Effect.fail(unavailable);
+          }
+        }
+        return result;
+      });
+      const results = yield* Effect.forEach(purchases, (purchase) => evaluatePurchase(purchase), { concurrency: 1 });
       if (
         results.some((result) => result.kind === 'NON_RESOLVED' && result.outcome.outcome !== 'NO_APPLICABLE_PRICE')
       ) {
@@ -262,13 +300,13 @@ export const makeCurrentPricingAlternativesEvaluator = (
       }
       const prices = yield* Effect.forEach(
         resolved,
-        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut),
+        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut, readClock),
         { concurrency: 1 },
       );
       if (!prices.every((price) => price !== null)) {
         return unavailable;
       }
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = yield* readClock();
       return prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary)
         ? unavailable
         : { kind: 'verified' as const, prices };
