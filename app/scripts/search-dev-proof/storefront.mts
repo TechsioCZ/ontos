@@ -1,4 +1,4 @@
-import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref } from 'effect';
+import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -17,7 +17,7 @@ import { executeCreateApplicabilityBindingWithAuthorization } from '../../vertic
 import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/src/api/create-rule-action-client.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
-import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
+import { ownerRefused } from '../search-local/outcomes.mts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
@@ -163,7 +163,7 @@ const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audienc
     const context = yield* issueApiKeyGatewayContext(
       { audience, compositionRevision: session.compositionRevision },
       { apiKey, baseUrl: `${session.shellOrigin}${SHELL_API}`, requestCorrelation: yield* newId },
-    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, 'shell-super-app', describeFailure(error))));
+    ).pipe(Effect.mapError(() => ownerRefused(PHASE, step, 'shell-super-app', 'gateway issuance failed')));
     return {
       baseUrl: new URL(context.apiBaseUrl, session.shellOrigin).toString(),
       compositionRevision: context.compositionRevision,
@@ -253,35 +253,60 @@ const publishOnStorefront = (
     });
   });
 
+// The bracket masks interruption during acquisition and release. Only the timed request may be cancelled.
+const ownerKeyCall = <A, E, R>(request: () => Effect.Effect<A, E, R>) =>
+  Effect.suspend(request).pipe(Effect.interruptible, Effect.timeout(Duration.seconds(15)), Effect.exit);
+
+const cleanupUnconfirmed = (problem: string) =>
+  record(
+    check('cleanup', 'owner api key revoke', 'FAIL', {
+      expected: 'the issued binding disabled with no cleanup pending',
+      fields: { problem: `cleanup unconfirmed: ${problem}` },
+    }),
+  );
+
 /** demo-owner's own API key for the Tenant-context Assortment Actions, revoked again once they are done. */
-const withOwnerApiKey = <A, E, R>(
+export const withOwnerApiKey = <A, E, R>(
   runId: string,
   session: StaffSession,
   publish: (apiKey: Redacted.Redacted) => Effect.Effect<A, E, R>,
-) =>
-  Effect.gen(function* ownerApiKey() {
-    const run = { runId };
-    const issued = yield* session.client.identity
-      .issueSelfApiKey({
+) => {
+  const run = { runId };
+  const acquire = Effect.gen(function* issueOwnerKey() {
+    const issued = yield* ownerKeyCall(() =>
+      session.client.identity.issueSelfApiKey({
         headers: { 'idempotency-key': idempotencyKey(run, 'owner api key') },
         payload: { name: `dev-proof-${runId.replaceAll('-', '').slice(0, 20)}` },
-      })
-      .pipe(
-        Effect.mapError((error) => ownerRefused(PHASE, 'owner api key', 'shell-super-app', describeFailure(error))),
-      );
-    const revoke = session.client.identity
-      .setSelfApiKeyStatus({
-        headers: { 'idempotency-key': idempotencyKey(run, 'owner api key revoke') },
-        payload: {
-          authBindingId: issued.authBindingId,
-          expectedStatus: 'active',
-          newStatus: 'revoked',
-          reason: reason(run),
-        },
-      })
-      .pipe(Effect.ignore);
-    return yield* publish(issued.secret).pipe(Effect.ensuring(revoke));
+      }),
+    );
+    if (Exit.isFailure(issued)) {
+      yield* cleanupUnconfirmed('issuance did not return a confirmed binding');
+      return yield* ownerRefused(PHASE, 'owner api key', 'shell-super-app', 'issuance unconfirmed');
+    }
+    return issued.value;
   });
+  return Effect.acquireUseRelease(
+    acquire,
+    ({ secret }) => publish(secret),
+    ({ authBindingId, secret }) =>
+      Effect.gen(function* revokeOwnerKey() {
+        const revoked = yield* ownerKeyCall(() =>
+          session.client.identity.setSelfApiKeyStatus({
+            headers: { 'idempotency-key': idempotencyKey(run, 'owner api key revoke') },
+            payload: { authBindingId, expectedStatus: 'active', newStatus: 'revoked', reason: reason(run) },
+          }),
+        );
+        if (
+          Exit.isFailure(revoked) ||
+          revoked.value.authBindingId !== authBindingId ||
+          revoked.value.enabled ||
+          revoked.value.cleanupPending
+        ) {
+          yield* cleanupUnconfirmed('revocation did not confirm the disabled binding');
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => Redacted.wipeUnsafe(secret)))),
+  );
+};
 
 interface PollOutcome {
   readonly answer: Exchange;
