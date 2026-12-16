@@ -1,18 +1,33 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Redacted } from 'effect';
+import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { STOREFRONT_OWNER_CAPABILITIES } from '../../../packages/commerce-storefront-api-contracts/src/provenance.ts';
 import { runDiscoveryDetail } from '../../integration/support/commerce-search-discovery-detail.mts';
-import { catalog, exactSku, page, title } from './commerce-search-discovery-retail.spec.mts';
+import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
+import { catalog, exactSku, page, privateCatalogIds, title } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
+const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
+const decodeSearch = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 const marketId = randomUUID();
 const d24BaseUrl = 'https://edge.invalid/edge-api';
-export const token = 'offline-detail-bearer';
+const hiddenCategory = randomUUID();
+const hiddenContent = { contentId: randomUUID(), revisionId: randomUUID(), variantId: randomUUID() };
+export const restricted = [
+  hiddenCategory,
+  ...Object.values(hiddenContent),
+  ...Object.values(privateCatalogIds),
+  // Package definition
+  randomUUID(),
+  // Storefront principal
+  randomUUID(),
+  'offline-machine-secret',
+];
+export const token = 'offline-detail-83921';
 const { product, visibility } = STOREFRONT_OWNER_CAPABILITIES;
 export const visible = {
   channel: 'B2C',
@@ -21,7 +36,7 @@ export const visible = {
   notices: [],
   productId: catalog.permitted,
   provenance: { product, visibility },
-  variants: [{ variantId: catalog.permittedVariant }],
+  variants: [{ unitId: randomUUID(), unitLabel: 'Kus', variantId: catalog.permittedVariant }] as const,
   visibilityContext: 'PUBLIC',
 };
 export const detailJourney = (
@@ -45,7 +60,18 @@ export const detailJourney = (
       const received = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
       if (request.method === 'POST') {
         expect(url.href).toBe(`${d24BaseUrl}/storefront/v1/product-searches`);
-        const sku = events.length === 0;
+        const text = Match.value(request.body).pipe(
+          Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
+          Match.orElse(() => ''),
+        );
+        const payload = decodeSearch(text);
+        const sku = payload['query'] === facts.exactSku.query;
+        expect(events).toStrictEqual(sku ? [] : ['sku']);
+        // Guest Search has no retail market selection; marketId belongs on both detail GETs.
+        expect(payload).toStrictEqual({
+          locale: facts.intent.languageTag,
+          query: sku ? facts.exactSku.query : facts.title.query,
+        });
         return send(sku ? 'sku' : 'title', { body: page(sku ? exactSku : title), headers: received, status: 200 });
       }
       expect(request.method).toBe('GET');
@@ -75,6 +101,7 @@ export const detailJourney = (
     d24BaseUrl,
     marketId,
     projectionRevision,
+    restricted: Redacted.make(restricted),
     revokeVisibility,
   }).pipe(Effect.provideService(HttpClient.HttpClient, client));
   return { events, run };
