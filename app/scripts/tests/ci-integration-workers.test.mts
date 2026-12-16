@@ -14,6 +14,90 @@ import {
 
 const testPath = '/usr/bin:/bin';
 const integrationSuitesScript = fileURLToPath(new URL('../ci/run-integration-suites.sh', import.meta.url));
+const resetWorkerScript = fileURLToPath(new URL('../ci/reset-integration-database.sh', import.meta.url));
+
+const withWorkerResetHarness = (
+  run: (harness: {
+    readonly commands: () => readonly string[];
+    readonly reset: (worker: string, extra?: Readonly<Record<string, string>>) => void;
+    readonly sql: () => string;
+  }) => void,
+) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-worker-reset-'));
+  const output = path.join(directory, 'commands');
+  const statements = path.join(directory, 'statements');
+  const docker = path.join(directory, 'docker');
+  writeFileSync(
+    docker,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$DOCKER_LOG"
+case "$1" in
+  exec)
+    if [ "$2" = -i ]; then cat > "$DOCKER_SQL"; exit 0; fi
+    exit "\${ENGINE_HEALTH_STATUS:-0}" ;;
+  start) exit "\${ENGINE_START_STATUS:-0}" ;;
+esac
+`,
+  );
+  chmodSync(docker, 0o755);
+  writeFileSync(path.join(directory, 'sleep'), '#!/bin/sh\nexit 0\n');
+  chmodSync(path.join(directory, 'sleep'), 0o755);
+  try {
+    run({
+      commands: () => readFileSync(output, 'utf-8').trim().split('\n'),
+      reset: (worker, extra = {}) => {
+        writeFileSync(output, '');
+        execFileSync('/bin/bash', [resetWorkerScript, worker], {
+          env: {
+            DOCKER_LOG: output,
+            DOCKER_SQL: statements,
+            PATH: `${directory}:${testPath}`,
+            POSTGRES_DB: 'ontos_ci',
+            POSTGRES_USER: 'ci_admin',
+            ...extra,
+          },
+          stdio: 'pipe',
+        });
+      },
+      sql: () => readFileSync(statements, 'utf-8'),
+    });
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+};
+
+it('gives each task its own lane database and a fresh authorization datastore before admitting it', () => {
+  withWorkerResetHarness(({ commands, reset, sql }) => {
+    for (const worker of ['1', '2', '3', '4']) {
+      reset(worker);
+      expect(commands()).toEqual([
+        `exec -i ontos-ci-db-${worker} psql -U ci_admin -d postgres -v ON_ERROR_STOP=1 -v target=ontos_ci -v baseline=ontos_ci_baseline`,
+        `stop ontos-ci-spicedb-${worker}`,
+        `start ontos-ci-spicedb-${worker}`,
+        `exec ontos-ci-spicedb-${worker} /usr/local/bin/grpc_health_probe -addr=localhost:50051 -tls -tls-ca-cert=/tls/cert.pem`,
+      ]);
+      expect(sql()).toContain('CREATE DATABASE :"target" TEMPLATE :"baseline";');
+      expect(sql()).toContain('REVOKE ALL ON DATABASE :"target" FROM PUBLIC;');
+    }
+  });
+});
+
+it('refuses the next task if its authorization datastore cannot start', () => {
+  withWorkerResetHarness(({ commands, reset }) => {
+    expect(() => reset('2', { ENGINE_START_STATUS: '1' })).toThrow();
+    expect(commands().at(-1)).toBe('start ontos-ci-spicedb-2');
+    expect(commands().some((command) => command.includes('grpc_health_probe'))).toBe(false);
+  });
+});
+
+it('refuses the next task if its authorization datastore never becomes healthy', () => {
+  withWorkerResetHarness(({ commands, reset }) => {
+    expect(() => reset('3', { ENGINE_HEALTH_STATUS: '1' })).toThrow();
+    const probes = commands().filter((command) => command.includes('grpc_health_probe'));
+    expect(probes).toHaveLength(60);
+    expect(probes.every((command) => command.includes('ontos-ci-spicedb-3 '))).toBe(true);
+  });
+});
 
 const decode = Schema.decodeUnknownResult(IntegrationWorkerSettingsSchema);
 
