@@ -110,6 +110,12 @@ const searchApi = HttpApi.make('SearchRoutes')
 
 const searchRouteKeys = ['search.list', 'search.full', 'search.suggestions'] as const;
 type SearchRouteKey = (typeof searchRouteKeys)[number];
+const deadlineFor = (routeKey: keyof typeof channelRoutes) => {
+  if (routeKey === 'search.full') {
+    return 4000;
+  }
+  return routeKey === 'search.suggestions' ? 1200 : 5000;
+};
 
 /** The Commerce Search capability a route declares, the one a failed Search call is recorded under. */
 const searchCapabilityOf = (routeKey: SearchRouteKey) => channelRoutes[routeKey].ownerCalls.at(-1) ?? '';
@@ -118,7 +124,11 @@ const routeLimits = JSON.stringify(
   Object.fromEntries(
     Struct.keys(channelRoutes).map((routeKey) => [
       routeKey,
-      { deadlineMillis: 5000, maxBodyBytes, maxOwnerAttempts: channelRouteOwnerAttempts(routeKey) },
+      {
+        deadlineMillis: deadlineFor(routeKey),
+        maxBodyBytes,
+        maxOwnerAttempts: channelRouteOwnerAttempts(routeKey),
+      },
     ]),
   ),
 );
@@ -630,7 +640,7 @@ describe('Commerce Search routes: the question', () => {
           const answered = yield* edge.send(routeKey, { body: questionOf(routeKey, canary) });
           expect(answered.status).toBe(200);
           const search = edge.owners.calls.find(({ kind }) => kind === 'search');
-          expect(Number(headerOf(search?.headers ?? [], 'x-ontos-deadline-ms'))).toBe(5000);
+          expect(Number(headerOf(search?.headers ?? [], 'x-ontos-deadline-ms'))).toBe(deadlineFor(routeKey));
           sent.push({
             exchanges: edge.owners.calls
               .filter(({ kind }) => kind === 'exchange')

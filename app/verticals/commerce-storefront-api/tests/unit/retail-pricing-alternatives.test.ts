@@ -12,25 +12,12 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
-import {
-  Array as Arr,
-  ConfigProvider,
-  DateTime,
-  Effect,
-  Layer,
-  Option,
-  Queue,
-  Redacted,
-  Ref,
-  Result,
-  Schema,
-  Struct,
-} from 'effect';
+import { Array as Arr, DateTime, Effect, Layer, Option, Queue, Redacted, Ref, Result, Schema, Struct } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { channelRouteOwnerAttempts } from '../../api/ingress/channel-routes.ts';
+import { AdmittedRouteDeadline } from '../../api/ingress/channel-routes.ts';
 import { readVerifiedRetailListing } from '../../api/ingress/search-ingress.ts';
 import { readRetailPricingAlternatives } from '../../api/ingress/retail-pricing-alternatives.ts';
 
@@ -185,18 +172,10 @@ const prices = alternatives.map(({ occurrenceId }, index) => ({
   occurrenceId,
 }));
 const issued = { ...scope, purchasingContext };
-const provideRouteLimits = Effect.provideService(
-  ConfigProvider.ConfigProvider,
-  ConfigProvider.fromUnknown({
-    ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
-      'search.list': {
-        deadlineMillis: 5000,
-        maxBodyBytes: 1024,
-        maxOwnerAttempts: channelRouteOwnerAttempts('search.list'),
-      },
-    }),
-  }),
-);
+const provideListingDeadline = Effect.provideService(AdmittedRouteDeadline, {
+  deadlineMillis: 5000,
+  routeKey: 'search.list',
+});
 const delegateFor = (grants: Ref.Ref<readonly string[]>, kind: string) => (audience: string) => {
   const grant = `${kind}:${audience}`;
   return Ref.update(grants, (prior) => [...prior, grant]).pipe(
@@ -291,7 +270,7 @@ const run = (
       return routes.get(path)?.clone() ?? new Response(null, { status: 404 });
     };
     const result = yield* readRetailPricingAlternatives(channel, pageInput, retail, languageTag, finishBy).pipe(
-      provideRouteLimits,
+      provideListingDeadline,
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.result,
     );
@@ -838,7 +817,7 @@ const verifyListing = (
       DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)),
     ).pipe(
       Effect.updateService(RequestDeadline, () => Option.some(now + 40_000)),
-      provideRouteLimits,
+      provideListingDeadline,
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.result,
     );
