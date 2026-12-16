@@ -118,6 +118,13 @@ export const readSelectionRows = Effect.fn('Catalog.readSearchSelectionRows')(fu
 
 type ReleaseQuantity = CatalogQuantityBasis & { readonly divisible?: boolean };
 
+// A roster has no prepared divisibility values. The driver cannot type an all-null array;
+// multi-array unnest pads a missing column with NULL at every target position.
+const preparedDivisibility = (quantities: readonly ReleaseQuantity[]) =>
+  quantities.some(({ divisible }) => divisible !== undefined)
+    ? quantities.map(({ divisible }) => divisible ?? null)
+    : null;
+
 /** Unit rule and divisibility heads are not part of the discovery epoch. Compare both for every exact target. */
 const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantity[]) => sql<boolean>`not exists (
   select 1 from unnest(
@@ -126,7 +133,7 @@ const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantit
     ${sql.param(quantities.map(({ targetDivisibilityRevision }) => targetDivisibilityRevision))}::integer[],
     ${sql.param(quantities.map(({ unitRef }) => unitRef.resourceId))}::uuid[],
     ${sql.param(quantities.map(({ unitRuleRevision }) => unitRuleRevision))}::integer[],
-    ${sql.param(quantities.map(({ divisible }) => divisible ?? null))}::boolean[]
+    ${sql.param(preparedDivisibility(quantities))}::boolean[]
   ) q(target_id, is_package, target_revision, unit_id, rule_revision, divisible)
   left join ${productUnits} u on (u.tenant_id, u.unit_id, u.current_rule_revision) =
     (${tenantId}::uuid, q.unit_id, q.rule_revision) and u.lifecycle_state = ${active}
