@@ -34,6 +34,7 @@ const ARCHIVE = `${RELEASE}/app.tar.zst`;
 const HOST_ARCHIVE = `${RELEASE}/outbox-worker-host.tar.zst`;
 const WORKER = 'app/.zerops/runtime/outbox-worker-host/worker.mjs';
 const STAGING = 'app/.zerops/release.next';
+const DEPLOYMENT_SHA = 'app/.zerops/state/deployment-sha';
 const STAMP = 'app/.zerops-release-digest';
 const LINK = 'app/node_modules/effect';
 const BUILD_PREFIX = 'app-release-build-';
@@ -49,8 +50,38 @@ const runtimePaths = Effect.gen(function* readRuntimePaths() {
   return (yield* fs.readFileString(RUNTIME_PATHS)).split('\n').filter((line) => line !== '' && !line.startsWith('#'));
 });
 
-const run = (cwd: string, script: string) =>
-  collectToolingProcess(ChildProcess.make('sh', [script], { cwd, extendEnv: true }));
+const fixtureCommand = (
+  cwd: string,
+  command: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+) =>
+  Effect.gen(function* isolatedCommand() {
+    const PATH = yield* Config.String('PATH');
+    return yield* collectToolingProcess(
+      ChildProcess.make(command, args, {
+        cwd,
+        env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH, ...env },
+        extendEnv: false,
+      }),
+    );
+  });
+
+const run = (cwd: string, script: string, env?: Readonly<Record<string, string>>) =>
+  fixtureCommand(cwd, '/bin/sh', [script], env);
+
+const git = (cwd: string, ...args: string[]) =>
+  Effect.gen(function* fixtureGit() {
+    const result = yield* fixtureCommand(cwd, 'git', [
+      '-c',
+      'user.name=Release Fixture',
+      '-c',
+      'user.email=release@example.invalid',
+      ...args,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  });
 
 /** A build tree with every runtime path, a relative symlink like pnpm's, and the two release scripts. */
 const buildTree = (root: string) =>
@@ -96,13 +127,18 @@ const buildTree = (root: string) =>
       yield* fs.makeDirectory(path.dirname(path.join(root, cache)), { recursive: true });
       yield* fs.writeFileString(path.join(root, cache), 'build-only cache');
     }
+    yield* fs.writeFileString(path.join(root, '.gitignore'), '/app/.zerops/\n/stub-*/\n/.zerops-release/\n');
+    yield* git(root, 'init', '--object-format=sha1');
+    yield* git(root, 'add', '.');
+    yield* git(root, 'commit', '-m', 'Build fixture');
+    return yield* git(root, 'rev-parse', 'HEAD');
   });
 
 /** Packs a build tree and copies the release to a fresh runtime directory, as Zerops deploys `.zerops-release`. */
 const packedRuntime = Effect.gen(function* packedRuntime() {
   const fs = yield* FileSystem.FileSystem;
   const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
-  yield* buildTree(build);
+  const head = yield* buildTree(build);
   const packed = yield* run(build, `app/scripts/zerops/${PACK}`);
   expect(packed.status, packed.stderr).toBe(0);
   expect(packed.stdout).toContain(`packed the app runtime tree into ${ARCHIVE}`);
@@ -111,13 +147,13 @@ const packedRuntime = Effect.gen(function* packedRuntime() {
   for (const file of yield* fs.readDirectory(path.join(build, RELEASE))) {
     yield* fs.copyFile(path.join(build, RELEASE, file), path.join(www, RELEASE, file));
   }
-  return www;
+  return { head, www };
 });
 
 it.live('packs every runtime path and unpacks it whole into app/, then keeps it across a restart', () =>
   Effect.gen(function* unpackOnce() {
     const fs = yield* FileSystem.FileSystem;
-    const www = yield* packedRuntime;
+    const { head, www } = yield* packedRuntime;
     expect((yield* fs.readDirectory(path.join(www, RELEASE))).toSorted()).toEqual([
       'app.tar.zst',
       'app.tar.zst.sha256',
@@ -135,6 +171,7 @@ it.live('packs every runtime path and unpacks it whole into app/, then keeps it 
     }
     expect(yield* fs.readLink(path.join(www, LINK))).toBe('.pnpm/effect@4.1.4/node_modules/effect');
     expect(yield* fs.readFileString(path.join(www, STAMP))).toBe(`${digest}\n${hostDigest}\n`);
+    expect(yield* fs.readFileString(path.join(www, DEPLOYMENT_SHA))).toBe(head);
     expect(yield* fs.exists(path.join(www, WORKER))).toBe(true);
     for (const cache of BUILD_CACHES) {
       expect(yield* fs.exists(path.join(www, cache)), cache).toBe(false);
@@ -154,13 +191,74 @@ it.live('packs every runtime path and unpacks it whole into app/, then keeps it 
     const restart = yield* run(www, `${RELEASE}/unpack.sh`);
     expect(restart.status, restart.stderr).toBe(0);
     expect(restart.stdout).toContain(`app release ${digest} is already unpacked`);
+    expect(yield* fs.readFileString(path.join(www, DEPLOYMENT_SHA))).toBe(head);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('replaces the previous deployment SHA when repacking a new commit', () =>
+  Effect.gen(function* repack() {
+    const fs = yield* FileSystem.FileSystem;
+    const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
+    const previous = yield* buildTree(build);
+    const first = yield* run(build, `app/scripts/zerops/${PACK}`);
+    expect(first.status, first.stderr).toBe(0);
+    expect(yield* fs.readFileString(path.join(build, DEPLOYMENT_SHA))).toBe(previous);
+    yield* fs.writeFileString(path.join(build, HOST), 'export const version = 2;\n');
+    yield* git(build, 'commit', '-am', 'Update host');
+    const head = yield* git(build, 'rev-parse', 'HEAD');
+    expect(head).not.toBe(previous);
+    const second = yield* run(build, `app/scripts/zerops/${PACK}`);
+    expect(second.status, second.stderr).toBe(0);
+    const archived = yield* fixtureCommand(build, 'tar', ['-xOf', ARCHIVE, '--zstd', DEPLOYMENT_SHA]);
+    expect(archived.status, archived.stderr).toBe(0);
+    expect(archived.stdout).toBe(head);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('rejects tracked and untracked source changes before stamping or publishing a release', () =>
+  Effect.gen(function* dirtySource() {
+    const fs = yield* FileSystem.FileSystem;
+    for (const source of [HOST, 'app/scripts/untracked.mts']) {
+      const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
+      yield* buildTree(build);
+      yield* fs.writeFileString(path.join(build, source), 'export const dirty = true;\n');
+      const packed = yield* run(build, `app/scripts/zerops/${PACK}`);
+      expect(packed.status, source).toBe(1);
+      expect(packed.stderr, source).toContain('requires a clean Git checkout');
+      expect(yield* fs.exists(path.join(build, DEPLOYMENT_SHA)), source).toBe(false);
+      expect(yield* fs.exists(path.join(build, RELEASE)), source).toBe(false);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('refuses a directory or link in place of the deployment stamp without writing through it', () =>
+  Effect.gen(function* invalidStamp() {
+    const fs = yield* FileSystem.FileSystem;
+    for (const kind of ['directory', 'linked directory', 'linked file']) {
+      const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
+      yield* buildTree(build);
+      const stamp = path.join(build, DEPLOYMENT_SHA);
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: 'app-release-target-' });
+      const sentinel = path.join(outside, 'existing');
+      yield* fs.writeFileString(sentinel, 'unchanged');
+      yield* kind === 'directory'
+        ? fs.makeDirectory(stamp)
+        : fs.symlink(kind === 'linked directory' ? outside : sentinel, stamp);
+      const packed = yield* run(build, `app/scripts/zerops/${PACK}`);
+      expect(packed.status, kind).toBe(1);
+      expect(packed.stderr, kind).toContain('deployment stamp destination is invalid');
+      expect(yield* fs.readDirectory(outside), kind).toEqual(['existing']);
+      expect(yield* fs.readFileString(sentinel), kind).toBe('unchanged');
+      expect(yield* fs.exists(path.join(build, RELEASE)), kind).toBe(false);
+      expect(yield* fs.exists(path.join(build, STAGING)), kind).toBe(false);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.live('replaces a half-written tree from an interrupted start instead of running it', () =>
   Effect.gen(function* interrupted() {
     const fs = yield* FileSystem.FileSystem;
-    const www = yield* packedRuntime;
+    const { www } = yield* packedRuntime;
     // An earlier start died mid-unpack: a scratch tree, and an app/ without this release's stamp.
     yield* fs.makeDirectory(path.join(www, '.zerops-release-unpack/app'), { recursive: true });
     yield* fs.makeDirectory(path.join(www, 'app/scripts'), { recursive: true });
@@ -176,7 +274,7 @@ it.live('replaces a half-written tree from an interrupted start instead of runni
 it.live('refuses an archive whose digest differs, and a start with neither an archive nor a complete tree', () =>
   Effect.gen(function* refusals() {
     const fs = yield* FileSystem.FileSystem;
-    const www = yield* packedRuntime;
+    const { www } = yield* packedRuntime;
     yield* fs.writeFileString(path.join(www, `${ARCHIVE}.sha256`), `${'0'.repeat(64)}\n`);
     const corrupt = yield* run(www, `${RELEASE}/unpack.sh`);
     expect(corrupt.status).toBe(1);
@@ -187,7 +285,7 @@ it.live('refuses an archive whose digest differs, and a start with neither an ar
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain('no app.tar.zst and no complete tree to start from');
     // The host archive is checked like the tree's.
-    const other = yield* packedRuntime;
+    const { www: other } = yield* packedRuntime;
     yield* fs.writeFileString(path.join(other, `${HOST_ARCHIVE}.sha256`), `${'0'.repeat(64)}\n`);
     const corruptHost = yield* run(other, `${RELEASE}/unpack.sh`);
     expect(corruptHost.status).toBe(1);
@@ -221,8 +319,6 @@ const withStub = (root: string, tool: string, body: string) =>
     const real = (yield* collectToolingProcess(ChildProcess.make('sh', ['-c', `command -v ${tool}`]))).stdout.trim();
     return { [`REAL_${tool.toUpperCase()}`]: real, PATH: `${bin}:${yield* Config.String('PATH')}` };
   });
-const runWith = (cwd: string, script: string, env: Readonly<Record<string, string>>) =>
-  collectToolingProcess(ChildProcess.make('/bin/sh', [script], { cwd, env, extendEnv: true }));
 const UNPACK_SCRIPT = `${RELEASE}/unpack.sh`;
 
 it.live(
@@ -230,11 +326,11 @@ it.live(
   () =>
     Effect.gen(function* zstdDies() {
       const fs = yield* FileSystem.FileSystem;
-      const www = yield* packedRuntime;
+      const { www } = yield* packedRuntime;
       yield* fs.makeDirectory(path.join(www, 'app'), { recursive: true });
       yield* fs.writeFileString(path.join(www, OLD_RELEASE), 'old');
       const env = yield* withStub(www, 'zstd', '"$REAL_ZSTD" "$@" | head -c 4096\nexit 1');
-      const failed = yield* runWith(www, UNPACK_SCRIPT, env);
+      const failed = yield* run(www, UNPACK_SCRIPT, env);
       expect(failed.status).toBe(1);
       expect(failed.stderr).toContain('could not be unpacked (zstd status 1); the archive stays for the next start');
       expect(yield* fs.exists(path.join(www, ARCHIVE))).toBe(true);
@@ -251,9 +347,9 @@ it.live(
 it.live('stops a start whose tar fails and replaces nothing', () =>
   Effect.gen(function* tarFails() {
     const fs = yield* FileSystem.FileSystem;
-    const www = yield* packedRuntime;
+    const { www } = yield* packedRuntime;
     const env = yield* withStub(www, 'tar', 'cat >/dev/null\nexit 2');
-    const failed = yield* runWith(www, UNPACK_SCRIPT, env);
+    const failed = yield* run(www, UNPACK_SCRIPT, env);
     expect(failed.status).toBe(1);
     expect(failed.stderr).toContain('could not be unpacked');
     expect(yield* fs.exists(path.join(www, 'app'))).toBe(false);
@@ -268,14 +364,14 @@ it.live('refuses to start on a failing or malformed digest and on a malformed di
       ['failing sha256sum', 'exit 1', 'digest could not be computed; refusing to unpack'],
       ['malformed sha256sum', 'echo "not-a-digest  $1"', "digest 'not-a-digest' is not a SHA-256; refusing to unpack"],
     ] as const) {
-      const www = yield* packedRuntime;
-      const failed = yield* runWith(www, UNPACK_SCRIPT, yield* withStub(www, 'sha256sum', body));
+      const { www } = yield* packedRuntime;
+      const failed = yield* run(www, UNPACK_SCRIPT, yield* withStub(www, 'sha256sum', body));
       expect(failed.status, label).toBe(1);
       expect(failed.stderr, label).toContain(reason);
       expect(yield* fs.exists(path.join(www, 'app')), label).toBe(false);
       expect(yield* fs.exists(path.join(www, ARCHIVE)), label).toBe(true);
     }
-    const www = yield* packedRuntime;
+    const { www } = yield* packedRuntime;
     yield* fs.writeFileString(path.join(www, `${ARCHIVE}.sha256`), '\n');
     const empty = yield* run(www, UNPACK_SCRIPT);
     expect(empty.status).toBe(1);
@@ -293,7 +389,7 @@ it.live('fails the build and writes no release when tar or the digest fails in t
     ] as const) {
       const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
       yield* buildTree(build);
-      const packed = yield* runWith(build, `app/scripts/zerops/${PACK}`, yield* withStub(build, tool, body));
+      const packed = yield* run(build, `app/scripts/zerops/${PACK}`, yield* withStub(build, tool, body));
       expect(packed.status, label).toBe(1);
       expect(packed.stderr, label).toContain(reason);
       expect(yield* fs.exists(path.join(build, RELEASE)), label).toBe(false);
@@ -303,7 +399,20 @@ it.live('fails the build and writes no release when tar or the digest fails in t
 );
 
 const runPack = (cwd: string, command: readonly string[]) =>
-  collectToolingProcess(ChildProcess.make('sh', [`app/scripts/zerops/${PACK}`, ...command], { cwd, extendEnv: true }));
+  fixtureCommand(cwd, '/bin/sh', [`app/scripts/zerops/${PACK}`, ...command]);
+
+it.live('does not publish the archives when the concurrent host build changes the checkout', () =>
+  Effect.gen(function* changedCheckout() {
+    const fs = yield* FileSystem.FileSystem;
+    const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
+    yield* buildTree(build);
+    const packed = yield* runPack(build, ['sh', '-c', 'echo dirty >>.gitignore']);
+    expect(packed.status).toBe(1);
+    expect(packed.stderr).toContain('checkout changed during the release pack');
+    expect(yield* fs.exists(path.join(build, RELEASE))).toBe(false);
+    expect(yield* fs.exists(path.join(build, STAGING))).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 const archiveMembers = (archive: string) =>
   Effect.gen(function* listMembers() {

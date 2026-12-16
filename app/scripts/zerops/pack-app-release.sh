@@ -35,6 +35,17 @@ fail() {
   exit 1
 }
 
+# A reused unit keeps its own source revision. The enclosing app release must name the
+# clean checkout being packed, independently of any unit or cached build metadata.
+release_head() {
+  root="$(git rev-parse --show-toplevel)" && [ "$root" = "$(pwd -P)" ] || return 1
+  dirty="$(git status --porcelain --untracked-files=all)" && [ -z "$dirty" ] || return 1
+  revision="$(git rev-parse --verify 'HEAD^{commit}')" || return 1
+  case "$revision" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#revision}" -eq 40 ] || return 1
+  printf '%s\n' "$revision"
+}
+
 paths="$(grep -v -e '^#' -e '^$' "$list")"
 for path in $paths; do
   # The host runtime is built beside the pack when a command builds it.
@@ -49,8 +60,22 @@ if [ ! -f "$excluded" ]; then
 fi
 
 started="$(date +%s)"
-rm -rf "$release" "$staging"
+rm -rf "$release"
+if [ -L app ] || [ -L app/.zerops ]; then
+  echo 'the app release staging directory is invalid' >&2
+  exit 1
+fi
+rm -rf "$staging"
 mkdir -p "$staging"
+deployment_sha="$(release_head)" || fail 'the app release requires a clean Git checkout'
+state='app/.zerops/state'
+[ -d "$state" ] && [ ! -L "$state" ] || fail 'the app release state directory is invalid'
+stamp="$state/deployment-sha"
+if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
+  fail 'the app deployment stamp destination is invalid'
+fi
+printf '%s\n' "$deployment_sha" >"$staging/deployment-sha"
+mv -f "$staging/deployment-sha" "$stamp"
 if [ "$#" -gt 0 ]; then
   "$@" &
   host_pid=$!
@@ -109,6 +134,7 @@ fi
 [ -f "$host/worker.mjs" ] || fail "the Outbox Worker host build left no $host/worker.mjs"
 pack outbox-worker-host "$host"
 
+[ "$(release_head)" = "$deployment_sha" ] || fail 'the app checkout changed during the release pack'
 cp app/scripts/zerops/unpack-app-release.sh "$staging/unpack.sh"
 mv "$staging" "$release"
 echo "packed the app runtime tree into $release/app.tar.zst: $(du -h "$release/app.tar.zst" | cut -f 1), sha256 $(cat "$release/app.tar.zst.sha256"), ${main_seconds}s"
