@@ -17,6 +17,7 @@ import type {
   OwnerReadPage,
   OwnerReadPolicy,
   OwnerReadRequest,
+  OwnerReadRow,
 } from '../../src/search/owner-coverage/contract.ts';
 import { makeOwnerCoverageReader } from '../../src/search/owner-coverage/runtime.ts';
 import type { OwnerReadPageInput } from '../../src/search/owner-coverage/runtime.ts';
@@ -44,10 +45,10 @@ const fixtures = Effect.gen(function* coverageFixtures() {
     principalId,
     tenantId,
   });
-  const row = (resourceId: string) =>
+  const row = (resourceId: string, tenant = tenantId) =>
     Schema.decodeUnknownEffect(OwnerReadRowSchema)({
       fields: [{ key: 'name', value: resourceId }],
-      ref: { moduleId: 'owner.catalog', resourceId, resourceType: 'owner.catalog.record', tenantId },
+      ref: { moduleId: 'owner.catalog', resourceId, resourceType: 'owner.catalog.record', tenantId: tenant },
       revision: '1',
     });
   const one = yield* row('one');
@@ -153,6 +154,48 @@ it.effect('accumulates a known authorized set across pages, preserving one owner
     expect(f.invocations[1]?.cursor).toBe('page:2');
     expect(f.invocations[1]?.consistency?.kind).toBe('revision');
     expect(f.authorizationChecks()).toBe(6);
+  }),
+);
+
+it.effect('J9-04: top-k cannot match the authorized set even when the owner claims terminal coverage', () =>
+  Effect.gen(function* authorizedSetOracle() {
+    const { fixture, nextRequest, one, page, request, row } = yield* fixtures;
+    const authorized = new Set(['one', 'two']);
+    const matchesAuthorizedSet = (rows: readonly OwnerReadRow[]) =>
+      rows.length === authorized.size &&
+      new Set(rows.map(({ ref }) => ref.resourceId)).size === rows.length &&
+      rows.every(
+        ({ ref }) =>
+          ref.tenantId === tenantId &&
+          ref.moduleId === 'owner.catalog' &&
+          ref.resourceType === 'owner.catalog.record' &&
+          authorized.has(ref.resourceId),
+      );
+    const observed: string[][] = [];
+    const verifyCoverage: OwnerReadPolicy['verifyCoverage'] = (_coverage, _context, set) => {
+      observed.push(set.rows.map(({ ref }) => ref.resourceId));
+      return Effect.succeed(!set.endOfSet || matchesAuthorizedSet(set.rows) ? 'valid' : 'invalid');
+    };
+
+    expect(matchesAuthorizedSet([one, one])).toBe(false);
+    expect(matchesAuthorizedSet([one, yield* row('three')])).toBe(false);
+    expect(matchesAuthorizedSet([one, yield* row('two', '00000000-0000-4000-8000-000000000004')])).toBe(false);
+    const full = yield* fixture(undefined, { verifyCoverage });
+    const first = yield* full.readPage(request);
+    if (first.kind === 'incomplete') {
+      expect(first.rows).toEqual([one]);
+      expect(matchesAuthorizedSet(first.rows)).toBe(false);
+    }
+    const result = yield* full.readPage(nextRequest(first));
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'complete') {
+      expect(matchesAuthorizedSet(result.rows)).toBe(true);
+    }
+    expect(observed).toEqual([['one'], ['one', 'two']]);
+
+    const truncated = yield* fixture((input) => page(input, [one], { kind: 'end' }), { verifyCoverage });
+    const terminal = yield* truncated.readPage(request);
+    expect(terminal).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [one] });
   }),
 );
 
@@ -470,28 +513,6 @@ it.effect('revocation during a rejected coverage check also blocks partial relea
       },
     });
     expect(yield* f.readPage(request)).toEqual({ kind: 'unavailable', reason: 'denied' });
-  }),
-);
-
-it.effect('the owner verifier sees the accumulated authorized set, not just pagination metadata', () =>
-  Effect.gen(function* coverageScenario17() {
-    const { fixture, nextRequest, one, page, request } = yield* fixtures;
-    const observed: string[][] = [];
-    const f = yield* fixture(undefined, {
-      verifyCoverage: (_coverage, _context, set) => {
-        const identities = set.rows.map(({ ref }) => ref.resourceId);
-        observed.push(identities);
-        return Effect.succeed(!set.endOfSet || identities.join(',') === 'one,two' ? 'valid' : 'invalid');
-      },
-    });
-    const first = yield* f.readPage(request, f.context);
-    expect((yield* f.readPage(nextRequest(first), f.context)).kind).toBe('complete');
-    expect(observed).toEqual([['one'], ['one', 'two']]);
-    const omitted = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
-      verifyCoverage: (_coverage, _context, set) =>
-        Effect.succeed(set.endOfSet && set.rows.length !== 2 ? 'invalid' : 'valid'),
-    });
-    expect((yield* omitted.readPage(request, omitted.context)).kind).toBe('incomplete');
   }),
 );
 

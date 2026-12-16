@@ -496,7 +496,7 @@ const coreProof = new Map<string, string>([
   ),
   ['J2-MODE-POLICY', 'search-retrieval.test.ts'],
   [lateExtractionScenario, representationsProofFile],
-  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-05', 'J7-06'].map(
+  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-05', 'J7-06', 'J9-04'].map(
     (id) => [id, 'search-coverage.test.ts'] as const,
   ),
   ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-07', traversalLimitScenario].map(

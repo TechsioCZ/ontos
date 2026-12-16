@@ -440,6 +440,7 @@ describe('Branch J acceptance inventory', () => {
     ['J5-05', 'search-representations.test.ts'],
     ['J8-07', 'search-relations.test.ts'],
     ['J8-08', 'search-relations.test.ts'],
+    ['J9-04', 'search-coverage.test.ts'],
   ])('binds %s unit proof only to Core', (scenarioId, file) => {
     const scenarios = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === scenarioId);
     expect(scenarios.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
