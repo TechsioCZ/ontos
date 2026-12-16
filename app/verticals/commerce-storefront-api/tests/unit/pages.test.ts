@@ -1,4 +1,7 @@
-import { Effect, Predicate, Schema } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { FetchHttpClient } from 'effect/http';
+import { PageServices, readPage } from '../../api/application/read-page.ts';
+import { Effect, Layer, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
@@ -404,7 +407,9 @@ it.live('fails closed when the binding changes between admission and the Registr
   Effect.gen(function* revision() {
     let calls = 0;
     const owner: Owners = (request) => {
-      if (request.pathname.endsWith('/reads/storefront-application-hosts')) {calls += 1;}
+      if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+        calls += 1;
+      }
       return registryAnswering(
         bound({
           address: { _tag: 'GONE' },
@@ -428,13 +433,19 @@ it.live('returns the same identity and each exact translation from two independe
         const { locale } = Schema.decodeUnknownSync(Schema.Struct({ locale: Schema.String }))(request.body);
         return json(200, {
           locale,
-          name: locale === 'cs-CZ' ? 'Vrtačka' : 'Vŕtačka',
+          name:
+            new Map([
+              ['cs-CZ', 'Vrtačka'],
+              ['sk-SK', 'Vŕtačka'],
+            ]).get(locale) ?? '',
           productId,
           translationStatus: 'PRESENT',
           variants: [],
         });
       }
-      if (request.pathname.endsWith('/reads/storefront-product-visibility')) {return scopedPageOwner(request);}
+      if (request.pathname.endsWith('/reads/storefront-product-visibility')) {
+        return scopedPageOwner(request);
+      }
       const slovak = JSON.stringify(request.body).includes('/sk/');
       const address = {
         _tag: 'FOUND',
@@ -462,5 +473,38 @@ it.live('returns the same identity and each exact translation from two independe
       });
       expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/customer-product-detail'))).toHaveLength(1);
     }
+  }),
+);
+
+const unexpected = () => Effect.die('unexpected downstream call');
+
+it.effect('stops at a market choice before resolving or enriching a destination', () =>
+  Effect.gen(function* marketChoice() {
+    const binding = {
+      hosts: [{ host: route.preferredHost, revision: 1 }],
+      routing: { bindingSnapshot: 'a'.repeat(64), indexable: true, languages: [route] },
+      storefrontAppId: client.storefrontAppId,
+      storefrontApplicationId,
+      tenantId: client.tenantId,
+    };
+    const context = { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' } as const;
+    const services = Layer.succeed(PageServices, {
+      currentBinding: () => Effect.succeed(binding),
+      loadContext: () => Effect.succeed(context),
+      resolveAddress: unexpected,
+      withProductLinks: unexpected,
+    });
+    const answer = yield* readPage(
+      { query: { host: route.preferredHost, path: '/cs/page' } },
+      {
+        ...client,
+        channel: 'B2C',
+        correlationId: 'selection',
+        delegate: unexpected,
+        refuse: unexpected,
+        startedAtMillis: 0,
+      },
+    ).pipe(Effect.provide(Layer.mergeAll(services, NodeCrypto.layer, FetchHttpClient.layer)));
+    expect(answer).toStrictEqual({ binding, context, page: { _tag: 'UNKNOWN' } });
   }),
 );

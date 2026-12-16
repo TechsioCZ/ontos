@@ -50,9 +50,7 @@ const documentedGroup = (group: HttpApiGroup.Top): HttpApiGroup.Top => {
             .annotateMerge(
               storefrontOpenApiAnnotations(
                 annotations,
-                Option.getOrThrow(
-                  Option.fromNullishOr(operationBudgets.get(`${group.identifier}.${endpoint.identifier}`)),
-                ),
+                operationBudgets.get(`${group.identifier}.${endpoint.identifier}`),
               ),
             )
             .annotateMerge(storefrontRequestHeaderAnnotations(endpoint.method, annotations)),

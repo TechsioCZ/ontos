@@ -197,23 +197,40 @@ record could not be read just after the change, so read the invitation again. A 
 again. No answer ever carries the recipient, the secret or the reason behind a state, and the
 `INVITATION_DELIVERY_UNCONFIRMED` notice stays on every answer.
 
+## One-request acceptance evidence
+
+For [ADR-0041](../../../docs/adr/0041-storefront-principle-of-one-endpoint.md), look up each operation ID in
+[OpenAPI](../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json). The description,
+parameters, request body and responses describe the intent, inputs and outcomes. `x-ontos-owner-operations`
+and `x-ontos-owner-attempt-budget` identify the dependencies and ceiling. `x-ontos-acceptance` points
+to the relevant cases. A ceiling includes retries and is not a measured call count.
+
+The [page operation tests](../../verticals/commerce-storefront-api/tests/unit/pages.test.ts) exercise
+the HTTP boundary, scoped routing, alternate limits and a replacement service layer. The
+[reference request test](../../apps/storefront-reference/tests/unit/page-call-budget.test.ts)
+counts public requests when rendering a localized product. Acquiring the OAuth token is separate.
+
+The inventory records 17 available operations and 38 blocked on owners. Availability alone does
+not certify ADR-0041 compliance. Keep blocked operations open until exercised with their owners.
+For other operations, a case that checks only a response schema leaves request count, maximum
+collection size, interruption or mutation replay unverified wherever applicable.
+
 ## What the OpenAPI document does not tell you
 
 The document states the request headers (`Ontos-Channel` and the correlation headers on all 55 operations,
-`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
+`Ontos-Customer-Session` on 39 routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
 one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read an `If-Match` they never use, and a
 malformed one is `400`, without declaring it
 ([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
-The interface is as shipped and is frozen
-([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)), except
-for the two additions the [amendment of 11 December 2026](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-of-11-december-2026-scoped-content-and-the-host-binding-read)
-records; a difference below is a fact of the shipped routes, not an agreement to change them.
+The branch replaces the host and address reads with `pages.read` and removes public Guest session
+issuance. These changes break clients using the old routes. Before release, apply the compatibility
+and versioning decision in [ADR-0037](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md).
 
 **Which statuses a route can answer.** All 55 operations declare the same 13 error statuses (`400`, `401`, `403`,
 `404`, `409`, `412`, `413`, `422`, `428`, `429`, `500`, `503`, `504`) as `application/problem+json`, the public reads
 included. Read the operation's `x-ontos-error-codes` instead: it lists the codes the route can answer, and the
 [catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) gives each code its status.
-The 27 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 changes of a signed-in customer all list the idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
+The 31 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 changes of a signed-in customer all list the idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
 and default address changes, a new delivery and a revoke of an invitation, the payment term preference set and
 clear, and the Consent change). A path or method the API does not publish is answered by the framework with an empty
 `404`, no body and no `Content-Type`, which is no Problem Details and in no operation.
