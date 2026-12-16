@@ -539,9 +539,9 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
 
 /** The staff fast path's evidence transaction: the settlement's six statements and the fence statement. */
 const WARM_EVIDENCE_STATEMENTS = EVIDENCE_STATEMENTS + 1;
-/** P-8 staff hop gate: at most 23 database round trips per warm search, its session's two included. */
+/** P-8 staff hop gate includes the saved session: Better Auth reads session and user, then Core resolves the principal. */
 const WARM_ROUND_TRIPS = 23;
-const SESSION_ROUND_TRIPS = 2;
+const SESSION_ROUND_TRIPS = 3;
 
 it.effect('a warm OntOS discovery costs two transactions, one evidence row and no engine, owner or mint', () =>
   Effect.gen(function* warmDiscoveryGate() {
