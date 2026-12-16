@@ -22,7 +22,7 @@ import { RELEVANCE } from './order.ts';
 import { QueryInvalid, QueryUnavailable } from './outcome.ts';
 import { verifyPreviewAuthorization } from './preview-authorization.ts';
 import { sameIdentity } from './release.ts';
-import type { StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/preview.ts';
+import type { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { ServingLane, readPreviewProfile } from './slice-directory.ts';
 

@@ -6,7 +6,7 @@ import {
   PREVIEW_PARSE_OPTIONS,
   StaffPreviewAuthorizeRequestSchema,
   StaffPreviewAuthorizeResultSchema,
-} from '../../shared/apis/preview.ts';
+} from '../../shared/domain/preview.ts';
 
 const request = {
   executionNonce: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
