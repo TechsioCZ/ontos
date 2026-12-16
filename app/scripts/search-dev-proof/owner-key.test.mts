@@ -1,6 +1,7 @@
-import { Cause, Effect, Exit, Predicate, Redacted, Schema } from 'effect';
+import { Cause, Effect, Exit, Fiber, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { ShellAuthenticationApi } from '../../apps/shell-super-app/shared/browser-api.ts';
@@ -14,14 +15,44 @@ const issue = '/auth/identity/api-keys/self';
 const revoke = `${issue}/status`;
 const defect = 'publication failed';
 
-const exercise = (scenario: 'defect' | 'pending' | 'lost reply') =>
+const expectWiped = (keys: readonly Redacted.Redacted[]) => {
+  expect(keys).toHaveLength(1);
+  for (const key of keys) {
+    expect(() => Redacted.value(key)).toThrow();
+  }
+};
+
+const lostReply = 'lost reply';
+const issueTimeout = 'issue timeout';
+const publishTimeout = 'publish timeout';
+const revokeTimeout = 'revoke timeout';
+const Scenario = Schema.Literals([
+  'defect',
+  'construction',
+  'interrupt',
+  'pending',
+  lostReply,
+  issueTimeout,
+  publishTimeout,
+  revokeTimeout,
+]);
+const revokeStep = 'owner api key revoke';
+const unconfirmed = 'cleanup unconfirmed';
+
+const exercise = (scenario: typeof Scenario.Type) =>
   Effect.gen(function* exerciseLifecycle() {
     const calls: string[] = [];
     const keys: Redacted.Redacted[] = [];
     const bodies: Schema.JsonObject[] = [];
     const http = HttpClient.make((request, url) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         calls.push(url.pathname);
+        if (
+          (url.pathname === issue && scenario === issueTimeout) ||
+          (url.pathname === revoke && scenario === revokeTimeout)
+        ) {
+          return Effect.never;
+        }
         if (Predicate.isTagged(request.body, 'Uint8Array')) {
           bodies.push(
             Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
@@ -39,16 +70,18 @@ const exercise = (scenario: 'defect' | 'pending' | 'lost reply') =>
           start: null,
         };
         if (url.pathname === revoke) {
-          return HttpClientResponse.fromWeb(
-            request,
-            Response.json({ ...lifecycle, cleanupPending: scenario === 'pending', enabled: false }),
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ ...lifecycle, cleanupPending: scenario === 'pending', enabled: false }),
+            ),
           );
         }
         const response =
-          scenario === 'lost reply'
+          scenario === lostReply
             ? new Response(null, { status: 503 })
             : Response.json({ ...lifecycle, secret: 'offline-only' });
-        return HttpClientResponse.fromWeb(request, response);
+        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
       }),
     );
     const client = yield* HttpApiClient.make(ShellAuthenticationApi, { baseUrl: shellOrigin }).pipe(
@@ -62,12 +95,26 @@ const exercise = (scenario: 'defect' | 'pending' | 'lost reply') =>
       shellOrigin,
       tenantId: 'tenant',
     };
-    const exit = yield* Effect.exit(
+    const operation = yield* Effect.forkChild(
       withOwnerApiKey(runId, session, (key) => {
         keys.push(key);
+        if (scenario === 'construction') {
+          return Effect.succeed(Schema.decodeUnknownSync(Schema.String)(null));
+        }
+        if (scenario === 'interrupt' || scenario === publishTimeout) {
+          return Effect.never;
+        }
         return scenario === 'defect' ? Effect.die(defect) : Effect.succeed('published');
       }),
     );
+    if (scenario === 'interrupt') {
+      yield* TestClock.adjust('0 seconds');
+      expect(keys).toHaveLength(1);
+      yield* Fiber.interrupt(operation);
+    } else if (scenario.endsWith('timeout')) {
+      yield* TestClock.adjust(scenario === publishTimeout ? '45 seconds' : '15 seconds');
+    }
+    const exit = yield* Fiber.await(operation);
     const checks = yield* (yield* ProofRecorder).checks;
     return { bodies, calls, checks, exit, keys };
   }).pipe(Effect.provide(ProofRecorderLive));
@@ -78,10 +125,7 @@ it.effect('revokes the issued binding and wipes the key on a publication defect'
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(calls).toEqual([issue, revoke]);
     expect(bodies[1]).toMatchObject({ authBindingId, expectedStatus: 'active', newStatus: 'revoked' });
-    expect(keys).toHaveLength(1);
-    for (const key of keys) {
-      expect(() => Redacted.value(key)).toThrow();
-    }
+    expectWiped(keys);
   }),
 );
 
@@ -89,20 +133,63 @@ it.effect('records failed cleanup when publication succeeds but revocation is pe
   Effect.gen(function* rejectPendingCleanup() {
     const { calls, checks, exit, keys } = yield* exercise('pending');
     expect(exit).toEqual(Exit.succeed('published'));
-    expect(keys).toHaveLength(1);
+    expectWiped(keys);
     expect(calls).toEqual([issue, revoke]);
-    expect(checks).toMatchObject([{ phase: 'cleanup', step: 'owner api key revoke', verdict: 'FAIL' }]);
-    expect(checks[0]?.fields['problem']).toContain('cleanup unconfirmed');
+    expect(checks).toMatchObject([{ phase: 'cleanup', step: revokeStep, verdict: 'FAIL' }]);
+    expect(checks[0]?.fields['problem']).toContain(unconfirmed);
   }),
 );
 
 it.effect('reports unconfirmed cleanup without issuing again after a lost acquisition reply', () =>
   Effect.gen(function* refuseLostReply() {
-    const { calls, checks, exit, keys } = yield* exercise('lost reply');
+    const { calls, checks, exit, keys } = yield* exercise(lostReply);
     expect(Exit.isFailure(exit)).toBe(true);
     expect(calls).toEqual([issue]);
     expect(keys).toHaveLength(0);
-    expect(checks).toMatchObject([{ phase: 'cleanup', step: 'owner api key revoke', verdict: 'FAIL' }]);
-    expect(checks[0]?.fields['problem']).toContain('cleanup unconfirmed');
+    expect(checks).toMatchObject([{ phase: 'cleanup', step: revokeStep, verdict: 'FAIL' }]);
+    expect(checks[0]?.fields['problem']).toContain(unconfirmed);
+  }),
+);
+
+it.effect('revokes and wipes even when building the publication effect throws synchronously', () =>
+  Effect.gen(function* revokeOnConstructionFailure() {
+    const { calls, exit, keys } = yield* exercise('construction');
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(calls).toEqual([issue, revoke]);
+    expectWiped(keys);
+  }),
+);
+
+it.effect('releases the binding on interruption or timeout of a stalled publication', () =>
+  Effect.gen(function* releaseStalledPublication() {
+    for (const scenario of ['interrupt', publishTimeout] as const) {
+      const { calls, checks, exit, keys } = yield* exercise(scenario);
+      expect(
+        Exit.isFailure(exit) &&
+          (scenario === 'interrupt' ? Cause.hasInterrupts(exit.cause) : Cause.hasFails(exit.cause)),
+      ).toBe(true);
+      expect(calls).toEqual([issue, revoke]);
+      expect(checks).toEqual([]);
+      expectWiped(keys);
+    }
+  }),
+);
+
+it.effect('times out a stalled issue or revoke inside the masked bracket and records unconfirmed cleanup', () =>
+  Effect.gen(function* boundKeyCalls() {
+    for (const scenario of [issueTimeout, revokeTimeout] as const) {
+      const { calls, checks, exit, keys } = yield* exercise(scenario);
+      expect(checks).toMatchObject([{ phase: 'cleanup', step: revokeStep, verdict: 'FAIL' }]);
+      expect(checks[0]?.fields['problem']).toContain(unconfirmed);
+      if (scenario === issueTimeout) {
+        expect(calls).toEqual([issue]);
+        expect(keys).toHaveLength(0);
+        expect(Exit.isFailure(exit)).toBe(true);
+      } else {
+        expect(calls).toEqual([issue, revoke]);
+        expect(exit).toEqual(Exit.succeed('published'));
+        expectWiped(keys);
+      }
+    }
   }),
 );

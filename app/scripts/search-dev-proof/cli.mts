@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-import { NodeServices } from '@effect/platform-node';
-import {
-  Cause,
-  Config,
-  Console,
-  DateTime,
-  Duration,
-  Effect,
-  Exit,
-  FileSystem,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Schema,
-} from 'effect';
+import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { Cause, Config, Console, DateTime, Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -263,13 +250,20 @@ if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
     // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
     Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'manual' }),
   );
-  // Set the exit code instead of exiting, so Node exits only after the table on stdout has drained.
-  const exit = await ManagedRuntime.make(services).runPromiseExit(
+  // SIGINT and SIGTERM interrupt the proof fiber, leaving its key and session finalizers time to finish.
+  NodeRuntime.runMain(
     Effect.scoped(Command.run(cli, { version: '1.0.0' })).pipe(
       Effect.tapError((issue) =>
         Console.error(Schema.is(SearchDevProofFailed)(issue) ? issue.message : 'DEV search proof failed.'),
       ),
+      Effect.provide(services),
     ),
+    {
+      disableErrorReporting: true,
+      teardown: (exit, onExit) => {
+        // Let stdout drain rather than calling process.exit with a partially written table.
+        process.stdout.write('', () => onExit(Exit.isSuccess(exit) ? 0 : 1));
+      },
+    },
   );
-  process.exitCode = Exit.isSuccess(exit) ? 0 : 1;
 }

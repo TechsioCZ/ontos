@@ -287,7 +287,11 @@ export const withOwnerApiKey = <A, E, R>(
   });
   return Effect.acquireUseRelease(
     acquire,
-    ({ secret }) => publish(secret),
+    ({ secret }) =>
+      Effect.timeoutOrElse(publish(secret), {
+        duration: Duration.seconds(45),
+        orElse: () => ownerRefused(PHASE, 'storefront publication', ASSORTMENT, 'publication timed out'),
+      }),
     ({ authBindingId, secret }) =>
       Effect.gen(function* revokeOwnerKey() {
         const revoked = yield* ownerKeyCall(() =>
