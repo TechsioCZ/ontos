@@ -2157,10 +2157,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
         Effect.gen(function* releasedFieldPaths() {
           const governed = (declaredFields: readonly string[]) => governedPathsOf(stage, declaredFields);
 
-          // With no release, code alone cannot prove the path mapping.
-          expect(Exit.isFailure(yield* Effect.exit(governed(['bonus'])))).toBe(true);
-          // A parent with no field group has no mapping to prove, so it is served before the first release.
-          expect(yield* stage.releasedFieldPaths.governed(SHELL_READ, [])).toEqual([]);
+          // Before the first publication no path was ever protected, so the declaration alone decides.
+          expect(yield* governed(['bonus'])).toEqual([['bonus']]);
 
           const first = withSalaryGroup(FIRST_BUILD, ['bonus', 'salary']);
           yield* bootstrapTenant(stage, first, { offset: 0, tenantId: stage.tenantId });

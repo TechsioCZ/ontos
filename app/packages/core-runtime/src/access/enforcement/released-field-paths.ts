@@ -215,13 +215,10 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
   const newest = rows[0]?.snapshot;
+  // Before the first publication no release has named a path, so none can have been protected: the
+  // declaration alone decides, and each declared group still rides its own access decision.
   if (newest === undefined) {
-    // Before the first publication no release named a path. A parent without field groups has nothing to
-    // govern; with groups, the code alone cannot prove which paths the tenants reviewed.
-    if (groups.length === 0) {
-      return groups;
-    }
-    return yield* readUnavailable();
+    return groups;
   }
   const current = rows.flatMap(({ entry, snapshot }) => (snapshot === newest && entry !== null ? [entry] : []));
   const governed = governedFieldGroups(parentKey, groups, current);
