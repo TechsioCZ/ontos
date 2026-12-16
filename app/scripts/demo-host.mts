@@ -168,15 +168,15 @@ const program = Effect.gen(function* main() {
     );
     const body = yield* encodeActiveApplicationCompositionSnapshot(snapshot);
     yield* publishDemo(snapshot);
-    return body;
+    return { body, revision: snapshot.composition.revision };
   });
   const serve = Effect.gen(function* serveDemo() {
-    let body = yield* publish;
+    let release = yield* publish;
     yield* NodeHttpServer.make(
       () =>
         createServer((request, response) => {
           if (request.method === 'GET' && request.url === '/active') {
-            response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+            response.writeHead(200, { 'content-type': 'application/json' }).end(release.body);
           } else {
             response.writeHead(404).end();
           }
@@ -211,11 +211,11 @@ const program = Effect.gen(function* main() {
       }),
     );
     const outboxStopped = yield* launch(worker, 4100);
-    yield* NodeHttpServer.make(() => demoHttpServer(host), { host: '0.0.0.0', port: 3000 });
+    yield* NodeHttpServer.make(() => demoHttpServer(host, () => release.revision), { host: '0.0.0.0', port: 3000 });
     yield* Effect.logInfo('Main demo ready');
     const renew = Effect.gen(function* renewSnapshot() {
       yield* Effect.sleep(Duration.hours(12));
-      body = yield* publish;
+      release = yield* publish;
     }).pipe(Effect.forever);
     return yield* Effect.raceFirst(outboxStopped, renew);
   });

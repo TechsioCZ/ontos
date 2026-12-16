@@ -92,6 +92,42 @@ const moduleModel = (bff: ReturnType<typeof moduleBff>, input: Parameters<typeof
 const targetRequests = (bff: ReturnType<typeof moduleBff>) =>
   bff.requests.filter((received) => received.endpoint === 'resolveModuleTarget').map((received) => received.body);
 
+it.effect('starts the authorized document target before pinned navigation returns', () =>
+  Effect.gen(function* overlapsNavigation() {
+    const started = yield* Deferred.make<'started'>();
+    const reads = signedInShellReads(adaSignedIn);
+    const documentRequest = request();
+    documentRequest.headers.set('x-ontos-composition-revision', shellCompositionRevision);
+    const bff = moduleBff({
+      resolveModuleTarget: () => Deferred.succeed(started, 'started').pipe(Effect.as(approvedTarget)),
+      shellComposition: () => Deferred.await(started).pipe(Effect.andThen(reads.shellComposition())),
+    });
+    const fiber = yield* Effect.forkChild(moduleModel(bff, { canonicalPath: '/contacts', request: documentRequest }));
+    yield* TestClock.adjust('30 seconds');
+    expect(yield* Fiber.join(fiber)).toMatchObject({ state: 'resolved', target: approvedTarget });
+    expect(targetRequests(bff)).toEqual([
+      { canonicalPath: '/contacts', compositionRevision: shellCompositionRevision },
+    ]);
+  }),
+);
+
+it.effect('discards a concurrently resolved target if navigation refuses the pinned document', () =>
+  Effect.gen(function* rejectsUnadmittedDocument() {
+    const started = yield* Deferred.make<'started'>();
+    const documentRequest = request();
+    documentRequest.headers.set('x-ontos-composition-revision', shellCompositionRevision);
+    const bff = moduleBff({
+      resolveModuleTarget: () => Deferred.succeed(started, 'started').pipe(Effect.as(approvedTarget)),
+      shellComposition: () =>
+        Deferred.await(started).pipe(Effect.as({ navigation: [], state: 'access_blocked' } as const)),
+    });
+    expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: documentRequest })).toEqual({
+      shell: { state: 'unavailable' },
+      state: 'unavailable',
+    });
+  }),
+);
+
 it.effect('resolves the pinned target while tenant choices and theme are still pending', () =>
   Effect.gen(function* overlapsShellReads() {
     const tenantsStarted = yield* Deferred.make<'started'>();
