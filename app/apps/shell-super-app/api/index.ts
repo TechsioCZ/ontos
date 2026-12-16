@@ -332,8 +332,7 @@ import {
   CommerceExternalIdentityContextAccessLive,
   CommerceExternalIdentityDeploymentLive,
 } from './auth/commerce-external-identity-deployment.ts';
-import type { AuthenticationRuntimeError, SwitchTenantRuntimeError } from './auth/errors.ts';
-import type { StaffSignInThrottled } from './auth/staff-sign-in-throttle.ts';
+import type { AuthenticationRuntimeError, StaffSignInThrottled, SwitchTenantRuntimeError } from './auth/errors.ts';
 import {
   GatewayIssuer,
   GatewayIssuerLive,
@@ -772,16 +771,19 @@ const problem = (error: AuthenticationRuntimeError): AuthenticationProblem =>
 const signInProblem = (
   error: AuthenticationRuntimeError | StaffSignInThrottled,
 ): AuthenticationProblem | ShellRateLimitedProblem =>
-  error._tag === 'StaffSignInThrottled'
-    ? extendedProblemDetails(
+  Match.value(error).pipe(
+    Match.tag('StaffSignInThrottled', ({ retryAfterSeconds }) =>
+      extendedProblemDetails(
         'ShellRateLimitedProblem',
         'Too many sign-in attempts. Please try again later.',
         429,
         'Sign-in rate limited',
         'https://ontos.dev/problems/sign-in-rate-limited',
-        { retryAfterSeconds: error.retryAfterSeconds },
-      )
-    : problem(error);
+        { retryAfterSeconds },
+      ),
+    ),
+    Match.orElse(problem),
+  );
 
 const currentAccessBlockedResponse = (session: Extract<ShellContextResult, { readonly state: 'access_blocked' }>) => ({
   identity: session.identity,

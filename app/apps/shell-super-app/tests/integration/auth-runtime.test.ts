@@ -89,7 +89,7 @@ import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.t
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import type { GatewayIssuerLayerOptions } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService, makeAuthenticationService } from '../../api/auth/service.ts';
-import { staffSignInDigest } from '../../api/auth/staff-sign-in-throttle.ts';
+import { staffSignInDigest } from '../../api/auth/db/staff-sign-in-throttle.ts';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
 import { makeShellAuthenticationApiRuntime as makeProductionShellAuthenticationApiRuntime } from '../../api/index.ts';
@@ -711,7 +711,10 @@ it.live(
     expect(invalidSignInProblem.status).toBe(401);
     // Both the direct service and the HTTP route spent an attempt. Even the correct password
     // cannot mint a session once this login's window is full, regardless of forwarded headers.
-    const loginBudget = eq(staffSignInLimits.subjectDigest, staffSignInDigest(email, configuration.secret));
+    const loginBudget = eq(
+      staffSignInLimits.subjectDigest,
+      staffSignInDigest(email, Redacted.make(configuration.secret)),
+    );
     const [budget] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
     expect(budget?.attempts).toBe(2);
     yield* authDatabase.update(staffSignInLimits).set({ attempts: 5 }).where(loginBudget);

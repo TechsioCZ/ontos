@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { Cause, Effect, Exit } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Cause, Effect, Exit, Redacted, Schema } from 'effect';
+import { assert, expect, it } from 'effect-rstest';
 
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { staffSignInLimits } from '../../api/auth/db/schema.ts';
-import { reserveStaffSignIn, staffSignInDigest } from '../../api/auth/staff-sign-in-throttle.ts';
+import { reserveStaffSignIn, staffSignInDigest } from '../../api/auth/db/staff-sign-in-throttle.ts';
+import { StaffSignInThrottled } from '../../api/auth/errors.ts';
 
 it.live('shares one atomic staff budget across pools and never refunds a newer window', () =>
   Effect.scoped(
@@ -15,7 +16,7 @@ it.live('shares one atomic staff budget across pools and never refunds a newer w
       const { runtime } = yield* loadDatabaseConnectionPair();
       const first = yield* makeAuthDatabase(runtime);
       const second = yield* makeAuthDatabase(runtime);
-      const secret = randomUUID();
+      const secret = Redacted.make(randomUUID());
       const email = 'unknown@example.test';
       const other = 'other@example.test';
       const digest = staffSignInDigest(email, secret);
@@ -41,20 +42,19 @@ it.live('shares one atomic staff budget across pools and never refunds a newer w
       const accepted = claims.filter(Exit.isSuccess);
       expect(accepted).toHaveLength(5);
       for (const refused of claims.filter(Exit.isFailure)) {
-        expect(Cause.squash(refused.cause)).toMatchObject({ _tag: 'StaffSignInThrottled' });
+        expect(Schema.is(StaffSignInThrottled)(Cause.squash(refused.cause))).toBe(true);
       }
       const readBudget = first.executor.select().from(staffSignInLimits).where(subject);
       const full = yield* readBudget;
       expect(full).toMatchObject([{ attempts: 5, subjectDigest: digest }]);
       const denied = yield* Effect.flip(reserveStaffSignIn(second.executor, email, secret));
-      expect(denied._tag).toBe('StaffSignInThrottled');
+      expect(Schema.is(StaffSignInThrottled)(denied)).toBe(true);
       expect(yield* readBudget).toEqual(full);
 
       // One successful verification frees just its own slot. A different login is independent.
       const [success, slow] = accepted;
-      if (success === undefined || slow === undefined) {
-        return yield* Effect.die('Expected two admitted concurrent attempts');
-      }
+      assert.isDefined(success);
+      assert.isDefined(slow);
       yield* success.value.release;
       expect(yield* readBudget).toMatchObject([{ attempts: 4 }]);
       yield* reserveStaffSignIn(second.executor, other, secret);

@@ -3,23 +3,24 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Effect, Redacted } from 'effect';
 
-import { staffSignInLimits } from './db/schema.ts';
-import type { AuthDatabaseExecutor } from './db/types.ts';
-import { AuthenticationUnavailableError } from './errors.ts';
+import { staffSignInLimits } from './schema.ts';
+import type { AuthDatabaseExecutor } from './types.ts';
+import { AuthenticationUnavailableError, StaffSignInThrottled } from '../errors.ts';
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_SECONDS = 60;
 
-export class StaffSignInThrottled extends Schema.TaggedError<StaffSignInThrottled>()('StaffSignInThrottled', {
-  retryAfterSeconds: Schema.Int,
-}) {}
+const unavailable = () => Effect.fail(new AuthenticationUnavailableError({ reason: 'database_unavailable' }));
+const releaseFailed = () => Effect.logWarning('Could not release a successful staff sign-in attempt');
 
 // The Shell has no trusted client address. Use the same key for every spelling of the attempted
 // login, known or unknown, independent of forwarded headers and before any account lookup.
-export const staffSignInDigest = (email: string, secret: string) =>
-  bytesToHex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(`staff-sign-in\0${email.trim().toLowerCase()}`)));
+export const staffSignInDigest = (email: string, secret: Redacted.Redacted<string>) =>
+  bytesToHex(
+    hmac(sha256, utf8ToBytes(Redacted.value(secret)), utf8ToBytes(`staff-sign-in\0${email.trim().toLowerCase()}`)),
+  );
 
 /**
  * Better Auth's router limiter does not run for server-side signInEmail. Reserve before starting
@@ -29,7 +30,7 @@ export const staffSignInDigest = (email: string, secret: string) =>
 export const reserveStaffSignIn = Effect.fn('StaffSignIn.reserve')(function* reserveStaffSignInEffect(
   executor: Pick<AuthDatabaseExecutor, 'execute'>,
   email: string,
-  secret: string,
+  secret: Redacted.Redacted<string>,
 ) {
   const digest = staffSignInDigest(email, secret);
   const [reservation] = yield* executor
@@ -56,7 +57,7 @@ export const reserveStaffSignIn = Effect.fn('StaffSignIn.reserve')(function* res
     )
     .pipe(
       recoverSqlTransactionError,
-      Effect.mapError(() => new AuthenticationUnavailableError({ reason: 'database_unavailable' })),
+      Effect.catchTags({ EffectDrizzleQueryError: unavailable, SqlError: unavailable }),
     );
   if (reservation === undefined) {
     return yield* new StaffSignInThrottled({ retryAfterSeconds: WINDOW_SECONDS });
@@ -74,7 +75,11 @@ export const reserveStaffSignIn = Effect.fn('StaffSignIn.reserve')(function* res
       recoverSqlTransactionError,
       Effect.timeout('2 seconds'),
       Effect.asVoid,
-      Effect.catch(() => Effect.logWarning('Could not release a successful staff sign-in attempt')),
+      Effect.catchTags({
+        EffectDrizzleQueryError: releaseFailed,
+        SqlError: releaseFailed,
+        TimeoutError: releaseFailed,
+      }),
     );
   return { release };
 });

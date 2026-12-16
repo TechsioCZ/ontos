@@ -22,8 +22,7 @@ import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'e
 
 import { AuthConfig } from './config.ts';
 import { staffPasswordLimits } from './staff-password-policy.ts';
-import { reserveStaffSignIn } from './staff-sign-in-throttle.ts';
-import type { StaffSignInThrottled } from './staff-sign-in-throttle.ts';
+import { reserveStaffSignIn } from './db/staff-sign-in-throttle.ts';
 import { observeAuthenticationPhase, withAuthenticationTimeout } from './observability.ts';
 import type { AuthenticationPhase } from './observability.ts';
 import type { AuthConfigValue } from './config.ts';
@@ -41,6 +40,7 @@ import type {
   AuthenticationUnavailableFailure,
   AuthenticationUnavailableReason,
   OntosIdentityForbiddenFailure,
+  StaffSignInThrottled,
   SwitchTenantRuntimeError,
   TenantAccessForbiddenFailure,
 } from './errors.ts';
@@ -419,6 +419,7 @@ const fallbackClearingCookies = (configuration: AuthConfigValue): readonly strin
         sameSite: 'lax',
         secure: configuration.secureCookies,
       },
+      ipAddress: { disableIpTracking: true },
       useSecureCookies: configuration.secureCookies,
     },
     baseURL: configuration.baseUrl,
@@ -462,12 +463,12 @@ const assembleAuthenticationService = (
   const beforeSessionCreate = flow(prepareCreatedSession, options.runResolverEffect);
   const auth = betterAuth({
     advanced: {
-      ipAddress: { disableIpTracking: true },
       defaultCookieAttributes: {
         httpOnly: true,
         sameSite: 'lax',
         secure: configuration.secureCookies,
       },
+      ipAddress: { disableIpTracking: true },
       useSecureCookies: configuration.secureCookies,
     },
     baseURL: configuration.baseUrl,
@@ -961,7 +962,7 @@ const assembleAuthenticationService = (
         ),
       ),
     signIn: (email, authenticationSecret, requestHeaders) =>
-      reserveStaffSignIn(database.executor, email, configuration.secret).pipe(
+      reserveStaffSignIn(database.executor, email, Redacted.make(configuration.secret)).pipe(
         withAuthenticationTimeout('sign-in.throttle', requestHeaders),
         Effect.flatMap(({ release }) =>
           runAuthOperation(

@@ -2,7 +2,7 @@ import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/se
 import { PrincipalResolver } from '@app/core-runtime';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Redacted } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
@@ -11,12 +11,13 @@ import { AuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
 import { makeAuthenticationService } from '../../api/auth/service.ts';
-import { staffSignInDigest } from '../../api/auth/staff-sign-in-throttle.ts';
+import { staffSignInDigest } from '../../api/auth/db/staff-sign-in-throttle.ts';
+import { InvalidCredentialsError } from '../../api/auth/errors.ts';
 import { makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
 
 const email = 'staff@example.test';
 const origin = 'https://shell.example.test';
-const secret = 'unit-test-only-staff-authentication-secret';
+const secret = Redacted.make('unit-test-only-staff-authentication-secret');
 
 const makeTestAuthentication = Effect.fn('StaffSignInTest.makeAuthentication')(function* makeTestAuthenticationEffect(
   connection: ReturnType<typeof testSqlConnection>,
@@ -29,7 +30,7 @@ const makeTestAuthentication = Effect.fn('StaffSignInTest.makeAuthentication')(f
     Effect.provideService(AuthConfig, {
       baseUrl: origin,
       connectionString: 'postgresql://unused',
-      secret,
+      secret: Redacted.value(secret),
       secureCookies: true,
       supportUserIds: [],
       trustedOrigins: [origin],
@@ -44,14 +45,14 @@ it('keys attempted logins by normalized address and deployment secret', () => {
   expect(digest).toMatch(/^[a-f0-9]{64}$/u);
   expect(staffSignInDigest(` ${email.toUpperCase()} `, secret)).toBe(digest);
   expect(staffSignInDigest('other@example.test', secret)).not.toBe(digest);
-  expect(staffSignInDigest(email, `${secret}-rotated`)).not.toBe(digest);
+  expect(staffSignInDigest(email, Redacted.make('rotated-test-secret'))).not.toBe(digest);
 });
 
 it.effect.each(['spent', 'unavailable'] as const)(
   'stops before Better Auth reads credentials when the shared budget is %s',
   (state) =>
     Effect.gen(function* refusedSignIn() {
-      const queries: { readonly statement: string; readonly params: readonly unknown[] }[] = [];
+      const queries: { readonly params: readonly unknown[]; readonly statement: string }[] = [];
       const connection = testSqlConnection((statement, params) => {
         queries.push({ params, statement });
         return state === 'spent'
@@ -86,7 +87,7 @@ it.effect('admits a short legacy password to Better Auth and charges an unknown 
     });
     const authentication = yield* makeTestAuthentication(connection);
     const failure = yield* Effect.flip(authentication.signIn(email, Redacted.make('short'), new Headers({ origin })));
-    expect(failure._tag).toBe('InvalidCredentialsError');
+    expect(Schema.is(InvalidCredentialsError)(failure)).toBe(true);
     expect(statements[0]).toContain('"auth"."staff_sign_in_limits"');
     expect(statements[1]).toContain('"auth"."user"');
     expect(statements.filter((statement) => statement.includes('"auth"."staff_sign_in_limits"'))).toHaveLength(1);
