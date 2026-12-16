@@ -199,14 +199,14 @@ describe("local demo cart", () => {
   it("returns an exact decimal multiple and keeps quantities within stock", () => {
     const item = { ...screw, minimumQuantity: 0.29, quantityStep: 0.29, stockCount: 0.87 };
 
-    expect(getMaximumOrderQuantity(item)).toBe(0.87);
-    expect(normalizeOrderQuantity(item, 0.87)).toBe(0.87);
-    expect(getMaximumOrderQuantity({ ...item, stockCount: 0.869999 })).toBe(0.58);
+    expect(getMaximumOrderQuantity(item)).toBe(item.stockCount);
+    expect(normalizeOrderQuantity(item, item.stockCount)).toBe(item.stockCount);
+    expect(getMaximumOrderQuantity({ ...item, stockCount: 0.869999 })).toBe(2 * item.quantityStep);
   });
 
   it("does not increase a valid decimal minimum when more stock is available", () => {
     const item = { ...screw, minimumQuantity: 0.07, quantityStep: 0.07, stockCount: 0.14 };
 
-    expect(normalizeOrderQuantity(item, 0.07)).toBe(0.07);
+    expect(normalizeOrderQuantity(item, item.minimumQuantity)).toBe(item.minimumQuantity);
   });
 });
