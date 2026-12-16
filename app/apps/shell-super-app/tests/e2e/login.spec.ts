@@ -19,7 +19,7 @@ import {
 import { createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 
-const hydratedLoginForm = (page: Page) => page.locator('form[data-e2e-hydrated-login="true"]');
+const hydratedLoginForm = (page: Page) => page.locator('form[data-hydrated="true"]');
 
 // SSR already exposes a visible trigger. Zag's menu becomes interactive after its account action item
 // reports hydration and the matching content portal has moved to document.body.
@@ -43,33 +43,7 @@ const waitForInteractiveAccountMenu = async (page: Page) => {
 
 const gotoHydratedLogin = async (page: Page, language: 'cs' | 'en') => {
   await page.goto(`/${language}/login`);
-  await page.waitForFunction(() => {
-    const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(
-      (form) => form.querySelector('input[name="login"]') !== null,
-    );
-    let hydratedForm: HTMLFormElement | undefined;
-    for (const form of forms) {
-      if (Object.hasOwn(form.dataset, 'hydrated')) {
-        hydratedForm = form;
-      }
-    }
-    if (hydratedForm === undefined) {
-      return false;
-    }
-    for (const form of forms) {
-      delete form.dataset['e2eHydratedLogin'];
-    }
-    const hydratedSince = Number(hydratedForm.dataset['e2eHydratedSince']);
-    if (!Number.isFinite(hydratedSince)) {
-      hydratedForm.dataset['e2eHydratedSince'] = String(performance.now());
-      return false;
-    }
-    if (performance.now() - hydratedSince < 1000) {
-      return false;
-    }
-    hydratedForm.dataset['e2eHydratedLogin'] = 'true';
-    return true;
-  });
+  await expect(hydratedLoginForm(page).locator('input[name="login"]')).toBeEditable();
 };
 
 const login = async (page: Page, language: 'cs' | 'en', credentials: AuthenticationFixture['credentials']) => {
@@ -154,6 +128,32 @@ test('renders the exact anonymous English and Czech home states', async ({ page 
   };
   await expectAnonymousHome('en', 'Login');
   await expectAnonymousHome('cs', 'Přihlásit se');
+});
+
+test('hydrates the server-rendered login in place without moving the heading', async ({ page }) => {
+  const scripts = Promise.withResolvers<true>();
+  await page.route('**/*.js', async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto('/cs/login', { waitUntil: 'commit' });
+    const form = page.locator('form');
+    const heading = page.getByRole('heading', { level: 1 });
+    await expect(form.locator('input[name="login"]')).toBeVisible();
+    await expect(form.locator('input[type="password"]')).toBeVisible();
+    await expect(form.locator('button[type="submit"]')).toBeVisible();
+    await expect(form).not.toHaveAttribute('data-hydrated');
+    const controls = await form.locator('input, button').elementHandles();
+    const top = await heading.evaluate((node) => node.getBoundingClientRect().top);
+    scripts.resolve(true);
+    await expect(hydratedLoginForm(page).locator('input[name="login"]')).toBeEditable();
+    const connected = await Promise.all(controls.map((control) => control.evaluate((node) => node.isConnected)));
+    expect(connected).toEqual([true, true, true]);
+    expect(await heading.evaluate((node) => node.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  } finally {
+    scripts.resolve(true);
+  }
 });
 
 test('keeps English and Czech login pages free of authenticated dashboard chrome', async ({ page }) => {
@@ -242,6 +242,13 @@ test('loads localized English and Czech Contacts pages only after login', async 
   await page.goto('/cs/contacts');
   await expect(page.getByRole('heading', { name: 'Contacts' })).toHaveCount(0);
 
+  const accessReads: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith(`${shellAuthenticationApiContract.apiPrefix}/shell/access/`)) {
+      accessReads.push(pathname);
+    }
+  });
   await login(page, 'cs', authentication.credentials);
   // The module links and the unavailable deployments render together from one composition, so the
   // Party Registry link is the point where the deployment list is final. Asserting before it checked
@@ -285,7 +292,34 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
 
-  await page.goto('/en/contacts');
+  // Check background reads only after Contacts is usable: navigation must not wait for them.
+  const { accessAdminApprovals, accessAdminChanges, accessAdminPeople, accessAdminRoles } =
+    ShellAuthenticationApi.groups;
+  const sidebarReads = [
+    accessAdminRoles.endpoints.listAccessRoles.path,
+    accessAdminPeople.endpoints.listAccessPeople.path,
+    accessAdminChanges.endpoints.listAccessChanges.path,
+    accessAdminApprovals.endpoints.listAccessApprovals.path,
+  ].map((path) => `${shellAuthenticationApiContract.apiPrefix}${path}`);
+  await expect.poll(() => accessReads, { timeout: 15_000 }).toEqual(expect.arrayContaining(sidebarReads));
+
+  const scripts = Promise.withResolvers<true>();
+  await page.route('**/*.js', async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto('/en/contacts', { waitUntil: 'commit' });
+    const heading = page.getByRole('heading', { name: 'Contacts' });
+    await expect(heading).toBeVisible();
+    const original = await heading.elementHandle();
+    scripts.resolve(true);
+    await waitForInteractiveAccountMenu(page);
+    await expect(page.locator('[data-module-ready=true]')).toBeVisible();
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+  } finally {
+    scripts.resolve(true);
+  }
   await expectContacts({
     description: 'Party Registry keeps canonical Parties, Counterparties, and their engagement profiles in one module.',
     empty: 'No content has been added yet.',
@@ -401,6 +435,12 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   // deadline cut that retry, surfacing the fence hold instead of the real cause. The budget is the
   // fixture's own 25 s access-operation bound, the same bound again for its one in-fence retry, and
   // Playwright's 30 s for the browser work that follows. `retries` stays 0.
+  const downloaded = new Set<string>();
+  page.on('response', (response) => {
+    if (response.ok() && response.request().resourceType() === 'script') {
+      downloaded.add(response.url());
+    }
+  });
   test.setTimeout(80_000);
   await login(page, 'en', authentication.credentials);
   const revision = await page.locator(compositionRevisionSelector).getAttribute('content');
@@ -437,16 +477,9 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   await expect(navigation.getByRole('link', { exact: true, name: 'Party Registry' })).toBeVisible();
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
-    // The containment deadline starts when the approved Contacts code reaches the browser. Before that the
-    // click waits on the Shell route loader, which shares the CI runner with every parallel worker (job
-    // 134923830551: the browser's module-target read went out 3.2 s after the click). Registered before the
-    // click: the Shell fetches this chunk only when the resolved Contacts target mounts.
-    const approvedRemoteCodeResponse = page.waitForResponse((response) =>
-      approvedExposeChunks.includes(response.url()),
-    );
+    // A background preload can finish before the click; observe the entire authenticated document.
     await navigation.getByRole('link', { exact: true, name: 'Party Registry' }).click();
-    const approvedRemoteCode = await approvedRemoteCodeResponse;
-    expect(approvedRemoteCode.ok()).toBe(true);
+    await expect.poll(() => approvedExposeChunks.some((url) => downloaded.has(url))).toBe(true);
     const localFailure = page.getByRole('alert');
     await expect(localFailure).toHaveText('This module could not be displayed. Reload the page to try again.');
     await expect(localFailure).not.toContainText(contactsRenderInitializationFault);
@@ -559,6 +592,7 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
       return yield* Config.Boolean('ONTOS_E2E_RETAINED_PARTY_R2').pipe(Config.withDefault(false));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+  // Publishing R2 replaces the shared composition, so only the isolated single-worker driver can run this test.
   test.skip(!promotionEnabled, 'Requires the exclusive isolated R2 browser driver');
   expect(testInfo.config.workers).toBe(1);
   test.setTimeout(90_000);
@@ -897,13 +931,9 @@ test('keeps the login form keyboard- and mobile-usable', async ({ page }) => {
   const loginInput = form.getByRole('textbox', {
     name: /^Přihlašovací jméno \(povinné\)$/u,
   });
-  await expect(async () => {
-    await loginInput.fill('hydration-probe');
-    await form.getByRole('button', { name: 'Přihlásit se' }).click();
-    await expect(page.getByText('Zadejte heslo.')).toBeInViewport({
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 5000 });
+  await loginInput.fill('hydration-probe');
+  await form.getByRole('button', { name: 'Přihlásit se' }).click();
+  await expect(page.getByText('Zadejte heslo.')).toBeInViewport();
   await loginInput.clear();
   await loginInput.focus();
   await page.keyboard.press('Enter');

@@ -3,11 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
-import {
-  channelRouteKeys,
-  channelRouteOwnerAttempts,
-} from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
-import type { ChannelRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import { channelRouteKeys, channelRouteOwnerAttempts } from '@app/commerce-storefront-api-contracts/deployment';
+import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 

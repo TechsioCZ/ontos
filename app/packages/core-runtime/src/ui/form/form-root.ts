@@ -1,15 +1,22 @@
-import { useAtomSet, useAtomValue } from '@effect/atom-react';
+import { RegistryProvider, useAtomSet, useAtomValue } from '@effect/atom-react';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import type { ButtonProps } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Equal, Option } from 'effect';
+import { Equal, Function as EffectFunction, Option } from 'effect';
 import type { Atom } from 'effect/reactivity';
-import { createContext, createElement, use, useState } from 'react';
+import { createContext, createElement, use, useState, useSyncExternalStore } from 'react';
 import type { FC, FormHTMLAttributes, ReactNode } from 'react';
 import { jsx } from 'react/jsx-runtime';
 
 // Core runtime is plain TypeScript that Node loads without a JSX transform, so this module builds
 // its elements with `createElement`.
+
+const HasFormRegistry = createContext(false);
+const subscribe = () => EffectFunction.constVoid;
+
+/** A fresh atom registry per Shell render. Server defaults must never enter the process-wide registry. */
+export const FormRegistry = ({ children }: { readonly children: ReactNode }) =>
+  createElement(RegistryProvider, null, createElement(HasFormRegistry, { value: true }, children));
 
 /** True while the form's submit runs: every bound control and the submit button are disabled. */
 const PendingContext = createContext(false);
@@ -26,7 +33,7 @@ export const useFormPending = (): boolean => use(PendingContext);
 
 /** The parts of a built effect-form form that `FormRoot` drives. */
 interface RootForm<Values> {
-  readonly Initialize: FC<{ readonly children: ReactNode; readonly defaultValues: Values }>;
+  readonly Initialize: FC<{ readonly children: ReactNode; readonly defaultValues: Values; readonly hydrate?: boolean }>;
   readonly submit: Atom.AtomResultFn<void, unknown, unknown>;
   readonly validate: Atom.AtomResultFn<void, void>;
 }
@@ -58,6 +65,9 @@ export const FormRoot = <Values>({
   translateMessage,
   ...formProps
 }: RootFormProps<Values>) => {
+  // A lazy route can hydrate after the Shell has committed. Read the snapshot inside its own boundary.
+  const serverSnapshot = useSyncExternalStore(subscribe, EffectFunction.constFalse, EffectFunction.constTrue);
+  const hydrating = use(HasFormRegistry) && serverSnapshot;
   const submit = useAtomSet(form.submit);
   const result = useAtomValue(form.submit);
   const validation = useAtomValue(form.validate);
@@ -69,6 +79,7 @@ export const FormRoot = <Values>({
     {
       ...formProps,
       'aria-busy': checking || undefined,
+      inert: hydrating || formProps.inert,
       noValidate: true,
       onSubmit: (event) => {
         event.preventDefault();
@@ -77,7 +88,7 @@ export const FormRoot = <Values>({
         }
       },
     },
-    jsx(form.Initialize, { children, defaultValues }),
+    jsx(form.Initialize, { children, defaultValues, hydrate: hydrating }),
   );
   return createElement(
     PendingContext,

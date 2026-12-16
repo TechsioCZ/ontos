@@ -17,6 +17,7 @@
     "./customer-enrollments": "./src/customer-enrollments.ts",
     "./markets": "./src/markets.ts",
     "./annotations": "./src/annotations.ts",
+    "./deployment": "./src/deployment.ts",
     "./storefront-api": "./src/storefront-api.ts",
     "./openapi": "./src/openapi.ts",
     "./openapi/storefront-v1.json": "./openapi/storefront-v1.json",

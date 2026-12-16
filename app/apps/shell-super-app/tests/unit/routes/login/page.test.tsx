@@ -1,14 +1,17 @@
+import { RouterProvider } from '@modern-js/plugin-tanstack/runtime';
 import { toaster } from '@techsio/ui-kit/molecules/toast';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Effect, Latch, Redacted, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 
+import { renderToString } from 'react-dom/server';
+
 import { SignInResponseSchema } from '../../../../shared/browser-api.ts';
 import LoginPage from '../../../../src/routes/[lang]/login/page';
 import { browserRuntime } from '../../../../src/runtime/browser-effect-runtime.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
-import { shellTestCopy } from '../../../support/shell-i18n.tsx';
+import { ShellI18n, shellTestCopy } from '../../../support/shell-i18n.tsx';
 import type { ShellLanguage } from '../../../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../../../support/shell-router.tsx';
 import type { ShellRouter } from '../../../support/shell-router.tsx';
@@ -61,6 +64,25 @@ afterEach(() => {
   cleanup();
   toaster.remove();
 });
+
+it.effect('ships the login controls in the first HTML before any effects run', () =>
+  Effect.gen(function* serverLogin() {
+    const router = loginRouter();
+    yield* Effect.promise(() => router.load());
+    const html = renderToString(
+      <ShellI18n translations={shellTestCopy('en', copy)}>
+        <RouterProvider router={router} />
+      </ShellI18n>,
+    );
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    const form = page.querySelector('form');
+    expect(form?.querySelector('input[autocomplete="username"]')).toBeTruthy();
+    expect(form?.querySelector('input[type="password"][autocomplete="current-password"]')).toBeTruthy();
+    expect(form?.querySelector('button[type="submit"]')?.textContent).toContain('Login');
+    expect(form?.method).toBe('post');
+    expect(form?.hasAttribute('inert')).toBe(true);
+  }),
+);
 
 it.effect('shows the required login controls through the UI kit', () =>
   Effect.gen(function* requiredControls() {

@@ -1,5 +1,11 @@
 import { ChoiceField, FormBuilder, FormReact, FormRoot, useAtomSet, useAtomSubscribe } from '@app/core-runtime/ui/form';
-import { Link as LocalizedLink, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import {
+  Link as LocalizedLink,
+  useI18nRouterAdapter,
+  useLocalizedPaths,
+  useModernI18n,
+} from '@modern-js/plugin-i18n/runtime';
+import { useRouter, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import type { IconType } from '@techsio/ui-kit/atoms/icon';
@@ -12,15 +18,18 @@ import { Header } from '@techsio/ui-kit/organisms/header';
 import { Sidebar } from '@techsio/ui-kit/organisms/sidebar';
 import { useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
 import { UIProvider } from '@techsio/ui-kit/theme/ui-provider';
-import { Effect, Schema } from 'effect';
+import { Effect, Fiber, Schema, Semaphore } from 'effect';
+import { constVoid } from 'effect/Function';
 import { AsyncResult } from 'effect/reactivity';
 import type { Atom } from 'effect/reactivity';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { ResolvedModuleTargetSchema } from '../../shared/browser-api.ts';
+import { loadRemotePage } from './module-entrypoint-loader.ts';
 import type { OntosSearchResult, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
 import { hasSearchDestination } from '../../shared/search-destinations.ts';
-import { browserAtomRuntime } from '../runtime/browser-effect-runtime.ts';
+import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { useHydrated } from './use-hydrated.ts';
 import { useSearchSuggestions } from './use-search-suggestions.ts';
 
@@ -388,6 +397,67 @@ const DashboardSearch = ({ compositionRevision, onSearch }: DashboardSearchProps
   );
 };
 
+const moduleDestination = (module: DashboardNavigationItem) =>
+  module.enabled && !module.unavailable ? module.href : undefined;
+
+const accessDestination = (page: AccessAdministrationPage) => `/access/${page}`;
+
+// Pages remount the sidebar. A router preload already in flight keeps the single background
+// slot until it settles; link intent and navigation never wait for that slot.
+const resolvedPage = Schema.is(
+  Schema.Struct({ state: Schema.Literal('resolved'), target: ResolvedModuleTargetSchema }),
+);
+const backgroundPreload = Semaphore.makeUnsafe(1);
+
+const SidebarPreload = ({ navigation }: Pick<DashboardNavigationProps, 'navigation'>) => {
+  const router = useRouter();
+  const current = useRouterState({
+    select: ({ location, status }) => (status === 'idle' ? location.pathname : undefined),
+  });
+  const { language } = useModernI18n();
+  const { localizePath } = useLocalizedPaths();
+
+  useEffect(() => {
+    if (current === undefined) {
+      return constVoid;
+    }
+    const destinations = new Set([localizePath('/', language)]);
+    for (const module of navigation) {
+      const href = moduleDestination(module);
+      if (href !== undefined) {
+        destinations.add(localizePath(href, language));
+      }
+    }
+    for (const page of AccessAdministrationPageSchema.literals) {
+      destinations.add(localizePath(accessDestination(page), language));
+    }
+    destinations.delete(current.replace(/\/$/u, ''));
+
+    const preload = browserRuntime.runFork(
+      Effect.forEach(
+        destinations,
+        (to) =>
+          Effect.tryPromise(() => router.preloadRoute({ to })).pipe(
+            Effect.flatMap((matches) => {
+              const model: unknown = matches?.at(-1)?.loaderData;
+              return resolvedPage(model) ? Effect.asVoid(loadRemotePage(model.target)) : Effect.void;
+            }),
+            Effect.timeout('30 seconds'),
+            Effect.ignore({ log: 'Debug', message: `Sidebar preload failed: ${to}` }),
+            Effect.uninterruptible,
+            Effect.when(Effect.sync(() => router.state.status === 'idle')),
+          ),
+        { concurrency: 1, discard: true },
+      ).pipe(Semaphore.withPermit(backgroundPreload)),
+    );
+    return () => {
+      void browserRuntime.runPromise(Fiber.interrupt(preload));
+    };
+  }, [current, language, localizePath, navigation, router]);
+
+  return null;
+};
+
 const SidebarLink = ({
   current,
   icon,
@@ -406,6 +476,8 @@ const SidebarLink = ({
         as={LocalizedLink}
         className={`flex w-full min-w-0 items-center gap-150 rounded-md px-150 py-150 text-fg-primary no-underline ${current ? 'bg-primary-light font-semibold' : 'hover:bg-base-dark'}`}
         onClick={closeMobile}
+        prefetch="intent"
+        preloadDelay={0}
         size="sm"
         to={to}
       >
@@ -418,18 +490,19 @@ const SidebarLink = ({
 
 const DashboardModuleNavigationItem = ({ currentModuleId, module }: DashboardModuleNavigationItemProps) => {
   const { t } = useModernI18n();
+  const href = moduleDestination(module);
 
   return (
     <Sidebar.Item className="flex flex-wrap items-center gap-100">
-      {module.enabled && module.href !== undefined ? (
+      {href === undefined ? (
+        <span className="px-150 py-100 text-sm">{module.label}</span>
+      ) : (
         <SidebarLink
           current={currentModuleId === module.moduleId}
           icon={currentModuleId === module.moduleId ? 'token-icon-folder-open' : 'token-icon-folder'}
           label={module.label}
-          to={module.href}
+          to={href}
         />
-      ) : (
-        <span className="px-150 py-100 text-sm">{module.label}</span>
       )}
       {module.state === 'read_only' ? (
         <Badge severity="warning" size="sm">
@@ -522,7 +595,7 @@ const AccessAdministrationNavigation = ({
                   current={currentPage === page}
                   icon={accessIcons[page]}
                   label={t(`shell.accessAdmin.navigation.${page}`)}
-                  to={`/access/${page}`}
+                  to={accessDestination(page)}
                 />
               </Sidebar.Item>
             ))}
@@ -621,6 +694,8 @@ const DashboardHeader = ({
 export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayoutProps) => {
   const { t } = useModernI18n();
   const { tenantSwitchFailed } = props;
+  const { hasRouter } = useI18nRouterAdapter();
+  const switching = props.logoutPending || props.tenantSwitchPending || props.legalEntitySwitchPending;
 
   useEffect(() => {
     if (tenantSwitchFailed) {
@@ -630,6 +705,7 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
 
   return (
     <Sidebar collapsible={{ start: 'offcanvas' }}>
+      {hasRouter && !switching ? <SidebarPreload navigation={props.navigation} /> : null}
       {props.compositionRevision === undefined ? null : (
         <meta content={props.compositionRevision} name="ontos-composition-revision" />
       )}

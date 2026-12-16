@@ -1,0 +1,38 @@
+diff --git a/dist/FormReact.js b/dist/FormReact.js
+--- a/dist/FormReact.js
++++ b/dist/FormReact.js
+@@ -1,4 +1,4 @@
+ import { jsx as _jsx, Fragment as _Fragment } from "react/jsx-runtime";
+-import { RegistryContext, useAtom, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
++import { RegistryContext, useAtom, useAtomInitialValues, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
+ import { Field, FormAtoms } from "@lucas-barake/effect-form";
+ import { getNestedValue } from "@lucas-barake/effect-form/Path";
+@@ -203,15 +203,17 @@
+     children,
+     defaultValues,
++    hydrate = false,
+     validateOnInit
+   }) => {
+     const registry = React.useContext(RegistryContext);
++    useAtomInitialValues(hydrate ? [[stateAtom, Option.some(operations.createInitialState(defaultValues))]] : []);
+     const state = useAtomValue(stateAtom);
+     const initialize = useAtomSet(initializeAtom);
+     const triggerValidate = useAtomSet(validateAtom);
+-    const [isInitialized, setIsInitialized] = React.useState(false);
++    const [isInitialized, setIsInitialized] = React.useState(hydrate);
+     React.useEffect(() => {
+       const shouldInit = !registry.get(keepAliveActiveAtom) || Option.isNone(registry.get(stateAtom));
+       if (shouldInit) {
+-        initialize(defaultValues);
++        if (!hydrate) initialize(defaultValues);
+         if (validateOnInit) {
+           triggerValidate();
+diff --git a/dist/FormReact.d.ts b/dist/FormReact.d.ts
+--- a/dist/FormReact.d.ts
++++ b/dist/FormReact.d.ts
+@@ -40,4 +40,5 @@
+     readonly Initialize: React.FC<{
+         readonly defaultValues: Field.EncodedFromFields<TFields>;
++        readonly hydrate?: boolean;
+         readonly validateOnInit?: boolean;
+         readonly children: React.ReactNode;
