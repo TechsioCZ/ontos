@@ -1,7 +1,4 @@
-import type {
-  StorefrontAddressResponse,
-  StorefrontAddressQuery,
-} from '@app/commerce-storefront-api-contracts/host-bindings';
+import type { StorefrontAddressResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { ConsumerTargetSchema, encodeTargetReference, routeTargetOf } from '@app/storefront-url-contracts/consumer';
 
 import { ContentFacts } from './content-facts.ts';
@@ -208,7 +205,7 @@ const possibleAddress = (profile: AddressProfile, path: string): boolean =>
 /** One request shares its selected Market with every canonical and alternate lookup. No address survives the request. */
 export const registryPageLayer = Layer.unwrap(
   Effect.gen(function* registryPage() {
-    const { profile } = yield* StorefrontDeployment;
+    const { profile, response } = yield* StorefrontDeployment;
     const reader = yield* D24Reader;
     const ports = yield* Effect.context<TargetOwners>();
     const selected = yield* Ref.make(Option.none<StorefrontMarketContext>());
@@ -264,37 +261,47 @@ export const registryPageLayer = Layer.unwrap(
       return true;
     });
 
-    const lookup = Effect.fn('RegistryPage.lookup')(function* lookupAddress(input: StorefrontAddressQuery) {
+    const resolvedPage = yield* Ref.make<Option.Option<StorefrontAddressResponse>>(Option.none());
+    const lookup = Effect.fn('RegistryPage.lookup')(function* lookupAddress(
+      input:
+        | { readonly host: string; readonly language: string; readonly path: string; readonly target?: never }
+        | { readonly host?: never; readonly language: string; readonly target: string },
+    ) {
       const market = Option.getOrUndefined(yield* Ref.get(selected));
-      const query = withOptional(
-        withOptional(input, 'marketId', market?.marketId),
-        'bindingSnapshot',
-        profile.bindingSnapshot,
-      );
-      const result = yield* reader
-        .read({
-          call: (client) => client.context.read({ query: { ...query, view: 'routing' } }),
-          context: withOptional({ application: profile.application, channel: profile.d24.channel }, 'market', market),
-          operation: 'context.read',
-        })
-        .pipe(stopOnFailure);
-      if (result.outcome === 'SESSION_REFUSED') {
-        return yield* lookupFailure(result.outcome);
-      }
-      if (result.outcome === 'REFUSED') {
-        if (result.refusal.outcome === 'SELECTION_REQUIRED' || result.refusal.outcome === 'CONFIGURATION_CONFLICT') {
+      let answer = response?.page ?? Option.getOrUndefined(yield* Ref.get(resolvedPage));
+      if (input.host !== undefined && response === undefined) {
+        const address = { host: input.host, path: input.path };
+        const query =
+          market === undefined
+            ? address
+            : { ...address, marketId: market.marketId, sellingLegalEntityId: market.sellingLegalEntityId };
+        const result = yield* reader
+          .read({
+            call: (client) => client.pages.read({ query }),
+            context: withOptional({ application: profile.application, channel: profile.d24.channel }, 'market', market),
+            operation: 'pages.read',
+          })
+          .pipe(stopOnFailure);
+        if (result.outcome !== 'ANSWER') {
           return yield* lookupFailure(result.outcome);
         }
-        return { _tag: 'UNKNOWN' } as const;
+        answer = result.value.page;
+        yield* Ref.set(resolvedPage, Option.some(answer));
       }
-      const answer = result.value;
-      if ('hosts' in answer || 'choices' in answer) {
-        return yield* lookupFailure('Unexpected routing response');
+      if (answer === undefined) {
+        return { _tag: 'UNKNOWN' } as const;
       }
       if (!Predicate.isTagged(answer, 'FOUND')) {
         return answer;
       }
       const target = routeOf(profile, answer.target);
+      if (
+        input.target !== undefined &&
+        Option.isSome(target) &&
+        Option.getOrUndefined(referenceOf(profile, target.value)) !== input.target
+      ) {
+        return { _tag: 'UNKNOWN' } as const;
+      }
       const language = profile.languages.find((route) => route.language === input.language);
       if (
         Option.isNone(target) ||
@@ -352,9 +359,7 @@ export const registryPageLayer = Layer.unwrap(
         const { language } = current;
         const request = { language, target: reference.value };
         const optIn = profile.languages.length > 1 && profile.indexable !== false;
-        const found = yield* lookup(optIn ? { ...request, alternates: 'true' } : request).pipe(
-          Effect.mapError(lookupFailure),
-        );
+        const found = yield* lookup(request).pipe(Effect.mapError(lookupFailure));
         if (
           !Predicate.isTagged(found, 'FOUND') ||
           found.disposition !== 'CANONICAL' ||

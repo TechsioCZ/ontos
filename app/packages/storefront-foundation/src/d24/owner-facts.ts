@@ -1,9 +1,10 @@
+import type { ContentFactsQuery } from '../resolution/content-facts.ts';
 import './server-only.ts';
 import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { StorefrontRequestContext } from '@app/storefront-url-contracts';
 import { StorefrontMarketChoicesSchema, StorefrontMarketContextSchema } from '@app/storefront-url-contracts';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema, Predicate } from 'effect';
 
 import { StorefrontDeployment } from '../host/deployment.ts';
 import { withOptional } from '../optional-key.ts';
@@ -125,7 +126,8 @@ const marketQuery = (context: StorefrontRequestContext) => withOptional({}, 'mar
  * own context, a Tenant reference that is not this application's is never sent, and no read carries a customer session.
  */
 const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
-  const { profile } = yield* StorefrontDeployment;
+  const { profile, response } = yield* StorefrontDeployment;
+  const page = response !== undefined && Predicate.isTagged(response.page, 'FOUND') ? response.page : undefined;
   const reader = yield* D24Reader;
   const { languages } = profile;
 
@@ -143,6 +145,17 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         return hidden;
       }
       const locale = yield* localeOf(context);
+      if (page?.target.kind === 'PRODUCT' && page.target.productId === productRef.resourceId) {
+        if (
+          page.product?.locale !== locale ||
+          page.product.productId !== productRef.resourceId ||
+          page.language !== context.language ||
+          response?.context.market?.marketId !== context.market?.marketId
+        ) {
+          return yield* mismatch('Mismatched localized product');
+        }
+        return { facts: page.product, outcome: 'DISCLOSED' } as const;
+      }
       const result = yield* reader.read({
         call: (client) =>
           client.products.detail({
@@ -238,6 +251,14 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     }),
   });
 
+  const matchesContent = (text: StorefrontContent, { contentRef, context, pageUse, scope }: ContentFactsQuery) =>
+    page?.target.kind === 'CONTENT' &&
+    text.contentId === contentRef?.resourceId &&
+    text.language === context.language &&
+    text.useKey === pageUse.useKey &&
+    scope.kind === page.target.contentScope &&
+    sameContentSubject(text.subject, pageUse.subject) &&
+    response?.context.market?.marketId === context.market?.marketId;
   const content = ContentFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.content')(function* readContent({ contentRef, context, pageUse, scope }) {
       yield* reader.admit(context);
@@ -255,6 +276,17 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         (contentRef !== undefined && contentRef.tenantId !== context.application.tenantId)
       ) {
         return hidden;
+      }
+      if (
+        page?.target.kind === 'CONTENT' &&
+        contentRef !== undefined &&
+        page.target.contentId === contentRef.resourceId
+      ) {
+        const text = page.content;
+        if (text === undefined || !matchesContent(text, { contentRef, context, pageUse, scope })) {
+          return yield* mismatch('Mismatched page content');
+        }
+        return { facts: text, outcome: 'DISCLOSED', servedScope: scope } as const;
       }
       const query = {
         ...withOptional({ language: context.language }, 'contentId', contentRef?.resourceId),
@@ -305,7 +337,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
       operation: 'context.read',
     });
     return yield* answerOf(result, (api) =>
-      'choices' in api && api.channel === context.channel
+      api.channel === context.channel
         ? Effect.succeed(api.choices)
         : mismatch('The Market context answer is for another Channel'),
     );
@@ -314,6 +346,16 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
   const market = MarketFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.market')(function* readMarket({ context, selection }) {
       yield* reader.admit(context);
+      if (response !== undefined) {
+        const current = response.context.market;
+        if (
+          selection !== undefined &&
+          (selection.marketId !== current?.marketId || selection.sellingLegalEntityId !== current.sellingLegalEntityId)
+        ) {
+          return { outcome: 'INVALID_SELECTION' } as const;
+        }
+        return { facts: yield* decodeMarketAnswer(response.context), outcome: 'DISCLOSED' } as const;
+      }
       if (selection !== undefined && !isConfigured(selection)) {
         const offered = yield* offeredChoices(context);
         if (offered.outcome !== 'DISCLOSED') {
@@ -343,7 +385,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: 'context.read',
       });
       return yield* answerOf(result, (api) =>
-        'choices' in api && api.channel === context.channel
+        api.channel === context.channel
           ? decodeMarketAnswer(api)
           : mismatch('The Market context answer is for another Channel'),
       );

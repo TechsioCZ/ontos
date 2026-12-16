@@ -1328,32 +1328,24 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
   feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
 
-## Host bindings
+## Localized pages
 
-_Implemented_ (`api/ingress/host-bindings-ingress.ts`), `B2C` and `B2B`, anonymous. `GET /storefront/v1/context?view=routing`
-(route key `context.read`) is the one read by which a storefront backend proves that the hostname it serves, its
-configuration and the client credential the API verified name the same application and Tenant (ADR-0037, amendment of
-11 December 2026; #1568).
+A B2C backend authenticates with OAuth 2.0 Client Credentials. Send one
+`GET /storefront/v1/pages?host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka`.
+The application operation in `api/application/read-page.ts` checks the current binding, selects the
+language from Registry configuration and resolves market, disclosure and translations under one deadline.
+It compares the binding snapshot across the Registry reads. A changed snapshot fails closed.
+A known resource can instead be read with its host, language and stable resource reference.
+The caller never needs to retrieve that reference from a discovery service.
 
-- **Request.** With just `view=routing`, return the current hosts and enabled languages. On B2C, adding
-  `language` and either `host` with `path` or `target` resolves a public page instead. The default Market read
-  is unchanged when `view` is absent. Tenant and
-  Storefront come from the access token, like every route; nothing of the request reaches the Registry, so no host,
-  application or Tenant other than the credential's own can be asked.
-- **Owner.** The edge relays the credential's own identity to the Storefront Registry's
-  `storefront-application-hosts` read with the `tenant` delegation (the read states no Legal Entity), after the
-  Registry's Current application check every route makes. The Registry's `accessActor` admits only this edge.
-- **Answer.** `storefrontAppId`, `storefrontApplicationId`, `tenantId` and the Current hosts with their `revision`,
-  ordered by `host` in code-unit order, each host in the Registry's normalized form (lower-case ASCII labels, no port). A released host is not listed. The edge never relays an answer about another Tenant or application
-  than the verified token's: that is `503` `AUTHORIZATION_UNAVAILABLE`.
-- **Routing (#2244).** The optional `routing` object carries the effective Registry revision's `indexable` flag and
-  enabled language routes. The edge omits routes whose preferred host is no longer current. It omits
-  `defaultLanguage` if that language is unavailable. Neither list order nor the request host chooses a replacement.
-  A missing `urlSegment` preserves the existing prefixless path. A route alone establishes no public URL, translation,
-  Market, seller, page visibility or right to index a page. The response excludes reservations and address history.
-- **Failure.** An application that is not ACTIVE, or a client without a binding, is `403` `STOREFRONT_NOT_CURRENT`; a
-  Registry that cannot answer is `503` `AUTHORIZATION_UNAVAILABLE`. An answer is never an empty list for a failure and
-  is never cached: a released host or a revoked binding stops being listed with the next read.
+The response carries the authorized binding, market context and page. For a resolved market, a visible
+product or article includes the localized representation. A homepage carries its canonical identity.
+The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
+redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.
+An incomplete alternate set has no entries. A failed mandatory read is a typed failure.
+The limit is 51 owner attempts for a primary and eight alternatives, including up to two calls for
+product links. A list can carry a URL on each localized product. A scoped text can carry up to 16
+product destinations. If optional enrichment is unavailable, render a label without a link.
 
 ## Search
 

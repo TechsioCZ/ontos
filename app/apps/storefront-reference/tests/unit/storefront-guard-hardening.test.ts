@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { contentSecurityPolicy, inlineScriptHashSources } from '@app/storefront-foundation/bff';
-import { MAXIMUM_CHECKED_LINKS } from '@app/storefront-foundation/render';
+
 import { referenceDeployment } from '@app/storefront-foundation/testing';
 import { Effect, Exit, FiberSet, Option, Redacted, Result } from 'effect';
 import { Digest } from 'effect/crypto';
@@ -333,9 +333,7 @@ const startupWith = (count: number) =>
 
 it.effect('refuses to start a deployment whose fullest page cannot be read inside a page’s call budget', () =>
   Effect.gen(function* budget() {
-    // Two languages require three address lookups (path, revision and alternate).
-    // Each lookup verifies each configured text before the page reads it and its links.
-    const fits = Math.floor((PAGE_CALL_HARD_LIMIT - RETRY_HEADROOM - 2 - 3) / (4 + MAXIMUM_CHECKED_LINKS));
+    const fits = Math.floor((PAGE_CALL_HARD_LIMIT - RETRY_HEADROOM - 3) / 3);
     expect(Result.isSuccess(yield* startupWith(fits))).toBe(true);
     const refused = yield* startupWith(fits + 1);
     expect(Result.isFailure(refused) && refused.failure).toBeInstanceOf(StorefrontStartupRefusedError);

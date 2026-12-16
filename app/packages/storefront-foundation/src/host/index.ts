@@ -5,7 +5,7 @@ export {
 } from './environment.ts';
 export { IngressRejected, IngressRejectionReasonSchema, resolveIngress } from './ingress.ts';
 export type { AdmittedIngress, IngressDeclaration, IngressHeaders, IngressRejectionReason } from './ingress.ts';
-export { isLanguageTag } from './language-tag.ts';
+export { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
 export { resolveLanguage } from './language.ts';
 export type { LanguageDeclaration, LanguageResolution } from './language.ts';
 export {

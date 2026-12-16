@@ -43,7 +43,7 @@ const request = (options: ProductWorldOptions, calls: number, rawQuery: string, 
   );
 };
 
-/** Every API read inside decideWithin. The entrypoint obtains host bindings on a separate budget. */
+/** Every API read inside decideWithin. The production entrypoint supplies the composed answer directly. */
 const callsOf = ({ reads }: { readonly reads: readonly unknown[] }) => reads.length;
 
 /** The Market of a visitor who chose one: what the owner offers, then theirs. */
@@ -51,7 +51,6 @@ const CHOSEN = 2;
 /** A target proved a page: the gate and its owner's one read. */
 const TARGET = 2;
 /** The checks of the links of one text that holds as many as are checked. */
-const LINKS = MAXIMUM_CHECKED_LINKS;
 
 const countOf = (seen: readonly { readonly url: URL }[], tail: string) =>
   seen.filter(({ url }) => url.pathname.endsWith(tail)).length;
@@ -110,27 +109,18 @@ it.effect('measures what a Product page spends, and the formula of the budget is
       expect(done.decision.kind).toBe('RENDER');
       const calls = callsOf(done);
       spent[scenario.name] = calls;
-      const expected =
-        1 +
-        3 +
-        TARGET +
-        (scenario.deep ? TARGET + 2 : 0) +
-        (scenario.homepageUses?.length ?? 0) +
-        scenario.uses.length * (1 + scenario.links);
-      expect(
-        done.reads.filter(({ url }) => url.searchParams.has('language') && url.pathname.endsWith('/context')).length,
-        scenario.name,
-      ).toBe(3 + scenario.uses.length * scenario.links);
+      const expected = 2 + TARGET + (scenario.deep ? TARGET + 2 : 0) + scenario.uses.length;
+      expect(countOf(done.reads, '/pages'), scenario.name).toBe(1);
       expect({ calls, name: scenario.name }).toEqual({ calls: expected, name: scenario.name });
       // The deployment's own formula covers every scenario, and is exact for the fullest one.
       expect(fullProductPageCalls(done.profile)).toBeGreaterThanOrEqual(calls + 1);
     }
     expect(Object.keys(spent)).toHaveLength(SCENARIOS.length);
-    expect(spent['the reference deployment at its fullest']).toBe(27);
+    expect(spent['the reference deployment at its fullest']).toBe(9);
     const reference = productWorld({ languages: ['cs', 'en'] }).profile;
-    expect(fullProductPageCalls(reference)).toBe(28);
-    expect(fullPageCalls(reference)).toBe(28);
-    expect(pageCallBudget(reference)).toBe(28 + RETRY_HEADROOM);
+    expect(fullProductPageCalls(reference)).toBe(10);
+    expect(fullPageCalls(reference)).toBe(10);
+    expect(pageCallBudget(reference)).toBe(10 + RETRY_HEADROOM);
     expect(pageCallBudget(reference)).toBeLessThanOrEqual(PAGE_CALL_HARD_LIMIT);
   }),
 );
@@ -206,9 +196,9 @@ it('keeps the hard limit above what the reference deployment needs, and finds th
   expect(pageFitsLimit(reference)).toBe(true);
   const oversized = productWorld({
     languages: ['cs', 'en', 'de'],
-    uses: ['a', 'b', 'c'],
+    uses: Array.from({ length: 42 }, (_, n) => `use-${n}`),
   }).profile;
-  expect(fullProductPageCalls(oversized)).toBe(CHOSEN + 3 + 2 * TARGET + 2 + 3 * (1 + LINKS));
+  expect(fullProductPageCalls(oversized)).toBe(CHOSEN + 1 + 2 * TARGET + 2 + 42);
   expect(pageFitsLimit(oversized)).toBe(false);
   expect(pageCallBudget(oversized)).toBe(PAGE_CALL_HARD_LIMIT);
 });
@@ -222,11 +212,9 @@ it.effect('does not spend requests for enabled languages without assigned addres
       Effect.provide(world.layer),
     );
     expect(decision.kind === 'RENDER' && decision.view.page.head.alternates).toEqual([]);
-    const addresses = world
-      .reads()
-      .filter(({ url }) => url.pathname.endsWith('/context') && url.searchParams.has('language'));
-    expect(addresses).toHaveLength(3);
-    expect(addresses.filter(({ url }) => url.searchParams.get('alternates') === 'true')).toHaveLength(1);
+    const addresses = world.reads().filter(({ url }) => url.pathname.endsWith('/pages'));
+    expect(addresses).toHaveLength(1);
+    expect(addresses[0]?.url.searchParams.get('path')).toBe(world.productPath);
   }),
 );
 
@@ -253,13 +241,13 @@ interface PageScenario {
 /** The fullest page of the two kinds that are not a Product page, in deployments whose Product page is small. */
 const OTHER_PAGES: readonly (PageScenario & { readonly calls: number; readonly name: string })[] = [
   {
-    calls: 1 + 2 + 3 + LINKS,
+    calls: 1 + 1 + 3,
     name: 'a homepage with one Content use',
     options: { homepageUses: ['about-us'], languages: ['cs'], links: MAXIMUM_CHECKED_LINKS, uses: [] },
     path: HOMEPAGE,
   },
   {
-    calls: 1 + 2 + 2 * (4 + LINKS),
+    calls: 1 + 1 + 2 * 4,
     name: 'a homepage with two Content uses in two languages',
     options: {
       homepageUses: ['about-us', 'news'],
@@ -270,13 +258,13 @@ const OTHER_PAGES: readonly (PageScenario & { readonly calls: number; readonly n
     path: HOMEPAGE,
   },
   {
-    calls: 1 + 3 + 2 * TARGET + LINKS,
+    calls: 1 + 1 + 2 * TARGET,
     name: 'an article in one language',
     options: { languages: ['cs'], links: MAXIMUM_CHECKED_LINKS, uses: [] },
     path: ARTICLE,
   },
   {
-    calls: 1 + 3 + 2 * TARGET + LINKS,
+    calls: 1 + 1 + 2 * TARGET,
     name: 'an article in three languages',
     options: { languages: ['cs', 'en', 'de'], links: MAXIMUM_CHECKED_LINKS, uses: [] },
     path: ARTICLE,
@@ -299,13 +287,17 @@ it.effect.each(OTHER_PAGES)('serves $name at its fullest under the budget of its
 );
 
 it('sizes the budget from the worst page of every kind, and refuses the deployment whose homepage exceeds it', () => {
-  const homepage = productWorld({ homepageUses: ['a', 'b', 'c'], languages: ['cs'], uses: [] }).profile;
-  expect(fullHomepageCalls(homepage)).toBe(CHOSEN + 2 + 3 * (3 + LINKS));
+  const homepage = productWorld({
+    homepageUses: Array.from({ length: 16 }, (_, n) => `use-${n}`),
+    languages: ['cs'],
+    uses: [],
+  }).profile;
+  expect(fullHomepageCalls(homepage)).toBe(CHOSEN + 1 + 16 * 3);
   expect(fullPageCalls(homepage)).toBe(fullHomepageCalls(homepage));
   expect(pageFitsLimit(homepage)).toBe(false);
   const articleOnly = productWorld({ languages: ['cs'], uses: [] }).profile;
-  expect(fullContentPageCalls(articleOnly)).toBe(CHOSEN + 3 + 2 * TARGET + LINKS);
-  expect(fullPageCalls(articleOnly)).toBe(fullContentPageCalls(articleOnly));
+  expect(fullContentPageCalls()).toBe(CHOSEN + 1 + 2 * TARGET);
+  expect(fullPageCalls(articleOnly)).toBe(fullProductPageCalls(articleOnly));
 });
 
 // A Category page has no reader yet: it takes the gate's check and nothing else, so no budget is sized for it
@@ -333,4 +325,21 @@ it.effect('serves framework assets without spending shared API calls', () => {
     }
     expect(world.reads()).toHaveLength(0);
   }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
+});
+
+it.effect('serves a localized product with a single authenticated read and no discovery', () => {
+  const world = productWorld({ languages: ['cs', 'en'], uses: [] });
+  return Effect.gen(function* serve() {
+    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+    const app = new Hono();
+    app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
+    app.all('*', () => new Response('rendered'));
+    const response = yield* Effect.promise(
+      async () =>
+        await app.request(`https://shop.example.test${world.productPath}`, { headers: { host: 'shop.example.test' } }),
+    );
+    expect(response.status).toBe(200);
+    expect(world.reads().map(({ url }) => url.pathname)).toEqual(['/commerce-storefront-api-api/storefront/v1/pages']);
+    expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
+  }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
 });

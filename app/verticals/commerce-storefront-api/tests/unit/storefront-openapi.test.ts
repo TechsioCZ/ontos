@@ -84,6 +84,7 @@ describe('Storefront API OpenAPI document', () => {
         'x-ontos-audience': endpoint.annotations.audience,
         'x-ontos-availability': endpoint.annotations.availability,
         'x-ontos-error-codes': endpoint.annotations.errorCodes,
+        'x-ontos-owner-attempt-budget': expect.any(Number),
         'x-ontos-owner-operations': endpoint.annotations.ownerOperations,
         'x-ontos-permission': endpoint.annotations.permission,
       });

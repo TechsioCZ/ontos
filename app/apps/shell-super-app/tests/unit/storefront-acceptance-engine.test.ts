@@ -173,7 +173,7 @@ it.effect('public lookup and Search count where the running services mount them'
   Effect.gen(function* mounted() {
     expect(
       yield* present({
-        'verticals/commerce-storefront-api/api/ingress/host-bindings-ingress.ts': 'export const resolveAddress = 1;',
+        'verticals/commerce-storefront-api/api/application/read-page.ts': 'export const readPage = 1;',
       }),
     ).toEqual(['d1.public-lookup']);
     expect(

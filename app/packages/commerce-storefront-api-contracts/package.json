@@ -13,6 +13,7 @@
     "./channel-boundary": "./src/channel-boundary.ts",
     "./channel-request": "./src/channel-request.ts",
     "./context": "./src/context.ts",
+    "./pages": "./src/pages.ts",
     "./customer-enrollment-detail": "./src/customer-enrollment-detail.ts",
     "./customer-enrollments": "./src/customer-enrollments.ts",
     "./host-bindings": "./src/host-bindings.ts",

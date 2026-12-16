@@ -1,4 +1,6 @@
-import { answer, CsrfTokens } from '@app/storefront-foundation/bff';
+import type { ConnectionValue } from '@app/storefront-foundation/host/deployment';
+import { normalizeRequestPath } from '@app/storefront-foundation/address';
+import { answer, CsrfTokens, selectionOfCookie, visitorSelection } from '@app/storefront-foundation/bff';
 import {
   CallLimits,
   D24DisclosureGate,
@@ -14,10 +16,10 @@ import {
   StorefrontConnection,
   StorefrontDeployment,
 } from '@app/storefront-foundation/host/deployment';
-import { StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
+import { normalizeHost, StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
 import { categoryPageUnavailable, mediaDeliveryBlocked } from '@app/storefront-foundation/render';
 import { registryPageLayer } from '@app/storefront-foundation/resolution';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { answerSitemapRelay, SitemapRelays } from './bff/sitemap-relay.ts';
@@ -55,6 +57,28 @@ const pageServices = Layer.mergeAll(
   CsrfTokens.layer,
 ).pipe(Layer.provideMerge(D24DisclosureGate), Layer.provideMerge(StorefrontOwnerFacts.layer));
 
+const usableOrigins = (hosts: readonly { readonly host: string }[], profile: ConnectionValue['profile']) =>
+  !hosts.some(({ host }) => host === 'localhost') || (local(profile.d24.apiBaseUrl) && local(profile.d24.tokenUrl));
+const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
+  const stated = request.headers.get(profile.ingress.hostSource === 'HOST' ? 'host' : 'x-forwarded-host');
+  if (stated === null || !/^\p{ASCII}+$/u.test(stated)) {
+    return 404;
+  }
+  const host = normalizeHost(stated);
+  if (Result.isFailure(host)) {
+    return 404;
+  }
+  const normalized = normalizeRequestPath(new URL(request.url).pathname);
+  if (normalized.outcome !== 'NORMALIZED') {
+    return 400;
+  }
+  const visitor = selectionOfCookie(request.headers.get('cookie'));
+  const selection =
+    visitor?.sellingLegalEntityId === profile.d24.sellingLegalEntityId && visitor !== undefined
+      ? visitor
+      : visitorSelection(profile.d24);
+  return { host: host.success, path: normalized.path, ...selection };
+};
 export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(function* serve(
   context: GuardContext,
   next: Parameters<typeof guardStorefrontRequest>[1],
@@ -73,17 +97,19 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   }
   const security = yield* StorefrontSecurity;
   const refuse = (status: number) => Option.some(answer(context.req.raw.method, status, {}, security));
+  const query = pageQuery(profile, request);
+  if (Predicate.isNumber(query)) {
+    return refuse(query);
+  }
   const reader = yield* D24Reader;
   const result = yield* reader
     .read({
-      call: (client) => client.context.read({ query: { view: 'routing' } }),
+      call: (client) => client.pages.read({ query }),
       context: { application: profile.application, channel: profile.d24.channel },
-      operation: 'context.read',
+      operation: 'pages.read',
     })
     .pipe(
-      Effect.map((reply) =>
-        reply.outcome === 'ANSWER' && 'hosts' in reply.value ? Option.some(reply.value) : Option.none(),
-      ),
+      Effect.map((reply) => (reply.outcome === 'ANSWER' ? Option.some(reply.value) : Option.none())),
       withNewD24Page(4),
       Effect.timeoutOption('10 seconds'),
       Effect.map(Option.flatten),
@@ -92,7 +118,13 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   if (Option.isNone(result)) {
     return refuse(503);
   }
-  const binding = result.value;
+  const { binding } = result.value;
+  if (!binding.hosts.some((entry) => entry.host === query.host)) {
+    return refuse(404);
+  }
+  if (result.value.context.channel !== profile.d24.channel) {
+    return refuse(503);
+  }
   const { application } = profile;
   if (
     binding.tenantId !== application.tenantId ||
@@ -108,10 +140,7 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
     return refuse(404);
   }
   const { indexable, variantParameter, ...routing } = binding.routing;
-  if (
-    binding.hosts.some(({ host }) => host === 'localhost') &&
-    !(local(profile.d24.apiBaseUrl) && local(profile.d24.tokenUrl))
-  ) {
+  if (!usableOrigins(binding.hosts, profile)) {
     return refuse(503);
   }
   const approvedHosts = binding.hosts.map(({ host }) => ({
@@ -129,7 +158,7 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   if (Option.isNone(decoded)) {
     return refuse(503);
   }
-  const deployment = { credentials, profile: decoded.value };
+  const deployment = { credentials, profile: decoded.value, response: result.value };
   const response = yield* Effect.scoped(
     Effect.gen(function* page() {
       const services = yield* Layer.build(

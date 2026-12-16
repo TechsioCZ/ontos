@@ -4,6 +4,7 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
+import { PagesChannelApi } from '@app/commerce-storefront-api-contracts/pages';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
@@ -63,6 +64,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'invitation-acceptance': InvitationAcceptanceChannelApi,
       markets: MarketsChannelApi,
       me: MeChannelApi,
+      pages: PagesChannelApi,
       products: ProductsChannelApi,
       'retail-address-book': RetailAddressBookChannelApi,
       'retail-consent-change': RetailConsentChangeChannelApi,

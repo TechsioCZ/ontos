@@ -1,15 +1,8 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import {
-  STOREFRONT_APPLICATION_HOSTS,
-  StorefrontHostBindingsResponseSchema,
-  StorefrontAddressQuerySchema,
-  StorefrontAddressResponseSchema,
-} from './host-bindings.ts';
-import { subjectOperations, subjectTextCodes } from './contents.ts';
-import { PRODUCT_LISTING, apiContextTest, composed, publicRead } from './endpoint-facts.ts';
 import { storefrontEndpoints } from './annotations.ts';
+import { apiContextTest, composed, publicRead } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
@@ -23,11 +16,8 @@ const channel = Schema.Literals(['B2C', 'B2B']);
 
 /** A selection the client asks the owners to check: both members or neither. Neither grants anything. */
 export const StorefrontContextQuerySchema = Schema.Struct({
-  ...StorefrontAddressQuerySchema.fields,
-  language: Schema.optionalKey(StorefrontAddressQuerySchema.fields.language),
   marketId: Schema.optionalKey(marketId),
   sellingLegalEntityId: Schema.optionalKey(sellingLegalEntityId),
-  view: Schema.optionalKey(Schema.Literal('routing')),
 });
 export type StorefrontContextQuery = typeof StorefrontContextQuerySchema.Type;
 
@@ -51,11 +41,7 @@ const contextEndpoints = [
   HttpApiEndpoint.get('read', '/storefront/v1/context', {
     error: storefrontProblemSchemas,
     query: StorefrontContextQuerySchema,
-    success: Schema.Union([
-      StorefrontContextResponseSchema,
-      StorefrontHostBindingsResponseSchema,
-      StorefrontAddressResponseSchema,
-    ]),
+    success: StorefrontContextResponseSchema,
   }),
 ] as const;
 
@@ -67,16 +53,24 @@ export const ContextChannelApi = HttpApi.make('ContextChannelApi').add(
       storefrontEndpoints(contextEndpoints, {
         read: publicRead({
           audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
-          errorCodes: subjectTextCodes,
-          ownerOperations: [
-            'commerce.customer-context.api.market-bootstrap-resolution',
-            STOREFRONT_APPLICATION_HOSTS,
-            ...subjectOperations,
-            PRODUCT_LISTING,
+          errorCodes: [
+            'AUTHORIZATION_UNAVAILABLE',
+            'INTERNAL_ERROR',
+            'MARKET_UNAVAILABLE_FOR_SELECTION',
+            'ORIGIN_NOT_ALLOWED',
+            'OWNER_SERVICE_TIMEOUT',
+            'REQUEST_INVALID',
+            'REQUEST_LIMIT_EXCEEDED',
+            'REQUEST_TOO_LARGE',
+            'STOREFRONT_AUTHENTICATION_FAILED',
+            'STOREFRONT_CHANNEL_FORBIDDEN',
+            'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+            'STOREFRONT_NOT_CURRENT',
+            'STOREFRONT_NOT_PERMITTED',
           ],
+          ownerOperations: ['commerce.customer-context.api.market-bootstrap-resolution'],
           positive: [apiContextTest('ID-09'), composed('identity', 'ID-02', 'ID-03')],
-          purpose:
-            'By default, the current Market and choices for the authenticated storefront. Use view=routing alone for current hosts and enabled languages. For B2C page resolution include language and either host plus path or target (homepage, product:UUID or content:UUID/useKey/scope). Pass bindingSnapshot to pin routing and alternates=true to request verified translations. A variantId requires exact membership, while hintVariantId is optional guidance.',
+          purpose: 'The Current Commerce Market context of the storefront for its Channel and Selling Legal Entity.',
         }),
       }),
     ),

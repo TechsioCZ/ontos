@@ -48,62 +48,6 @@
             "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
           },
           {
-            "name": "alternates",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true"
-              ]
-            },
-            "required": false
-          },
-          {
-            "name": "bindingSnapshot",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
-            },
-            "required": false
-          },
-          {
-            "name": "hintVariantId",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-              "format": "uuid",
-              "allOf": [
-                {
-                  "pattern": "^[^A-Z]*$"
-                }
-              ]
-            },
-            "required": false
-          },
-          {
-            "name": "host",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 253,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
-            },
-            "required": false
-          },
-          {
-            "name": "language",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            },
-            "required": false
-          },
-          {
             "name": "marketId",
             "in": "query",
             "schema": {
@@ -114,58 +58,12 @@
             "required": false
           },
           {
-            "name": "path",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 2048
-            },
-            "required": false
-          },
-          {
-            "name": "target",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 1024
-            },
-            "required": false
-          },
-          {
-            "name": "variantId",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-              "format": "uuid",
-              "allOf": [
-                {
-                  "pattern": "^[^A-Z]*$"
-                }
-              ]
-            },
-            "required": false
-          },
-          {
             "name": "sellingLegalEntityId",
             "in": "query",
             "schema": {
               "type": "string",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
               "format": "uuid"
-            },
-            "required": false
-          },
-          {
-            "name": "view",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "routing"
-              ]
             },
             "required": false
           }
@@ -181,512 +79,89 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "channel": {
-                          "type": "string",
-                          "enum": [
-                            "B2C",
-                            "B2B"
-                          ]
-                        },
-                        "choices": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "channel": {
-                                "type": "string",
-                                "enum": [
-                                  "B2C",
-                                  "B2B"
-                                ]
-                              },
-                              "marketId": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 300
-                              },
-                              "sellingLegalEntityId": {
-                                "type": "string",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                "format": "uuid"
-                              }
-                            },
-                            "required": [
-                              "channel",
-                              "marketId",
-                              "sellingLegalEntityId"
-                            ],
-                            "additionalProperties": false
-                          }
-                        },
-                        "market": {
-                          "type": "object",
-                          "properties": {
-                            "marketId": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 300
-                            },
-                            "selectionSource": {
-                              "type": "string",
-                              "enum": [
-                                "EXPLICIT",
-                                "BOOTSTRAP_DEFAULT",
-                                "SOLE_ELIGIBLE"
-                              ]
-                            },
-                            "sellingLegalEntityId": {
-                              "type": "string",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                              "format": "uuid"
-                            }
-                          },
-                          "required": [
-                            "marketId",
-                            "selectionSource",
-                            "sellingLegalEntityId"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "RESOLVED",
-                            "SELECTION_REQUIRED"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "channel",
-                        "choices",
-                        "status"
-                      ],
-                      "additionalProperties": false
+                  "type": "object",
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "B2C",
+                        "B2B"
+                      ]
                     },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "hosts": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "host": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 253,
-                                "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
-                              },
-                              "revision": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 9007199254740991
-                              }
-                            },
-                            "required": [
-                              "host",
-                              "revision"
-                            ],
-                            "additionalProperties": false
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "channel": {
+                            "type": "string",
+                            "enum": [
+                              "B2C",
+                              "B2B"
+                            ]
+                          },
+                          "marketId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "sellingLegalEntityId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
                           }
                         },
-                        "routing": {
-                          "type": "object",
-                          "properties": {
-                            "bindingSnapshot": {
-                              "type": "string",
-                              "pattern": "^[a-f0-9]{64}$"
-                            },
-                            "defaultLanguage": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 64
-                            },
-                            "indexable": {
-                              "type": "boolean"
-                            },
-                            "languages": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "catalogLocale": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 64
-                                  },
-                                  "language": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 64
-                                  },
-                                  "namespaces": {
-                                    "type": "object",
-                                    "properties": {
-                                      "content": {
-                                        "type": "string",
-                                        "maxLength": 35,
-                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-                                      },
-                                      "product": {
-                                        "type": "string",
-                                        "maxLength": 35,
-                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-                                      },
-                                      "productCategory": {
-                                        "type": "string",
-                                        "maxLength": 35,
-                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-                                      }
-                                    },
-                                    "required": [
-                                      "content",
-                                      "product",
-                                      "productCategory"
-                                    ],
-                                    "additionalProperties": false
-                                  },
-                                  "preferredHost": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 253,
-                                    "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
-                                  },
-                                  "urlSegment": {
-                                    "type": "string",
-                                    "maxLength": 35,
-                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-                                  }
-                                },
-                                "required": [
-                                  "catalogLocale",
-                                  "language",
-                                  "namespaces",
-                                  "preferredHost"
-                                ],
-                                "additionalProperties": false
-                              }
-                            },
-                            "variantParameter": {
-                              "type": "string",
-                              "maxLength": 64,
-                              "pattern": "^[A-Za-z0-9_.-]+$"
-                            },
-                            "xDefaultLanguage": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 64
-                            }
-                          },
-                          "required": [
-                            "indexable",
-                            "languages"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "storefrontAppId": {
+                        "required": [
+                          "channel",
+                          "marketId",
+                          "sellingLegalEntityId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "market": {
+                      "type": "object",
+                      "properties": {
+                        "marketId": {
                           "type": "string",
                           "minLength": 1,
-                          "maxLength": 100
+                          "maxLength": 300
                         },
-                        "storefrontApplicationId": {
+                        "selectionSource": {
                           "type": "string",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                          "format": "uuid"
+                          "enum": [
+                            "EXPLICIT",
+                            "BOOTSTRAP_DEFAULT",
+                            "SOLE_ELIGIBLE"
+                          ]
                         },
-                        "tenantId": {
+                        "sellingLegalEntityId": {
                           "type": "string",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                           "format": "uuid"
                         }
                       },
                       "required": [
-                        "hosts",
-                        "storefrontAppId",
-                        "storefrontApplicationId",
-                        "tenantId"
+                        "marketId",
+                        "selectionSource",
+                        "sellingLegalEntityId"
                       ],
                       "additionalProperties": false
                     },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "_tag": {
-                          "type": "string",
-                          "enum": [
-                            "UNKNOWN"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "_tag"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "_tag": {
-                          "type": "string",
-                          "enum": [
-                            "GONE"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "_tag"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "_tag": {
-                          "type": "string",
-                          "enum": [
-                            "FOUND"
-                          ]
-                        },
-                        "alternates": {
-                          "type": "object",
-                          "properties": {
-                            "entries": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "host": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 253,
-                                    "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
-                                  },
-                                  "language": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 64
-                                  },
-                                  "path": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 2048
-                                  }
-                                },
-                                "required": [
-                                  "host",
-                                  "language",
-                                  "path"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "maxItems": 8
-                            },
-                            "revision": {
-                              "type": "integer",
-                              "maximum": 9007199254740991,
-                              "exclusiveMinimum": 0
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "COMPLETE",
-                                "LIMIT_REACHED",
-                                "UNAVAILABLE"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "entries",
-                            "revision",
-                            "status"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "disposition": {
-                          "type": "string",
-                          "enum": [
-                            "CANONICAL",
-                            "PERMANENT",
-                            "TEMPORARY"
-                          ]
-                        },
-                        "host": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 253,
-                          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
-                        },
-                        "language": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 64
-                        },
-                        "navigationHint": {
-                          "type": "string",
-                          "enum": [
-                            "APPLIED",
-                            "NOT_APPLIED"
-                          ]
-                        },
-                        "path": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 2048
-                        },
-                        "revision": {
-                          "type": "integer",
-                          "maximum": 9007199254740991,
-                          "exclusiveMinimum": 0
-                        },
-                        "target": {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "properties": {
-                                "kind": {
-                                  "type": "string",
-                                  "enum": [
-                                    "HOMEPAGE"
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "kind"
-                              ],
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "object",
-                              "properties": {
-                                "kind": {
-                                  "type": "string",
-                                  "enum": [
-                                    "PRODUCT"
-                                  ]
-                                },
-                                "productId": {
-                                  "type": "string",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                  "format": "uuid",
-                                  "allOf": [
-                                    {
-                                      "pattern": "^[^A-Z]*$"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "kind",
-                                "productId"
-                              ],
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "object",
-                              "properties": {
-                                "categoryId": {
-                                  "type": "string",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                  "format": "uuid",
-                                  "allOf": [
-                                    {
-                                      "pattern": "^[^A-Z]*$"
-                                    }
-                                  ]
-                                },
-                                "kind": {
-                                  "type": "string",
-                                  "enum": [
-                                    "PRODUCT_CATEGORY"
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "categoryId",
-                                "kind"
-                              ],
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "object",
-                              "properties": {
-                                "contentId": {
-                                  "type": "string",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                  "format": "uuid",
-                                  "allOf": [
-                                    {
-                                      "pattern": "^[^A-Z]*$"
-                                    }
-                                  ]
-                                },
-                                "contentScope": {
-                                  "type": "string",
-                                  "enum": [
-                                    "TENANT",
-                                    "CHANNEL",
-                                    "STOREFRONT"
-                                  ]
-                                },
-                                "kind": {
-                                  "type": "string",
-                                  "enum": [
-                                    "CONTENT"
-                                  ]
-                                },
-                                "productId": {
-                                  "type": "string",
-                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                  "format": "uuid",
-                                  "allOf": [
-                                    {
-                                      "pattern": "^[^A-Z]*$"
-                                    }
-                                  ]
-                                },
-                                "useKey": {
-                                  "type": "string",
-                                  "maxLength": 120,
-                                  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-                                }
-                              },
-                              "required": [
-                                "contentId",
-                                "contentScope",
-                                "kind",
-                                "useKey"
-                              ],
-                              "additionalProperties": false
-                            }
-                          ]
-                        },
-                        "variantId": {
-                          "type": "string",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                          "format": "uuid",
-                          "allOf": [
-                            {
-                              "pattern": "^[^A-Z]*$"
-                            }
-                          ]
-                        }
-                      },
-                      "required": [
-                        "_tag",
-                        "disposition",
-                        "host",
-                        "language",
-                        "path",
-                        "revision",
-                        "target"
-                      ],
-                      "additionalProperties": false
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "RESOLVED",
+                        "SELECTION_REQUIRED"
+                      ]
                     }
-                  ]
+                  },
+                  "required": [
+                    "channel",
+                    "choices",
+                    "status"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }
@@ -853,7 +328,7 @@
             }
           }
         },
-        "description": "By default, the current Market and choices for the authenticated storefront. Use view=routing alone for current hosts and enabled languages. For B2C page resolution include language and either host plus path or target (homepage, product:UUID or content:UUID/useKey/scope). Pass bindingSnapshot to pin routing and alternates=true to request verified translations. A variantId requires exact membership, while hintVariantId is optional guidance.",
+        "description": "The Current Commerce Market context of the storefront for its Channel and Selling Legal Entity.",
         "x-ontos-acceptance": {
           "negative": [
             {
@@ -895,6 +370,1473 @@
           "waitingComponents": []
         },
         "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.market-bootstrap-resolution"
+        ],
+        "x-ontos-owner-attempt-budget": 2,
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/pages": {
+      "get": {
+        "tags": [
+          "pages"
+        ],
+        "operationId": "pages.read",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "hintVariantId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+            },
+            "required": true
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "required": false
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false
+          },
+          {
+            "name": "sellingLegalEntityId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "variantId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "binding": {
+                      "type": "object",
+                      "properties": {
+                        "hosts": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "host": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 253,
+                                "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                              },
+                              "revision": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "host",
+                              "revision"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "routing": {
+                          "type": "object",
+                          "properties": {
+                            "bindingSnapshot": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "defaultLanguage": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "indexable": {
+                              "type": "boolean"
+                            },
+                            "languages": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "catalogLocale": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 64
+                                  },
+                                  "language": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 64
+                                  },
+                                  "namespaces": {
+                                    "type": "object",
+                                    "properties": {
+                                      "content": {
+                                        "type": "string",
+                                        "maxLength": 35,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      },
+                                      "product": {
+                                        "type": "string",
+                                        "maxLength": 35,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      },
+                                      "productCategory": {
+                                        "type": "string",
+                                        "maxLength": 35,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "content",
+                                      "product",
+                                      "productCategory"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "preferredHost": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                    "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                                  },
+                                  "urlSegment": {
+                                    "type": "string",
+                                    "maxLength": 35,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "catalogLocale",
+                                  "language",
+                                  "namespaces",
+                                  "preferredHost"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "variantParameter": {
+                              "type": "string",
+                              "maxLength": 64,
+                              "pattern": "^[A-Za-z0-9_.-]+$"
+                            },
+                            "xDefaultLanguage": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            }
+                          },
+                          "required": [
+                            "indexable",
+                            "languages"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "storefrontAppId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "storefrontApplicationId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "tenantId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        }
+                      },
+                      "required": [
+                        "hosts",
+                        "storefrontAppId",
+                        "storefrontApplicationId",
+                        "tenantId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "context": {
+                      "type": "object",
+                      "properties": {
+                        "channel": {
+                          "type": "string",
+                          "enum": [
+                            "B2C",
+                            "B2B"
+                          ]
+                        },
+                        "choices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "channel": {
+                                "type": "string",
+                                "enum": [
+                                  "B2C",
+                                  "B2B"
+                                ]
+                              },
+                              "marketId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "sellingLegalEntityId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "channel",
+                              "marketId",
+                              "sellingLegalEntityId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "market": {
+                          "type": "object",
+                          "properties": {
+                            "marketId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "selectionSource": {
+                              "type": "string",
+                              "enum": [
+                                "EXPLICIT",
+                                "BOOTSTRAP_DEFAULT",
+                                "SOLE_ELIGIBLE"
+                              ]
+                            },
+                            "sellingLegalEntityId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid"
+                            }
+                          },
+                          "required": [
+                            "marketId",
+                            "selectionSource",
+                            "sellingLegalEntityId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "RESOLVED",
+                            "SELECTION_REQUIRED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "channel",
+                        "choices",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "page": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
+                                "UNKNOWN"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "_tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
+                                "GONE"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "_tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
+                                "FOUND"
+                              ]
+                            },
+                            "alternates": {
+                              "type": "object",
+                              "properties": {
+                                "entries": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "host": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 253,
+                                        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                                      },
+                                      "language": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 64
+                                      },
+                                      "path": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 2048
+                                      },
+                                      "url": {
+                                        "type": "string",
+                                        "maxLength": 2400
+                                      }
+                                    },
+                                    "required": [
+                                      "host",
+                                      "language",
+                                      "path"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 8
+                                },
+                                "revision": {
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "exclusiveMinimum": 0
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "COMPLETE",
+                                    "LIMIT_REACHED",
+                                    "UNAVAILABLE"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "entries",
+                                "revision",
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "canonicalUrl": {
+                              "type": "string",
+                              "maxLength": 2400
+                            },
+                            "content": {
+                              "$ref": "#/components/schemas/StorefrontContent"
+                            },
+                            "disposition": {
+                              "type": "string",
+                              "enum": [
+                                "CANONICAL",
+                                "PERMANENT",
+                                "TEMPORARY"
+                              ]
+                            },
+                            "host": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                            },
+                            "language": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "navigationHint": {
+                              "type": "string",
+                              "enum": [
+                                "APPLIED",
+                                "NOT_APPLIED"
+                              ]
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048
+                            },
+                            "product": {
+                              "type": "object",
+                              "properties": {
+                                "channel": {
+                                  "type": "string",
+                                  "enum": [
+                                    "B2C"
+                                  ]
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4000
+                                },
+                                "locale": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 240
+                                },
+                                "notices": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "AVAILABILITY_INDETERMINATE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "availability"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.availability.indeterminate"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "INVITATION_DELIVERY_UNCONFIRMED"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "invitation"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.invitation.deliveryUnconfirmed"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "OPTIONAL_CONTENT_UNAVAILABLE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "content"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.content.unavailable"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRICE_CONFIGURATION_ERROR"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "price"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.price.configurationError"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRICE_CONTEXT_CONFLICT"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "price"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.price.contextConflict"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRICE_NOT_APPLICABLE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "price"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.price.notApplicable"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "info"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRICE_STALE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "price"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.price.stale"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRICE_TEMPORARILY_UNAVAILABLE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "price"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.price.temporarilyUnavailable"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "warning"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRODUCT_NOT_AVAILABLE"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "availability"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.availability.notAvailable"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "info"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "PRODUCT_TRANSLATION_MISSING"
+                                            ]
+                                          },
+                                          "component": {
+                                            "type": "string",
+                                            "enum": [
+                                              "translation"
+                                            ]
+                                          },
+                                          "messageKey": {
+                                            "type": "string",
+                                            "enum": [
+                                              "storefront.product.translationMissing"
+                                            ]
+                                          },
+                                          "retryable": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              false
+                                            ]
+                                          },
+                                          "severity": {
+                                            "type": "string",
+                                            "enum": [
+                                              "info"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "component",
+                                          "messageKey",
+                                          "retryable",
+                                          "severity"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
+                                  "maxItems": 10
+                                },
+                                "productId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "provenance": {
+                                  "type": "object",
+                                  "properties": {
+                                    "product": {
+                                      "type": "string",
+                                      "enum": [
+                                        "commerce.catalog.api.customer-product-detail"
+                                      ]
+                                    },
+                                    "visibility": {
+                                      "type": "string",
+                                      "enum": [
+                                        "commerce.assortment.api.storefront-product-visibility"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "product",
+                                    "visibility"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "variants": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 240
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "unitLabel": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 240
+                                      },
+                                      "variantId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "variantId"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "maxItems": 200
+                                },
+                                "visibilityContext": {
+                                  "type": "string",
+                                  "enum": [
+                                    "PUBLIC"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "channel",
+                                "locale",
+                                "notices",
+                                "productId",
+                                "provenance",
+                                "variants",
+                                "visibilityContext"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "exclusiveMinimum": 0
+                            },
+                            "target": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "HOMEPAGE"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRODUCT"
+                                      ]
+                                    },
+                                    "productId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "productId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "categoryId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRODUCT_CATEGORY"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "categoryId",
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "contentId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "contentScope": {
+                                      "type": "string",
+                                      "enum": [
+                                        "TENANT",
+                                        "CHANNEL",
+                                        "STOREFRONT"
+                                      ]
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "CONTENT"
+                                      ]
+                                    },
+                                    "productId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "useKey": {
+                                      "type": "string",
+                                      "maxLength": 120,
+                                      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                    }
+                                  },
+                                  "required": [
+                                    "contentId",
+                                    "contentScope",
+                                    "kind",
+                                    "useKey"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
+                            "variantId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "_tag",
+                            "disposition",
+                            "host",
+                            "language",
+                            "path",
+                            "revision",
+                            "target"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "binding",
+                    "context",
+                    "page"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/pages.test.ts",
+              "rows": [
+                "RD-07"
+              ]
+            },
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-host-bindings.test.ts",
+              "rows": [
+                "ID-02",
+                "ID-03"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
           "ASSORTMENT_VERIFICATION_UNAVAILABLE",
           "AUTHORIZATION_UNAVAILABLE",
           "CONTENT_LANGUAGE_MISSING",
@@ -923,8 +1865,10 @@
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail",
           "commerce.content.api.published-content",
-          "commerce.assortment.api.storefront-product-listing"
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.catalog.api.customer-product-page"
         ],
+        "x-ontos-owner-attempt-budget": 51,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -1395,6 +2339,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.grant-counterparty-commerce-access"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.grant; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions"
       },
       "get": {
@@ -1763,6 +2708,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.counterparty-commerce-access-list"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.list; Counterparty permission counterparty.access.read for the Counterparty in this storefront"
       }
     },
@@ -2101,6 +3047,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.revoke-counterparty-commerce-access"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.list and commerce.customer-context.counterparty-commerce-access.revoke; Counterparty permissions counterparty.access.read and counterparty.access.manage for the Counterparty in the grant’s scope; only customer-delegable permissions"
       }
     },
@@ -2638,6 +3585,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.add-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.add; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "get": {
@@ -3047,6 +3995,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-list"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.list and commerce.customer-context.saved-address-list.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -3604,6 +4553,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.update-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.update; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -3962,6 +4912,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.remove-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.remove; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "get": {
@@ -4387,6 +5338,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-detail"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.read and commerce.customer-context.saved-address-detail.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -4810,6 +5762,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-billing-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.set-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -5158,6 +6111,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-billing-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.clear-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       }
     },
@@ -5581,6 +6535,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-delivery-destination"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.set-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -5929,6 +6884,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-delivery-destination"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.clear-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       }
     },
@@ -6351,6 +7307,7 @@
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "payment.term-catalog.api.current-payment-terms"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.customer-payment-term-entitlement.read; Counterparty permission counterparty.profile.read on the named Counterparty; then the commerce.storefront-client workload admitted by Payment Term Catalog"
       }
     },
@@ -6728,6 +7685,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-profile-read"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.customer-profile.read; Counterparty permission counterparty.profile.read on the named Counterparty"
       }
     },
@@ -7082,6 +8040,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-defaults"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.defaults-read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -7492,6 +8451,7 @@
           "commerce.customer-context.api.portal-access-subjects",
           "commerce.customer-context.api.portal-counterparty-subjects"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "B2C: commerce.customer-context.portal-access-subjects.read; a profile is listed only with the customer’s own Active binding and Retail grant retail.profile.read on it. B2B: commerce.customer-context.portal-counterparty-subjects.read; a Counterparty is listed only with the customer’s own Active Counterparty Commerce Access grant for it, Counterparty-wide or for this storefront"
       }
     },
@@ -8068,6 +9028,11 @@
                                 "pattern": "^[^A-Z]*$"
                               }
                             ]
+                          },
+                          "url": {
+                            "type": "string",
+                            "maxLength": 2400,
+                            "pattern": "^https?:\\/\\/"
                           }
                         },
                         "required": [
@@ -8332,8 +9297,10 @@
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.catalog.api.customer-product-page",
-          "commerce.assortment.api.storefront-product-listing"
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.storefront-registry.api.storefront-application-hosts"
         ],
+        "x-ontos-owner-attempt-budget": 50,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -9210,6 +10177,7 @@
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -10215,6 +11183,7 @@
           "commerce.catalog.api.quantity-preparation",
           "commerce.pricing.api.current-pricing-decision"
         ],
+        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -11149,6 +12118,7 @@
           "commerce.customer-context.api.storefront-purchasing-context",
           "commerce.availability.api.current-availability"
         ],
+        "x-ontos-owner-attempt-budget": 5,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -11677,6 +12647,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.add-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.add; Retail grant retail.address_book.manage on the bound profile"
       },
       "get": {
@@ -12088,6 +13059,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-list"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.list and commerce.customer-context.saved-address-list.personal.read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -12636,6 +13608,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.update-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.update; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -12985,6 +13958,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.remove-saved-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.remove; Retail grant retail.address_book.manage on the bound profile"
       },
       "get": {
@@ -13412,6 +14386,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-detail"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.read and commerce.customer-context.saved-address-detail.personal.read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -13826,6 +14801,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-billing-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.set-default; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -14165,6 +15141,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-billing-address"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.clear-default; Retail grant retail.address_book.manage on the bound profile"
       }
     },
@@ -14579,6 +15556,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-delivery-destination"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.set-default; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -14918,6 +15896,7 @@
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-delivery-destination"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.clear-default; Retail grant retail.address_book.manage on the bound profile"
       }
     },
@@ -15325,6 +16304,7 @@
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "payment.term-catalog.api.current-payment-terms"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.customer-payment-term-entitlement.read; Retail grant retail.profile.read on the bound profile; then the commerce.storefront-client workload admitted by Payment Term Catalog"
       }
     },
@@ -16351,6 +17331,7 @@
           "commerce.catalog.api.quantity-preparation",
           "commerce.pricing.api.current-pricing-decision"
         ],
+        "x-ontos-owner-attempt-budget": 7,
         "x-ontos-permission": "As the customer: commerce.customer-context.customer-purchasing-context.read with retail.profile.read on the named profile, and commerce.pricing.decision.read. The other owner reads are the storefront workload’s"
       }
     },
@@ -16724,6 +17705,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-profile-read"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.customer-profile.read; Retail grant retail.profile.read on the bound profile"
       }
     },
@@ -17080,6 +18062,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-defaults"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -17422,8 +18405,11 @@
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.content.api.published-content",
+          "commerce.storefront-registry.api.storefront-application-hosts",
+          "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
+        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -17785,8 +18771,11 @@
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail",
           "commerce.content.api.published-content",
+          "commerce.storefront-registry.api.storefront-application-hosts",
+          "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
+        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -18163,8 +19152,11 @@
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail",
           "commerce.content.api.published-content",
+          "commerce.storefront-registry.api.storefront-application-hosts",
+          "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
+        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -18952,6 +19944,7 @@
           "commerce.content.api.published-content-set",
           "commerce.assortment.api.storefront-product-listing"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -19504,6 +20497,7 @@
           "commerce.content.api.content-changes",
           "commerce.assortment.api.storefront-product-listing"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -21050,6 +22044,7 @@
           "commerce.customer-context.create-counterparty-access-invitation",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.create; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions; Customer Context then asks party.registry.api.contact-point-counterparty-link as the customer (Shell customer delegation, ADR-0035)"
       }
     },
@@ -21976,6 +22971,7 @@
           "commerce.customer-context.resend-counterparty-access-invitation",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.resend; Counterparty permission counterparty.access.manage for the Counterparty in the invitation's scope; Customer Context then asks party.registry.api.contact-point-counterparty-link about the stored contact as the customer (Shell customer delegation, ADR-0035)"
       }
     },
@@ -22324,6 +23320,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.revoke-counterparty-access-invitation"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.revoke; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope"
       },
       "get": {
@@ -23201,6 +24198,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.read; Counterparty permission counterparty.access.read for the Counterparty in the invitation's scope"
       }
     },
@@ -23619,6 +24617,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.accept-counterparty-access-invitation"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "The customer holds the invitation secret, and the customer verified the address the invitation was sent to; the claim Action then runs as the customer"
       }
     },
@@ -24029,6 +25028,7 @@
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "commerce.customer-context.change-retail-payment-term-preference"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.change-retail-payment-term-preference; Retail grant retail.settings.payment_term_preference.manage on the bound profile"
       },
       "delete": {
@@ -24353,6 +25353,7 @@
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "commerce.customer-context.change-retail-payment-term-preference"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.change-retail-payment-term-preference; Retail grant retail.settings.payment_term_preference.manage on the bound profile"
       }
     },
@@ -24761,6 +25762,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "privacy.core.api.own-consents"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "privacy.core.own-consent.read; Privacy then asks Customer Context, as the customer, for their own Active binding to the profile with Retail grant retail.consent.manage"
       }
     },
@@ -25179,6 +26181,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "privacy.core.consent-self-service"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "privacy.core.consent.self-service; Privacy then asks Customer Context, as the customer, for their own Active binding to the profile with Retail grant retail.consent.manage"
       }
     },
@@ -26396,6 +27399,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-product-search"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -27250,6 +28254,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-search"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -28072,6 +29077,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-search-suggestions"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -28444,6 +29450,7 @@
           "commerce.customer-context.api.market-bootstrap-resolution",
           "commerce.customer-context.api.storefront-purchasing-context"
         ],
+        "x-ontos-owner-attempt-budget": 12,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -28942,6 +29949,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.start-portal-enrollment"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.portal-enrollment.start; the commerce.storefront-client workload relayed by this edge (accessActor), and the shopper's Origin trusted by the Commerce Portal realm"
       }
     },
@@ -29255,6 +30263,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.portal-enrollment-read"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     }
@@ -48366,6 +49375,35 @@
               ]
             }
           },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "productId": {
+                  "type": "string",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                  "format": "uuid",
+                  "allOf": [
+                    {
+                      "pattern": "^[^A-Z]*$"
+                    }
+                  ]
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2400,
+                  "pattern": "^https?:\\/\\/"
+                }
+              },
+              "required": [
+                "productId",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          },
           "changePosition": {
             "type": "integer",
             "minimum": 0,
@@ -48974,6 +50012,9 @@
   "tags": [
     {
       "name": "context"
+    },
+    {
+      "name": "pages"
     },
     {
       "name": "counterparty-access-change"
