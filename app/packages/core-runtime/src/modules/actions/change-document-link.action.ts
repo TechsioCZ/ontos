@@ -63,7 +63,15 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
         mediaAssetId,
       }),
     ),
-    Match.when('END', () => links.end(mediaAssetId, payload.documentRef)),
+    Match.when('END', () =>
+      links.end(
+        mediaAssetId,
+        payload.documentRef,
+        asset.legalEntityId === null && restoreHold.isHeld(context.scope.tenantId)
+          ? context.actionInvocationId
+          : undefined,
+      ),
+    ),
     Match.exhaustive,
   );
   return { change: payload.change, mediaAssetRef: payload.mediaAssetRef } as const;

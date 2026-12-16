@@ -35,7 +35,7 @@ const persistenceUnavailable = (cause: unknown): MediaUnavailable =>
 
 export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransactionExecutor) => {
   const { tenantId } = transaction.scope;
-  const activeLinksTo = (mediaAssetId: MediaAssetId, document: DocumentLinkTarget) =>
+  const linksTo = (mediaAssetId: MediaAssetId, document: DocumentLinkTarget) =>
     and(
       eq(mediaLinks.tenantId, tenantId),
       eq(mediaLinks.mediaAssetId, mediaAssetId),
@@ -43,8 +43,9 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       eq(mediaLinks.linkKind, DOCUMENT_OWNER_LINK_KIND),
       eq(mediaLinks.targetResourceType, document.resourceType),
       eq(mediaLinks.targetResourceId, document.resourceId),
-      isNull(mediaLinks.deletedAt),
     );
+  const activeLinksTo = (mediaAssetId: MediaAssetId, document: DocumentLinkTarget) =>
+    and(linksTo(mediaAssetId, document), isNull(mediaLinks.deletedAt));
 
   /** Whether the asset is linked to exactly this document: a link of another document of the same asset never counts. */
   const isLinked = Effect.fn('MediaDocumentLinks.isLinked')(function* isLinked(
@@ -118,6 +119,7 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
   const end = Effect.fn('MediaDocumentLinks.end')(function* end(
     mediaAssetId: MediaAssetId,
     document: DocumentLinkTarget,
+    restoreInvocationId: string | undefined,
   ) {
     const endedAt = yield* DateTime.nowAsDate;
     yield* transaction
@@ -125,6 +127,35 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       .set({ deletedAt: endedAt })
       .where(activeLinksTo(mediaAssetId, document))
       .pipe(Effect.mapError(persistenceUnavailable));
+    if (restoreInvocationId === undefined) {
+      return;
+    }
+
+    // The first link may postdate the restored snapshot. Record only the restriction, never a live grant
+    // or a claim that the person reconciling this restore originally linked the document.
+    const history = yield* transaction
+      .select({ mediaLinkId: mediaLinks.mediaLinkId })
+      .from(mediaLinks)
+      .where(linksTo(mediaAssetId, document))
+      .limit(1)
+      .pipe(Effect.mapError(persistenceUnavailable));
+    if (history.length === 0) {
+      yield* transaction
+        .insert(mediaLinks)
+        .values({
+          actionInvocationId: restoreInvocationId,
+          createdAt: endedAt,
+          deletedAt: endedAt,
+          linkKind: DOCUMENT_OWNER_LINK_KIND,
+          linkSource: 'system',
+          mediaAssetId,
+          targetModuleKey: CATALOG_DOCUMENT_OWNER_MODULE_ID,
+          targetResourceId: document.resourceId,
+          targetResourceType: document.resourceType,
+          tenantId,
+        })
+        .pipe(Effect.mapError(persistenceUnavailable));
+    }
   });
 
   return { end, isLinked, link, requireDocumentReader };
