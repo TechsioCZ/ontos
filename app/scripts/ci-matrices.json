@@ -117,9 +117,14 @@
       "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:component\n"
     },
     {
-      "name": "Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)",
+      "name": "Unit and Component Tests (Pricing)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component\n"
+      "commands": "pnpm --filter ./verticals/pricing run test:unit --pool.maxWorkers 1\npnpm --filter ./verticals/pricing --if-present run test:component\n"
+    },
+    {
+      "name": "Unit and Component Tests (Market Catalog, Privacy, and Symmy)",
+      "node-artifacts": true,
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component\n"
     }
   ],
   "integration": [
