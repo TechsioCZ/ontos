@@ -37,6 +37,7 @@ import {
   canonicalCoreSearchDecimal,
   compareCoreSearchDecimal,
   compareCoreSearchText,
+  coreSearchStableDigest,
   coreSearchStableJson,
   coreSearchStructuredCursorAfter,
   coreSearchStructuredDocumentViolation,
@@ -339,6 +340,16 @@ it('the profile fingerprint is canonical and changes with every index-time choic
   expect(coreSearchStableJson(['č [x] 👕', String.raw`a"b\c`, 'tab\there', '\uD800x'])).toBe(
     String.raw`["č [x] 👕","a\"b\\c","tab\there","\ud800x"]`,
   );
+});
+
+it('preserves canonical digest bytes across escaped keys, controls, surrogate pairs and lone surrogates', () => {
+  const binding = {
+    after: ['\u0000\b\t\n\f\r\u001F', '💡\uD800x\uDFFF', '\u2028\u2029'],
+    query: 'Žlutý "slon"\\',
+    revision: '7',
+  };
+  expect(coreSearchStableDigest(binding)).toBe('a3adb05a5d93cc1953bb682e7e0aa98e947906e588fd4dd126cfcb18cd3a3039');
+  expect(coreSearchStableJson({ 'a"b': [binding.query] })).toBe(String.raw`{"a\"b":["Žlutý \"slon\"\\"]}`);
 });
 
 it('the profile rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
