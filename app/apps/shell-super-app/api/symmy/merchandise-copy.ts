@@ -2,6 +2,7 @@ import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-v
 import { normalizeSku } from '@app/catalog/domain/commercial-code';
 import type { LiveChange } from '@app/core-runtime/live/change-notification';
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
+import type { CatalogVariantStockPosition } from '@app/inventory/api/catalog-variant-on-hand-page';
 import {
   CatalogVariantOnHandPageApi,
   CatalogVariantOnHandPageRequestSchema,
@@ -26,6 +27,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Match,
   Option,
   Predicate,
   Redacted,
@@ -75,6 +77,7 @@ export const symmySourceCode = (sourceRecordId: string): string =>
 /** Pricing's current base net price (minor units) and Inventory's current on-hand of one Catalog Variant, when known. */
 export interface SymmyVariantFigures {
   readonly priceNetMinor?: number;
+  readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
 }
@@ -157,7 +160,7 @@ export const symmyUpsertSourceProductCommand = (
       return undefined;
     }
     const catalogVariantId = variant.variantId;
-    const { priceNetMinor, stockOnHand } = figures.get(catalogVariantId) ?? {};
+    const { priceNetMinor, stockObservations, stockOnHand } = figures.get(catalogVariantId) ?? {};
     const variantName =
       item.variantSources.length > 1 ? symmyVariantName(name, czechName(variant.localizedNames)) : undefined;
     const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, name: variantName, sku };
@@ -170,7 +173,8 @@ export const symmyUpsertSourceProductCommand = (
         // A known owner balance must not become a different native number or an apparent unknown/zero stock.
         return undefined;
       }
-      variants.push({ ...priced, stockOnHand: total.value });
+      const stocked = { ...priced, stockOnHand: total.value };
+      variants.push(stockObservations === undefined ? stocked : { ...stocked, stockObservations });
     }
   }
   if (erpCode === '' || name === '' || variants.length === 0) {
@@ -358,6 +362,23 @@ const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pric
   return prices;
 });
 
+/** Each position has its own observation clock. A read, job poll or Catalog edit advances none of them. */
+export const symmyStockObservations = (positions: readonly CatalogVariantStockPosition[]) => {
+  const observations: Record<string, string> = {};
+  for (const { onHand, positionRef } of positions) {
+    const at = Match.value(onHand).pipe(
+      Match.tag('SOURCE_REPORTED', ({ sourceObservedAt }) => sourceObservedAt),
+      Match.tag('OWNER_RECORDED', ({ observedAt }) => observedAt),
+      Match.tag('NOT_ESTABLISHED', () => null),
+      Match.exhaustive,
+    );
+    if (at !== null) {
+      observations[positionRef.resourceId] = at;
+    }
+  }
+  return observations;
+};
+
 /** Inventory's current exact on-hand of each Variant of one page, by Catalog Variant id (absent: not known). */
 const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* onHandPage(
   admission: SymmyIngressAdmission,
@@ -380,10 +401,13 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
     variantRefs,
   });
   const answer = yield* client.catalogVariantOnHandPage.execute({ payload });
-  const onHand = new Map<string, string>();
+  const onHand = new Map<string, SymmyVariantFigures>();
   for (const item of answer.items) {
     if (item.outcome === 'ON_HAND') {
-      onHand.set(item.variantRef.resourceId, item.total.amount);
+      onHand.set(item.variantRef.resourceId, {
+        stockObservations: symmyStockObservations(item.positions),
+        stockOnHand: item.total.amount,
+      });
     }
   }
   return onHand;
@@ -446,7 +470,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
                 ),
               ),
           source === null
-            ? Effect.succeed(new Map<string, string>())
+            ? Effect.succeed(new Map<string, SymmyVariantFigures>())
             : readOnHandPage(
                 admission,
                 legalEntityId,
@@ -471,8 +495,8 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       for (const [variantId, priceNetMinor] of prices ?? []) {
         figures.set(variantId, { ...figures.get(variantId), priceNetMinor });
       }
-      for (const [variantId, stockOnHand] of onHand ?? []) {
-        figures.set(variantId, { ...figures.get(variantId), stockOnHand });
+      for (const [variantId, stock] of onHand ?? []) {
+        figures.set(variantId, { ...figures.get(variantId), ...stock });
       }
       return onHand !== null;
     }),

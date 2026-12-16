@@ -502,6 +502,151 @@ it.live('replaceSnapshot replaces the whole company and advances the revision', 
 
 // ------------------------------------------------------------------------------------------------ commands
 
+const checkout = (clientRequestId: string, quantity: number) =>
+  ({
+    _tag: 'PlaceStorefrontOrder',
+    clientRequestId,
+    contact: { email: 'buyer@example.invalid', name: 'Buyer' },
+    deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Test 1' },
+    lines: [{ expectedUnitPriceMinor: 121, productId: 'p1', quantity, variantId: 'v1' }],
+    shippingMethod: 'OSOBNI_ODBER',
+  }) satisfies typeof MerchandiseCommandSchema.Encoded;
+
+it.live('concurrent checkout replays one debit and competing carts cannot oversell the remaining units', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* concurrentCheckout() {
+      const submit = (id: string) =>
+        runCommand(fixture, checkout(id, 2)).pipe(Effect.map(({ change }) => change.storefrontOrder));
+      const retries = yield* Effect.all(
+        Array.from({ length: 12 }, () => submit('same-submission')),
+        { concurrency: 12 },
+      );
+      expect(retries.filter((order) => order?.outcome === 'PLACED')).toHaveLength(1);
+      expect(retries.filter((order) => order?.outcome === 'REPLAYED')).toHaveLength(11);
+      expect(new Set(retries.map((order) => order?.orderId)).size).toBe(1);
+
+      const buyers = yield* Effect.all(
+        Array.from({ length: 12 }, (_, i) => submit(`another-buyer-${i}`)),
+        { concurrency: 12 },
+      );
+      expect(buyers.filter((order) => order?.outcome === 'PLACED')).toHaveLength(1);
+      expect(buyers.filter((order) => order?.issues[0]?.code === 'INSUFFICIENT_STOCK')).toHaveLength(11);
+      const rows = yield* rowsOf(fixture);
+      expect(rows.head?.revision).toBe(fixture.revision + 2);
+      expect(rows.orders).toHaveLength(catalogState.orders.length + 2);
+      expect(rows.movements.map((movement) => movement.delta)).toEqual([5, -2, -2]);
+      expect(productRow(rows, 'p1')?.stockOnHand).toBe(1);
+      expect(rows.variants.find((row) => row.variantId === 'v1')?.stockOnHand).toBe(1);
+    }),
+  ),
+);
+
+it.live('concurrent checkout with one submission id and two quantities admits only the winning cart', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* conflictingCheckout() {
+      const submit = (quantity: number) =>
+        runCommand(fixture, checkout('same-submission', quantity)).pipe(
+          Effect.map(({ change }) => change.storefrontOrder?.outcome),
+          Effect.catchTag('MerchandiseLifecycleConflict', () => Effect.succeed('CONFLICT')),
+        );
+      const outcomes = yield* Effect.all([submit(2), submit(3)], { concurrency: 2 });
+      expect(outcomes).toContain('CONFLICT');
+      expect(outcomes).toContain('PLACED');
+      const rows = yield* rowsOf(fixture);
+      const quantity = outcomes[0] === 'PLACED' ? 2 : 3;
+      expect(rows.head?.revision).toBe(fixture.revision + 1);
+      expect(rows.movements.map((movement) => movement.delta)).toEqual([5, -quantity]);
+      expect(productRow(rows, 'p1')?.stockOnHand).toBe(5 - quantity);
+      expect(rows.variants.find((row) => row.variantId === 'v1')?.stockOnHand).toBe(5 - quantity);
+    }),
+  ),
+);
+
+it.live('only the original checkout replays after staff change lines, shipping, address and contact', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* retryAfterEdit() {
+      const command = checkout('original-cart', 2);
+      yield* runCommand(fixture, command, 'placed-order');
+      const deliveryAddress = { ...command.deliveryAddress, street: 'Test 2' };
+      const contact = { ...command.contact, email: 'changed@example.invalid' };
+      yield* runCommand(fixture, {
+        _tag: 'EditOrder',
+        id: 'placed-order',
+        lines: [{ productId: 'p1', quantity: 3, variantId: 'v1' }],
+      });
+      yield* runCommand(fixture, {
+        _tag: 'EditOrder',
+        contact,
+        deliveryAddress,
+        id: 'placed-order',
+        shipping: { method: 'ZASILKOVNA', priceMinor: 7900 },
+      });
+      const before = yield* rowsOf(fixture);
+      const replay = yield* runCommand(fixture, command);
+      expect(replay.change.storefrontOrder).toMatchObject({ orderId: 'placed-order', outcome: 'REPLAYED' });
+      for (const changed of [{ ...command, deliveryAddress }, { ...command, contact }, checkout('original-cart', 3)]) {
+        const failure = yield* runCommand(fixture, changed).pipe(Effect.flip);
+        expect(Schema.is(MerchandiseLifecycleConflict)(failure)).toBe(true);
+      }
+      expect(yield* rowsOf(fixture)).toEqual(before);
+    }),
+  ),
+);
+
+it.live('a stored checkout without a fingerprint remains replayable without rewriting the order or stock', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* priorCheckout() {
+      const before = yield* rowsOf(fixture);
+      const command = {
+        ...checkout('secret-request-1', 1),
+        lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1 }],
+      };
+      const replay = yield* runCommand(fixture, command);
+      expect(replay.change.storefrontOrder).toMatchObject({ orderId: 'o1', outcome: 'REPLAYED' });
+      const failure = yield* runCommand(fixture, { ...command, customerAccountId: 'different-account' }).pipe(
+        Effect.flip,
+      );
+      expect(Schema.is(MerchandiseLifecycleConflict)(failure)).toBe(true);
+      expect(yield* rowsOf(fixture)).toEqual(before);
+    }),
+  ),
+);
+
+it.live('switching variants with colliding delimited ids transfers the debit to the right product', () => {
+  const first = { productId: 'p|1', variantId: 'v' };
+  const second = { productId: 'p', variantId: '1|v' };
+  const targets = [first, second];
+  const initial = decodeState({
+    movements: targets.map((target, i) => ({ ...target, at, delta: 5, id: `receipt-${i}`, reason: 'RECEIPT' })),
+    orders: [],
+    products: targets.map(({ productId, variantId }, i) => ({
+      ...Arr.getUnsafe(catalogInput.products, 0),
+      id: productId,
+      sku: `SKU-${i}`,
+      variants: [{ attributes: '', id: variantId, name: 'Test', priceMinor: 100, sku: `VAR-${i}` }],
+    })),
+  });
+  return withMerchandise(initial, (fixture) =>
+    Effect.gen(function* transferStock() {
+      yield* runCommand(
+        fixture,
+        { ...checkout('cart-switch', 2), lines: [{ ...first, expectedUnitPriceMinor: 121, quantity: 2 }] },
+        'placed-order',
+      );
+      yield* runCommand(fixture, {
+        _tag: 'EditOrder',
+        id: 'placed-order',
+        lines: [{ ...second, offeredUnitPriceMinor: 121, quantity: 2 }],
+      });
+      const rows = yield* rowsOf(fixture);
+      expect(targets.map(({ productId }) => productRow(rows, productId)?.stockOnHand)).toEqual([5, 3]);
+      expect(
+        targets.map(({ variantId }) => rows.variants.find((row) => row.variantId === variantId)?.stockOnHand),
+      ).toEqual([5, 3]);
+    }),
+  );
+});
+
 it.live('PlaceStorefrontOrder writes one order, its ORDER movements and stock columns, nothing else', () =>
   withMerchandise(catalogState, (fixture) =>
     Effect.gen(function* storefrontOrderPersistence() {
@@ -539,6 +684,11 @@ it.live('PlaceStorefrontOrder writes one order, its ORDER movements and stock co
         deliveryRecipient: command.deliveryRecipient,
       });
       const stored = yield* decodeOrderDocument(placed.document);
+      expect(stored).not.toHaveProperty('checkoutFingerprint');
+      expect(placed.document).toEqual({
+        ...encodeOrder(stored),
+        checkoutFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
       expect(stored.billingAddress).toEqual(command.billingAddress);
       expect(stored.deliveryRecipient).toEqual(command.deliveryRecipient);
       expect(stored.contact).toEqual(command.contact);

@@ -2,6 +2,7 @@ import {
   CatalogSourceProductPageResponseSchema,
   CatalogSourceProductPageForbiddenProblemSchema,
 } from '@app/catalog/api/catalog-source-product-page';
+import { CatalogVariantStockPositionSchema } from '@app/inventory/api/catalog-variant-on-hand-page';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -10,6 +11,7 @@ import { assert, expect, it } from 'effect-rstest';
 import {
   copySymmyProductsToMerchandise,
   scheduleSymmyMerchandiseCopy,
+  symmyStockObservations,
   symmyUpsertSourceProductCommand,
 } from '../../api/symmy/merchandise-copy.ts';
 import {
@@ -115,6 +117,49 @@ it('maps accepted source figures and keeps the source timestamp in its wire form
     name: 'Source title',
     sourceUpdatedAt: at,
     variants: [{ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 5 }],
+  });
+});
+
+it('carries Inventory observation times by position, not receipt time, Catalog time or display order', () => {
+  const ref = (kind: string, resourceId: string) => ({
+    moduleId: 'commerce.inventory',
+    resourceId,
+    resourceType: `commerce.inventory.${kind}`,
+    tenantId,
+  });
+  const unitRef = {
+    moduleId: 'commerce.catalog',
+    resourceId: productId,
+    resourceType: 'commerce.catalog.product-unit',
+    tenantId,
+  } as const;
+  const position = (id: string, onHand: (typeof CatalogVariantStockPositionSchema.Encoded)['onHand']) =>
+    Schema.decodeUnknownSync(CatalogVariantStockPositionSchema)({
+      onHand,
+      positionRef: ref('stock-position', id),
+      stockLocation: { displayName: 'Stock', ref: ref('stock-location', id) },
+    });
+  const first = '55555555-5555-4555-8555-555555555555';
+  const second = '66666666-6666-4666-8666-666666666666';
+  const sourceObservedAt = '2026-11-18T10:00:00.000Z';
+  const observedAt = '2026-11-19T10:00:00.000Z';
+  const external = position(first, {
+    _tag: 'SOURCE_REPORTED',
+    assertionId: first,
+    quantity: { amount: '570', unitRef },
+    receivedAt: at,
+    sourceObservedAt,
+  });
+  const owner = position(second, { _tag: 'OWNER_RECORDED', observedAt, quantity: { amount: '7', unitRef } });
+  const stockObservations = symmyStockObservations([external, owner]);
+  expect(symmyStockObservations([owner, external])).toEqual(stockObservations);
+  const command = symmyUpsertSourceProductCommand(
+    sourceItem(),
+    new Map([[variantId, { stockObservations, stockOnHand: '577' }]]),
+  );
+  expect(command?.variants[0]).toMatchObject({
+    stockObservations: { [first]: sourceObservedAt, [second]: observedAt },
+    stockOnHand: 577,
   });
 });
 

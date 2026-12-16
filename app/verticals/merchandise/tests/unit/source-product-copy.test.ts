@@ -2,6 +2,8 @@ import { DateTime, Effect, Result, Schema } from 'effect';
 import { ImportSourceCatalogPayloadSchema } from '../../shared/actions/import-source-catalog.ts';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
+import { hydrateProducts, productRowsOf } from '../../src/services/merchandise-store.ts';
+import { stockLevelsOf } from '../../src/services/stock-levels.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';
@@ -406,5 +408,130 @@ it.effect('refuses staff unlinking of a row created by the source import', () =>
       'unlink',
     ).pipe(Effect.flip);
     expect(Schema.is(MerchandiseLifecycleConflict)(failure)).toBe(true);
+  }),
+);
+
+const reloadStock = Effect.fn('Test.reloadStock')(function* reloadStock(state: MerchandiseState) {
+  const product = yield* Effect.fromNullishOr(state.products[0]);
+  const { row } = yield* productRowsOf(
+    { legalEntityId: '20000000-0000-4000-8000-000000000003', tenantId: actor.tenantId },
+    product,
+    stockLevelsOf(state.movements, product.id),
+    TEST_TAX.rates,
+    TEST_TAX.held,
+  );
+  const loaded = yield* hydrateProducts([{ ...row, grossPriceMinor: row.grossPriceMinor ?? null }], [], []);
+  const { product: stored } = yield* Effect.fromNullishOr(loaded[0]);
+  expect(stored.symmyStock).toEqual(product.symmyStock);
+  return { ...state, products: [stored] };
+});
+
+it.effect('a sweep or product refresh cannot replenish an ordered native SKU from the same Inventory balance', () =>
+  Effect.gen(function* replayLinkedStock() {
+    const sku = '10799700040016';
+    const native = yield* apply(empty, { ...nativeProduct, sku }, 'native');
+    const stock = {
+      ...source.variants[0],
+      sku,
+      stockObservations: { main: DateTime.formatIso(originalTime) },
+      stockOnHand: 577,
+    };
+    const command = { ...source, variants: [stock] };
+    const linked = yield* apply(native.state, command, 'link');
+    const ordered = yield* apply(
+      linked.state,
+      {
+        _tag: 'PlaceStorefrontOrder',
+        clientRequestId: 'native-sku-order',
+        contact: { email: 'orders@example.test', name: 'Example contact' },
+        deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Example 1' },
+        lines: [{ expectedUnitPriceMinor: 12_100, productId: 'native', quantity: 10 }],
+        shippingMethod: 'PPL',
+      },
+      'order',
+      changedTime,
+    );
+    expect(ordered.storefrontOrder?.outcome).toBe('PLACED');
+    expect(ordered.state.movements.map(({ delta }) => delta)).toEqual([577, -10]);
+    const product = yield* Effect.fromNullishOr(ordered.state.products[0]);
+    const stored = yield* reloadStock(ordered.state);
+    expect(stored.products[0]?.symmyStock?.[0]?.observations).toEqual({ main: originalTime });
+    const sweep = yield* apply(stored, command, 'sweep', newerTime);
+    expect(sweep.state.movements.map(({ delta }) => delta)).toEqual([577, -10]);
+    expect(sweep.state).toBe(stored);
+    // A delayed reading newer than the checkpoint but no newer than the order is still stale.
+    const queued = yield* apply(
+      sweep.state,
+      { ...command, variants: [{ ...stock, stockObservations: { main: DateTime.formatIso(changedTime) } }] },
+      'queued-sweep',
+      newerTime,
+    );
+    expect(queued.state.movements).toBe(ordered.state.movements);
+    // The deployed row predates the checkpoint. Its first refresh must also preserve the order.
+    const { symmyStock: _checkpoint, ...legacy } = product;
+    const upgraded = yield* apply({ ...stored, products: [legacy] }, command, 'first-sweep', newerTime);
+    expect(upgraded.state.movements).toBe(ordered.state.movements);
+    const refresh = yield* apply(
+      sweep.state,
+      {
+        ...command,
+        sourceUpdatedAt: DateTime.formatIso(newerTime),
+        variants: [{ ...stock, priceNetMinor: 12_000 }],
+      },
+      'product',
+      newerTime,
+    );
+    expect(refresh.state.products[0]?.currentPriceMinor).toBe(12_000);
+    expect(refresh.state.movements).toBe(ordered.state.movements);
+    const updated = yield* apply(
+      refresh.state,
+      {
+        ...command,
+        variants: [{ ...stock, stockObservations: { main: DateTime.formatIso(newerTime) }, stockOnHand: 580 }],
+      },
+      'receipt',
+      newerTime,
+    );
+    expect(updated.state.movements.map(({ delta }) => delta)).toEqual([577, -10, 13]);
+    const reloaded = yield* reloadStock(updated.state);
+    const delayed = yield* apply(reloaded, command, 'delayed-sweep', newerTime);
+    expect(delayed.state).toBe(reloaded);
+    expect(delayed.state.products[0]?.symmyStock?.[0]?.observations).toEqual({ main: newerTime });
+    const undated = yield* apply(
+      delayed.state,
+      { ...command, variants: [{ ...source.variants[0], sku, stockOnHand: 590 }] },
+      'undated',
+      newerTime,
+    );
+    expect(undated.state).toBe(reloaded);
+  }),
+);
+
+it.effect('an imported variant remembers even a zero-delta source change independently of its siblings', () =>
+  Effect.gen(function* replaySourceStock() {
+    const [first] = source.variants;
+    const second = { ...first, catalogVariantId: 'second', sku: 'second' };
+    const seeded = yield* apply(empty, { ...source, variants: [first, second] }, 'seed');
+    const order = (id: string) => ({
+      _tag: 'CreateOrder' as const,
+      id,
+      lines: [
+        { productId: `symmy-${source.catalogProductId}`, quantity: 1, variantId: `symmy-${first.catalogVariantId}` },
+      ],
+      partyId: 'party-1',
+    });
+    const ordered = yield* apply(seeded.state, order('first'), 'first');
+    const counted = { ...first, stockOnHand: 6 };
+    const matched = yield* apply(ordered.state, { ...source, variants: [counted, second] }, 'match');
+    expect(matched.state.movements).toBe(ordered.state.movements);
+    const again = yield* apply(matched.state, order('again'), 'again');
+    const copied = yield* apply(again.state, { ...source, variants: [counted, { ...second, stockOnHand: 9 }] }, 'poll');
+    expect(copied.state.movements.map(({ delta }) => delta)).toEqual([7, 7, -1, -1, 2]);
+    const returned = yield* apply(
+      copied.state,
+      { ...source, variants: [first, { ...second, stockOnHand: 9 }] },
+      'return',
+    );
+    expect(returned.state.movements.map(({ delta }) => delta)).toEqual([7, 7, -1, -1, 2, 2]);
   }),
 );

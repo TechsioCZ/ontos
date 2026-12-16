@@ -23,7 +23,7 @@ import type {
 } from '@app/core-runtime';
 import { makeReferenceGatewayCredentialSource } from '@app/gateway-principal-verifier/server';
 import { executeCounterpartyReadWithAuthorization } from '@app/party-registry/api/client';
-import { BigDecimal, Config, Console, Effect, DateTime, Match, Option, Predicate, Result, Schema } from 'effect';
+import { BigDecimal, Config, Console, Effect, DateTime, Equal, Match, Option, Predicate, Result, Schema } from 'effect';
 import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 
 import {
@@ -52,6 +52,7 @@ import type {
   RecordsRequest,
   RecordsResponse,
   RecordsView,
+  StoredOrder,
 } from '../../shared/apis/records.ts';
 import {
   AKROS_CUT_PILOT,
@@ -910,6 +911,7 @@ const sourceOwnedKey = (product: Product) =>
     // Both signs of zero represent the same monetary value, as in the former JSON comparison.
     product.currentPriceMinor === 0 ? 0 : product.currentPriceMinor,
     product.stockTracked,
+    product.symmyStock,
     product.images,
     product.imageSrc,
     (product.variants ?? []).map((variant) => [
@@ -1035,74 +1037,10 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
         );
 
   const targets = [
-    ...(plain === undefined ? [] : [{ onHand: stockOf(plain), variantId: null }]),
-    ...pairs.map(({ nativeId, source }) => ({ onHand: stockOf(source), variantId: nativeId })),
+    ...(plain === undefined ? [] : [{ source: plain }]),
+    ...pairs.map(({ nativeId, source }) => ({ source, variantId: nativeId })),
   ];
-  const movements = yield* Effect.forEach(
-    targets,
-    Effect.fn('Merchandise.linkStock')(function* linkStock(
-      {
-        onHand,
-        variantId,
-      }: { readonly onHand: number | undefined; readonly variantId: NonNullable<ProductVariant['id']> | null },
-      index: number,
-    ) {
-      if (onHand === undefined) {
-        return [];
-      }
-      const current =
-        variantId === null
-          ? stockOnHandOf(state.movements, target.id)
-          : variantStockOf(state.movements, target.id, variantId);
-      const delta = checkedStockDelta(normalizeQuantity(onHand), -current);
-      if (Option.isNone(delta)) {
-        return yield* stockChangeUnrepresentable();
-      }
-      const replacesBarStock =
-        lastVariantMovement(state.movements, { productId: target.id, ...stockVariantFields(variantId ?? undefined) })
-          ?.wholeBarCount !== undefined;
-      if (delta.value === 0 && !replacesBarStock) {
-        return [];
-      }
-      const movement: StockMovement = {
-        at: input.now,
-        delta: delta.value,
-        id: yield* movementIdOf(input.resourceId, index),
-        note: 'Symmy',
-        productId: target.id,
-        reason: 'ADJUSTMENT',
-        ...stockVariantFields(variantId ?? undefined),
-      };
-      return [movement];
-    }),
-    { concurrency: 1 },
-  ).pipe(Effect.map((lists) => lists.flat()));
-  // Linking again (the ERP changed the source product after a staff unlink) ends that unlink.
-  const { symmyLinkRefusedAt: _refused, ...unrefused } = base;
-  const linked: Product = {
-    ...unrefused,
-    catalogProductId: target.catalogProductId ?? value.catalogProductId,
-    erpCode: target.erpCode ?? value.erpCode,
-    importedVia: 'symmy',
-    // An ERP on-hand figure makes the stock tracked; without one the shop product keeps its own setting (unset = tracked).
-  };
-  const tracked = targets.some(({ onHand }) => onHand !== undefined) ? { ...linked, stockTracked: true } : linked;
-  const sourced = plain === undefined ? tracked : { ...tracked, catalogVariantId: plain.catalogVariantId };
-  const completed = variants === undefined ? sourced : { ...sourced, variants };
-  const entity = yield* entityIdOf(target.id);
-  if (movements.length === 0 && sourceOwnedKey(completed) === sourceOwnedKey(target)) {
-    return {
-      entityIds: [entity],
-      sourceUpsert: { outcome: 'UNCHANGED', productId: target.id },
-      state,
-    } satisfies SourceUpsertChange;
-  }
-  const next = withProduct(state, { ...completed, updatedAt: input.now });
-  return {
-    entityIds: [entity],
-    sourceUpsert: { outcome: 'UPDATED', productId: target.id },
-    state: movements.length === 0 ? next : { ...next, movements: [...next.movements, ...movements] },
-  } satisfies SourceUpsertChange;
+  return { base, plain, state, target, targets, variants };
 });
 
 /**
@@ -1279,48 +1217,136 @@ const sourceProductPresentation = (
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
-const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(function* sourceStockMovements(
+interface SourceStockTarget {
+  readonly source: SourceVariantInput;
+  readonly variantId?: NonNullable<StockMovement['variantId']>;
+}
+
+// A delayed count can advance the checkpoint and still predate a linked shop order.
+const predatesLinkedOrder = (state: MerchandiseState, product: Product, { source, variantId }: SourceStockTarget) => {
+  const wasLinked =
+    variantId === undefined
+      ? product.catalogVariantId === source.catalogVariantId
+      : product.variants?.some(
+          (variant) => variant.id === variantId && variant.catalogVariantId === source.catalogVariantId,
+        ) === true;
+  const times = Object.values(source.stockObservations ?? {});
+  return (
+    wasLinked &&
+    times.length > 0 &&
+    state.movements.some(
+      (movement) =>
+        movement.productId === product.id &&
+        movement.variantId === variantId &&
+        movement.reason === 'ORDER' &&
+        times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
+    )
+  );
+};
+
+/** Consume each absolute Inventory observation once, even when it already matches the ledger. */
+const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* applySourceStock(
   state: MerchandiseState,
-  value: CommandOf<'UpsertSourceProduct'>,
+  product: Product,
+  targets: readonly SourceStockTarget[],
   input: MerchandiseCommandInput,
-  id: Product['id'],
-  single: SourceVariantInput | undefined,
 ) {
-  const { now } = input;
-  return yield* Effect.forEach(
-    value.variants,
-    Effect.fn('Merchandise.sourceStock')(function* sourceStock(variant: SourceVariantInput, index: number) {
-      const onHand = stockOf(variant);
+  const balances = new Map(product.symmyStock?.map((entry) => [entry.variantId, entry] as const));
+  const movements = yield* Effect.forEach(
+    targets,
+    Effect.fn('Merchandise.applySourceBalance')(function* applySourceBalance(target: SourceStockTarget, index: number) {
+      const { source, variantId } = target;
+      const onHand = stockOf(source);
       if (onHand === undefined) {
         return [];
       }
-      const variantId =
-        single === undefined ? yield* mintId(VariantIdSchema, symmyVariantIdOf(variant.catalogVariantId)) : undefined;
+      const { catalogVariantId, stockObservations: observations } = source;
+      const stored = balances.get(variantId);
+      const previous = stored?.catalogVariantId === catalogVariantId ? stored : undefined;
+      if (previous?.onHand === onHand && Equal.equals(previous.observations, observations)) {
+        return [];
+      }
+      // A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity.
+      const positions = Object.entries(observations ?? {});
+      if (previous?.observations !== undefined && positions.length === 0) {
+        return [];
+      }
+      if (
+        positions.some(([id, at]) => {
+          const before = previous?.observations?.[id];
+          return before !== undefined && DateTime.isLessThan(at, before);
+        })
+      ) {
+        return [];
+      }
+      const balance = { catalogVariantId, onHand, ...stockVariantFields(variantId) };
+      balances.set(variantId, observations === undefined ? balance : { ...balance, observations });
+      if (predatesLinkedOrder(state, product, target)) {
+        return [];
+      }
       const current =
-        variantId === undefined ? stockOnHandOf(state.movements, id) : variantStockOf(state.movements, id, variantId);
+        variantId === undefined
+          ? stockOnHandOf(state.movements, product.id)
+          : variantStockOf(state.movements, product.id, variantId);
       const delta = checkedStockDelta(normalizeQuantity(onHand), -current);
       if (Option.isNone(delta)) {
         return yield* stockChangeUnrepresentable();
       }
-      const replacesBarStock =
-        lastVariantMovement(state.movements, { productId: id, ...stockVariantFields(variantId) })?.wholeBarCount !==
-        undefined;
-      if (delta.value === 0 && !replacesBarStock) {
+      const ids = { productId: product.id, ...stockVariantFields(variantId) };
+      if (delta.value === 0 && lastVariantMovement(state.movements, ids)?.wholeBarCount === undefined) {
         return [];
       }
       const movement: StockMovement = {
-        at: now,
+        ...ids,
+        at: input.now,
         delta: delta.value,
         id: yield* movementIdOf(input.resourceId, index),
         note: 'Symmy',
-        productId: id,
         reason: 'ADJUSTMENT',
-        ...stockVariantFields(variantId),
       };
       return [movement];
     }),
     { concurrency: 1 },
-  ).pipe(Effect.map((lists) => lists.flat()));
+  );
+  return {
+    movements: movements.flat(),
+    product: balances.size === 0 ? product : { ...product, symmyStock: [...balances.values()] },
+  };
+});
+
+const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* finishSourceLink(
+  link: NonNullable<Effect.Success<ReturnType<typeof linkSourceProduct>>>,
+  value: CommandOf<'UpsertSourceProduct'>,
+  input: MerchandiseCommandInput,
+) {
+  const { base, plain, state, target, targets, variants } = link;
+  const { movements, product } = yield* applySourceStock(state, base, targets, input);
+  // Linking again (the ERP changed the source product after a staff unlink) ends that unlink.
+  const { symmyLinkRefusedAt: _refused, ...unrefused } = product;
+  const linked: Product = {
+    ...unrefused,
+    catalogProductId: target.catalogProductId ?? value.catalogProductId,
+    erpCode: target.erpCode ?? value.erpCode,
+    importedVia: 'symmy',
+    // An ERP on-hand figure makes the stock tracked; without one the shop product keeps its own setting (unset = tracked).
+  };
+  const tracked = targets.some(({ source }) => sourceHasStock(source)) ? { ...linked, stockTracked: true } : linked;
+  const sourced = plain === undefined ? tracked : { ...tracked, catalogVariantId: plain.catalogVariantId };
+  const completed = variants === undefined ? sourced : { ...sourced, variants };
+  const entity = yield* entityIdOf(target.id);
+  if (movements.length === 0 && sourceOwnedKey(completed) === sourceOwnedKey(target)) {
+    return {
+      entityIds: [entity],
+      sourceUpsert: { outcome: 'UNCHANGED', productId: target.id },
+      state,
+    } satisfies SourceUpsertChange;
+  }
+  const next = withProduct(state, { ...completed, updatedAt: input.now });
+  return {
+    entityIds: [entity],
+    sourceUpsert: { outcome: 'UPDATED', productId: target.id },
+    state: movements.length === 0 ? next : { ...next, movements: [...next.movements, ...movements] },
+  } satisfies SourceUpsertChange;
 });
 
 const resolveSourceHolder = Effect.fn('Merchandise.resolveSourceHolder')(function* resolveSourceHolder(
@@ -1375,7 +1401,7 @@ const resolveSourceHolder = Effect.fn('Merchandise.resolveSourceHolder')(functio
     }
     const link = yield* linkSourceProduct(state, target, value, input);
     if (link !== undefined) {
-      return link;
+      return yield* finishSourceLink(link, value, input);
     }
   }
   if (holders.length > 0) {
@@ -1427,8 +1453,19 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
       state,
     } satisfies SourceUpsertChange;
   }
-  const withSource = sourceProductPresentation(repricedSingle, value, input, single, variants, priced);
-  const movements = yield* sourceStockMovements(state, value, input, id, single);
+  const targets =
+    single === undefined
+      ? yield* Effect.forEach(
+          value.variants,
+          (source) =>
+            mintId(VariantIdSchema, symmyVariantIdOf(source.catalogVariantId)).pipe(
+              Effect.map((variantId) => ({ source, variantId })),
+            ),
+          { concurrency: 1 },
+        )
+      : [{ source: single }];
+  const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
+  const withSource = sourceProductPresentation(stocked, value, input, single, variants, priced);
   if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
     return {
       entityIds: [entity],
@@ -2838,15 +2875,33 @@ const foldAppendedStock = (state: MerchandiseState, added: Parameters<typeof fol
   return foldStockMovements(added, (productId) => stockLevelsOf(previous.get(productId) ?? [], productId));
 };
 
+// Hash the decoded client command, not the revision envelope or the storefront server's refreshed group prices.
+const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<'PlaceStorefrontOrder'>) =>
+  computeCanonicalValueHash({
+    ...checkout,
+    lines: lines.map(({ customerGroupPrice: _group, ...line }) => ({
+      ...line,
+      quantity: normalizeQuantity(line.quantity),
+    })),
+  });
+
 const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(function* replayStorefrontOrder(
-  replay: Order,
+  replay: StoredOrder,
   value: CommandOf<'PlaceStorefrontOrder'>,
   state: MerchandiseState,
 ) {
   if (replay.customerAccountId !== value.customerAccountId) {
     return yield* conflict('Submission belongs to another customer');
   }
-  if (replay.lines.some((line) => line.cut !== undefined) || value.lines.some((line) => line.cut !== undefined)) {
+  if (replay.checkoutFingerprint !== undefined) {
+    if (replay.checkoutFingerprint !== checkoutFingerprint(value)) {
+      return yield* conflict('Submission already names a different configuration');
+    }
+  } else if (
+    replay.lines.some((line) => line.cut !== undefined) ||
+    value.lines.some((line) => line.cut !== undefined)
+  ) {
+    // Pre-fingerprint orders retain the original cut checks. Staff edits make the original inputs unrecoverable.
     const repeatsOrder =
       replay.lines.length === value.lines.length &&
       replay.lines.every((line, index) => {
@@ -2876,9 +2931,11 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   value: CommandOf<'PlaceStorefrontOrder'>,
   input: MerchandiseCommandInput,
 ) {
-  const replay = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
-  if (replay !== undefined) {
-    return yield* replayStorefrontOrder(replay, value, state);
+  if (value.dryRun !== true) {
+    const replay = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
+    if (replay !== undefined) {
+      return yield* replayStorefrontOrder(replay, value, state);
+    }
   }
   const orderMarket = storefrontOrderMarketOf(value.marketId, input.market);
   if (orderMarket.kind === 'unavailable') {
@@ -2960,6 +3017,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const number = nextOrderNumberOf(state);
   const placed = {
     channel: 'STOREFRONT',
+    checkoutFingerprint: checkoutFingerprint(value),
     clientRequestId: value.clientRequestId,
     contact: value.contact,
     createdAt: input.now,
@@ -2982,8 +3040,9 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     status: 'NEW',
     ...draftTotals,
     updatedAt: input.now,
-  } satisfies Order;
-  const billed = value.billingAddress === undefined ? placed : { ...placed, billingAddress: value.billingAddress };
+  } satisfies StoredOrder;
+  const buyer = value.billingCompany === undefined ? placed : { ...placed, billingCompany: value.billingCompany };
+  const billed = value.billingAddress === undefined ? buyer : { ...buyer, billingAddress: value.billingAddress };
   const inMarket = market === undefined ? billed : { ...billed, market };
   const withAccount =
     value.customerAccountId === undefined ? inMarket : { ...inMarket, customerAccountId: value.customerAccountId };
@@ -2991,7 +3050,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     value.deliveryRecipient === undefined
       ? withAccount
       : { ...withAccount, deliveryRecipient: value.deliveryRecipient };
-  const order: Order =
+  const order: StoredOrder =
     value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note };
   const entity = yield* entityIdOf(order.id);
   // Atomic with the order: the same save writes one ORDER movement per line; cancelling returns it.
@@ -3065,9 +3124,6 @@ export const describeContact = (contact: Order['contact']) =>
 
 export const describeShipping = (shipping: Order['shipping'], currency: MarketCurrency = 'CZK') =>
   shipping === undefined ? 'bez dopravy' : `${shipping.label}, ${money(shipping.priceMinor, currency)}`;
-
-const lineKey = (line: { readonly productId: string; readonly variantId?: string | undefined }) =>
-  `${line.productId}|${line.variantId ?? ''}`;
 
 /** Edits an open order; stock-moving (staff) orders reconcile their ORDER movements for quantity changes. */
 type EditLineRequest = NonNullable<CommandOf<'EditOrder'>['lines']>[number];
@@ -3171,7 +3227,7 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
 ) {
   const previous = new Map<string, OrderLine>();
   for (const line of existing.lines) {
-    const key = lineKey(line);
+    const key = stockBalanceKeyOf(line);
     const quantity = applyStockDelta(previous.get(key)?.quantity ?? 0, line.quantity);
     previous.set(key, { ...line, quantity });
   }
@@ -3179,7 +3235,7 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
   return yield* Effect.forEach(
     incoming,
     Effect.fn('Merchandise.editedOrderLine')(function* editedOrderLine(request: EditLineRequest) {
-      const key = lineKey(request);
+      const key = stockBalanceKeyOf(request);
       if (seen.has(key)) {
         return yield* conflict('Each product variant may appear only once in an order');
       }
@@ -3212,12 +3268,12 @@ const reconciledOrderMovements = Effect.fn('Merchandise.reconcileOrderMovements'
 ) {
   const quantities = new Map<string, { delta: BigDecimal.BigDecimal; line: OrderLine }>();
   for (const line of existing.lines) {
-    const key = lineKey(line);
+    const key = stockBalanceKeyOf(line);
     const entry = quantities.get(key);
     quantities.set(key, { delta: BigDecimal.sum(entry?.delta ?? zeroQuantity, quantityDecimal(line.quantity)), line });
   }
   for (const line of nextLines) {
-    const key = lineKey(line);
+    const key = stockBalanceKeyOf(line);
     const entry = quantities.get(key);
     quantities.set(key, {
       delta: BigDecimal.subtract(entry?.delta ?? zeroQuantity, quantityDecimal(line.quantity)),
@@ -3763,14 +3819,16 @@ export const workingSetRequestOf = (
         sourceCatalog: true,
       }),
       LinkOrderCustomer: (value): WorkingSetRequest => ({ orderIds: [value.id] }),
-      PlaceStorefrontOrder: (value): WorkingSetRequest => ({
-        lastOrderNumber: true,
-        movements: true,
-        orderClientRequestId: value.clientRequestId,
-        orderIds: [resourceId],
-        productIds: value.lines.map((line) => line.productId),
-        sourceCatalog: true,
-      }),
+      PlaceStorefrontOrder: (value): WorkingSetRequest => {
+        const stock = {
+          movements: true,
+          productIds: value.lines.map((line) => line.productId),
+          sourceCatalog: true,
+        } as const;
+        return value.dryRun === true
+          ? stock
+          : { ...stock, lastOrderNumber: true, orderClientRequestId: value.clientRequestId, orderIds: [resourceId] };
+      },
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
@@ -4013,8 +4071,8 @@ const editAddsOrderLines = Effect.fn('Merchandise.editAddsOrderLines')(function*
   if (command.lines.some((line) => line.offeredUnitPriceMinor !== undefined)) {
     return true;
   }
-  const existing = new Set((yield* loadOrderLines(transaction, store, command.id)).map(lineKey));
-  return command.lines.some((line) => !existing.has(lineKey(line)));
+  const existing = new Set((yield* loadOrderLines(transaction, store, command.id)).map(stockBalanceKeyOf));
+  return command.lines.some((line) => !existing.has(stockBalanceKeyOf(line)));
 });
 
 /**
@@ -4389,7 +4447,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           { actor, now, resourceId, tax, trustedGallery: true },
         );
         const revision = yield* persist(working, gallery.state, now, tax, synced);
-        const uploaded = images.find((image) => !(product.images ?? []).includes(image));
+        const existingImages = new Set(product.images);
+        const uploaded = images.find((image) => !existingImages.has(image));
         const version = productVersionAfter(gallery.state, command);
         return Predicate.isTagged(command.change, 'Upload') && uploaded !== undefined
           ? { entityIds: [...gallery.entityIds], image: uploaded, revision, ...version }

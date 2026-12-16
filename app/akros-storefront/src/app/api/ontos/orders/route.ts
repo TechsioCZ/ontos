@@ -22,11 +22,21 @@ import { ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { groupPriceClaimOf } from "@/ontos/customer-prices";
 import { storefrontRuntime } from "@/ontos/runtime";
+import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import {
   isCheckoutDraft,
   validateAddresses,
   getDeliveryAddress,
 } from "@/features/checkout/checkout-state";
+
+const billingCompanyOf = (draft: CheckoutDraft) => {
+  const name = draft.company.trim();
+  const ico = draft.companyId.trim();
+  const dic = draft.vatId.trim();
+  return name || ico || dic
+    ? { dic: dic || undefined, ico: ico || undefined, name: name || undefined }
+    : undefined;
+};
 
 const isClientRequestId = Schema.is(Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)));
 const isOrderVerdict = Schema.is(
@@ -187,6 +197,8 @@ export const POST = async (request: Request) => {
         .filter(Boolean)
         .join("; ")
         .slice(0, 1000),
+      // Append to the hashed payload only when supplied; never derive identifiers from the note.
+      billingCompany: billingCompanyOf(draft),
     };
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);

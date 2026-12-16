@@ -89,7 +89,7 @@ export const OrderEmailStatus = ({
       <p className="wrap-anywhere text-(--color-fg-secondary)">{copy.recipient(email)}</p>
       {state.kind === "loading" && <p>{copy.loading}</p>}
       {state.kind === "unavailable" && <p>{copy.unavailable}</p>}
-      {state.kind === "ready" && state.deliveries.length === 0 && <p>{copy.preparing}</p>}
+      {state.kind === "ready" && state.deliveries.length === 0 && <p>{copy.noReceipt}</p>}
       {state.kind === "ready" && state.deliveries.length > 0 && (
         <ul className="grid gap-1">
           {state.deliveries.map((d) => (

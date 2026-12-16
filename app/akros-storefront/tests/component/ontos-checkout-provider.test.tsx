@@ -262,6 +262,7 @@ describe("OntOS submission recovery", () => {
     { lineChange: { variantId: "other" }, name: "variant" },
     { draftChange: { deliveryId: "DPD" }, name: "shipping" },
     { draftChange: { company: "Other company" }, name: "company note" },
+    { draftChange: { vatId: "CZ01234567" }, name: "DIČ beyond the note limit" },
     {
       draftChange: {
         delivery: {
@@ -303,6 +304,13 @@ describe("OntOS submission recovery", () => {
       const user = userEvent.setup();
       const originalCart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
       const originalDraft = JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
+      if (draftChange?.vatId !== undefined) {
+        originalDraft.company = "Ž".repeat(1000);
+        sessionStorage.setItem(
+          "sf-checkout-v2",
+          JSON.stringify({ draft: originalDraft, version: 1 }),
+        );
+      }
       const requests: string[] = [];
       let quoteChecks = 0;
       await startNetwork(async (request) => {
