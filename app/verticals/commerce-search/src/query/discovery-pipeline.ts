@@ -486,6 +486,7 @@ const afterRegistry = Effect.fnUntraced(function* afterRegistry(
     !contentCurrent ||
     !releaseCurrent(proof, now, pricing) ||
     !fresh.allowsReleaseAt(now) ||
+    (pricing !== undefined && DateTime.isLessThan(fresh.validUntil, pricing.validUntil)) ||
     proof.ownerFence?.policyEpoch !== fresh.ownerFence?.policyEpoch ||
     proof.ownerFence?.sourceEpoch !== fresh.ownerFence?.sourceEpoch ||
     (proof.rejectedProductRefs === undefined) !== (fresh.rejectedProductRefs === undefined) ||

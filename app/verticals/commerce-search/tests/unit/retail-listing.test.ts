@@ -8,6 +8,7 @@ import {
 } from '@app/catalog-selection-contracts/guest-search-fence';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { RetailListingPricingSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import {
   CoreSearchProjectionStore,
   ReadPermissionDenied,
@@ -35,6 +36,7 @@ import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts'
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
+import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { discoveryLexicalScope, facetOptionsOf, laneStructured } from '../../src/projection/lane-build/descriptor.ts';
 import {
   discoveryProjectionUnit,
@@ -49,6 +51,7 @@ import { runProductListing } from '../../src/query/listing.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import type { ReleasedPopulationReader } from '../../src/query/released-population.ts';
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
 
@@ -79,6 +82,7 @@ const scope = trustVerifiedGatewayPrincipalContext(
     principalId,
     tenantId,
     trustedStorefrontId: storefrontAppId,
+    trustedStorefrontResourceId: id(24),
   },
   'a'.repeat(64),
   undefined,
@@ -225,6 +229,7 @@ interface Scenario {
   readonly identity?: 'new-binding' | 'other-principal' | 'other-profile' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
   readonly pageSize?: number;
+  readonly postRegistryBoundary?: DateTime.Utc;
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
   readonly sort?: 'TITLE_ASC' | 'TITLE_DESC';
@@ -372,6 +377,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     identity,
     inventory,
     pageSize = listing.pageSize,
+    postRegistryBoundary,
     pricing,
     renewed = approved,
     sort = listing.sort,
@@ -513,7 +519,10 @@ const fixture = Effect.fnUntraced(function* fixture() {
       return {
         approvedResourceIds,
         policyGeneration: moved ? id(27) : policyGeneration,
-        validUntil: context.nextApplicabilityBoundary,
+        validUntil:
+          postRegistryBoundary !== undefined && events.includes('confirmed')
+            ? postRegistryBoundary
+            : context.nextApplicabilityBoundary,
       };
     });
     const store = CoreSearchStructuredStore.of({
@@ -547,12 +556,29 @@ const fixture = Effect.fnUntraced(function* fixture() {
     const request = cursor === undefined ? query : { ...query, cursor };
     const options = { ...storefrontListingQueryOptions(request), requestedMarketId: context.marketId };
     const admitted = { context, disclose };
-    const result = runProductListing(request, options, {
+    const queryContext = {
       call: standIn.call,
       retail: pricing === undefined ? admitted : { ...admitted, pricing: price },
       scope,
       transaction: standIn.transaction,
-    }).pipe(
+    };
+    const result = (
+      postRegistryBoundary === undefined
+        ? runProductListing(request, options, queryContext)
+        : withRelayedStorefrontLinks(
+            queryContext,
+            languageTag,
+            LINK_DEADLINES.listing,
+          )((linked) => runProductListing(request, options, linked)).pipe(
+            Effect.provideService(StorefrontAddressesLookupService, {
+              confirm: () =>
+                Effect.sync(() => {
+                  events.push('confirmed');
+                  return new Map();
+                }),
+            }),
+          )
+    ).pipe(
       Effect.provideService(DiscoveryReadStores, { forLane: () => Effect.succeed(store) }),
       Effect.provide(services),
       Effect.ensuring(
@@ -800,7 +826,11 @@ it.effect('keeps the Retail publication across fresh attempts but binds it to th
         pricing: products.slice(1, 2),
         ...change,
       }).result;
-      if (page.state !== 'results' || page.retailPricing === undefined) {
+      if (
+        page.state !== 'results' ||
+        !('retailPricing' in page) ||
+        !Schema.is(RetailListingPricingSchema)(page.retailPricing)
+      ) {
         throw new Error('Expected a priced Retail page');
       }
       expect(page.retailPricing.publication).toMatch(/^[a-f0-9]{64}$/u);
@@ -924,5 +954,32 @@ it.effect('caps pricing at the exclusive one-unit handoff deadline and rejects r
       'catalog',
       'disclose',
     ]);
+  }),
+);
+
+it.effect('requires renewed Retail disclosure after Registry confirmation to cover the emitted pricing deadline', () =>
+  Effect.gen(function* registryPricingLease() {
+    const attempt = yield* fixture();
+    const query = {
+      approved: indexedResourceIds.slice(1),
+      handoff: 'current',
+      pageSize: 24,
+      pricing: products.slice(1, 2),
+    } as const;
+    const adequate = attempt({ ...query, postRegistryBoundary: deadline });
+    expect(yield* adequate.result).toMatchObject({
+      retailPricing: { catalog: adequate.catalog, validUntil: deadline },
+    });
+    const shorter = attempt({ ...query, postRegistryBoundary: DateTime.subtract(deadline, { milliseconds: 1 }) });
+    yield* expectUnavailable(shorter);
+    for (const { events } of [adequate, shorter]) {
+      expect(events.filter((event) => ['disclose', 'confirmed', 'catalog'].includes(event))).toEqual([
+        'disclose',
+        'catalog',
+        'disclose',
+        'confirmed',
+        'disclose',
+      ]);
+    }
   }),
 );
