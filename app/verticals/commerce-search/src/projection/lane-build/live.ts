@@ -19,7 +19,7 @@ import { Clock, Context, DateTime, Effect, Option, Predicate, Result, Schema } f
 import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
-import type { DiscoveryBuildSourcesService } from '../owner-sources/clients.ts';
+import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
 import { resumeDiscoveryRun } from '../run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts } from '../run/rebuild.ts';
 import {
@@ -42,7 +42,6 @@ import type { LaneDescriptor, LaneWork, LaneWorkLane } from './descriptor.ts';
 type Unavailable = ReturnType<typeof laneUnavailable>;
 type StepInput = Parameters<RunnerSteps<never>['buildRequestedLanes']>[0];
 type LeaseScope = Parameters<Parameters<StepInput['withLease']>[0]>[0];
-type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 type LaneSeal = Parameters<DiscoveryRebuildPorts['isLaneSealed']>[0];
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));

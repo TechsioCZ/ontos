@@ -185,6 +185,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'assortment-product-current',
         'catalog-product-inventory',
         'catalog-search-currentness',
+        'catalog-search-pricing',
+        'catalog-search-selections',
         'catalog-search-source',
         'discovery-classifications',
         'govern-discovery-authority-recovery',

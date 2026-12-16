@@ -1,4 +1,6 @@
 import { executeSealGuestDiscoveryCoverageWithAuthorization } from '@app/assortment-contracts/seal-guest-discovery-coverage/client';
+import { executeCatalogSearchPricingWithAuthorization } from '@app/catalog-selection-contracts/catalog-search-pricing/client';
+import { executeCatalogSearchSelectionsWithAuthorization } from '@app/catalog-selection-contracts/catalog-search-selections/client';
 import { executeCatalogSearchSourceWithAuthorization } from '@app/catalog-selection-contracts/catalog-search-source/client';
 import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client';
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
@@ -61,10 +63,21 @@ export const makeDiscoveryBuildSources = (
 
   return {
     catalog: call(discoveryBuildDestinations.catalog, executeCatalogSearchSourceWithAuthorization),
+    catalogPricing: call(discoveryBuildDestinations.catalogPricing, executeCatalogSearchPricingWithAuthorization),
+    catalogSelections: call(
+      discoveryBuildDestinations.catalogSelections,
+      executeCatalogSearchSelectionsWithAuthorization,
+    ),
     coverage: call(discoveryBuildDestinations.coverage, executeSealGuestDiscoveryCoverageWithAuthorization),
     sliceBasis: call(discoveryBuildDestinations.sliceBasis, executeGuestDiscoverySliceBasisWithAuthorization),
   };
 };
+
+/** Shared Guest lanes never request purchase handoffs or customer-specific alternatives. */
+export type GuestDiscoverySources = Pick<
+  ReturnType<typeof makeDiscoveryBuildSources>,
+  'catalog' | 'coverage' | 'sliceBasis'
+>;
 
 /** The governed owner reads of one verified delivery; the runner yields it instead of constructing it. */
 export class DiscoveryBuildSourcesService extends Context.Service<

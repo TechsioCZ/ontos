@@ -1,4 +1,8 @@
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CatalogSearchPricingResponseSchema,
+  catalogSearchPricingMatchesRequest,
+} from '@app/catalog-selection-contracts/catalog-search-pricing';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import {
   CatalogSelectionBasisSchema,
@@ -16,6 +20,7 @@ import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
 import { assembleCatalogQuantityHandoff } from '../../shared/domain/catalog-quantity-handoff.ts';
+import { normalizePurchaseQuantity } from '../../shared/domain/purchase-quantity.ts';
 import type { CatalogQuantityHandoffRequest } from '../../src/persistence/catalog-quantity-handoff.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
 import { catalogSearchMemberStatements } from '../../src/persistence/catalog-search-member-facts.ts';
@@ -130,16 +135,17 @@ const observation = (
   selection: CatalogSelection,
   unitRevision: number,
   substitute: boolean,
+  productRevision = 3,
 ): CatalogSelectionCurrentFacts => {
   const { packageOption, variantRef } = selection;
   const target = substitute ? variantRef : (packageOption?.optionRef ?? variantRef);
   return {
     assessedAt: instant,
     basis: [
-      fact('PRODUCT', productRef, 3),
+      fact('PRODUCT', productRef, productRevision),
       fact('VARIANT', variantRef, 2),
       fact('PRODUCT_TYPE', typeRef, 1),
-      fact('VARIANT_AXIS', productRef, 2),
+      { ...fact('VARIANT_AXIS', productRef, 2), axisAllowances: [] },
       fact('UNIT_RULE', unitRef, unitRevision),
       fact('UNIT_TARGET_DIVISIBILITY', target, packageOption === undefined ? 1 : 2),
       ...(packageOption === undefined
@@ -171,14 +177,17 @@ const observation = (
 };
 
 interface Script {
+  readonly amount?: string;
   readonly changedUnit?: boolean;
+  readonly emptyHeadRevision?: number;
   readonly fail?: 'STORAGE' | 'OWNER';
   readonly grants?: readonly object[];
   readonly headAbsent?: boolean;
+  readonly headRevision?: number;
   readonly input?: CatalogSearchSelectionsRequest;
   readonly members?: CatalogSearchMemberRows;
   readonly packageCount?: number;
-  readonly pricing?: 'exact' | 'rounded' | 'open' | 'role';
+  readonly pricing?: 'exact' | 'rounded' | 'open' | 'role' | 'product';
   readonly releaseBoundary?: string | null;
   readonly releaseCurrent?: boolean;
   readonly releaseEpoch?: string;
@@ -211,7 +220,7 @@ const read = (script: Script = {}) => {
     row({
       packageCount: id === productId ? (script.packageCount ?? members.packages.length) : 0,
       productId: id,
-      revision: 3,
+      revision: id === productId ? (script.headRevision ?? 3) : (script.emptyHeadRevision ?? 11),
       variantCount: id === productId ? (script.variantCount ?? members.variants.length) : 0,
     }),
   );
@@ -224,11 +233,25 @@ const read = (script: Script = {}) => {
     prepared.push(preparation);
     const { amount, selection } = preparation;
     const { packageOption } = selection;
-    const current = observation(selection, 6, false);
+    const productRevision = script.pricing === 'product' ? 9 : 3;
+    const current = observation(selection, 6, false, productRevision);
     if (current.status !== 'OBSERVED') {
       throw new Error('Expected observation');
     }
-    const changed = script.pricing === 'rounded' && packageOption !== undefined;
+    const step =
+      script.pricing === 'rounded' && packageOption?.optionRef.resourceId === secondRef.resourceId ? '3' : '1';
+    const divisible = packageOption?.optionRef.resourceId !== optionRef.resourceId;
+    const quantity = normalizePurchaseQuantity(
+      {
+        amount,
+        divisible,
+        targetId: (packageOption?.optionRef ?? selection.variantRef).resourceId,
+        tenantId,
+        unitId: unitRef.resourceId,
+      },
+      { revision: 6, rounding: 'UP', step, tenantId, unitId: unitRef.resourceId },
+      'PREPARE',
+    );
     return Effect.succeed(
       assembleCatalogQuantityHandoff({
         basis: {
@@ -245,13 +268,13 @@ const read = (script: Script = {}) => {
                     unitId: unitRef.resourceId,
                   },
                 ],
-          productRevision: 3,
+          productRevision,
           unit: {
-            divisible: packageOption?.optionRef.resourceId !== optionRef.resourceId,
+            divisible,
             id: unitRef.resourceId,
             rounding: 'UP',
             ruleRevision: 6,
-            step: '1',
+            step,
             targetDivisibilityRevision: packageOption === undefined ? 1 : 2,
           },
           variantRevision: 2,
@@ -269,19 +292,7 @@ const read = (script: Script = {}) => {
           purpose: preparation.purpose,
           validUntil: script.pricing === 'open' ? undefined : '2026-12-10T09:01:00.000Z',
         },
-        quantity: {
-          changed,
-          notice: changed ? 'ROUNDED' : null,
-          requested: amount,
-          resulting: changed ? '3' : amount,
-          rounding: 'UP',
-          status: 'VALID',
-          step: '1',
-          targetId: (packageOption?.optionRef ?? selection.variantRef).resourceId,
-          tenantId,
-          unitId: unitRef.resourceId,
-          unitRuleRevision: 6,
-        },
+        quantity,
         selection,
       }),
     );
@@ -343,13 +354,13 @@ const read = (script: Script = {}) => {
     const result = yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(
         Effect.flatMap((executor) =>
-          members === empty
+          members === empty && script.pricing === undefined
             ? readCatalogSearchSelections(executor, scope, input)
             : readCatalogSearchSelectionsWith(
                 executor,
                 input,
                 owner,
-                script.pricing === undefined ? undefined : { amount: '2', owner: { prepare } },
+                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', owner: { prepare } },
               ),
         ),
       ),
@@ -412,7 +423,11 @@ it.effect('keeps an entire authorized page in request order, including empty Pro
 it.effect('only a verified active Product with no members is verified empty', () =>
   Effect.gen(function* emptyRoster() {
     const { result } = yield* read({ grants: [], members: empty });
-    expect(result).toStrictEqual({ kind: 'verified', products: [{ productRef, selections: [] }] });
+    expect(result).toStrictEqual({
+      basis: expectedBasis,
+      kind: 'verified',
+      products: [{ productRef, productRevision: 3, selections: [] }],
+    });
     const absent = yield* read({ grants: [], headAbsent: true, members: empty });
     expect(absent.result).toStrictEqual({ kind: 'incomplete' });
     const missing = yield* read({ grants: [], members: empty, variantCount: 1 });
@@ -516,6 +531,7 @@ it.effect('prepares exact Pricing handoffs including uncoded options before one 
       ['PRICING', '2', secondRef],
     ]);
     expect(result).toMatchObject({
+      basis: expectedBasis,
       handoffs: [{ status: 'READY' }, { status: 'READY' }, { status: 'READY' }],
       kind: 'verified',
     });
@@ -529,7 +545,7 @@ it.effect('withholds the entire Pricing page on rounding, missing expiry, role d
   Effect.gen(function* withheld() {
     for (const pricing of ['rounded', 'open', 'role'] as const) {
       const { prepared, releases, result } = yield* read({ pricing });
-      expect(prepared).toHaveLength(2);
+      expect(prepared).toHaveLength(pricing === 'rounded' ? 3 : 2);
       expect(releases).toHaveLength(0);
       expect(result).toStrictEqual({ kind: 'incomplete' });
     }
@@ -537,5 +553,80 @@ it.effect('withholds the entire Pricing page on rounding, missing expiry, role d
     expect(overflow.prepared).toHaveLength(0);
     expect(overflow.reads).toHaveLength(0);
     expect(overflow.result).toStrictEqual({ kind: 'incomplete' });
+  }),
+);
+
+it.effect('accepts equivalent decimal spellings but never rounds a positive excess or admits zero', () =>
+  Effect.gen(function* decimalAmounts() {
+    const exact = yield* read({ amount: '2.00', pricing: 'exact' });
+    expect(exact.result).toMatchObject({
+      handoffs: Array.from({ length: 3 }, () => ({ quantity: { changed: false, requested: '2', resulting: '2' } })),
+      kind: 'verified',
+    });
+    const excess = yield* read({ amount: '2.00000000000000000001', pricing: 'exact' });
+    expect(excess.result).toStrictEqual({ kind: 'incomplete' });
+    expect(excess.prepared).toHaveLength(1);
+    const zero = yield* read({ amount: '0.00', pricing: 'exact' });
+    expect(zero.result).toStrictEqual({ kind: 'incomplete' });
+    expect(zero.prepared).toHaveLength(0);
+  }),
+);
+
+it.effect('releases the independently pinned Product revision even without Pricing targets', () =>
+  Effect.gen(function* zeroChoices() {
+    const { prepared, releases, result } = yield* read({
+      grants: [],
+      headRevision: 17,
+      members: empty,
+      pricing: 'exact',
+    });
+    expect(prepared).toHaveLength(0);
+    expect(releases).toHaveLength(1);
+    expect(result).toStrictEqual({
+      basis: expectedBasis,
+      handoffs: [],
+      kind: 'verified',
+      products: [{ productRef, productRevision: 17, selections: [] }],
+    });
+    const invalid = yield* read({ amount: '0', grants: [], members: empty, pricing: 'exact' });
+    expect(invalid.result).toStrictEqual({ kind: 'incomplete' });
+    expect(invalid.releases).toHaveLength(0);
+  }),
+);
+
+it.effect(
+  'rejects a substituted Product revision in either purchase evidence or a Pricing handoff before release',
+  () =>
+    Effect.gen(function* substitutedProduct() {
+      const purchase = yield* read({ headRevision: 9 });
+      expect(purchase.reads.length).toBeGreaterThan(0);
+      expect(purchase.result).toStrictEqual({ kind: 'incomplete' });
+      expect(purchase.releases).toHaveLength(0);
+      const pricing = yield* read({ pricing: 'product' });
+      expect(pricing.prepared).toHaveLength(1);
+      expect(pricing.result).toStrictEqual({ kind: 'incomplete' });
+      expect(pricing.releases).toHaveLength(0);
+    }),
+);
+
+it.effect('matches an independent selection read and rejects a different head for an empty Product', () =>
+  Effect.gen(function* independentRoster() {
+    const emptyRef = { ...productRef, resourceId: uuid(20) };
+    const input = { expectedBasis, productRefs: [emptyRef, productRef] };
+    const { result } = yield* read({ input });
+    const priced = Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema)(
+      (yield* read({ input, pricing: 'exact' })).result,
+    );
+    if (result.kind !== 'verified') {
+      throw new Error('Expected independent roster');
+    }
+    expect(result.products.map(({ productRevision }) => productRevision)).toStrictEqual([11, 3]);
+    const pricingRequest = { ...input, amount: '2' };
+    expect(catalogSearchPricingMatchesRequest(pricingRequest, priced, result.products)).toBe(true);
+    const changed = yield* read({ emptyHeadRevision: 12, input });
+    if (changed.result.kind !== 'verified') {
+      throw new Error('Expected changed roster');
+    }
+    expect(catalogSearchPricingMatchesRequest(pricingRequest, priced, changed.result.products)).toBe(false);
   }),
 );

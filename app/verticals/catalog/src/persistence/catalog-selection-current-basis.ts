@@ -1,3 +1,4 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -11,7 +12,7 @@ import {
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
-import { isPlainPackageSelection, pricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
+import { isPlainPackageSelection } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { deriveClassification } from '../../shared/domain/category-classification.ts';
 import { catalogSelectionPurposeRequiresCategory } from '../../shared/domain/catalog-selection-purpose.ts';
 import type { SetCompositionRevision } from '../../shared/domain/set-composition.ts';

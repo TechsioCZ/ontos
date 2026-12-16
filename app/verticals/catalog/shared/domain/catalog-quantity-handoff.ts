@@ -1,4 +1,9 @@
-import { DateTime, Duration, Option, Result, Schema } from 'effect';
+import { Option, Result, Schema } from 'effect';
+import {
+  catalogQuantityPredicate,
+  matchesConvertedAmount,
+  pricingLeaseEnd,
+} from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type {
   CatalogQuantityHandoff,
   CatalogQuantityHandoffReady,
@@ -45,33 +50,6 @@ const sameRef = (left: CatalogResourceRef, right: CatalogResourceRef): boolean =
   left.resourceType === right.resourceType &&
   left.resourceId === right.resourceId &&
   left.tenantId === right.tenantId;
-
-const positiveDecimal = (value: string): { readonly coefficient: bigint; readonly scale: number } | null => {
-  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value)) {
-    return null;
-  }
-  const [whole = '', fraction = ''] = value.split('.');
-  const coefficient = BigInt(`${whole}${fraction}`);
-  return coefficient > 0n ? { coefficient, scale: fraction.length } : null;
-};
-
-const matchesConvertedAmount = (
-  quantity: Extract<QuantityNormalization, { status: 'VALID' }>,
-  content: Extract<PackageResolution, { status: 'VALID' }>,
-  revision: PackageContentRevision,
-): boolean => {
-  const count = positiveDecimal(quantity.resulting);
-  const perPackage = positiveDecimal(revision.amount);
-  const total = positiveDecimal(content.amount);
-  return (
-    count !== null &&
-    count.scale === 0 &&
-    perPackage !== null &&
-    total !== null &&
-    count.coefficient * perPackage.coefficient * 10n ** BigInt(total.scale) ===
-      total.coefficient * 10n ** BigInt(perPackage.scale)
-  );
-};
 
 const matchesPackageSubject = (
   selection: CatalogSelection,
@@ -383,7 +361,7 @@ const quantityOwnerMetadata = (input: {
     ownerRevision,
     scope: {
       kind: 'EXACT_PREDICATE',
-      predicateRef: `commerce.catalog.quantity-preparation:${selectionKey}:${input.current.purpose}:${input.quantity.requested}`,
+      predicateRef: catalogQuantityPredicate(selectionKey, input.current.purpose, input.quantity.requested),
     },
   };
   if (input.current.status === 'OBSERVED' && input.current.validUntil !== undefined) {
@@ -471,14 +449,6 @@ const buildCatalogPackageFacts = (input: {
     Object.assign(facts, { configurationKey: packageRevision.configurationKey });
   }
   return facts;
-};
-
-const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));
-
-/** Catalog leases an unscheduled Pricing meaning for five to ten minutes on a stable grid. */
-export const pricingLeaseEnd = (observedAt: string) => {
-  const step = Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAt)) / pricingLeaseStep);
-  return DateTime.formatIso(DateTime.makeUnsafe((step + 2) * pricingLeaseStep));
 };
 
 export const isPlainPackageSelection = (selection: CatalogSelection): boolean =>

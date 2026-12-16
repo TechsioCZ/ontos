@@ -5,7 +5,7 @@ import { Clock, Effect, Option, Predicate, Result, Schema } from 'effect';
 
 import { RequestSearchProjectionWorkResultSchema } from '../../../shared/actions/request-search-projection-work.ts';
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
-import type { DiscoveryBuildSourcesService } from '../owner-sources/clients.ts';
+import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
 import {
   DiscoveryLaneEvidenceKeySchema,
   DiscoveryLaneIdSchema,
@@ -28,7 +28,6 @@ import { laneUnavailable } from './build.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
 type StepInput = Parameters<RunnerSteps<never>['reconcile']>[0];
-type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 type WithLease = StepInput['withLease'];
 
 const strict = { onExcessProperty: 'error' } as const;
