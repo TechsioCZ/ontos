@@ -204,6 +204,7 @@ describe('Search capacity fixture manifest', () => {
         products: 3,
         searchableCodes: 0,
         searchableVariants: 0,
+        validUntilEpochMs: null,
         variants: 3,
       });
       for (const invalid of [
@@ -385,11 +386,18 @@ it.effect('requires a complete population, measured opens and sustained windows 
       products: 100_000,
       searchableCodes: 4000,
       searchableVariants: 1000,
+      validUntilEpochMs: null,
       variants: 500_000,
     };
-    const evidence = { catalog, failedSignOuts: 0, failedTokenRenewals: 0 };
+    const evidence = { catalog, endedAtEpochMs: 2000, failedSignOuts: 0, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
+    const bounded = { ...evidence, catalog: { ...catalog, validUntilEpochMs: 2000 } };
+    expect(judgeCapacity(complete, schedule, records, null, { ...bounded, endedAtEpochMs: 1999 }).outcome).toBe('PASS');
+    expect(judgeCapacity(complete, schedule, records, null, bounded).outcome).toBe('BLOCKED');
+    expect(judgeCapacity(complete, schedule, records, null, { ...bounded, endedAtEpochMs: 2001 }).outcome).toBe(
+      'BLOCKED',
+    );
     const changed = judgeCapacity(
       complete,
       schedule,

@@ -85,8 +85,16 @@ const missingWindowEvidence = (windows: ReturnType<typeof windowEvidence>, stop:
 const missingPopulationEvidence = (
   population: CapacityFixtureManifest['population'],
   catalog: CatalogEvidence | null,
+  endedAtEpochMs: number,
 ) => {
   const missing: string[] = [];
+  if (
+    catalog !== null &&
+    catalog.validUntilEpochMs !== null &&
+    (!Number.isSafeInteger(endedAtEpochMs) || endedAtEpochMs >= catalog.validUntilEpochMs)
+  ) {
+    missing.push('Catalog Search Source evidence valid through the final measurement and release check');
+  }
   if (population.products < 100_000 || population.variants < 500_000) {
     missing.push('100,000 Products and 500,000 Variants');
   }
@@ -119,10 +127,12 @@ export const judgeCapacity = (
   stop: CapacityStop | null,
   {
     catalog,
+    endedAtEpochMs,
     failedSignOuts,
     failedTokenRenewals,
   }: {
     readonly catalog: CatalogEvidence | null;
+    readonly endedAtEpochMs: number;
     readonly failedSignOuts: number;
     readonly failedTokenRenewals: number;
   },
@@ -138,7 +148,7 @@ export const judgeCapacity = (
   const missing = [
     ...unmeasured.map((_, index) => `Unmeasured gate ${String(index + 1)} in the private fixture`),
     ...missingWindowEvidence(windows, stop),
-    ...missingPopulationEvidence(population, catalog),
+    ...missingPopulationEvidence(population, catalog, endedAtEpochMs),
   ];
   const operations = new Map(
     questions.flatMap((question) =>

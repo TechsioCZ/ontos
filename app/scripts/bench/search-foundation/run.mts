@@ -401,8 +401,10 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   );
   const { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput } =
     value;
+  const endedAtEpochMs = yield* Clock.currentTimeMillis;
   const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop, {
     catalog: pins.catalog,
+    endedAtEpochMs,
     failedSignOuts,
     failedTokenRenewals,
   });
@@ -433,7 +435,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     {
       cpu,
       deployed,
-      endedAtEpochMs: yield* Clock.currentTimeMillis,
+      endedAtEpochMs,
       failedSignOuts,
       failedTokenRenewals,
       kind: 'ontos.search-capacity.report',
@@ -509,6 +511,10 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
     return yield* Console.log(
       `dry run: ${String(plan.attemptsPerWindow)} attempts per window, schedule ${schedule.digest}`,
     );
+  }
+  const expiry = pins.catalog?.validUntilEpochMs;
+  if (expiry !== undefined && expiry !== null && (yield* Clock.currentTimeMillis) >= expiry) {
+    return yield* new CapacityTargetError({ reason: 'Catalog Search Source evidence expired before load' });
   }
   const outcome = yield* measure(options, manifest, schedule, pins);
   if (outcome === 'BLOCKED') {

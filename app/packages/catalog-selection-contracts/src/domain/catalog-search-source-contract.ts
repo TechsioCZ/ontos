@@ -1,4 +1,4 @@
-import { Match, Option, Schema } from 'effect';
+import { Match, Option, Result, Schema } from 'effect';
 
 import {
   CATALOG_SEARCH_REF_LIMIT,
@@ -43,6 +43,48 @@ export const CATALOG_SEARCH_FRAME_BYTES = 1_048_576;
  * the same way, and a first part fits the share of one row in a frame of `CATALOG_SEARCH_REF_LIMIT` rows.
  */
 export const CATALOG_SEARCH_PART_TEXT_BYTES = 32_768;
+
+const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
+  Schema.Union([
+    Schema.Null,
+    Schema.Boolean,
+    Schema.Finite,
+    Schema.String,
+    Schema.Array(CanonicalJsonSchema),
+    Schema.Record(Schema.String, CanonicalJsonSchema),
+  ]),
+);
+const CanonicalJsonRecordSchema = Schema.Record(Schema.String, CanonicalJsonSchema);
+const encodeCanonical = Schema.encodeResult(Schema.fromJsonString(CanonicalJsonSchema));
+const compareText = (left: string, right: string) => (left < right ? -1 : Number(left > right));
+
+/** Sorted object keys at every depth, so the text depends on the value only. */
+const canonicalJson = (value: Schema.Json): Schema.Json => {
+  if (Array.isArray(value)) {
+    return value.map(canonicalJson);
+  }
+  if (Schema.is(CanonicalJsonRecordSchema)(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .toSorted(([left], [right]) => compareText(left, right))
+        .map(([key, child]) => [key, canonicalJson(child)]),
+    );
+  }
+  return value;
+};
+
+/** Catalog v1 uses the same canonical text for source frames, family vectors and the document digest. */
+export const catalogSearchSourceCanonicalText = (value: Schema.Json) => encodeCanonical(canonicalJson(value));
+export const catalogSearchSourceDigestInput = (domain: 'document' | `family:${string}`, value: Schema.Json) =>
+  catalogSearchSourceCanonicalText(value).pipe(Result.map((text) => `catalog-search-source:v1:${domain}\n${text}`));
+
+/** SHA-256 covers the entire candidate, substituting zeros for the digest itself. */
+export const CATALOG_SEARCH_PENDING_DIGEST = '0'.repeat(64);
+const encodeCandidate = Schema.encodeResult(Schema.toCodecJson(CatalogSearchCandidateSchema));
+export const catalogSearchDocumentDigestInput = (candidate: CatalogSearchCandidate) =>
+  encodeCandidate({ ...candidate, docDigest: CATALOG_SEARCH_PENDING_DIGEST }).pipe(
+    Result.flatMap((encoded) => catalogSearchSourceDigestInput('document', encoded)),
+  );
 
 export const catalogSearchDistinctTenantRefs = (refs: readonly CatalogSearchProductRef[]): boolean =>
   refs.every((ref) => ref.tenantId === refs[0]?.tenantId) &&

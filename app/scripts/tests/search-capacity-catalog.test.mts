@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
+
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { CatalogSearchCandidateSchema } from '../../packages/catalog-selection-contracts/src/domain/catalog-search-facts.ts';
+import { catalogSearchDocumentDigestInput } from '../../packages/catalog-selection-contracts/src/domain/catalog-search-source-contract.ts';
 import {
   catalogEvidence,
   decodeCapacityFixtureManifest,
@@ -115,12 +119,20 @@ const manifest = Effect.gen(function* fixture() {
     }),
   );
 });
-const read = (searchCandidate: Schema.Json, owner = product) =>
+const digestFor = (source: Readonly<Record<string, Schema.Json>>) =>
+  Schema.decodeUnknownEffect(CatalogSearchCandidateSchema)(source).pipe(
+    Effect.flatMap((row) => Effect.fromResult(catalogSearchDocumentDigestInput(row))),
+    Effect.map((input) => createHash('sha256').update(input).digest('hex')),
+  );
+const readRaw = (searchCandidate: Schema.Json, owner = product) =>
   manifest.pipe(
     Effect.flatMap((fixture) =>
       catalogEvidence(JSON.stringify({ products: [owner], searchCandidate, tenantId }), fixture),
     ),
   );
+
+const read = (source: Readonly<Record<string, Schema.Json>>, owner = product) =>
+  digestFor(source).pipe(Effect.flatMap((docDigest) => readRaw({ ...source, docDigest }, owner)));
 
 describe('capacity Catalog owner evidence', () => {
   it.effect('counts the full 1,000-member, 4,000-code source row without publishing its contents', () =>
@@ -149,6 +161,7 @@ describe('capacity Catalog owner evidence', () => {
         products: 1,
         searchableCodes: 4000,
         searchableVariants: 1000,
+        validUntilEpochMs: null,
         variants: 1000,
       });
     }),
@@ -156,6 +169,19 @@ describe('capacity Catalog owner evidence', () => {
   it.effect('counts current lookups but not MATCH-only codes or historical lookups with hidden targets', () =>
     Effect.gen(function* counts() {
       expect(yield* read(candidate)).toMatchObject({ searchableCodes: 2, searchableVariants: 2 });
+    }),
+  );
+  it.effect('binds the expiry and every unprobed grant to the owner document digest', () =>
+    Effect.gen(function* alteredCandidate() {
+      const bounded = { ...candidate, validUntil: { at: '2027-01-01T00:00:00.123Z', kind: 'BOUNDED' } };
+      expect((yield* read(bounded)).validUntilEpochMs).toBe(1_798_761_600_123);
+      const docDigest = yield* digestFor(bounded);
+      const codes = anchor.codes.map((code) => ({ ...code, uses: ['LOOKUP', 'MATCH'] }));
+      const altered = { ...bounded, variants: [{ ...anchor, codes }, hidden] };
+      expect((yield* read(altered)).searchableCodes).toBe(3);
+      for (const forged of [{ ...altered, docDigest }, { ...candidate, docDigest }, candidate]) {
+        expect(Schema.isSchemaError(yield* Effect.flip(readRaw(forged)))).toBe(true);
+      }
     }),
   );
   it.effect('rejects revision, tenant, membership, SKU, locale and strict source shape drift', () =>

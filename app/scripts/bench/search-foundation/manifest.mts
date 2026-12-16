@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { Effect, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Result, Schema } from 'effect';
 
 import { OntosSearchRequestSchema, ResourceRefSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
 import {
@@ -11,6 +11,7 @@ import type {
   CatalogSearchCandidate,
   CatalogSearchRecordedMember,
 } from '../../../packages/catalog-selection-contracts/src/domain/catalog-search-facts.ts';
+import { catalogSearchDocumentDigestInput } from '../../../packages/catalog-selection-contracts/src/domain/catalog-search-source-contract.ts';
 import { ProductRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/product.ts';
 import { VariantRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/variant.ts';
 import {
@@ -367,6 +368,10 @@ const candidateMatchesReadback = (
   products: typeof catalogReadback.Type.products,
   questions: readonly CapacityQuestion[],
 ) => {
+  const input = catalogSearchDocumentDigestInput(candidate);
+  if (Result.isFailure(input) || createHash('sha256').update(input.success).digest('hex') !== candidate.docDigest) {
+    return false;
+  }
   const productId = candidate.productRef.resourceId;
   const product = products.find(({ productRef }) => productRef.resourceId.toLowerCase() === productId);
   if (
@@ -428,7 +433,7 @@ const searchableCodeCount = (member: CatalogSearchRecordedMember) => {
   }).length;
 };
 
-/** Pin only counts and a digest. The owner readback is private and never enters a capacity report. */
+/** Pin only counts, the validity deadline and a digest. The owner readback is private and never enters a capacity report. */
 export const catalogEvidence = (json: string, manifest: Pick<CapacityFixtureManifest, 'questions' | 'storefront'>) => {
   const check = Schema.makeFilter(({ products, searchCandidate, tenantId }: typeof catalogReadback.Type) => {
     if (tenantId !== manifest.storefront.tenantId) {
@@ -464,7 +469,7 @@ export const catalogEvidence = (json: string, manifest: Pick<CapacityFixtureMani
       }
     }
     if (searchCandidate !== undefined && !candidateMatchesReadback(searchCandidate, products, manifest.questions)) {
-      return 'Catalog candidate does not match the owner revisions and measured code probes';
+      return 'Catalog candidate does not match its document digest, owner revisions or measured code probes';
     }
     return true;
   });
@@ -486,6 +491,10 @@ export const catalogEvidence = (json: string, manifest: Pick<CapacityFixtureMani
         searchableCodes:
           searchCandidate?.variants.reduce((total, member) => total + searchableCodeCount(member), 0) ?? 0,
         searchableVariants: searchCandidate?.variants.length ?? 0,
+        validUntilEpochMs:
+          searchCandidate?.validUntil.kind === 'BOUNDED'
+            ? DateTime.toEpochMillis(DateTime.makeUnsafe(searchCandidate.validUntil.at))
+            : null,
         variants,
       };
     }),
