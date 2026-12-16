@@ -17,6 +17,7 @@ export type JsonBody = Readonly<Record<string, JsonValue>>;
 export interface Exchange {
   readonly body: string;
   readonly elapsedMs: number;
+  readonly headerWaitMs?: number | null;
   /** The HTTP status, or null when no answer arrived (transport failure). */
   readonly status: number | null;
 }
@@ -28,17 +29,22 @@ export const exchange = (
 ): Effect.Effect<Exchange> =>
   Effect.gen(function* timedExchange() {
     const started = yield* Clock.monotonicTimeNanos;
+    let headerWaitMs: number | null = null;
     const answered = yield* Effect.result(
-      client
-        .execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store')))
-        .pipe(
-          Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, status: response.status })))),
+      client.execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store'))).pipe(
+        Effect.flatMap((response) =>
+          Effect.gen(function* readBody() {
+            headerWaitMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+            const body = yield* response.text;
+            return { body, status: response.status };
+          }),
         ),
+      ),
     );
     const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
     return Result.match(answered, {
-      onFailure: (): Exchange => ({ body: '', elapsedMs, status: null }),
-      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, status }),
+      onFailure: (): Exchange => ({ body: '', elapsedMs, headerWaitMs, status: null }),
+      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, headerWaitMs, status }),
     });
   });
 

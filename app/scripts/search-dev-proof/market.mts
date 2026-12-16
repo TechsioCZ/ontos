@@ -52,12 +52,13 @@ export const validCreation = (receipt: MarketReceipt & { readonly created: boole
   receipt.marketRef.tenantId === tenantId &&
   receipt.definitionRevisionRef.tenantId === tenantId;
 
-export const validSuspension = (
+export const validTransition = (
+  expected: 'RETIRED' | 'SUSPENDED',
   receipt: MarketReceipt & { readonly changed: boolean; readonly lifecycle: string },
   created: MarketReceipt,
 ) =>
   receipt.changed &&
-  receipt.lifecycle === 'SUSPENDED' &&
+  receipt.lifecycle === expected &&
   receipt.revision === created.revision + 1 &&
   receipt.marketRef.resourceId === created.marketRef.resourceId &&
   receipt.marketRef.tenantId === created.marketRef.tenantId &&
@@ -102,60 +103,35 @@ const createActiveMarket = (input: RetiringMarketInput, suspension: boolean) =>
         step,
       }).pipe(
         Effect.filterOrFail(
-          (result) => !suspension || validCreation(result, input.session.tenantId, marketId),
+          (result) => validCreation(result, input.session.tenantId, marketId),
           () => stepFailed(PHASE, step, 'new run Market at revision 1', 'unexpected creation receipt'),
         ),
       ),
-      (result) =>
-        suspension
-          ? {
-              created: result.created,
-              definitionId: result.definitionRevisionRef.resourceId,
-              resourceId: result.marketRef.resourceId,
-              revision: result.revision,
-            }
-          : { resourceId: result.marketRef.resourceId },
+      (result) => ({
+        created: result.created,
+        definitionId: result.definitionRevisionRef.resourceId,
+        resourceId: result.marketRef.resourceId,
+        revision: result.revision,
+      }),
     );
     return { context, created, marker, now };
   });
 
-/** Creates the run's Market and schedules its retirement for tomorrow; none when an owner refused either step. */
-export const seedRetiringMarket = (input: RetiringMarketInput) =>
-  Effect.gen(function* retiringMarket() {
-    const { context, created, marker, now } = yield* createActiveMarket(input, false);
-    if (Option.isNone(created)) {
-      return Option.none<RetiringMarket>();
-    }
-    const retiresAt = DateTime.add(now, { days: 1 });
-    const retired = yield* ownerStep(
-      PHASE,
-      `schedule retirement of market "${marker}" for ${DateTime.formatIso(retiresAt)}`,
-      governedAction({
-        audience: MARKET_CATALOG,
-        candidate: {
-          effectiveAt: DateTime.formatIso(retiresAt),
-          expectedCurrentDefinitionRevisionRef: created.value.definitionRevisionRef,
-          expectedRevision: created.value.revision,
-          marketRef: created.value.marketRef,
-          reason: `${OWNER_ACTOR}: retire tomorrow`,
-        },
-        execute: executeRetireMarketWithAuthorization,
-        idempotencyKey: idempotencyKey(context, 'market retirement'),
-        phase: PHASE,
-        schema: RetireMarketPayloadSchema,
-        session: input.session,
-        step: 'market retirement',
-      }),
-      () => ({ resourceId: created.value.marketRef.resourceId, retiresAt: DateTime.formatIso(retiresAt) }),
-    );
-    if (Option.isNone(retired)) {
-      return Option.none<RetiringMarket>();
-    }
-    return Option.some<RetiringMarket>({ marker, resourceId: created.value.marketRef.resourceId, retiresAt });
-  });
+export const currentMarketOnPage = (
+  markets: readonly { readonly lifecycle: string; readonly marketId: string }[],
+  resourceId: string,
+) => {
+  const market = markets.find((row) => row.marketId === resourceId);
+  if (market === undefined) {
+    return { status: 'absent' } as const;
+  }
+  if (market.lifecycle !== 'ACTIVE') {
+    return { status: 'inactive' } as const;
+  }
+  return { market, status: 'active' } as const;
+};
 
-const activeToday = Effect.fnUntraced(function* activeToday(session: StaffSession, resourceId: string) {
-  const step = 'read current Market after scheduled suspension';
+const activeToday = Effect.fnUntraced(function* activeToday(session: StaffSession, resourceId: string, step: string) {
   const failure = () => stepFailed(PHASE, step, 'ACTIVE Market today', 'current lifecycle unavailable or not active');
   let afterMarketId: ListMarketsRequest['afterMarketId'];
   for (;;) {
@@ -166,12 +142,12 @@ const activeToday = Effect.fnUntraced(function* activeToday(session: StaffSessio
       crypto.randomUUID(),
       { baseUrl: context.baseUrl, compositionRevision: context.compositionRevision },
     ).pipe(Effect.mapError(failure));
-    const market = page.markets.find((row) => row.marketId === resourceId);
-    if (market?.lifecycle === 'ACTIVE') {
-      return market;
+    const market = currentMarketOnPage(page.markets, resourceId);
+    if (market.status === 'active') {
+      return market.market;
     }
     if (
-      market !== undefined ||
+      market.status === 'inactive' ||
       page.nextAfterMarketId === undefined ||
       page.nextAfterMarketId >= resourceId ||
       (afterMarketId !== undefined && page.nextAfterMarketId <= afterMarketId)
@@ -181,6 +157,70 @@ const activeToday = Effect.fnUntraced(function* activeToday(session: StaffSessio
     afterMarketId = page.nextAfterMarketId;
   }
 });
+
+const confirmActive = (session: StaffSession, resourceId: string, change: 'retirement' | 'suspension') => {
+  const step = `Market remains active before scheduled ${change}`;
+  return ownerStep(PHASE, step, activeToday(session, resourceId, step), (market) => ({
+    lifecycle: market.lifecycle,
+    resourceId: market.marketId,
+  }));
+};
+
+/** Creates the run's Market and schedules its retirement for tomorrow; none when an owner refused either step. */
+export const seedRetiringMarket = (input: RetiringMarketInput) =>
+  Effect.gen(function* retiringMarket() {
+    const { context, created, marker, now } = yield* createActiveMarket(input, false);
+    if (Option.isNone(created)) {
+      return Option.none<RetiringMarket>();
+    }
+    const retiresAt = DateTime.add(now, { days: 1 });
+    const current = created.value;
+    const step = 'market retirement';
+    const retired = yield* ownerStep(
+      PHASE,
+      `schedule retirement of market "${marker}" for ${DateTime.formatIso(retiresAt)}`,
+      governedAction({
+        audience: MARKET_CATALOG,
+        candidate: {
+          effectiveAt: DateTime.formatIso(retiresAt),
+          expectedCurrentDefinitionRevisionRef: current.definitionRevisionRef,
+          expectedRevision: current.revision,
+          marketRef: current.marketRef,
+          reason: `${OWNER_ACTOR}: retire tomorrow`,
+        },
+        execute: executeRetireMarketWithAuthorization,
+        idempotencyKey: idempotencyKey(context, step),
+        phase: PHASE,
+        schema: RetireMarketPayloadSchema,
+        session: input.session,
+        step,
+      }).pipe(
+        Effect.filterOrFail(
+          (result) => validTransition('RETIRED', result, current),
+          () =>
+            stepFailed(
+              PHASE,
+              step,
+              'same Market and definition, RETIRED at revision 2',
+              'unexpected retirement receipt',
+            ),
+        ),
+      ),
+      (result) => ({
+        changed: result.changed,
+        definitionId: result.definitionRevisionRef.resourceId,
+        lifecycle: result.lifecycle,
+        resourceId: result.marketRef.resourceId,
+        retiresAt: DateTime.formatIso(retiresAt),
+        revision: result.revision,
+      }),
+    );
+    if (Option.isNone(retired)) {
+      return Option.none<RetiringMarket>();
+    }
+    const active = yield* confirmActive(input.session, retired.value.marketRef.resourceId, 'retirement');
+    return active.pipe(Option.map((market): RetiringMarket => ({ marker, resourceId: market.marketId, retiresAt })));
+  });
 
 export const seedSuspendingMarket = (input: RetiringMarketInput) =>
   Effect.gen(function* suspendingMarket() {
@@ -212,7 +252,7 @@ export const seedSuspendingMarket = (input: RetiringMarketInput) =>
         step,
       }).pipe(
         Effect.filterOrFail(
-          (result) => validSuspension(result, current),
+          (result) => validTransition('SUSPENDED', result, current),
           () =>
             stepFailed(
               PHASE,
@@ -231,13 +271,9 @@ export const seedSuspendingMarket = (input: RetiringMarketInput) =>
         revision: result.revision,
       }),
     );
-    if (Option.isSome(suspended)) {
-      yield* ownerStep(
-        PHASE,
-        'Market remains active before scheduled suspension',
-        activeToday(input.session, current.marketRef.resourceId),
-        (market) => ({ lifecycle: market.lifecycle, resourceId: market.marketId }),
-      );
+    if (Option.isNone(suspended)) {
+      return Option.none<{ marker: string; resourceId: string; suspendsAt: DateTime.Utc }>();
     }
-    return suspended.pipe(Option.map((result) => ({ marker, resourceId: result.marketRef.resourceId, suspendsAt })));
+    const active = yield* confirmActive(input.session, suspended.value.marketRef.resourceId, 'suspension');
+    return active.pipe(Option.map((market) => ({ marker, resourceId: market.marketId, suspendsAt })));
   });

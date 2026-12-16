@@ -62,6 +62,8 @@ export const ProofTimingSchema = Schema.Struct({
   samples: Schema.Int,
   /** Zero-based index of the earliest maximum in request order. */
   slowestIndex: Schema.optionalKey(Schema.Int),
+  /** Phases of that same request, omitted if it never returned headers. */
+  slowestPhases: Schema.optionalKey(Schema.Struct({ bodyReadMs: Schema.Number, headerWaitMs: Schema.Number })),
   subsequentMaxMs: Schema.optionalKey(Schema.Number),
   /** HTTP status → how many samples answered it (`transport` when no answer arrived). */
   statuses: Schema.Record(Schema.String, Schema.Int),

@@ -33,10 +33,9 @@ export const percentile = (sorted: Arr.NonEmptyReadonlyArray<number>, fraction: 
   return Arr.getUnsafe(sorted, index);
 };
 
-export const summarizeTiming = (
-  kind: TimingKind,
-  samples: readonly { readonly elapsedMs: number; readonly ok: boolean; readonly status: number | null }[],
-): ProofTiming => {
+type TimingSample = Pick<Exchange, 'elapsedMs' | 'headerWaitMs' | 'status'> & { readonly ok: boolean };
+
+export const summarizeTiming = (kind: TimingKind, samples: readonly TimingSample[]): ProofTiming => {
   const sorted = samples.map(({ elapsedMs }) => elapsedMs).toSorted((left, right) => left - right);
   const statusKeys = samples.map(({ status }) => (status === null ? 'transport' : String(status)));
   const statuses = Object.fromEntries(
@@ -63,16 +62,20 @@ export const summarizeTiming = (
       subsequentMaxMs = elapsedMs;
     }
   }
+  const slowestIndex = samples.findIndex(({ elapsedMs }) => elapsedMs === maxMs);
+  const headerWaitMs = Arr.getUnsafe(samples, slowestIndex).headerWaitMs ?? null;
   const result: ProofTiming = {
     ...counts,
     firstMs: first.elapsedMs,
     maxMs,
     p50Ms: percentile(sorted, 0.5),
     p95Ms: percentile(sorted, 0.95),
-    slowestIndex: samples.findIndex(({ elapsedMs }) => elapsedMs === maxMs),
+    slowestIndex,
     verdict: errors === 0 && maxMs <= budgetMs ? 'PASS' : 'FAIL',
   };
-  return subsequentMaxMs === undefined ? result : { ...result, subsequentMaxMs };
+  const measured =
+    headerWaitMs === null ? result : { ...result, slowestPhases: { bodyReadMs: maxMs - headerWaitMs, headerWaitMs } };
+  return subsequentMaxMs === undefined ? measured : { ...measured, subsequentMaxMs };
 };
 
 export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
@@ -82,7 +85,12 @@ export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
 ) {
   const attempts = yield* Stream.fromEffectRepeat(
     send.pipe(
-      Effect.map(({ answer, ok }) => ({ elapsedMs: answer.elapsedMs, ok, status: answer.status })),
+      Effect.map(({ answer, ok }) => ({
+        elapsedMs: answer.elapsedMs,
+        headerWaitMs: answer.headerWaitMs ?? null,
+        ok,
+        status: answer.status,
+      })),
       Effect.result,
     ),
   ).pipe(Stream.take(samples), Stream.takeUntil(Result.isFailure), Stream.runCollect);

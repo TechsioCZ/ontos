@@ -93,13 +93,14 @@ it.effect('keeps the distinguishing ordinal in DEV suggestions before and after 
 );
 
 const listingKind = 'storefront.listing';
+const fullKind = 'storefront.full';
 
 it.effect('counts each sample once, retaining transport times and rejecting schema-valid non-200s', () =>
   Effect.gen(function* samples() {
     const statuses = [200, null, 201, 200];
     let calls = 0;
     yield* timeKind(
-      'storefront.full',
+      fullKind,
       statuses.length,
       Effect.sync(() => {
         const status = statuses[calls] ?? null;
@@ -111,6 +112,7 @@ it.effect('counts each sample once, retaining transport times and rejecting sche
       }),
     );
     expect(calls).toBe(4);
+    expect((yield* (yield* ProofRecorder).timings)[0]?.slowestPhases).toBeUndefined();
     expect(yield* (yield* ProofRecorder).timings).toMatchObject([
       {
         errors: 2,
@@ -129,11 +131,38 @@ it.effect('counts each sample once, retaining transport times and rejecting sche
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+it.effect('attributes both phases to the first slowest exchange, not the longest wait or read', () =>
+  Effect.gen(function* slowestExchange() {
+    const phases = [
+      { elapsedMs: 99, headerWaitMs: 98 },
+      { elapsedMs: 100, headerWaitMs: 60 },
+      { elapsedMs: 100, headerWaitMs: 1 },
+    ];
+    let calls = 0;
+    yield* timeKind(
+      fullKind,
+      20,
+      Effect.sync(() => {
+        const phase = phases[calls] ?? { elapsedMs: 10, headerWaitMs: 5 };
+        calls += 1;
+        return storefrontSample('full', productId)({ ...encoded(fullPage([item])), ...phase });
+      }),
+    );
+    expect(calls).toBe(20);
+    expect(yield* (yield* ProofRecorder).timings).toMatchObject([
+      {
+        slowestIndex: 1,
+        slowestPhases: { bodyReadMs: 40, headerWaitMs: 60 },
+      },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('retains actual timings without inventing search samples when credential renewal fails', () =>
   Effect.gen(function* partialTiming() {
     const attempts = yield* Ref.make(0);
     yield* timeKind(
-      'storefront.full',
+      fullKind,
       5,
       Ref.updateAndGet(attempts, (n) => n + 1).pipe(
         Effect.flatMap((attempt) =>
