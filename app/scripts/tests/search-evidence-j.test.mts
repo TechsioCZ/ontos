@@ -18,6 +18,7 @@ import {
 
 type Entry = (typeof acceptanceInventoryJ)[number];
 
+const coreIntegration = 'core-search-integration';
 const ownerSetScenario = 'J9-OWNER-SET';
 const recoveryScenario = 'J9-RECOVERY';
 const modePolicyScenario = 'J2-MODE-POLICY';
@@ -231,27 +232,48 @@ const verifyDocumentCases = (consumer: string, scenarios: typeof acceptanceScena
   verifyPdfEvidence(consumer, scenarios, partial?.blocker?.dependencyOwner);
 };
 
+const formatLoci = new Map([
+  ['csv', 'CSV cell by record and column'],
+  ['html', 'visible HTML text by element reference and UTF-16 source span'],
+  ['txt', 'UTF-16 text span'],
+]);
+
 const verifyDeterministicFormat = (
   consumer: string,
   format: string,
   row: (typeof acceptanceScenariosJ)[number] | undefined,
 ) => {
+  if (row === undefined) {
+    throw new Error(`Missing ${consumer} ${format} scenario`);
+  }
+  const locus = formatLoci.get(format);
+  expect(row.entry.expectedRef).toContain(locus);
   if (consumer === 'core') {
-    expect(row?.blocker).toBeUndefined();
-    expect(row?.proof).toEqual({ files: ['search-representations.test.ts'], suiteId: 'core-search-unit' });
+    expect(row.blocker).toBeUndefined();
+    expect(row.entry.boundary).toBe('UNIT_REFERENCE');
+    expect(row.entry.expectedRef).toMatch(/governed .* fixture bytes.*publish and read READY text/u);
+    if (format === 'html') {
+      expect(row.entry.expectedRef).toMatch(/host.*tokenizer/iu);
+    }
+    expect(row.proof).toEqual({
+      files: ['search-representations.test.ts', 'search-representation-processing.test.ts'],
+      suiteId: 'core-search-unit',
+    });
   } else {
-    expect(row?.blocker).toMatchObject({
+    expect(row.blocker).toMatchObject({
       dependencyIssue: 1818,
       dependencyOwner: consumer === 'commerce' ? 'Commerce / D23 Content source owner' : 'OntOS document source owner',
     });
-    expect(row?.blocker?.unblocksWhen).toContain(
+    expect(row.blocker?.unblocksWhen).toContain(
       'authorized owner connector serve current permitted bytes and revision',
     );
-    expect(row?.blocker?.unblocksWhen).toContain('publish the deterministically extracted representation');
-    expect(row?.blocker?.unblocksWhen).toContain(
-      `verify the source and ${format === 'txt' ? 'text locus' : 'CSV cell locus'} with a scoped native read`,
-    );
-    expect(row?.proof).toEqual({ files: [] });
+    expect(row.blocker?.unblocksWhen).toContain('publish the deterministically extracted representation');
+    expect(row.entry.boundary).toBe('NATIVE_COMPOSITION');
+    if (format === 'html') {
+      expect(row.blocker?.unblocksWhen).toMatch(/host.*tokenizer/iu);
+    }
+    expect(row.blocker?.unblocksWhen).toContain(`verify the source and ${locus} with a scoped native read`);
+    expect(row.proof).toEqual({ files: [] });
   }
 };
 
@@ -344,7 +366,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v7');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v8');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -494,6 +516,29 @@ describe('Branch J acceptance inventory', () => {
     }
   });
 
+  it.each([
+    ['J4-04', 'core-media-acceptance-pg.test.ts', 'in-memory object storage'],
+    ['J5-06', 'search-representation-lifecycle.test.ts', 'fixture owner decisions'],
+  ] as const)('limits %s PostgreSQL evidence to the Core fixture', (scenarioId, file, scope) => {
+    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === scenarioId);
+    expect(rows.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
+    for (const { blocker, entry, proof } of rows) {
+      if (entry.consumer === 'core') {
+        expect(entry.boundary).toBe('POSTGRESQL');
+        expect(entry.expectedRef).toContain(scope);
+        expect(proof).toEqual({ files: [file], suiteId: coreIntegration });
+        expect(blocker).toBeUndefined();
+      } else {
+        expect(entry.boundary).toBe('NATIVE_COMPOSITION');
+        expect(proof).toEqual({ files: [] });
+        if (scenarioId === 'J5-06') {
+          expect(blocker?.dependencyIssue).toBe(1818);
+          expect(blocker?.unblocksWhen).toContain('current authorized owner inventory');
+        }
+      }
+    }
+  });
+
   it('distinguishes the Core predicate control from native Current settlement', () => {
     const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J6-04');
     for (const { blocker, entry } of rows) {
@@ -542,7 +587,7 @@ describe('Branch J acceptance inventory', () => {
         expect(entry.boundary).toBe('POSTGRESQL');
         expect(proof).toEqual({
           files: ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts'],
-          suiteId: 'core-search-integration',
+          suiteId: coreIntegration,
         });
         expect(entry.expectedRef).toBe(
           'Measure time from invalidation to the first verified read. Record latency for first and repeated reads. Verify recovery never restores forbidden sources.',
@@ -605,7 +650,7 @@ describe('Branch J acceptance inventory', () => {
     for (const { blocker, entry, proof } of rows) {
       if (entry.consumer === 'core') {
         expect(entry.boundary).toBe('POSTGRESQL');
-        expect(proof).toEqual({ files: ['search-generations.test.ts'], suiteId: 'core-search-integration' });
+        expect(proof).toEqual({ files: ['search-generations.test.ts'], suiteId: coreIntegration });
         expect(blocker).toBeUndefined();
       } else {
         expect(proof).toEqual({ files: [] });
@@ -631,7 +676,7 @@ describe('Branch J acceptance inventory', () => {
       for (const [format, profile] of Object.entries(referenceFormats)) {
         const row = formats.find(({ entry }) => entry.routeOrOperation === profile);
         expect(row?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-${format}`);
-        if (['txt', 'csv'].includes(format)) {
+        if (formatLoci.has(format)) {
           verifyDeterministicFormat(consumer, format, row);
         } else if (['jpeg', 'png', 'webp', 'pdf-scan'].includes(format)) {
           expect(row?.blocker?.dependencyOwner).toMatch(/approved provider/u);

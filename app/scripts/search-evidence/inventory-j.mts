@@ -81,6 +81,8 @@ type IssueCases = readonly [issue: number, cases: readonly Case[]];
 const clarificationScenario = 'J1-04';
 const unsupportedScenario = 'J1-05';
 const annCompletenessScenario = 'J2-07';
+const immutableAssetScenario = 'J4-04';
+const rebuildScenario = 'J5-06';
 const replayScenario = 'J5-03';
 const settlementScenario = 'J6-04';
 const inferenceScenario = 'J8-02';
@@ -197,7 +199,11 @@ const gold: readonly IssueCases[] = [
         'An eligible verified derivative is usable with current owner authority without individual review.',
       ],
       ['J4-03', 'pdf-scan', 'An OCR error is never promoted to an authoritative accounting fact.', ocr],
-      ['J4-04', lifecycleOperation, 'New bytes create a new Media Asset rather than overwriting the original.'],
+      [
+        immutableAssetScenario,
+        lifecycleOperation,
+        'New bytes create a new Media Asset rather than overwriting the original.',
+      ],
       [
         'J4-05',
         hybridOperation,
@@ -224,7 +230,7 @@ const gold: readonly IssueCases[] = [
       [replayScenario, lifecycleOperation, 'Replayed source revision does not create duplicate effects.'],
       ['J5-04', lifecycleOperation, 'An owner change during inventory survives replacement with verified coverage.'],
       [lateExtractionScenario, lifecycleOperation, 'Revocation fences a late extraction completion.'],
-      ['J5-06', lifecycleOperation, 'Rebuild uses only currently eligible owner sources.'],
+      [rebuildScenario, lifecycleOperation, 'Rebuild uses only currently eligible owner sources.'],
       ['J5-07', lifecycleOperation, 'Search suppression neither deletes a held original nor grants access.'],
     ],
   ],
@@ -380,8 +386,16 @@ const parser = (format: string): AcceptanceBlocker => ({
 });
 
 const formatScenario = 'J5-FORMAT';
-const txtOperation = 'txt';
-const csvOperation = 'csv';
+const processingProofFile = 'search-representation-processing.test.ts';
+const deterministicFormats = [
+  ['txt', 'TXT', 'UTF-16 text span'],
+  ['csv', 'CSV', 'CSV cell by record and column'],
+  ['html', 'HTML', 'visible HTML text by element reference and UTF-16 source span'],
+] as const;
+
+const formatProof = new Map<EvaluationOperation, readonly string[]>(
+  deterministicFormats.map(([operation]) => [operation, [representationsProofFile, processingProofFile]] as const),
+);
 
 const formatCases = [
   ['jpeg', 'JPEG', ocr],
@@ -392,20 +406,52 @@ const formatCases = [
   ['docx', 'DOCX', parser('DOCX')],
   ['xlsx', 'XLSX', parser('XLSX')],
   ['pptx', 'PPTX', parser('PPTX')],
-  [txtOperation, 'TXT'],
-  [csvOperation, 'CSV'],
   ['odt', 'ODT', parser('ODT')],
-  ['html', 'HTML', parser('HTML')],
 ] as const;
 
-const formats: readonly Case[] = formatCases.map(([operation, format, blocker]) => [
-  formatScenario,
-  operation,
-  `Produce a searchable representation with verified source evidence for ${format}.`,
-  blocker,
-]);
+const formats = (consumer: string): readonly Case[] => [
+  ...deterministicFormats.map(([operation, format, locus]): Case => {
+    const tokenizer = operation === 'html' ? ' with the host supplying the HTML tokenizer' : '';
+    if (consumer === coreConsumer) {
+      return [
+        formatScenario,
+        operation,
+        `Core unit reference only: process governed ${format} fixture bytes${tokenizer}, publish and read READY text, and verify the ${locus}. This fixture does not establish native source authority.`,
+      ];
+    }
+    return [
+      formatScenario,
+      operation,
+      `Verify the current permitted ${format} source and ${locus} through a scoped native read.`,
+      nativeDocumentSource(
+        consumer,
+        `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation${tokenizer}, and verify the source and ${locus} with a scoped native read.`,
+      ),
+    ];
+  }),
+  ...formatCases.map(([operation, format, blocker]): Case => [
+    formatScenario,
+    operation,
+    `Produce a searchable representation with verified source evidence for ${format}.`,
+    blocker,
+  ]),
+];
+
+const formatCasesByConsumer = {
+  [commerceConsumer]: formats(commerceConsumer),
+  [coreConsumer]: formats(coreConsumer),
+  [ontosConsumer]: formats(ontosConsumer),
+};
 
 const coreReferenceAssertions = new Map([
+  [
+    immutableAssetScenario,
+    'Core Media PostgreSQL with in-memory object storage: a sealed asset rejects changed bytes. A new upload retains both payloads and the original business link.',
+  ],
+  [
+    rebuildScenario,
+    'Core PostgreSQL with fixture owner decisions: rebuild a still-eligible source in a new generation without reading or releasing the revoked source.',
+  ],
   [
     replayScenario,
     'Replaying a READY TXT revision in the same generation neither reads nor publishes it again. A new generation processes it once.',
@@ -477,6 +523,8 @@ interface Scenario {
 }
 
 const coreSqlProof = new Map<string, readonly string[]>([
+  [immutableAssetScenario, ['core-media-acceptance-pg.test.ts']],
+  [rebuildScenario, ['search-representation-lifecycle.test.ts']],
   [ownerSetScenario, ['search-generations.test.ts']],
   [recoveryScenario, ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts']],
 ]);
@@ -491,23 +539,7 @@ const evidenceBoundary = (consumer: string, scenarioId: string): SearchEvidenceB
   return consumer === coreConsumer ? unitBoundary : nativeBoundary;
 };
 
-const caseBlocker = (
-  consumer: string,
-  scenarioId: string,
-  operation: EvaluationOperation,
-  blocker: AcceptanceBlocker | undefined,
-) => {
-  if (
-    consumer !== coreConsumer &&
-    scenarioId === formatScenario &&
-    (operation === txtOperation || operation === csvOperation)
-  ) {
-    const locus = operation === txtOperation ? 'text locus' : 'CSV cell locus';
-    return nativeDocumentSource(
-      consumer,
-      `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation, and verify the source and ${locus} with a scoped native read.`,
-    );
-  }
+const caseBlocker = (consumer: string, scenarioId: string, blocker: AcceptanceBlocker | undefined) => {
   if (consumer !== coreConsumer && scenarioId === settlementScenario) {
     return {
       dependencyIssue: 1820,
@@ -521,6 +553,12 @@ const caseBlocker = (
   }
   if (scenarioId === 'J3-03' && consumer === commerceConsumer) {
     return listingMetric;
+  }
+  if (consumer !== coreConsumer && scenarioId === rebuildScenario) {
+    return nativeDocumentSource(
+      consumer,
+      'Rebuild from the current authorized owner inventory and verify that a revoked source is absent from the native read.',
+    );
   }
   if (consumer !== coreConsumer && scenarioId === 'J5-02') {
     return nativeDocumentSource(
@@ -556,7 +594,7 @@ const coreProof = new Map<string, readonly string[]>([
   // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
   ['J1-02', [planningFile, retrievalFile]],
   ...['J2-MODE-POLICY', 'J3-02', 'J3-05', settlementScenario].map((id) => [id, [retrievalFile]] as const),
-  [replayScenario, ['search-representation-processing.test.ts']],
+  [replayScenario, [processingProofFile]],
   [lateExtractionScenario, [representationsProofFile]],
   ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J7-07', 'J9-04'].map(
     (id) => [id, ['search-coverage.test.ts']] as const,
@@ -574,10 +612,7 @@ const scenarioProof = (consumer: string, scenarioId: string, operation: Evaluati
   if (sqlFiles !== undefined) {
     return { files: sqlFiles, suiteId: coreSqlSuite };
   }
-  const files =
-    scenarioId === formatScenario && (operation === txtOperation || operation === csvOperation)
-      ? [representationsProofFile]
-      : coreProof.get(scenarioId);
+  const files = scenarioId === formatScenario ? formatProof.get(operation) : coreProof.get(scenarioId);
   return files === undefined ? { files: [] } : { files, suiteId: coreUnitSuite };
 };
 
@@ -600,27 +635,28 @@ const fixtureScope = (cohort: (typeof evaluationCohorts)[number], { files }: Sce
 
 export const acceptanceScenariosJ: readonly Scenario[] = evaluationCohorts.flatMap((cohort) => {
   const { consumer, operation } = cohort;
-  const cases = ([...gold, [1818, formats]] satisfies readonly IssueCases[]).flatMap(([issue, definitions]) =>
-    definitions.flatMap(([scenarioId, profile, expected, blocker]) => {
-      if (operation !== profile) {
-        return [];
-      }
-      const assertion = typedOutcome(consumer, scenarioId, expected);
-      const dependency = caseBlocker(consumer, scenarioId, profile, blocker);
-      return [
-        {
-          blocker: dependency,
-          expectedRef: assertion.expected,
-          issue,
-          outcomeCodes: assertion.outcomeCodes,
-          scenarioId,
-          variant:
-            scenarioId === 'J2-01'
-              ? 'provider'
-              : `j-${profile}-${dependency?.dependencyOwner === providerOwner ? 'provider' : 'deterministic'}`,
-        },
-      ];
-    }),
+  const cases = ([...gold, [1818, formatCasesByConsumer[consumer]]] satisfies readonly IssueCases[]).flatMap(
+    ([issue, definitions]) =>
+      definitions.flatMap(([scenarioId, profile, expected, blocker]) => {
+        if (operation !== profile) {
+          return [];
+        }
+        const assertion = typedOutcome(consumer, scenarioId, expected);
+        const dependency = caseBlocker(consumer, scenarioId, blocker);
+        return [
+          {
+            blocker: dependency,
+            expectedRef: assertion.expected,
+            issue,
+            outcomeCodes: assertion.outcomeCodes,
+            scenarioId,
+            variant:
+              scenarioId === 'J2-01'
+                ? 'provider'
+                : `j-${profile}-${dependency?.dependencyOwner === providerOwner ? 'provider' : 'deterministic'}`,
+          },
+        ];
+      }),
   );
   const translated = relevance(consumer).flatMap(({ blocker, entry }) => {
     const profile = entry.scopedFixtureRefs.locale === 'en-US' ? 'lexical-en' : lexicalOperation;

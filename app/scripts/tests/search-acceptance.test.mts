@@ -604,6 +604,54 @@ describe('Search acceptance evidence runner', () => {
         yield* Effect.forEach(([key, file, outcomeCode]: (typeof coreKeys)[number]) =>
           checkProducer(core, key, file, outcomeCode),
         )(coreKeys);
+        const html = yield* Effect.fromNullishOr(
+          entries.find(
+            (entry) =>
+              entry.consumer === 'core' && entry.scenarioId === 'J5-FORMAT' && entry.routeOrOperation === 'html-text',
+          ),
+        );
+        const htmlKey = searchEvidenceRowKey(html);
+        yield* checkProducer(core, htmlKey, 'search-representations.test.ts', undefined, true);
+        yield* checkProducer(core, htmlKey, 'search-representation-processing.test.ts', undefined, true);
+      }),
+    ),
+  );
+
+  it.effect('discovers the exact Core Media PostgreSQL producer only for selected proof', () =>
+    runWithNode(
+      Effect.gen(function* checkMediaDiscovery() {
+        const core = yield* discoveryFixture(coreDirectory, 'integration');
+        const media = 'core-media-acceptance-pg.test.ts';
+        const file = `tests/integration/${media}`;
+        const entry = yield* Effect.fromNullishOr(
+          entries.find((row) => row.consumer === 'core' && row.scenarioId === 'J4-04'),
+        );
+        const scenario = searchEvidenceRowKey(entry);
+        const fixture = yield* proofFixture(scenario, { outcomeCode: entry.outcomeCodes[0] });
+        const options = { ...defaultOptions, proof: true, scenario };
+        const imported = { ...options, evidence: fixture.evidenceFile, manifest: fixture.manifestFile };
+        const assertMissing = Effect.gen(function* missingMedia() {
+          expect((yield* core.run(imported).pipe(Effect.flip)).message).toBe(knownMissing);
+          const result = yield* core.run(options);
+          expect(result.diagnostics[0]?.command).toContain(`tests/integration/${oracleFile}`);
+          const row = scenarioRow(result, scenario);
+          expect(row).toMatchObject({ reasonCode: missingFile, status: blocked });
+          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(file);
+        });
+        yield* core.write(oracleFile);
+        yield* core.configure([]);
+        yield* assertMissing;
+        yield* core.write(media);
+        yield* core.configure([media]);
+        yield* assertMissing;
+        yield* core.configure([]);
+        const accepted = yield* core.run(imported);
+        expect(accepted.exitCode).toBe(0);
+        expect(accepted.diagnostics[0]?.command).toContain(file);
+        expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
+        const unrelated = yield* core.run({ ...options, scenario: oracleScenario });
+        expect(unrelated.diagnostics[0]?.command).toContain(`tests/integration/${oracleFile}`);
+        expect(unrelated.diagnostics[0]?.command).not.toContain(file);
       }),
     ),
   );
