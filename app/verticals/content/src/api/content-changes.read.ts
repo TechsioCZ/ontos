@@ -114,6 +114,7 @@ export const contentChangesRead = defineRead(
     accessDeclaration: {
       key: 'commerce.content.published-changes.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'published-changes', level: 'basic' },
       risk: 'routine',

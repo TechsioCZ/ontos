@@ -7409,6 +7409,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-changes.read",
             "kind": "read",
             "modes": [
@@ -7479,6 +7480,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-set.read",
             "kind": "read",
             "modes": [
@@ -7514,6 +7516,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published.read",
             "kind": "read",
             "modes": [
@@ -16403,6 +16406,7 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-address.change",
             "kind": "action",
             "modes": [
@@ -16431,6 +16435,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-addresses.read",
             "kind": "read",
             "modes": [
@@ -16686,6 +16691,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.claim",
             "kind": "action",
             "modes": [
@@ -16714,6 +16720,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.release",
             "kind": "action",
             "modes": [
@@ -16742,6 +16749,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.transfer",
             "kind": "action",
             "modes": [
@@ -16770,6 +16778,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-language.change",
             "kind": "action",
             "modes": [
@@ -16798,6 +16807,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-reader.manage",
             "kind": "action",
             "modes": [

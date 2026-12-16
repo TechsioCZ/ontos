@@ -92,6 +92,7 @@ export const manageStorefrontReaderAction = defineAction(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-reader.manage',
       kind: 'action',
+      meaningVersion: 'scope.forbidden',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'storefront-applications', level: 'manage' },
       risk: 'critical',
