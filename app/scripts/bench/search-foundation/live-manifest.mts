@@ -21,8 +21,8 @@ import { readPasswords } from './accounts.mts';
 import { decodeCapacityFixtureManifest, decodeCapacityQuestion } from './manifest.mts';
 import type { AttemptOutcome } from './measure.mts';
 import type { CapacityFixtureManifestJson, CapacityQuestionJson, StaffAccount } from './manifest.mts';
-import { CapacityTargetError, issueStorefrontToken, runAttempt, signInStaff } from './targets.mts';
-import type { CapacityClients, CapacityTarget, StaffSession } from './targets.mts';
+import { CapacityTargetError, issueStorefrontToken, runAttempt, signInStaff, withStaffSessions } from './targets.mts';
+import type { CapacityClients, CapacityTarget, RegisterSignOut, StaffSession } from './targets.mts';
 
 /*
  * The capacity manifest of a live deployment, built from the data it already holds (DEV: OntOS Demo's staff records in
@@ -558,7 +558,10 @@ const storefrontQuestions = (
     };
   });
 
-const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* buildLiveManifest(options: LiveOptions) {
+const collectLiveManifest = Effect.fn('SearchCapacity.collectLiveManifest')(function* collectLiveManifest(
+  register: RegisterSignOut,
+  options: LiveOptions,
+) {
   if (
     !options.locale.trim() ||
     options.locale !== options.locale.trim() ||
@@ -585,7 +588,7 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       if (password === undefined) {
         return yield* failure(`missing password for ${account.key}`);
       }
-      const session = yield* signInStaff(target, account, password, client.tenantId);
+      const session = yield* signInStaff(register, target, account, password, client.tenantId);
       return { account, session };
     });
   const owner = yield* signIn({
@@ -619,6 +622,26 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
     kept.push(yield* keptAtRest(target, clients, dropped, question));
   }
   const droppedCounts = [...(yield* Ref.get(dropped))].toSorted(([left], [right]) => left.localeCompare(right));
+  return {
+    accounts: [owner, ...restricted].map(({ account }) => account),
+    candidateCount: candidates.length,
+    droppedCounts,
+    kept,
+    staff,
+    storefront,
+    storefrontPins: {
+      legalEntityId: client.legalEntityId,
+      storefrontAppId: client.storefrontAppId,
+      tenantId: client.tenantId,
+    },
+  };
+});
+
+const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* buildLiveManifest(options: LiveOptions) {
+  const fs = yield* FileSystem.FileSystem;
+  const { accounts, candidateCount, droppedCounts, kept, staff, storefront, storefrontPins } = yield* withStaffSessions(
+    (register) => collectLiveManifest(register, options),
+  );
   const population = {
     categoryDepth: 0,
     locales: [options.locale],
@@ -640,20 +663,13 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
       : []),
     {
       gate: '1,000-Variant Product, 4,000 codes and deep Category chains',
-      reason:
-        'The live data holds none; seed.mts seeds them run-unique on a capacity tenant and its manifest asks them.',
+      reason: 'Live discovery alone does not establish these worst cases.',
     },
     ...droppedCounts.map(([reason, count]) => ({
       gate: `${String(count)} questions already fail at rest (${reason})`.slice(0, 200),
       reason: 'One caller alone already gets this answer; the questions stay in the run and fail it until fixed.',
     })),
   ];
-  const accounts = [owner, ...restricted].map(({ account }) => account);
-  const storefrontPins = {
-    legalEntityId: client.legalEntityId,
-    storefrontAppId: client.storefrontAppId,
-    tenantId: client.tenantId,
-  };
   const digested = yield* encodeJson({ accounts, population, questions: kept, storefrontPins, unmeasured });
   const digest = createHash('sha256').update(digested).digest('hex');
   const manifest: CapacityFixtureManifestJson = {
@@ -669,14 +685,14 @@ const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* bui
   };
   const text = `${yield* encodeJson(manifest)}\n`;
   yield* decodeCapacityFixtureManifest(text).pipe(
-    Effect.mapError((issue) => new CapacityTargetError({ reason: `the built manifest is invalid: ${issue.message}` })),
+    Effect.mapError(() => new CapacityTargetError({ reason: 'the built manifest is invalid' })),
   );
-  yield* fs.writeFileString(options.manifestPath, text);
+  yield* fs.writeFileString(options.manifestPath, text, { flag: 'wx', mode: 0o600 });
   const byClass = Map.groupBy(kept, ({ class: asked }) => asked);
   const classCounts = [...byClass].map(([asked, list]) => [asked, String(list.length)].join(' '));
   yield* Console.log(
     [
-      `manifest ${manifest.fixtureId}: ${String(kept.length)} of ${String(candidates.length)} questions written`,
+      `manifest ${manifest.fixtureId}: ${String(kept.length)} of ${String(candidateCount)} questions written`,
       `classes: ${classCounts.join(', ')}`,
       `staff units ${String(staff.staffUnits)} (${staff.units.join(', ')})`,
       `storefront: ${String(storefront.products)} Products, ${String(storefront.categories)} Categories, ${String(storefront.contents)} Content units seen`,

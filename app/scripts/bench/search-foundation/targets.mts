@@ -1,4 +1,4 @@
-import { Clock, Effect, Match, Option, Redacted, Ref, Result, Schema } from 'effect';
+import { Clock, Console, Effect, Exit, Match, Option, Redacted, Ref, Result, Schema, Scope } from 'effect';
 import type { Duration } from 'effect';
 import { Headers, HttpClient, HttpClientRequest } from 'effect/http';
 import type { Cookies, HttpClientError, HttpClientResponse } from 'effect/http';
@@ -7,7 +7,10 @@ import {
   AuthenticatedSessionSchema,
   OntosSearchRequestSchema,
   ShellCompositionSchema,
+  SignInResponseSchema,
+  SignOutResponseSchema,
 } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontSearchRequestSchema,
@@ -125,7 +128,7 @@ export const verifyStaffSession = (
     ) {
       return yield* new CapacityTargetError({ reason: 'staff identity or company does not match fixture' });
     }
-    return yield* Effect.void;
+    return identity.principalId;
   });
 
 const availableRevision = (account: StaffAccount, composition: typeof ShellCompositionSchema.Type) =>
@@ -133,11 +136,33 @@ const availableRevision = (account: StaffAccount, composition: typeof ShellCompo
     ? Effect.succeed(composition.compositionRevision)
     : Effect.fail(new CapacityTargetError({ reason: `composition of ${account.key} is ${composition.state}` }));
 
+export type RegisterSignOut = (signOut: Effect.Effect<unknown, unknown>) => Effect.Effect<void>;
+
+/** Close even partially authenticated sessions before publishing a successful manifest or verdict. */
+export const withStaffSessions = <A, E, R>(use: (register: RegisterSignOut) => Effect.Effect<A, E, R>) =>
+  Effect.gen(function* staffSessions() {
+    const failed = yield* Ref.make(false);
+    const close = (signOut: Effect.Effect<unknown, unknown>) =>
+      Effect.gen(function* closeSession() {
+        const result = yield* Effect.exit(signOut.pipe(Effect.timeout('10 seconds')));
+        if (Exit.isFailure(result)) {
+          yield* Ref.set(failed, true);
+          yield* Console.error('Search capacity: staff sign-out was not confirmed');
+        }
+      });
+    const value = yield* Effect.scopedWith((scope) => use((signOut) => Scope.addFinalizer(scope, close(signOut))));
+    if (yield* Ref.get(failed)) {
+      return yield* new CapacityTargetError({ reason: 'staff sign-out was not confirmed' });
+    }
+    return value;
+  });
+
 /**
  * Signs one staff account in with its own cookie jar, selects its company when the manifest names one, and reads the
  * composition revision the Shell currently serves to it. The password is used only as the sign-in body.
  */
 export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* signIn(
+  registerSignOut: RegisterSignOut,
   target: CapacityTarget,
   account: StaffAccount,
   password: Redacted.Redacted,
@@ -148,14 +173,28 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
     HttpClient.mapRequest(HttpClientRequest.setHeaders({ origin: target.origin.origin })),
     HttpClient.withCookiesRef(jar),
   );
+  const signOutStep = 'staff sign-out';
+  yield* registerSignOut(
+    client
+      .execute(
+        HttpClientRequest.post(urlOf(target, `${shellApi}/auth/sign-out`)).pipe(HttpClientRequest.bodyJsonUnsafe({})),
+      )
+      .pipe(
+        Effect.mapError(setupFailure(signOutStep)),
+        Effect.flatMap(setupAnswer(signOutStep, SignOutResponseSchema)),
+      ),
+  );
   const signInStep = `sign-in of ${account.key}`;
-  yield* client
+  const { identity } = yield* client
     .execute(
       HttpClientRequest.post(urlOf(target, `${shellApi}/auth/sign-in`)).pipe(
         HttpClientRequest.bodyJsonUnsafe({ email: account.email, password: Redacted.value(password) }),
       ),
     )
-    .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(requireOk(signInStep)));
+    .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(setupAnswer(signInStep, SignInResponseSchema)));
+  if (identity.email !== account.email || identity.tenantId !== tenantId || identity.impersonating) {
+    return yield* new CapacityTargetError({ reason: 'staff sign-in does not match fixture' });
+  }
   if (account.legalEntityId !== undefined) {
     const switchStep = `company selection of ${account.key}`;
     yield* client
@@ -166,7 +205,10 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
       )
       .pipe(Effect.mapError(setupFailure(switchStep)), Effect.flatMap(requireOk(switchStep)));
   }
-  yield* verifyStaffSession(client, target.origin, account.email, account.legalEntityId, tenantId);
+  const principalId = yield* verifyStaffSession(client, target.origin, account.email, account.legalEntityId, tenantId);
+  if (principalId !== identity.principalId) {
+    return yield* new CapacityTargetError({ reason: 'staff principal changed after sign-in' });
+  }
   const compositionStep = `composition of ${account.key}`;
   const composition = yield* client
     .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/shell/composition`)))
@@ -288,20 +330,14 @@ const exchange = (
       ),
     );
 
-const ProblemCodeSchema = Schema.fromJsonString(
-  Schema.Struct({ code: Schema.optionalKey(Schema.String), error: Schema.optionalKey(Schema.String) }),
-);
+const decodeProblemCode = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Struct({ code: Schema.String })));
 
-const refusal = (completed: Exchange): AttemptOutcome =>
-  Result.match(Schema.decodeUnknownResult(ProblemCodeSchema)(completed.body), {
-    onFailure: (): AttemptOutcome => ({ kind: 'refused', status: completed.status }),
-    onSuccess: ({ code, error }): AttemptOutcome => {
-      const named = code ?? error;
-      return named === undefined
-        ? { kind: 'refused', status: completed.status }
-        : { code: named, kind: 'refused', status: completed.status };
-    },
-  });
+const refusal = ({ body, status }: Exchange): AttemptOutcome => {
+  const result = decodeProblemCode(body);
+  return Result.isSuccess(result) && Object.hasOwn(storefrontProblemCatalogue, result.success.code)
+    ? { code: result.success.code, kind: 'refused', status }
+    : { kind: 'refused', status };
+};
 
 /** The outcome of a completed exchange: a cache hit, a refusal with its status and code, or the oracle's verdict. */
 const outcomeOf = (attempt: ScheduledAttempt, completed: Exchange): AttemptOutcome => {

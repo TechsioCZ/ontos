@@ -37,8 +37,15 @@ import {
   measureNetworkFloor,
   readDeployedMarker,
   signInStaff,
+  withStaffSessions,
 } from './targets.mts';
-import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCredentials } from './targets.mts';
+import type {
+  CapacityClients,
+  CapacityTarget,
+  RegisterSignOut,
+  StaffSession,
+  StorefrontClientCredentials,
+} from './targets.mts';
 
 /*
  * The DEV capacity job of the Core Search foundation (P-8 G-CAPACITY, F-7 T4). It replaces the outdated
@@ -216,6 +223,7 @@ const requireDeployedSha = Effect.fn('SearchCapacity.requireDeployedSha')(functi
 });
 
 const signInAll = (
+  register: RegisterSignOut,
   target: CapacityTarget,
   manifest: CapacityFixtureManifest,
   passwords: ReadonlyMap<string, Redacted.Redacted>,
@@ -225,7 +233,7 @@ const signInAll = (
       const password = passwords.get(account.email);
       return password === undefined
         ? Effect.fail(new CapacityTargetError({ reason: `the accounts file has no password for ${account.key}` }))
-        : signInStaff(target, account, password, manifest.storefront.tenantId);
+        : signInStaff(register, target, account, password, manifest.storefront.tenantId);
     }),
   ).pipe(Effect.map((sessions) => new Map(sessions.map((session) => [session.account.key, session] as const))));
 
@@ -357,18 +365,17 @@ const writeReport = Effect.fn('SearchCapacity.writeReport')(function* writeRepor
   }
 });
 
-/** Measures the three windows and writes the report; keeps incomplete evidence distinct from a measured failure. */
-const measure = Effect.fn('SearchCapacity.measure')(function* measure(
+const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(function* collectMeasurements(
+  register: RegisterSignOut,
+  target: CapacityTarget,
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
-  pins: CapacityPins,
 ) {
-  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
   const deployed = yield* requireDeployedSha(target, options.expectedSha);
   const credentials = yield* storefrontCredentials(manifest);
   const passwords = yield* readPasswords(options.accountsPath);
-  const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(target, manifest, passwords);
+  const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(register, target, manifest, passwords);
   const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const failedRenewals = yield* Ref.make(0);
   const networkFloor = yield* measureNetworkFloor(target, STOREFRONT_READINESS);
@@ -384,6 +391,19 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     ),
   );
   const failedTokenRenewals = yield* Ref.get(failedRenewals);
+  return { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput };
+});
+
+/** Measure and close all sessions before publishing a verdict. */
+const measure = Effect.fn('SearchCapacity.measure')(function* measure(
+  options: RunOptions,
+  manifest: CapacityFixtureManifest,
+  schedule: CapacitySchedule,
+  pins: CapacityPins,
+) {
+  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
+  const { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput } =
+    yield* withStaffSessions((register) => collectMeasurements(register, target, options, manifest, schedule));
   const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop, {
     catalog: pins.catalog,
     failedTokenRenewals,
@@ -448,9 +468,7 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
     .readFileString(options.manifestPath)
     .pipe(Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest cannot be read' })));
   const manifest = yield* decodeCapacityFixtureManifest(manifestText).pipe(
-    Effect.mapError(
-      (issue) => new CapacityTargetError({ reason: `the fixture manifest is invalid: ${issue.message}` }),
-    ),
+    Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest is invalid' })),
   );
   const schedule = buildCapacitySchedule({
     attemptsPerClass: attemptsPerClass(options),

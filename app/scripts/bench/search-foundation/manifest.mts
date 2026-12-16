@@ -15,10 +15,8 @@ import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/co
 
 /*
  * The fixture manifest of the DEV capacity job (P-8, F-7 T4): which owner-seeded population the job measures, and
- * every question it asks with the typed answer it must get. The manifest is produced when the worst-case population is
- * seeded on DEV and is committed with the run, so the questions and their oracles are pinned with the SHA. It holds no
- * secret: staff accounts are named by email (their passwords are read from the accounts file inside the job), the
- * storefront client by the managed key the job reads from its environment.
+ * every question it asks with the typed answer it must get. Pin the private file by SHA-256, never commit it: it
+ * contains staff emails, queries and visibility references. Passwords and the managed client key travel separately.
  */
 
 /** The request classes the owner's budgets name, each with its own p99 bound. */
