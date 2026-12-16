@@ -739,15 +739,7 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       }): Effect.fn.Return<boolean, CommercePortalAuthRecoveryUnavailable> {
         const now = yield* DateTime.nowAsDate;
         const email = normalizeCommercePortalAuthEmail(input.email);
-        // Independent digests over unrelated inputs (the email vs. the token): safe and worth
-        // running concurrently, bounded to the two of them.
-        const [identifierDigest, tokenDigest] = yield* Effect.all(
-          [
-            digestText(digestService, email, 'password-reset-identifier-hash'),
-            digestToken(digestService, input.token, 'password-reset-token-hash'),
-          ],
-          { concurrency: 2 },
-        );
+        const tokenDigest = yield* digestToken(digestService, input.token, 'password-reset-token-hash');
         yield* sweepExpiredResetLedgerRows(now);
         return yield* database
           .insert(recoveryResetLedger)
@@ -755,7 +747,6 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
             createdAt: now,
             email,
             expiresAt: input.expiresAt,
-            identifierDigest,
             providerSubjectId: input.providerSubjectId,
             state: RESET_LEDGER_STATE_PENDING,
             tokenDigest,
@@ -765,7 +756,6 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
             set: {
               email,
               expiresAt: input.expiresAt,
-              identifierDigest,
               providerSubjectId: input.providerSubjectId,
               state: RESET_LEDGER_STATE_PENDING,
               updatedAt: now,
