@@ -4,6 +4,7 @@ import { SecureRandom } from 'effect/crypto';
 import { ConstraintError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
+import { PrincipalIdSchema } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
@@ -315,6 +316,83 @@ it.layer(NodeCrypto.layer, {
         scope,
       );
       expect(expired.total).toBe(0);
+    }),
+  );
+
+  suite.effect('SQL keysets retain full matching totals and colours under an assignee filter', () =>
+    Effect.gen(function* verifyFilteredGenerationPages() {
+      const { context, document, query, scope, store, unit } = yield* fixture();
+      const principalId = PrincipalIdSchema.make(scope.principalId);
+      const assigned = (id: string, title: string) => ({ ...document(id, title), assignedPrincipalId: principalId });
+      const documents = [
+        { ...assigned('item-z', 'Gamma'), temporalFacets: [] },
+        document('unassigned-first', 'Aardvark'),
+        { ...assigned('item-c', 'Beta'), facets: [] },
+        assigned('item-d', 'Beta'),
+        { ...assigned('item-b', 'Beta'), temporalFacets: [] },
+        assigned('item-x', 'Alpha'),
+        { ...document('other-assignee', 'Zulu'), assignedPrincipalId: '40000000-0000-4000-8000-000000000010' },
+      ];
+      const revisions = { expectedActiveRevision: '0', expectedInvalidationRevision: '0' };
+      yield* store.rebuildGeneration(
+        { ...unit, ...revisions, generationKey, kind: 'begin', rebuildVersion: '10' },
+        context,
+      );
+      const progress = yield* store.rebuildGeneration(
+        { ...unit, documents, generationKey, kind: 'stage', page: 0 },
+        context,
+      );
+      yield* store.rebuildGeneration(
+        {
+          ...unit,
+          ...revisions,
+          coverage: { basis: 'owner-current', digest: progress.digest, documentCount: documents.length },
+          expectedDigest: progress.digest,
+          expectedDocumentCount: documents.length,
+          generationKey,
+          kind: 'activate',
+        },
+        context,
+      );
+      const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
+      const blue = { key: 'test.colour', value: 'blue' };
+      const red = { key: 'test.colour', value: 'red' };
+      const input = { countFacets: [blue, red], pageSize: 2, query };
+      const unrestricted = yield* runtime.searchPage({ ...input, pageSize: documents.length }, scope);
+      expect(unrestricted.hits.map(({ ref }) => ref.resourceId)).toEqual([
+        'unassigned-first',
+        'item-x',
+        'item-b',
+        'item-c',
+        'item-d',
+        'item-z',
+        'other-assignee',
+      ]);
+      const holder = { _tag: 'Principal', principalId } as const;
+      const expected = ['item-x', 'item-b', 'item-c', 'item-d', 'item-z'].map((resourceId) => ({
+        moduleId,
+        resourceId,
+        resourceType,
+        tenantId: unit.tenantId,
+      }));
+      let after: typeof unrestricted.next;
+      for (let offset = 0; offset < expected.length; offset += input.pageSize) {
+        const page: typeof unrestricted = yield* runtime.searchPage(
+          after === undefined ? input : { ...input, after },
+          scope,
+          {
+            listAccess: { groups: [{ clauses: [{ conditions: [{ _tag: 'AssignedTo', holder }] }] }] },
+          },
+        );
+        expect(page.total).toBe(expected.length);
+        expect(page.facetCounts).toEqual([
+          { ...blue, count: 4 },
+          { ...red, count: 3 },
+        ]);
+        expect(page.hits.map(({ ref }) => ref)).toEqual(expected.slice(offset, offset + input.pageSize));
+        expect(page.next === undefined).toBe(offset + input.pageSize >= expected.length);
+        after = page.next;
+      }
     }),
   );
 
