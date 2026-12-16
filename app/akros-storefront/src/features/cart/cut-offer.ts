@@ -32,17 +32,18 @@ interface CutOfferRequest {
   cutPieces: number;
   insufficientBars: string;
   unavailable: string;
+  unverifiedBars: string;
   variant: CatalogPurchaseVariant;
 }
 
-const toCutOffer = (
+export const toCutOffer = (
   body: typeof offerResponse.Type,
   line: CartLine,
   cut: NonNullable<CartLine["cut"]>,
   request: CutOfferRequest,
   response: Response,
 ): CutOffer => {
-  const { cutKey, insufficientBars, unavailable } = request;
+  const { cutKey, insufficientBars, unavailable, unverifiedBars } = request;
   const confirmed = body.cart?.lines[0]?.cutQuote;
   if (
     response.ok &&
@@ -54,10 +55,12 @@ const toCutOffer = (
   }
   const code = body.lineIssues?.[0]?.code;
   const stockIssue = code === "INSUFFICIENT_STOCK" || code === "OUT_OF_STOCK";
+  const stockUnverified = code === "AVAILABILITY_UNKNOWN";
+  const message = stockUnverified ? unverifiedBars : (body.issues?.[0] ?? unavailable);
   return {
     key: cutKey,
-    message: stockIssue ? insufficientBars : (body.issues?.[0] ?? unavailable),
-    retryable: response.status >= 500 || code === undefined || code === "AVAILABILITY_UNKNOWN",
+    message: stockIssue ? insufficientBars : message,
+    retryable: response.status >= 500 || code === undefined || stockUnverified,
   };
 };
 

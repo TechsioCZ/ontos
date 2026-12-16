@@ -928,6 +928,7 @@ export const cs = {
       summary: "Cena nařezaných dílů",
       title: "Dělení profilů",
       totalExcludingVat: "Celkem bez DPH",
+      unverifiedBars: "Dostupnost celých tyčí pro tento řez se nepodařilo ověřit. Kontaktujte nás.",
       variantCode: (sku: string) => `Kód varianty: ${sku}`,
     },
     decrementPackages: "Snížit počet balení",

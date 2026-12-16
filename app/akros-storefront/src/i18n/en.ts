@@ -931,6 +931,8 @@ export const en: Dictionary = {
       summary: "Cut-to-length price",
       title: "Cut to length",
       totalExcludingVat: "Total excl. VAT",
+      unverifiedBars:
+        "We couldn’t verify the availability of full-length bars for this cut. Please contact us.",
       variantCode: (sku: string) => `Variant code: ${sku}`,
     },
     decrementPackages: "Decrease the number of packages",

@@ -414,7 +414,7 @@ export const ProductCutting = ({
   const hasCheckout = cutting.maximumPieces !== undefined;
   const canQuoteCut = hasCheckout && cuttingOpen && validCutLength && validCutPieces;
   const currentCutOffer = canQuoteCut && cutOffer?.key === cutKey ? cutOffer : undefined;
-  const { insufficientBars, offerUnavailable } = cs.product.cutting;
+  const { insufficientBars, offerUnavailable, unverifiedBars } = cs.product.cutting;
   useEffect(
     () =>
       subscribeCutOffer(
@@ -426,6 +426,7 @@ export const ProductCutting = ({
           cutPieces,
           insufficientBars,
           unavailable: offerUnavailable,
+          unverifiedBars,
           variant,
         },
         setCutOffer,
@@ -438,6 +439,7 @@ export const ProductCutting = ({
       cutPieces,
       insufficientBars,
       offerUnavailable,
+      unverifiedBars,
       variant,
     ],
   );

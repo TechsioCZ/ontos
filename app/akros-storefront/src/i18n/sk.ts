@@ -929,6 +929,7 @@ export const sk: Dictionary = {
       summary: "Cena narezaných dielov",
       title: "Delenie profilov",
       totalExcludingVat: "Celkom bez DPH",
+      unverifiedBars: "Dostupnosť celých tyčí pre tento rez sa nepodarilo overiť. Kontaktujte nás.",
       variantCode: (sku: string) => `Kód variantu: ${sku}`,
     },
     decrementPackages: "Znížiť počet balení",
