@@ -377,6 +377,58 @@ it.effect('a repeated identity or looping owner cursor cannot double-count or si
   }),
 );
 
+it.effect('J7-04: exhausting 100 unique cursors releases only verified rows and requires a restart', () =>
+  Effect.gen(function* exhaustOwnerCursors() {
+    const { fixture, nextRequest, one, page, request, two } = yield* fixtures;
+    const cursorBudget = 100;
+    let position = 0;
+    const authorized: string[] = [];
+    const verified: string[] = [];
+    const f = yield* fixture(
+      (input) => {
+        expect(input.cursor).toBe(position === 0 ? undefined : `cursor:${position}`);
+        const rows = [];
+        if (position === 0) {
+          rows.push(one);
+        } else if (position === cursorBudget) {
+          rows.push(two);
+        }
+        position += 1;
+        return page(input, rows, { cursor: `cursor:${position}`, kind: 'more' });
+      },
+      {
+        authorizeRow: ({ ref }) => {
+          if (position > cursorBudget) {
+            authorized.push(ref.resourceId);
+          }
+          return Effect.succeed('allowed');
+        },
+        verifyRow: ({ ref }) => {
+          if (position > cursorBudget) {
+            verified.push(ref.resourceId);
+          }
+          return Effect.succeed('valid');
+        },
+      },
+    );
+    let input = request;
+    for (let retained = 0; retained < cursorBudget; retained += 1) {
+      const result = yield* f.readPage(input);
+      expect(result.kind === 'incomplete' && result.next.kind).toBe('continue');
+      input = nextRequest(result);
+    }
+    expect(yield* f.readPage(input)).toStrictEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [one, two],
+    });
+    expect(authorized).toEqual(['one', 'two']);
+    expect(verified).toEqual(['one', 'two']);
+    expect(yield* f.readPage(input)).toStrictEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(cursorBudget + 1);
+  }),
+);
+
 it.effect('previously emitted rows are reauthorized and cannot survive revocation in a complete response', () =>
   Effect.gen(function* coverageScenario10() {
     const { fixture, nextRequest, request, two } = yield* fixtures;

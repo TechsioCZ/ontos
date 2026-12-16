@@ -454,7 +454,7 @@ const owner = Effect.fn('SearchPlanningTest.owner')(function* makePlanningTestOw
   return { read: makePlanningRead(definition), session, state };
 });
 
-it.effect('executes a typed owner read without a model, retaining hard predicates and soft preferences', () =>
+it.effect('ranks Bosch first without a model or changing which products meet price and stock requirements', () =>
   Effect.gen(function* planningScenario1() {
     const fixture = yield* owner();
     const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
@@ -470,10 +470,21 @@ it.effect('executes a typed owner read without a model, retaining hard predicate
     expect(fixture.state.contexts[0]?.scope.legalEntityId).toBe(legalEntityId);
     // The whole output is authorized for the result use in one owner call, once, at release.
     expect(fixture.state.callRequests.map(({ name }) => name)).toEqual(['read', 'authorize']);
+    const sent = yield* Schema.decodeUnknownEffect(OwnerReadRequestSchema)(fixture.state.callRequests[0]?.input);
+    expect(sent.predicates.find(({ key }) => key === 'unit-price')).toMatchObject({
+      operator: 'lte',
+      owner: 'test.catalog',
+      value: { amount: 3000, basis: 'one-piece-gross', kind: 'quantity', unit: 'CZK' },
+    });
     const authorized = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(fixture.state.callRequests[1]?.input);
     expect(authorized.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
     expect(authorized.use).toEqual({ kind: 'result' });
     expect(fixture.state.callRequests.every((call) => call.execution.scope === trusted.context.scope)).toBe(true);
+
+    const neutral = yield* validateProposal(runtime, proposal({ preferences: [] }), request({ preferences: [] }));
+    const baseline = yield* runtime.executePlan(neutral);
+    expect(baseline.steps[0]?.result.evidence.map(({ ref }) => ref.resourceId)).toEqual(['A', 'D']);
+    expect(baseline.steps[0]?.result.appliedPredicateIds).toEqual(['maximum-price', 'stock']);
   }).pipe(Effect.scoped),
 );
 

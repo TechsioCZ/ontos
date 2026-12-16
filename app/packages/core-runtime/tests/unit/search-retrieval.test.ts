@@ -162,6 +162,46 @@ const merge = (candidates: readonly RetrievalCandidate[], input = request(), cur
 const ids = (outcome: RetrievalMergeOutcome) =>
   ready(outcome).groups.flatMap((group) => group.hits.map((hit) => hit.ref.resourceId));
 
+const mergeWithOwnerPrices = (
+  paths: RetrievalRequest['paths'],
+  candidates: readonly RetrievalCandidate[],
+  pricesCzk: ReadonlyMap<string, number>,
+) => {
+  const input = request({
+    hardPredicates: [
+      {
+        currency: 'CZK',
+        id: 'maximum-price',
+        kind: 'price',
+        operator: 'lte',
+        ownerModuleId: 'test.owner',
+        value: 3000,
+      },
+    ],
+    paths,
+  });
+  const snapshot = authority(candidates, input);
+  return merge(candidates, input, {
+    ...snapshot,
+    reads: snapshot.reads.map((read) => ({
+      ...read,
+      predicateResults: read.predicateResults.map((result) => {
+        const price = pricesCzk.get(result.coherentSubject.resourceId);
+        const { predicate } = result;
+        if (
+          price === undefined ||
+          predicate.kind !== 'price' ||
+          predicate.currency !== 'CZK' ||
+          predicate.operator !== 'lte'
+        ) {
+          return { ...result, status: 'unavailable' as const };
+        }
+        return { ...result, status: price <= predicate.value ? ('satisfied' as const) : ('not-satisfied' as const) };
+      }),
+    })),
+  });
+};
+
 const lexicalSlotEvidence = (id: string, value: string): RetrievalEvidence =>
   Schema.decodeUnknownSync(RetrievalEvidenceSchema)({
     basis: sourceBasis(id),
@@ -344,6 +384,55 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
         ['a', 'semantic'],
       ]);
       expect(ids(yield* merge([semantic, lexical], { ...input, mode: 'RANK_ONLY' }))).toEqual(['z']);
+    }),
+  );
+
+  suite.effect('J1-02: enforces the owner price ceiling of 3000 CZK on every membership path', () =>
+    Effect.gen(function* enforcePriceCeiling() {
+      const id = 'product';
+      const prefix = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        attributedRef: ref(id),
+        basis: sourceBasis(id),
+        codeKind: 'sku',
+        kind: 'code-prefix',
+        locator: { kind: 'entity' },
+      });
+      const visual = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        basis: sourceBasis(id),
+        kind: 'visual',
+        locator: { kind: 'image' },
+      });
+      const page = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...evidence(id, 'direct'),
+        locator: { kind: 'document-page', page: 1 },
+      });
+      for (const [path, membership, proof] of [
+        ['lexical', 'lexical', evidence(id, 'direct')],
+        ['lexical', 'current-exact-code', evidence(id, 'current-exact-code')],
+        ['lexical', 'historical-code', evidence(id, 'historical-code')],
+        ['lexical', 'code-prefix', prefix],
+        ['semantic', 'semantic', evidence(id, 'semantic')],
+        ['visual', 'visual', visual],
+        ['document', 'lexical', page],
+      ] as const) {
+        const items = [candidate(id, [proof])];
+        const accepted = ready(yield* mergeWithOwnerPrices([path], items, new Map([[id, 3000]])));
+        expect(
+          accepted.groups.flatMap((group) => group.hits.map((hit) => [hit.ref.resourceId, hit.membership])),
+        ).toEqual([[id, membership]]);
+        expect(ids(yield* mergeWithOwnerPrices([path], items, new Map([[id, 3001]])))).toEqual([]);
+      }
+      const hybrid = [
+        candidate('drill', [evidence('drill', 'direct')]),
+        candidate('other', [evidence('other', 'semantic')]),
+      ];
+      const prices = new Map([
+        ['drill', 3000],
+        ['other', 2999],
+      ]);
+      expect(ids(yield* mergeWithOwnerPrices(['lexical', 'semantic'], hybrid, prices))).toEqual(['drill', 'other']);
+      prices.set('other', 3001);
+      expect(ids(yield* mergeWithOwnerPrices(['lexical', 'semantic'], hybrid, prices))).toEqual(['drill']);
     }),
   );
 

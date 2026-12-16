@@ -506,17 +506,19 @@ const caseBlocker = (
   return blocker;
 };
 
-const coreProof = new Map<string, string>([
-  ...['J1-01', clarificationScenario, unsupportedScenario, 'J1-07'].map(
-    (id) => [id, 'search-planning.test.ts'] as const,
+const planningFile = 'search-planning.test.ts';
+const retrievalFile = 'search-retrieval.test.ts';
+const coreProof = new Map<string, readonly string[]>([
+  ...['J1-01', 'J1-03', clarificationScenario, unsupportedScenario, 'J1-07'].map((id) => [id, [planningFile]] as const),
+  // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
+  ['J1-02', [planningFile, retrievalFile]],
+  ['J2-MODE-POLICY', [retrievalFile]],
+  [lateExtractionScenario, [representationsProofFile]],
+  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J9-04'].map(
+    (id) => [id, ['search-coverage.test.ts']] as const,
   ),
-  ['J2-MODE-POLICY', 'search-retrieval.test.ts'],
-  [lateExtractionScenario, representationsProofFile],
-  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-05', 'J7-06', 'J9-04'].map(
-    (id) => [id, 'search-coverage.test.ts'] as const,
-  ),
-  ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-07', traversalLimitScenario].map(
-    (id) => [id, 'search-relations.test.ts'] as const,
+  ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-06', 'J8-07', traversalLimitScenario].map(
+    (id) => [id, ['search-relations.test.ts']] as const,
   ),
 ]);
 
@@ -530,11 +532,28 @@ const scenarioProof = (consumer: string, scenarioId: string, operation: Evaluati
       suiteId: coreSqlSuite,
     };
   }
-  const file =
+  const files =
     scenarioId === formatScenario && (operation === txtOperation || operation === csvOperation)
-      ? representationsProofFile
+      ? [representationsProofFile]
       : coreProof.get(scenarioId);
-  return file === undefined ? { files: [] } : { files: [file], suiteId: coreUnitSuite };
+  return files === undefined ? { files: [] } : { files, suiteId: coreUnitSuite };
+};
+
+// Claim only scope shared by every fixture in a Core proof. The planner selects a company;
+// retrieval uses localized evidence; the coverage, relation and SQL readers are tenant-only.
+const fixtureScope = (cohort: (typeof evaluationCohorts)[number], { files }: Scenario['proof']) => {
+  const { scopedFixtureRefs: scope } = cohort;
+  if (cohort.consumer !== coreConsumer || files.length === 0) {
+    return scope;
+  }
+  const tenant = { subjectClass: scope.subjectClass, tenant: scope.tenant };
+  if (files.length === 1 && files[0] === planningFile) {
+    return { ...tenant, legalEntity: scope.legalEntity };
+  }
+  if (files.length === 1 && files[0] === retrievalFile) {
+    return { ...tenant, locale: scope.locale };
+  }
+  return tenant;
 };
 
 export const acceptanceScenariosJ: readonly Scenario[] = evaluationCohorts.flatMap((cohort) => {
@@ -577,34 +596,33 @@ export const acceptanceScenariosJ: readonly Scenario[] = evaluationCohorts.flatM
       },
     ];
   });
-  return [...cases, ...translated].map(({ blocker, expectedRef, issue, outcomeCodes, scenarioId, variant }) => ({
-    blocker,
-    entry: {
-      boundary: evidenceBoundary(consumer, scenarioId),
-      consumer,
-      expectedRef,
-      fixtureId: cohort.fixtureId,
-      fixtureRevision: cohort.fixtureRevision,
-      issue,
-      obligation: 'mandatory',
-      outcomeCodes,
-      reasonCodes: {
-        BLOCKED: [missingOwner, missingFile, missingInfrastructure],
-        FAIL: [processFailure],
-        'N/A': [],
-        'NOT RUN': [dryRunReason, missingEvidence, notSelected],
+  return [...cases, ...translated].map(({ blocker, expectedRef, issue, outcomeCodes, scenarioId, variant }) => {
+    const proof = scenarioProof(consumer, scenarioId, operation);
+    return {
+      blocker,
+      entry: {
+        boundary: evidenceBoundary(consumer, scenarioId),
+        consumer,
+        expectedRef,
+        fixtureId: cohort.fixtureId,
+        fixtureRevision: cohort.fixtureRevision,
+        issue,
+        obligation: 'mandatory',
+        outcomeCodes,
+        reasonCodes: {
+          BLOCKED: [missingOwner, missingFile, missingInfrastructure],
+          FAIL: [processFailure],
+          'N/A': [],
+          'NOT RUN': [dryRunReason, missingEvidence, notSelected],
+        },
+        routeOrOperation: cohort.operationProfile,
+        scenarioId,
+        scopedFixtureRefs: fixtureScope(cohort, proof),
+        variant,
       },
-      routeOrOperation: cohort.operationProfile,
-      scenarioId,
-      // Both SQL proofs use a tenant principal without a selected legal entity.
-      scopedFixtureRefs:
-        consumer === coreConsumer && scenarioId === recoveryScenario
-          ? { subjectClass: cohort.scopedFixtureRefs.subjectClass, tenant: cohort.scopedFixtureRefs.tenant }
-          : cohort.scopedFixtureRefs,
-      variant,
-    },
-    proof: scenarioProof(consumer, scenarioId, operation),
-  }));
+      proof,
+    };
+  });
 });
 
 export const acceptanceInventoryJ = acceptanceScenariosJ.map(({ entry }) => entry);

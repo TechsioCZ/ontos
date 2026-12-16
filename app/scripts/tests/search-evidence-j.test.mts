@@ -19,6 +19,10 @@ import {
 type Entry = (typeof acceptanceInventoryJ)[number];
 
 const recoveryScenario = 'J9-RECOVERY';
+const modePolicyScenario = 'J2-MODE-POLICY';
+const planningFile = 'search-planning.test.ts';
+const coverageFile = 'search-coverage.test.ts';
+const relationsFile = 'search-relations.test.ts';
 const artifactRef = 'j9-fixture-artifact';
 const basis = {
   buildSha: 'a'.repeat(40),
@@ -325,14 +329,14 @@ describe('Branch J acceptance inventory', () => {
             });
           }),
         );
-        const baseline = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J2-MODE-POLICY');
+        const baseline = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === modePolicyScenario);
         expect(baseline).toHaveLength(3);
         expect(baseline.every(({ blocker }) => blocker === undefined)).toBe(true);
       }),
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v3');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v4');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -371,18 +375,23 @@ describe('Branch J acceptance inventory', () => {
         );
       }
     }
-    for (const entry of acceptanceInventoryJ) {
+    for (const { entry, proof } of acceptanceScenariosJ) {
       const cohort = cohorts.get(entry.fixtureId);
       expect(cohort).toMatchObject({
         consumer: entry.consumer,
         fixtureRevision: entry.fixtureRevision,
         operationProfile: entry.routeOrOperation,
       });
-      if (entry.consumer === 'core' && entry.scenarioId === recoveryScenario) {
-        expect(entry.scopedFixtureRefs).toEqual({
-          subjectClass: 'authorized-fixture-reader',
-          tenant: cohort?.scopedFixtureRefs.tenant,
-        });
+      if (entry.consumer === 'core' && proof.files.length > 0) {
+        const planning = ['J1-01', 'J1-03', 'J1-04', 'J1-05', 'J1-07'].includes(entry.scenarioId);
+        const tenant = { subjectClass: 'authorized-fixture-reader', tenant: cohort?.scopedFixtureRefs.tenant };
+        if (planning) {
+          expect(entry.scopedFixtureRefs).toEqual({ ...tenant, legalEntity: cohort?.scopedFixtureRefs.legalEntity });
+        } else if (entry.scenarioId === modePolicyScenario) {
+          expect(entry.scopedFixtureRefs).toEqual({ ...tenant, locale: 'cs-CZ' });
+        } else {
+          expect(entry.scopedFixtureRefs).toEqual(tenant);
+        }
       } else {
         expect(entry.scopedFixtureRefs).toEqual(cohort?.scopedFixtureRefs);
       }
@@ -452,18 +461,22 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it.each([
-    ['J1-07', 'search-planning.test.ts'],
-    ['J2-07', 'search-coverage.test.ts'],
-    ['J2-MODE-POLICY', 'search-retrieval.test.ts'],
-    ['J5-05', 'search-representations.test.ts'],
-    ['J8-07', 'search-relations.test.ts'],
-    ['J8-08', 'search-relations.test.ts'],
-    ['J9-04', 'search-coverage.test.ts'],
-  ])('binds %s unit proof only to Core', (scenarioId, file) => {
+    ['J1-02', [planningFile, 'search-retrieval.test.ts']],
+    ['J1-03', [planningFile]],
+    ['J1-07', [planningFile]],
+    ['J2-07', [coverageFile]],
+    [modePolicyScenario, ['search-retrieval.test.ts']],
+    ['J5-05', ['search-representations.test.ts']],
+    ['J7-04', [coverageFile]],
+    ['J8-06', [relationsFile]],
+    ['J8-07', [relationsFile]],
+    ['J8-08', [relationsFile]],
+    ['J9-04', [coverageFile]],
+  ] as const)('binds %s unit proof only to Core', (scenarioId, files) => {
     const scenarios = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === scenarioId);
     expect(scenarios.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
     for (const { entry, proof } of scenarios) {
-      expect(proof).toEqual(entry.consumer === 'core' ? { files: [file], suiteId: 'core-search-unit' } : { files: [] });
+      expect(proof).toEqual(entry.consumer === 'core' ? { files, suiteId: 'core-search-unit' } : { files: [] });
     }
   });
 
