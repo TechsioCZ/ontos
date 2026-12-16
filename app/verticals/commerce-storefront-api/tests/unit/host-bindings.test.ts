@@ -6,7 +6,7 @@ import { client, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
 import type { Owners } from './storefront-wire-edge.ts';
 
 /*
- * The host binding read (#1568): `GET /storefront/v1/host-bindings` answers a storefront backend which application,
+ * The host binding read (#1568): `GET /storefront/v1/context?view=routing` answers a storefront backend which application,
  * Tenant and Current hosts its own credential belongs to. Run on the real edge over a scripted Registry.
  */
 
@@ -43,7 +43,7 @@ const registryDown: Owners = (request) =>
       })
     : undefined;
 
-const readHosts = { channel: 'B2C', method: 'GET', path: '/host-bindings' } as const;
+const readHosts = { channel: 'B2C', method: 'GET', path: '/context?view=routing' } as const;
 
 const DelegationSchema = Schema.Struct({
   audience: Schema.String,
@@ -126,6 +126,12 @@ describe('Host bindings read (#1568)', () => {
     Effect.gen(function* business() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound()));
       const answer = yield* wire.send({ ...readHosts, channel: 'B2B' });
+      const refused = yield* wire.send({
+        ...readHosts,
+        channel: 'B2B',
+        path: '/context?view=routing&language=cs&target=homepage',
+      });
+      expect([refused.status, codeOf(refused.text)]).toStrictEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
       expect(answer.status).toBe(200);
     }),
   );
@@ -139,7 +145,7 @@ describe('Host bindings read (#1568)', () => {
         '?storefrontAppId=shop-b',
         '?contentScope=TENANT',
       ]) {
-        const answer = yield* wire.send({ ...readHosts, path: `/host-bindings${query}` });
+        const answer = yield* wire.send({ ...readHosts, path: `/context?view=routing&${query.slice(1)}` });
         expect([query, answer.status, codeOf(answer.text)]).toStrictEqual([query, 400, 'REQUEST_INVALID']);
       }
       expect(wire.calls).toStrictEqual([]);
@@ -226,7 +232,10 @@ describe('Address resolution (#2244)', () => {
         Schema.Struct({ routing: Schema.Struct({ bindingSnapshot: Schema.String }) }),
       )(decodeJson((yield* wire.send(readHosts)).text)).routing.bindingSnapshot;
       const ask = () =>
-        wire.send({ ...readHosts, path: `/addresses?target=homepage&language=cs&bindingSnapshot=${snapshot}` });
+        wire.send({
+          ...readHosts,
+          path: `/context?view=routing&target=homepage&language=cs&bindingSnapshot=${snapshot}`,
+        });
       expect((yield* ask()).status).toBe(200);
       designated = false;
       const stale = yield* ask();
@@ -256,7 +265,7 @@ describe('Address resolution (#2244)', () => {
         makeCommerceStorefrontApiApiRuntime,
         registryAnswering(bound({ address, routing: { indexable: true, languages: [route] } })),
       );
-      const send = (query: string) => wire.send({ ...readHosts, path: `/addresses?${query}` });
+      const send = (query: string) => wire.send({ ...readHosts, path: `/context?view=routing&${query}` });
       const answer = yield* send('host=a.example.cz&path=%2Fakce&language=cs');
       expect(answer.status).toBe(200);
       expect(decodeJson(answer.text)).toStrictEqual({ ...address, language: 'cs' });
@@ -385,7 +394,7 @@ describe('address disclosure on the public wire', () => {
     Effect.gen(function* maximum() {
       for (const addressAttempts of [47, 46]) {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, scopedPageOwner, { addressAttempts });
-        const path = `/addresses?language=cs&target=content:${productId}/about-us/tenant/product:${productId}`;
+        const path = `/context?view=routing&language=cs&target=content:${productId}/about-us/tenant/product:${productId}`;
         const plain = yield* wire.send({ ...readHosts, path });
         expect(plain.status).toBe(200);
         expect(wire.delegations).toHaveLength(7);
@@ -422,7 +431,7 @@ describe('address disclosure on the public wire', () => {
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound({ address, routing })));
       const send = (flag: string) =>
-        wire.send({ ...readHosts, path: `/addresses?language=cs&target=homepage&alternates=${flag}` });
+        wire.send({ ...readHosts, path: `/context?view=routing&language=cs&target=homepage&alternates=${flag}` });
       expect((yield* send('false')).status).toBe(400);
       expect((yield* send('true&alternates=true')).status).toBe(400);
       const response = yield* send('true');
@@ -468,7 +477,7 @@ describe('address disclosure on the public wire', () => {
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
       const send = (suffix: string) =>
-        wire.send({ ...readHosts, path: `/addresses?language=cs&target=product:${productId}${suffix}` });
+        wire.send({ ...readHosts, path: `/context?view=routing&language=cs&target=product:${productId}${suffix}` });
       const plain = yield* send('');
       expect(plain.status).toBe(200);
       expect(plain.text).not.toContain('alternates');
@@ -504,7 +513,7 @@ describe('address disclosure on the public wire', () => {
         'host=a.example.cz&path=/cs/favicon.ico',
         'host=a.example.cz&path=/en/produkt/item',
       ]) {
-        const answer = yield* wire.send({ ...readHosts, path: `/addresses?language=cs&${selector}` });
+        const answer = yield* wire.send({ ...readHosts, path: `/context?view=routing&language=cs&${selector}` });
         expect(Predicate.isTagged(decodeJson(answer.text), 'UNKNOWN')).toBe(true);
       }
       expect(wire.calls.every(({ pathname }) => pathname.endsWith('/reads/storefront-application-hosts'))).toBe(true);
@@ -543,7 +552,7 @@ describe('address disclosure on the public wire', () => {
           const read = () =>
             wire.send({
               ...readHosts,
-              path: `/addresses?host=a.example.cz&path=${encodeURIComponent(path)}&language=cs`,
+              path: `/context?view=routing&host=a.example.cz&path=${encodeURIComponent(path)}&language=cs`,
             });
           for (const down of [false, true]) {
             offline = down;

@@ -117,7 +117,10 @@ it.effect('measures what a Product page spends, and the formula of the budget is
         (scenario.deep ? TARGET + 2 : 0) +
         (scenario.homepageUses?.length ?? 0) +
         scenario.uses.length * (1 + scenario.links);
-      expect(countOf(done.reads, '/addresses'), scenario.name).toBe(3 + scenario.uses.length * scenario.links);
+      expect(
+        done.reads.filter(({ url }) => url.searchParams.has('language') && url.pathname.endsWith('/context')).length,
+        scenario.name,
+      ).toBe(3 + scenario.uses.length * scenario.links);
       expect({ calls, name: scenario.name }).toEqual({ calls: expected, name: scenario.name });
       // The deployment's own formula covers every scenario, and is exact for the fullest one.
       expect(fullProductPageCalls(done.profile)).toBeGreaterThanOrEqual(calls + 1);
@@ -155,7 +158,12 @@ it.effect('covers the fullest page of a visitor who chose a Market of their own'
     const plain = yield* request(options, UNBOUNDED, DEEP_LINK);
     const done = yield* request(options, UNBOUNDED, DEEP_LINK, undefined, CHOSEN_MARKET);
     expect(done.decision.kind).toBe('RENDER');
-    expect(countOf(done.reads, '/context')).toBe(2);
+    expect(
+      countOf(
+        done.reads.filter(({ url }) => !url.searchParams.has('view')),
+        '/context',
+      ),
+    ).toBe(2);
     expect(callsOf(done)).toBe(callsOf(plain) + 1);
     expect(fullProductPageCalls(done.profile)).toBe(callsOf(done));
     const budgeted = yield* request(options, pageCallBudget(done.profile), DEEP_LINK, undefined, CHOSEN_MARKET);
@@ -214,7 +222,9 @@ it.effect('does not spend requests for enabled languages without assigned addres
       Effect.provide(world.layer),
     );
     expect(decision.kind === 'RENDER' && decision.view.page.head.alternates).toEqual([]);
-    const addresses = world.reads().filter(({ url }) => url.pathname.endsWith('/addresses'));
+    const addresses = world
+      .reads()
+      .filter(({ url }) => url.pathname.endsWith('/context') && url.searchParams.has('language'));
     expect(addresses).toHaveLength(3);
     expect(addresses.filter(({ url }) => url.searchParams.get('alternates') === 'true')).toHaveLength(1);
   }),

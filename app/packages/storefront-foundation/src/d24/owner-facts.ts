@@ -305,7 +305,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
       operation: 'context.read',
     });
     return yield* answerOf(result, (api) =>
-      api.channel === context.channel
+      'choices' in api && api.channel === context.channel
         ? Effect.succeed(api.choices)
         : mismatch('The Market context answer is for another Channel'),
     );
@@ -343,7 +343,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: 'context.read',
       });
       return yield* answerOf(result, (api) =>
-        api.channel === context.channel
+        'choices' in api && api.channel === context.channel
           ? decodeMarketAnswer(api)
           : mismatch('The Market context answer is for another Channel'),
       );

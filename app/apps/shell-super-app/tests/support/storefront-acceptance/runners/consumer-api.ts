@@ -52,7 +52,7 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
       if (query['hint'] !== undefined) {
         params.set('hintVariantId', query['hint'].slice('variant:'.length));
       }
-      const path = `addresses?${params.toString()}`;
+      const path = `context?view=routing&${params.toString()}`;
       const response = yield* timed(world.storefrontCall({ bearer, path }));
       const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
       if (response.status !== 200) {

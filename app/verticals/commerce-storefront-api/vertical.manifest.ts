@@ -6,7 +6,6 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
-import { HostBindingsChannelApi } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
@@ -61,7 +60,6 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'counterparty-profile': CounterpartyProfileChannelApi,
       'customer-enrollment-detail': CustomerEnrollmentDetailChannelApi,
       'customer-enrollments': CustomerEnrollmentsChannelApi,
-      'host-bindings': HostBindingsChannelApi,
       'invitation-acceptance': InvitationAcceptanceChannelApi,
       markets: MarketsChannelApi,
       me: MeChannelApi,

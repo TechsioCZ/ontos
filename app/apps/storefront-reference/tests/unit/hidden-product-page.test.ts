@@ -43,7 +43,12 @@ it.effect('answers a hidden Product page with the bytes of an unknown address, a
     expect(one).toEqual(other);
     expect(`${one?.body}`).not.toContain(hiddenSlug);
     expect(`${one?.body}`).not.toContain(hiddenProductId);
-    expect(stored.world.reads().map(({ url }) => url.pathname.split('/').at(-1))).toEqual(['context', 'addresses']);
+    expect(
+      stored.world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')]),
+    ).toEqual([
+      ['context', null],
+      ['context', 'routing'],
+    ]);
     expect(stored.world.reads().map(({ url }) => url.pathname)).toEqual(
       absent.world.reads().map(({ url }) => url.pathname),
     );
@@ -98,7 +103,10 @@ it.effect('holds missing, hidden and alias-to-hidden answers to the same floor a
     const responses: Effect.Success<ReturnType<typeof bytesOf>>[] = [];
     for (const fiber of fibers) {
       const { decision, world } = yield* Fiber.join(fiber);
-      expect(world.reads().map(({ url }) => url.pathname.split('/').at(-1))).toEqual(['context', 'addresses']);
+      expect(world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')])).toEqual([
+        ['context', null],
+        ['context', 'routing'],
+      ]);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(404);
       if (decision.kind === 'ANSWER') {
         responses.push(yield* bytesOf(decision.response));
@@ -169,7 +177,9 @@ it.effect('uses only an explicit verified x-default, independently of the unpref
   Effect.gen(function* designated() {
     const implicit = yield* request({}, '/cs/cs-p/aku-vrtacka');
     const explicit = yield* request({ xDefaultLanguage: 'en' }, '/cs/cs-p/aku-vrtacka');
-    const queries = explicit.world.reads().filter(({ url }) => url.pathname.endsWith('/addresses'));
+    const queries = explicit.world
+      .reads()
+      .filter(({ url }) => url.pathname.endsWith('/context') && url.searchParams.has('language'));
     expect(queries.length).toBeGreaterThan(1);
     expect(queries.every(({ url }) => url.searchParams.get('bindingSnapshot') === 'a'.repeat(64))).toBe(true);
     expect(implicit.decision.kind === 'RENDER' && implicit.decision.view.page.head.xDefault).toBeUndefined();

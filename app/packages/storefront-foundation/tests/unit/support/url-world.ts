@@ -86,7 +86,10 @@ export const world = (options: WorldOptions = {}) => {
   const network = fakeNetwork([
     [(seen) => seen.url.pathname.endsWith('/token'), referenceTokenIssued('test-token')],
     [
-      (seen) => seen.url.pathname.endsWith('/addresses'),
+      (seen) =>
+        seen.url.pathname.endsWith('/context') &&
+        seen.url.searchParams.get('view') === 'routing' &&
+        seen.url.searchParams.has('language'),
       (seen: SeenRequest) => {
         addresses.push(seen);
         if (options.unavailable === true) {
