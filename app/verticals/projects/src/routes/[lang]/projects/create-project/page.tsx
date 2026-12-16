@@ -4,6 +4,7 @@ import {
 } from '../../../../../shared/apis/create-project-action.ts';
 import {
   FormReact,
+  FormRegistry,
   FormRoot,
   FormRootError,
   OptionalTextAreaField,
@@ -167,21 +168,23 @@ const createProjectForm = FormReact.make(
 );
 
 const ownerField = createProjectForm.getFieldAtoms(createProjectForm.fields.ownerPrincipalId);
-const prefixField = createProjectForm.getFieldAtoms(createProjectForm.fields.prefix);
-const ownerQueryField = createProjectForm.getFieldAtoms(createProjectForm.fields.ownerQuery);
+// effect-form wraps each field in a fresh Option on every form write. Only a change to the
+// actual search text may reset the owner, never the reset write itself.
+const searchText = (value: Option.Option<string>) => Option.getOrElse(value, () => '');
+const prefix = createProjectForm.getFieldAtoms(createProjectForm.fields.prefix).value.pipe(Atom.map(searchText));
+const ownerQuery = createProjectForm
+  .getFieldAtoms(createProjectForm.fields.ownerQuery)
+  .value.pipe(Atom.map(searchText));
+const ownerSearchInput = Atom.make((get) => ({ prefix: get(prefix), query: get(ownerQuery) }));
 
 const OwnerSearch = () => {
   const { t } = useModernI18n();
-  const input = {
-    prefix: Option.getOrElse(useAtomValue(prefixField.value), () => ''),
-    query: Option.getOrElse(useAtomValue(ownerQueryField.value), () => ''),
-  };
+  const input = useAtomValue(ownerSearchInput);
   const candidates = useAtomValue(ownerCandidates);
   const find = useAtomSet(ownerCandidates);
   const setOwner = useAtomSet(ownerField.setValue);
   // An owner is chosen from one search: editing what was searched for drops the choice.
-  useAtomSubscribe(prefixField.value, () => setOwner(''), { immediate: false });
-  useAtomSubscribe(ownerQueryField.value, () => setOwner(''), { immediate: false });
+  useAtomSubscribe(ownerSearchInput, () => setOwner(''), { immediate: false });
   const items = currentOwners(candidates, input);
   const status = AsyncResult.match(candidates, {
     onFailure: () =>
@@ -286,7 +289,9 @@ const CreateProjectPage = () => (
     resources={projectsI18nResources}
     supportedLanguages={['en', 'cs']}
   >
-    <CreateProjectPageContent />
+    <FormRegistry>
+      <CreateProjectPageContent />
+    </FormRegistry>
   </FederatedI18nBoundary>
 );
 

@@ -1,4 +1,3 @@
-import { FormRegistry } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Outlet } from '@modern-js/plugin-tanstack/runtime';
 import { UiMessagesProvider } from '@techsio/ui-kit/messages/ui-messages-provider';
@@ -11,9 +10,7 @@ const Layout = () => {
   return (
     <div data-app-id="projects" data-build-marker={ultramodernUiMarker.build}>
       <UiMessagesProvider messages={uiMessages}>
-        <FormRegistry>
-          <Outlet />
-        </FormRegistry>
+        <Outlet />
       </UiMessagesProvider>
     </div>
   );
