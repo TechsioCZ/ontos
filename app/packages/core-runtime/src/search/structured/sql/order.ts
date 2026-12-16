@@ -29,6 +29,7 @@ import type {
   ResolvedFilter,
   ResolvedOrder,
   ResolvedRankAdjustment,
+  StructuredScoreQueries,
   TsQueryNode,
 } from '../model.ts';
 import { tsQueryOperandTexts } from '../tsquery.ts';
@@ -320,23 +321,37 @@ const classWeightsSql = (order: RelevanceOrder): SQL => {
   return sql`(select ${A}::integer as a, ${B}::integer as b, ${C}::integer as c, ${D}::integer as d) w`;
 };
 
-/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
-const fieldScoreSql = (plan: StructuredSqlPlan, text: ScoreText): SQL => {
-  const { compiled } = plan;
-  const levels = compiled.tierFormulas.flatMap((_, level) => {
-    const slots = compiled.scoreQueries.flatMap((queries) => {
-      const slot = queries[level];
-      if (slot === undefined) {
-        return [sql`w.d`];
-      }
-      const [first, second, third] = slot;
-      return [
-        sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`,
-      ];
+const slotScore = (text: ScoreText, slot: StructuredScoreQueries | undefined): SQL => {
+  if (slot === undefined) {
+    return sql`w.d`;
+  }
+  const [first, second, third] = slot;
+  return sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`;
+};
+
+/** The compiler interns equal triples. Share their SQL, not the tiers themselves: placement still uses each tier. */
+const fieldScoreSql = ({ compiled }: StructuredSqlPlan, text: ScoreText): SQL => {
+  const { scoreQueries, tierFormulas } = compiled;
+  if (scoreQueries.length === 0 || tierFormulas.length === 0) {
+    return SQL_ZERO;
+  }
+  const groups: { readonly first: number; readonly levels: SQL[] }[] = [];
+  for (const level of tierFormulas.keys()) {
+    const group = groups.find(({ first }) => scoreQueries.every((queries) => queries[level] === queries[first]));
+    if (group === undefined) {
+      groups.push({ first: level, levels: [structuredSqlInteger(level)] });
+    } else {
+      group.levels.push(structuredSqlInteger(level));
+    }
+  }
+  const clauses = groups.map(({ first, levels }) => {
+    const terms = [...Map.groupBy(scoreQueries, (queries) => queries[first])].map(([slot, occurrences]) => {
+      const score = slotScore(text, slot);
+      return occurrences.length === 1 ? score : sql`${structuredSqlInteger(occurrences.length)} * ${score}`;
     });
-    return slots.length === 0 ? [] : [sql`when ${structuredSqlInteger(level)} then ${sql.join(slots, SQL_PLUS)}`];
+    return sql`when r.text_tier in (${structuredSqlList(levels)}) then ${sql.join(terms, SQL_PLUS)}`;
   });
-  return levels.length === 0 ? SQL_ZERO : sql`(case r.text_tier ${sql.join(levels, SQL_SPACE)} else 0 end)`;
+  return sql`(case ${sql.join(clauses, SQL_SPACE)} else 0 end)`;
 };
 
 const selectorApplies = (
