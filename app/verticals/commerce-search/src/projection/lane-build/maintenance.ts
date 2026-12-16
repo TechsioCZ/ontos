@@ -1,10 +1,16 @@
 import { GuestCoverageSliceSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { CatalogSearchDocDigestSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import {
+  CatalogSearchProductRefSchema,
+  sameCatalogSearchBasis,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { Clock, Effect, Option, Predicate, Result, Schema } from 'effect';
 
 import { RequestSearchProjectionWorkResultSchema } from '../../../shared/actions/request-search-projection-work.ts';
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
+import { DiscoveryRevisionSchema } from '../run/activation-proof.ts';
+import { discoveryGenerationReadRegistration, discoveryProjectionUnit } from '../run/registration.ts';
 import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
 import {
   DiscoveryLaneEvidenceKeySchema,
@@ -25,6 +31,7 @@ import type {
 import type { RunnerSteps } from '../runner/run.ts';
 
 import { laneUnavailable } from './build.ts';
+import type { DeliveryLanes } from './live.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
 type StepInput = Parameters<RunnerSteps<never>['reconcile']>[0];
@@ -98,9 +105,9 @@ const reconciliationLane = (row: ReconcileLaneRow) =>
     }),
   );
 
-const firstPass = (nextPassMs: number, noticeGeneration: string): ReconciliationPass => ({
+const firstPass = (noticeGeneration: string): ReconciliationPass => ({
   enrolledExpiries: [],
-  nextPassMs,
+  nextPassMs: 0,
   noticeGeneration,
   remaining: [],
   requestIds: [],
@@ -111,7 +118,6 @@ const readSchedule = Effect.fn('CommerceSearch.readReconciliationSchedule')(func
   withLease: WithLease,
   runnerId: string,
 ) {
-  const now = yield* Clock.currentTimeMillis;
   const { lanes, schedule } = yield* leasedInvoker(
     withLease,
     'The reconciliation schedule is unavailable',
@@ -122,7 +128,7 @@ const readSchedule = Effect.fn('CommerceSearch.readReconciliationSchedule')(func
     ),
   );
   const pass = yield* Option.match(schedule.pass, {
-    onNone: () => Effect.succeed(firstPass(now, schedule.noticeGeneration)),
+    onNone: () => Effect.succeed(firstPass(schedule.noticeGeneration)),
     onSome: (stored) =>
       decodePass(stored).pipe(
         Effect.mapError((cause) => laneUnavailable('The stored reconciliation pass is malformed', cause)),
@@ -167,18 +173,77 @@ const requestRebuild = Effect.fn('CommerceSearch.requestReconciledLaneRebuild')(
   return requested ? yield* Effect.void : yield* laneUnavailable('The lane moved before its rebuild was queued');
 });
 
-/**
- * The reconciliation pass of one delivery over the serving lanes: owner Catalog, Assortment and Customer
- * Context stamps are compared on the periodic pass, on a notice and on a RECONCILE request; a moved stamp
- * queues a REBUILD of that lane, which the next turn builds as a new generation and reseals in place. Core
- * document digests are not compared yet, so a lane whose stamps all hold is current.
- */
+type ReconciliationDelivery = Pick<DeliveryLanes, 'context' | 'owners' | 'seller' | 'stores'>;
+
+const decodePin = Schema.decodeUnknownEffect(
+  Schema.Tuple([DiscoveryRevisionSchema, DiscoveryRevisionSchema, DiscoveryRevisionSchema]),
+  strict,
+);
+const decodeDocuments = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      docDigest: CatalogSearchDocDigestSchema,
+      ref: CatalogSearchProductRefSchema,
+    }),
+  ),
+  strict,
+);
+
+/** The seal fences the rebuild request; Core pins each page to both generation revisions. */
+const readDigests = Effect.fn('CommerceSearch.readServingDigests')(function* readDigests(
+  delivery: ReconciliationDelivery,
+  lane: DiscoveryReconciliationLane,
+  offset: number,
+  limit: number,
+) {
+  const { tenantId } = delivery.seller;
+  if (lane.catalogBasis.tenantId !== tenantId) {
+    return yield* laneUnavailable('The serving lane belongs to another tenant');
+  }
+  const {
+    core,
+    pin: [, expectedActiveRevision, expectedInvalidationRevision],
+    unit,
+  } = yield* Effect.all(
+    {
+      core: delivery.stores.forRegistration(discoveryGenerationReadRegistration),
+      pin: decodePin(lane.evidenceKey.split(':')).pipe(Effect.mapError(asUnavailable('Invalid serving lane evidence'))),
+      unit: discoveryProjectionUnit({ laneId: lane.laneId, tenantId }).pipe(
+        Effect.mapError(asUnavailable('Invalid serving lane identity')),
+      ),
+    },
+    { concurrency: 3 },
+  );
+  const page = yield* core
+    .readRebuildPageForWorker(
+      { expectedActiveRevision, expectedInvalidationRevision, limit, offset, unit },
+      delivery.context,
+    )
+    .pipe(Effect.mapError(asUnavailable('Cannot read serving document digests')));
+  if (page === 'drift') {
+    return 'drift' as const;
+  }
+  const documents = decodeDocuments(
+    page.map(({ resourceId, sourceRevision }) => ({
+      docDigest: sourceRevision,
+      ref: {
+        moduleId: 'commerce.catalog',
+        resourceId,
+        resourceType: 'commerce.catalog.product',
+        tenantId,
+      },
+    })),
+  );
+  return Option.getOrElse(documents, () => 'drift' as const);
+});
+
+/** Compare owner stamps, then verify every serving document against Catalog before completing the pass. */
 export const reconcileStep =
-  (owners: Owners) =>
+  (delivery: ReconciliationDelivery) =>
   ({ deadlineMs, requests, runnerId, withLease }: StepInput) => {
     const ports: DiscoveryReconciliationPorts = {
-      owners,
-      readDigests: () => Effect.succeed([]),
+      owners: delivery.owners,
+      readDigests: (lane, offset, limit) => readDigests(delivery, lane, offset, limit),
       readSchedule: () => readSchedule(withLease, runnerId),
       requestRebuild: (lane) => requestRebuild(withLease, { lane, runnerId }),
       writePass: (pass, dueAtMs) => writePass(withLease, { dueAtMs, pass, runnerId }),

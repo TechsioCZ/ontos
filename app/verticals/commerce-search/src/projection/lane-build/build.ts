@@ -3,7 +3,7 @@ import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
 import { Clock, Effect, Option, Result } from 'effect';
 
 import type { resumeDiscoveryRun } from '../run/rebuild.ts';
-import type { RunnerRequest, RunnerStepResult } from '../runner/run.ts';
+import type { RunnerRequest, RunnerStepResult, RunnerSteps } from '../runner/run.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane, LaneWorkRun, LaneWorkSlice } from './descriptor.ts';
 
 export const laneUnavailable = (reason: string, cause?: unknown) =>
@@ -156,10 +156,7 @@ const visitTarget = Effect.fn('CommerceSearch.visitDiscoveryLaneTarget')(functio
   }
   const outcome = yield* Effect.result(buildTarget(ports, turn));
   if (Result.isFailure(outcome)) {
-    yield* Effect.logWarning(
-      'Discovery lane build failed; the slice is retried at the next idle wake',
-      outcome.failure,
-    );
+    yield* Effect.logWarning('Discovery lane build failed; the slice will be retried', outcome.failure);
     return retryLater;
   }
   return outcome.success;
@@ -168,19 +165,38 @@ const visitTarget = Effect.fn('CommerceSearch.visitDiscoveryLaneTarget')(functio
 /**
  * Build every targeted slice to a sealed, serving lane, one slice at a time until the turn deadline. A target
  * that defers or finds its run held elsewhere keeps the turn pending (a short wake, its REBUILD unacknowledged).
- * An abandoned or failed build is retried at the next idle wake instead of in a tight loop: an unserved slice
- * stays a target by itself, and catch-up and reconciliation request a serving lane's rebuild again while its
- * owner stamps still differ. The remaining targets always get their turn.
+ * A requested rebuild that fails or is abandoned must stay queued: a damaged serving lane can still have
+ * current owner stamps. Acknowledge successful siblings independently so a retry never rebuilds them too.
+ * Unrequested failures stay eligible for the idle wake.
  */
 export const buildRequestedLanes = Effect.fn('CommerceSearch.buildRequestedLanes')(function* buildRequestedLanes<E>(
   ports: LaneBuildPorts<E>,
-  input: { readonly deadlineMs: number; readonly requests: readonly RunnerRequest[] },
+  input: Pick<Parameters<RunnerSteps<never>['buildRequestedLanes']>[0], 'completeRebuild' | 'deadlineMs' | 'requests'>,
 ) {
   const work = yield* ports.readWork;
-  const outcomes = yield* Effect.forEach(
-    laneTargets(work, input.requests),
-    (target) => visitTarget(ports, { deadlineMs: input.deadlineMs, target, work }),
-    { concurrency: 1 },
-  );
-  return { pending: outcomes.includes(pendingOutcome) } satisfies RunnerStepResult;
+  const finished = new Set<string>();
+  const visit = Effect.fnUntraced(function* visit(target: LaneTarget) {
+    const outcome = yield* visitTarget(ports, { deadlineMs: input.deadlineMs, target, work });
+    if (outcome !== done || !target.rebuild) {
+      return outcome === pendingOutcome || target.rebuild;
+    }
+    finished.add(target.sliceId);
+    const slice = work.slices.find(({ sliceId }) => sliceId === target.sliceId);
+    if (slice === undefined) {
+      return true;
+    }
+    const ids = input.requests.flatMap(({ request, requestId }) =>
+      request.kind === 'REBUILD' &&
+      sameTuple(slice, request) &&
+      work.slices.every((other) => !sameTuple(other, request) || finished.has(other.sliceId))
+        ? [requestId]
+        : [],
+    );
+    if (ids.length > 0) {
+      yield* input.completeRebuild(ids);
+    }
+    return false;
+  });
+  const waiting = yield* Effect.forEach(laneTargets(work, input.requests), visit, { concurrency: 1 });
+  return { pending: waiting.includes(true) } satisfies RunnerStepResult;
 });

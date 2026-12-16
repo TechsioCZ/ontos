@@ -120,8 +120,8 @@ const planStep =
  * - a notice from an owner topic (`recordDiscoveryNotice`): a hint only, it latches the seller's reconciliation due
  *   time at now and `ProjectionContinuationWake` moves the seller's pending continuation earlier in Core;
  * - the scheduled reconciliation pass: the continuation defers itself (30 s idle, 1 s while work is queued, never
- *   past the 1 h maximum) and a pass compares owner stamps; a moved Catalog, Assortment or Customer Context stamp
- *   queues a REBUILD of that lane.
+ *   past the 1 h maximum) and a pass compares owner stamps and pinned Core document digests
+ *   against Catalog. Drift queues a fenced REBUILD of that lane.
  *
  * An enrollment plans a slice; the lane build then requests the slice's lane for the active configuration,
  * claims a run, stages the seller's Catalog through Assortment into a Core generation, seals the lane and
@@ -151,7 +151,7 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
       buildRequestedLanes: (input) => buildRequestedLanes(deliveryLaneBuildPorts(delivery, input), input),
       catchUp: catchUpStep(owners),
       plan: planStep(runState, owners, seller),
-      reconcile: reconcileStep(owners),
+      reconcile: reconcileStep(delivery),
       recover: recoverStep(runState),
       retire: retireStep(runState, owners),
     };

@@ -27,6 +27,8 @@ interface RunnerStepInput {
     requestIds: readonly string[],
     apply: (scope: RunnerScope) => Effect.Effect<void, ProjectionUnavailable>,
   ) => Effect.Effect<void, ProjectionUnavailable>;
+  /** Commit this tuple before the next build can stall, only for this turn's guarded REBUILD snapshot. */
+  readonly completeRebuild: (requestIds: readonly string[]) => Effect.Effect<void, ScopeFailure>;
   readonly deadlineMs: number;
   readonly requests: readonly RunnerRequest[];
   readonly runnerId: string;
@@ -290,8 +292,26 @@ const dispatchWake = Effect.fn('CommerceSearch.dispatchProjectionRunnerWake')(fu
       yield* markPending;
       return { pending: true };
     }
+    const outstanding = new Set(requested.map(({ requestId }) => requestId));
+    const completeRebuild = Effect.fnUntraced(function* completeRebuild(ids: readonly string[]) {
+      const requestIds = [...new Set(ids)];
+      if (
+        kind !== 'REBUILD' ||
+        requestIds.length === 0 ||
+        requestIds.length !== ids.length ||
+        requestIds.some((id) => !outstanding.has(id))
+      ) {
+        return yield* unavailable('Projection rebuild tried to complete unrelated or repeated requests');
+      }
+      yield* withLease((_scope, store) => store.acknowledge({ requestIds, runnerId }));
+      for (const id of requestIds) {
+        outstanding.delete(id);
+      }
+      return yield* Effect.void;
+    });
     const result = yield* checkStep(run)({
       completeEnrollment,
+      completeRebuild,
       deadlineMs: turnDeadline,
       requests: requested,
       runnerId,
@@ -302,11 +322,9 @@ const dispatchWake = Effect.fn('CommerceSearch.dispatchProjectionRunnerWake')(fu
       kind !== 'ENROLL' &&
       !result.pending &&
       (kind !== 'RECOVER' || result.recoveryFenceCommitted === true) &&
-      requested.length > 0
+      outstanding.size > 0
     ) {
-      yield* withLease((_scope, store) =>
-        store.acknowledge({ requestIds: requested.map(({ requestId }) => requestId), runnerId }),
-      );
+      yield* withLease((_scope, store) => store.acknowledge({ requestIds: [...outstanding], runnerId }));
     }
     yield* Ref.update(outcome, (state) => ({
       pending: state.pending || result.pending,

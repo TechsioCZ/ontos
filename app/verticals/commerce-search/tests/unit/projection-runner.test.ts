@@ -349,6 +349,60 @@ it.effect('plans only explicitly enrolled tuples with fresh exact owner proof', 
   }),
 );
 
+it.effect('commits a finished rebuild before the next tuple stalls and retries only the unfinished tuple', () =>
+  Effect.gen(function* test() {
+    const ready = { request: rebuild, requestId: first };
+    const remaining = {
+      request: payload({ ...tuple, kind: 'REBUILD', marketId: 'later' }, PROJECTION_WORK_PARSE_OPTIONS),
+      requestId: second,
+    };
+    const retirement = { request: retire, requestId: laterRequestId };
+    const { pending, run } = fixture([ready, remaining, retirement]);
+    const stalled = yield* Deferred.make<boolean>();
+    const wake = yield* Effect.flip(
+      run(first, {
+        ...defaultSteps,
+        buildRequestedLanes: ({ completeRebuild, requests }) =>
+          Effect.gen(function* build() {
+            expect(requests).toEqual([ready, remaining]);
+            yield* completeRebuild([first]);
+            yield* Deferred.succeed(stalled, true);
+            return yield* Effect.never;
+          }),
+        retire: () => Effect.succeed({ pending: true }),
+      }),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.withLive(Deferred.await(stalled).pipe(Effect.timeout(2000)));
+    expect([...pending.values()]).toEqual([remaining, retirement]);
+    yield* TestClock.adjust(3600);
+    expect(yield* Fiber.join(wake)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 4600 }));
+    expect([...pending.values()]).toEqual([remaining, retirement]);
+    yield* TestClock.adjust(1000);
+    const build = rs.fn(({ completeRebuild }: StepInput) => completeRebuild([second]).pipe(Effect.andThen(complete())));
+    yield* Effect.flip(run(first, { ...defaultSteps, buildRequestedLanes: build }));
+    expect(build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requests: [remaining] }));
+    expect(pending.size).toBe(0);
+  }),
+);
+
+it.effect('rejects a rebuild completion containing a retirement ID before writing any acknowledgement', () =>
+  Effect.gen(function* test() {
+    const { acknowledge, pending, run } = fixture([
+      { request: rebuild, requestId: first },
+      { request: retire, requestId: second },
+    ]);
+    const failure = yield* Effect.flip(
+      run(first, {
+        ...defaultSteps,
+        buildRequestedLanes: ({ completeRebuild }) => completeRebuild([first, second]).pipe(Effect.andThen(complete())),
+      }),
+    );
+    expect(Schema.is(CoreSearchProjectionUnavailable)(failure)).toBe(true);
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect([...pending.keys()]).toEqual([first, second]);
+  }),
+);
+
 it.effect('blocks ordinary work until the recovery fence is durable, not until rebuilding finishes', () =>
   Effect.gen(function* test() {
     const { pending, run } = fixture([{ request: recover, requestId: first }]);

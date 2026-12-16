@@ -96,6 +96,7 @@ const planInput = (
 ): StepInput => ({
   completeEnrollment: (requestIds, apply) =>
     Effect.sync(() => completed.push(requestIds)).pipe(Effect.andThen(apply(scope))),
+  completeRebuild: () => Effect.die('unused'),
   deadlineMs: 60_000,
   requests,
   runnerId: 'runner',

@@ -73,12 +73,12 @@ export interface ReconciliationPass {
 
 export interface DiscoveryReconciliationPorts {
   readonly owners: Sources;
-  /** Read an ordered page pinned to evidenceKey, or fail if the snapshot is gone. */
+  /** Return drift for corrupt serving evidence; fail to retry an unavailable or stale snapshot. */
   readonly readDigests: (
     lane: DiscoveryReconciliationLane,
     offset: number,
     limit: number,
-  ) => Effect.Effect<readonly DocumentEvidence[], OwnerFailure>;
+  ) => Effect.Effect<readonly DocumentEvidence[] | 'drift', OwnerFailure>;
   /**
    * Read the seller checkpoint, the seller's current notice generation and the current lanes under the lease;
    * initialize the checkpoint with empty work and enrollment.
@@ -151,6 +151,9 @@ const compareDigests = Effect.fn('CommerceSearch.compareDiscoveryDigests')(funct
   const limit =
     digestSplit === undefined ? CATALOG_SEARCH_REF_LIMIT : Math.min(digestSplit.limit, digestSplit.endOffset - offset);
   const batch = yield* ports.readDigests(lane, offset, limit);
+  if (batch === 'drift') {
+    return rebuild;
+  }
   if (batch.length === 0) {
     return digestSplit === undefined ? done : retry;
   }
