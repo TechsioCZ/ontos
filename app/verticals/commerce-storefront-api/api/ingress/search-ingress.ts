@@ -227,58 +227,61 @@ const codeKinds = { gtin: 'GTIN', sku: 'SKU' } as const;
 const filterKinds = { attribute: 'ATTRIBUTE', brand: 'BRAND', category: 'CATEGORY' } as const;
 
 /** Reasons explain the match, but only the separately released exactTarget can request a preselection. */
-const projectMatch = (reason: MatchReason): StorefrontSearchMatch =>
-  Match.value(reason).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      applied_filter: ({ filter }) => ({ filter: filterKinds[filter], kind: 'filter' as const }),
-      current_code: ({ codeKind }) => ({ code: codeKinds[codeKind], historical: false, kind: 'code' as const }),
-      historical_code: ({ codeKind }) => ({ code: codeKinds[codeKind], historical: true, kind: 'code' as const }),
-      text: ({ field, mechanism }) => ({ field, kind: 'text' as const, mechanism: textMechanisms[mechanism] }),
-    }),
-  );
+type ProjectedMatch = readonly [key: string, match: StorefrontSearchMatch];
 
-const matchKey = (match: StorefrontSearchMatch): string =>
-  Match.value(match).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      code: ({ code, historical, kind }) => `${kind}:${code}:${String(historical)}`,
-      filter: ({ filter, kind }) => `${kind}:${filter}`,
-      text: ({ field, kind, mechanism }) => `${kind}:${field}:${mechanism}`,
-    }),
-  );
+/** The public match and its deduplication key, in one dispatch of the owner's reason. */
+const projectMatch: (reason: MatchReason) => ProjectedMatch = Match.type<MatchReason>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    applied_filter: ({ filter }): ProjectedMatch => {
+      const projected = filterKinds[filter];
+      return [`filter:${projected}`, { filter: projected, kind: 'filter' }];
+    },
+    current_code: ({ codeKind }): ProjectedMatch => {
+      const code = codeKinds[codeKind];
+      return [`code:${code}:false`, { code, historical: false, kind: 'code' }];
+    },
+    historical_code: ({ codeKind }): ProjectedMatch => {
+      const code = codeKinds[codeKind];
+      return [`code:${code}:true`, { code, historical: true, kind: 'code' }];
+    },
+    text: ({ field, mechanism }): ProjectedMatch => {
+      const projected = textMechanisms[mechanism];
+      return [`text:${field}:${projected}`, { field, kind: 'text', mechanism: projected }];
+    },
+  }),
+);
 
 /** Reasons that differ only in the Variant they name are one public match. */
-const projectMatches = (reasons: readonly MatchReason[]): readonly StorefrontSearchMatch[] => [
-  ...new Map(
-    reasons.map((reason) => {
-      const match = projectMatch(reason);
-      return [matchKey(match), match] as const;
-    }),
-  ).values(),
-];
+const projectMatches = (reasons: readonly MatchReason[]): readonly StorefrontSearchMatch[] => {
+  if (reasons.length <= 1) {
+    return reasons.map((reason) => projectMatch(reason)[1]);
+  }
+  return [...new Map(reasons.map(projectMatch)).values()];
+};
 
-const projectExactTarget = (target: ExactTarget): StorefrontSearchExactTarget =>
-  Match.value(target).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      package_option: ({ packageDefinitionRef, variantRef }) => ({
-        kind: 'package' as const,
-        packageId: packageDefinitionRef.resourceId,
-        variantId: variantRef.resourceId,
-      }),
-      variant: ({ kind, variantRef }) => ({ kind, variantId: variantRef.resourceId }),
+const projectExactTarget: (target: ExactTarget) => StorefrontSearchExactTarget = Match.type<ExactTarget>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    package_option: ({ packageDefinitionRef, variantRef }) => ({
+      kind: 'package' as const,
+      packageId: packageDefinitionRef.resourceId,
+      variantId: variantRef.resourceId,
     }),
-  );
+    variant: ({ kind, variantRef }) => ({ kind, variantId: variantRef.resourceId }),
+  }),
+);
 
 const projectProduct = ({
   exactTarget,
   identity,
   matchReasons,
   title,
-}: DiscoveryProductHit): StorefrontSearchProduct => ({
-  ...stated('exactTarget', exactTarget === undefined ? undefined : projectExactTarget(exactTarget)),
-  matches: projectMatches(matchReasons),
-  name: title,
-  productId: identity.productRef.resourceId,
-});
+}: DiscoveryProductHit): StorefrontSearchProduct => {
+  const matches = projectMatches(matchReasons);
+  const productId = identity.productRef.resourceId;
+  return exactTarget === undefined
+    ? { matches, name: title, productId }
+    : { exactTarget: projectExactTarget(exactTarget), matches, name: title, productId };
+};
 
 const projectCategory = ({ identity, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
   categoryId: identity.categoryRef.resourceId,
@@ -299,10 +302,16 @@ type SearchProjectionContext = Pick<StorefrontChannelRequestContext, 'refuse' | 
 const projectProducts = (
   hits: readonly DiscoveryProductHit[],
   channel: SearchProjectionContext,
-): Effect.Effect<readonly StorefrontSearchProduct[], Effect.Error<ReturnType<typeof channel.refuse>>> =>
-  hits.every(({ identity }) => identity.productRef.tenantId === channel.tenantId)
-    ? Effect.succeed(hits.map(projectProduct))
-    : refuseOwnerFailure(channel, searchUnavailable);
+): Effect.Effect<readonly StorefrontSearchProduct[], Effect.Error<ReturnType<typeof channel.refuse>>> => {
+  const items: StorefrontSearchProduct[] = [];
+  for (const hit of hits) {
+    if (hit.identity.productRef.tenantId !== channel.tenantId) {
+      return refuseOwnerFailure(channel, searchUnavailable);
+    }
+    items.push(projectProduct(hit));
+  }
+  return Effect.succeed(items);
+};
 
 const projectProductPage = ({ hits, next, total }: ProductPage, channel: SearchProjectionContext) =>
   projectProducts(hits, channel).pipe(
@@ -313,47 +322,44 @@ const projectProductPage = ({ hits, next, total }: ProductPage, channel: SearchP
     })),
   );
 
-const projectFacetKey = (key: FacetKey) =>
-  Match.value(key).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      attribute: ({ definitionRef, kind }) => ({ attributeId: definitionRef.resourceId, kind }),
-      brand: ({ kind }) => ({ kind }),
-      category: ({ kind }) => ({ kind }),
-    }),
-  );
+const projectFacetKey: (key: FacetKey) => StorefrontSearchFacet['key'] = Match.type<FacetKey>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    attribute: ({ definitionRef, kind }) => ({ attributeId: definitionRef.resourceId, kind }),
+    brand: ({ kind }) => ({ kind }),
+    category: ({ kind }) => ({ kind }),
+  }),
+);
 
-const projectFacetValue = (value: FacetValue): StorefrontSearchFacetValue =>
-  Match.value(value).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      brand: ({ brandRef, kind }) => ({ brandId: brandRef.resourceId, kind }),
-      category: ({ categoryRef, kind }) => ({ categoryId: categoryRef.resourceId, kind }),
-      controlled: ({ kind, valueRef }) => ({ kind, valueId: valueRef.resourceId }),
-      measurement: ({ amount, kind, unitRef }) => ({ amount, kind, unitId: unitRef.resourceId }),
-      special: ({ kind, state }) => ({ kind, state }),
-      text: ({ kind, text }) => ({ kind, text }),
-    }),
-  );
+const projectFacetValue: (value: FacetValue) => StorefrontSearchFacetValue = Match.type<FacetValue>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    brand: ({ brandRef, kind }) => ({ brandId: brandRef.resourceId, kind }),
+    category: ({ categoryRef, kind }) => ({ categoryId: categoryRef.resourceId, kind }),
+    controlled: ({ kind, valueRef }) => ({ kind, valueId: valueRef.resourceId }),
+    measurement: ({ amount, kind, unitRef }) => ({ amount, kind, unitId: unitRef.resourceId }),
+    special: ({ kind, state }) => ({ kind, state }),
+    text: ({ kind, text }) => ({ kind, text }),
+  }),
+);
 
-const projectFacet = (group: FacetGroup): StorefrontSearchFacet =>
-  Match.value(group).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      range: ({ key, kind, max, min, unitRef }) => ({
-        key: projectFacetKey(key),
-        kind,
-        max,
-        min,
-        unitId: unitRef.resourceId,
-      }),
-      values: ({ key, kind, values }) => ({
-        key: projectFacetKey(key),
-        kind,
-        values: values.map(({ count, value }) => ({ count, value: projectFacetValue(value) })),
-      }),
+const projectFacet: (group: FacetGroup) => StorefrontSearchFacet = Match.type<FacetGroup>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    range: ({ key, kind, max, min, unitRef }) => ({
+      key: projectFacetKey(key),
+      kind,
+      max,
+      min,
+      unitId: unitRef.resourceId,
     }),
-  );
+    values: ({ key, kind, values }) => ({
+      key: projectFacetKey(key),
+      kind,
+      values: values.map(({ count, value }) => ({ count, value: projectFacetValue(value) })),
+    }),
+  }),
+);
 
-const projectFacets = (facets: StorefrontListingFacets): StorefrontSearchFacets =>
-  Match.value(facets).pipe(
+const projectFacets: (facets: StorefrontListingFacets) => StorefrontSearchFacets =
+  Match.type<StorefrontListingFacets>().pipe(
     Match.discriminatorsExhaustive('state')({
       ready: ({ groups, state }) => ({ items: groups.map(projectFacet), state }),
       unavailable: ({ state }) => ({ state }),

@@ -1431,6 +1431,109 @@ describe('Commerce Search routes: the answer', () => {
       }),
   );
 
+  it.effect.each(searchRouteKeys)(
+    'accepts the nil and maximum public UUID spellings and refuses a Product identifier the public contract cannot state (%s)',
+    (route) =>
+      Effect.gen(function* publicIdentifiers() {
+        const edge = yield* makeEdge();
+        for (const identifier of [
+          '00000000-0000-0000-0000-000000000000',
+          'ffffffff-ffff-ffff-ffff-ffffffffffff',
+        ] as const) {
+          edge.owners.answers.search = productAnswer(route, {
+            ...productHit,
+            identity: { kind: 'product', productRef: catalogRef('product', identifier) },
+          });
+          const accepted = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
+          expect(accepted.status).toBe(200);
+          expect(accepted.text).toContain(identifier);
+        }
+        for (const identifier of [
+          '20000000-0000-0000-8000-000000000000',
+          '20000000-0000-4000-0000-000000000000',
+        ] as const) {
+          edge.owners.answers.search = productAnswer(route, {
+            ...productHit,
+            identity: { kind: 'product', productRef: catalogRef('product', identifier) },
+          });
+          const refused = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
+          expect([refused.status, problemCode(refused.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        }
+      }),
+  );
+
+  it.effect.each(['search.full', 'search.suggestions'] as const)(
+    'refuses a category identifier the public contract states in lower case (%s)',
+    (routeKey) =>
+      Effect.gen(function* categoryIdentifiers() {
+        const edge = yield* makeEdge();
+        const upperCategoryId = '10000000-0000-4000-8000-00000000000C';
+        const category = {
+          identity: { categoryRef: catalogRef('product-category', upperCategoryId), kind: 'category' },
+          title: 'Drills',
+        };
+        edge.owners.answers.search = searchAnswer(
+          routeKey === 'search.full'
+            ? {
+                categories: { hits: [category], state: 'ready' },
+                content: { state: 'disabled' },
+                products: { hits: [productHit], state: 'ready' },
+                state: 'results',
+              }
+            : { groups: [{ group: 'CATEGORIES', hits: [category] }], state: 'suggestions' },
+        );
+        const refused = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+        expect([refused.status, problemCode(refused.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        expect(refused.text).not.toContain(upperCategoryId);
+        expect(refused.text).not.toContain('Drills');
+      }),
+  );
+
+  it.effect('refuses facet text Search admits but the public contract cannot state as representable', () =>
+    Effect.gen(function* unrepresentableFacetText() {
+      const edge = yield* makeEdge();
+      for (const text of ['re\u0000d', 're\uD800d'] as const) {
+        edge.owners.answers.search = searchAnswer({
+          appliedSort: 'RELEVANCE',
+          facets: {
+            groups: [
+              {
+                key: { definitionRef, kind: 'attribute' },
+                kind: 'values',
+                values: [{ count: 1, value: { kind: 'text', text } }],
+              },
+            ],
+            state: 'ready',
+          },
+          products: { hits: [productHit] },
+          state: 'results',
+        });
+        const refused = yield* edge.send('search.list', { body: questionOf('search.list', 'drill') });
+        expect([refused.status, problemCode(refused.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+      }
+    }),
+  );
+
+  it.effect('answers suggestions of more Products than a public page holds, because suggestions have no page cap', () =>
+    Effect.gen(function* suggestionLength() {
+      const edge = yield* makeEdge();
+      const hits = Array.from({ length: 25 }, (_, index) => ({
+        ...productHit,
+        identity: {
+          kind: 'product',
+          productRef: catalogRef('product', `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`),
+        },
+      }));
+      edge.owners.answers.search = searchAnswer({
+        groups: [{ group: 'PRODUCTS', hits }],
+        state: 'suggestions',
+      });
+      const answered = yield* edge.send('search.suggestions', { body: questionOf('search.suggestions', 'drill') });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.text).groups[0].items).toHaveLength(25);
+    }),
+  );
+
   it.effect('projects a Product search answer field by field', () =>
     Effect.gen(function* productSearch() {
       const edge = yield* makeEdge();
