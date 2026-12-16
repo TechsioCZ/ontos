@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// From app/: node scripts/search-dev-proof/listing-cli.mts --sha <DEV commit> --query <text> [--page-size 1]
+// From app/: node scripts/search-dev-proof/listing-cli.mts --sha <DEV storefront edge SHA> --query <text> [--page-size 1]
 import { Console, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 

@@ -1,7 +1,7 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, ConfigProvider, Console, Effect, FileSystem, Option, Result, Schema } from 'effect';
+import { ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result, Schema } from 'effect';
 import { Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -154,11 +154,12 @@ const run = Effect.fn('ContentProofTest.run')(function* run(options: Scenario = 
       }),
     stat: () => Effect.succeed(file),
   });
+  const iat = Math.floor((yield* Clock.currentTimeMillis) / 1000);
   const claims = {
     aud: 'commerce-storefront-api',
     compositionRevision,
-    exp: 1300,
-    iat: 1000,
+    exp: iat + 300,
+    iat,
     iss: 'fixture',
     jti: other,
     principal: {

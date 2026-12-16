@@ -1,7 +1,13 @@
-import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref, Schedule, ScopedRef } from 'effect';
+import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref, Schedule, Schema, ScopedRef } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
+import { decodeJwt } from 'jose';
+
+import {
+  GatewayContextV2ClaimsSchema,
+  STOREFRONT_ACCESS_TOKEN_USE,
+} from '../../packages/shared-contracts/src/gateway-context.ts';
 import { StorefrontProductsDetailResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/products.ts';
 import {
   StorefrontProductSearchResponseSchema,
@@ -31,7 +37,7 @@ import { executeDecideProductTypeUnnecessaryWithAuthorization } from '../../vert
 import { executeGovernDiscoveryAuthorityWithAuthorization } from '../../verticals/catalog/src/api/govern-discovery-authority-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import { executeSetProductUnitTargetDivisibilityWithAuthorization } from '../../verticals/catalog/src/api/set-product-unit-target-divisibility-action-client.ts';
-import { describeFailure, ownerRefused, stepFailed } from '../search-local/outcomes.mts';
+import { ownerRefused, stepFailed } from '../search-local/outcomes.mts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
@@ -41,7 +47,7 @@ import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { STOREFRONT_CLIENT_NEED } from './config.mts';
 import { matchesExactCode } from './exact-codes.mts';
-import { SHELL_API, decodeAnswer, exchange, problemOf, statusField } from './http.mts';
+import { SHELL_API, decodeAnswer, exchange, httpStatusField, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
@@ -59,6 +65,7 @@ import { typedPrefix } from './staff.mts';
  * must reach the lane that already serves it. A poll is reported with its attempts and elapsed time.
  */
 
+const SHELL = 'shell-super-app';
 const PHASE = 'storefront';
 const ASSORTMENT = 'assortment';
 const CATALOG_MODULE = 'commerce.catalog';
@@ -100,8 +107,64 @@ export const issueToken = (config: DevProofConfig, client: StorefrontClient) =>
         }),
       ),
     );
-    return { answer, token: decodeAnswer(StorefrontClientTokenResponseSchema, answer) };
+    return {
+      answer: { ...answer, body: '' },
+      token: answer.status === 200 ? decodeAnswer(StorefrontClientTokenResponseSchema, answer) : Option.none(),
+    };
   });
+
+/** A token is used for at most this long: well inside its 300 s lifetime, so no request carries an expired one. */
+const TOKEN_REUSE = Duration.seconds(240);
+
+// Local decoding can only veto a mismatch. The real edge authenticates each storefront request.
+export const bearerRevision = (
+  issued: { readonly answer: Exchange; readonly token: Option.Option<{ readonly access_token: string }> },
+  client: { readonly clientId: string; readonly sellingLegalEntityId: string; readonly storefrontAppId: string },
+  tenant: DevProofConfig['demoTenant'],
+  build: string,
+  nowMs: number,
+) => {
+  const claims = issued.token.pipe(
+    Option.flatMap(Option.liftThrowable(({ access_token }) => decodeJwt(access_token))),
+    Option.flatMap(Schema.decodeUnknownOption(GatewayContextV2ClaimsSchema, { onExcessProperty: 'error' })),
+    Option.getOrUndefined,
+  );
+  return issued.answer.status === 200 &&
+    client.sellingLegalEntityId === tenant.legalEntityId &&
+    claims?.tokenUse === STOREFRONT_ACCESS_TOKEN_USE &&
+    claims.iat * 1000 <= nowMs &&
+    claims.exp * 1000 > nowMs + Duration.toMillis(TOKEN_REUSE) &&
+    claims.targetBuildMarker === build &&
+    claims.principal.tenantId === tenant.tenantId &&
+    claims.principal.legalEntityId === client.sellingLegalEntityId &&
+    claims.principal.principalId === client.clientId &&
+    claims.principal.trustedStorefrontId === client.storefrontAppId
+    ? claims.compositionRevision
+    : undefined;
+};
+
+type PinnedConfig = DevProofConfig & {
+  readonly pin: { readonly buildMarker: string; readonly compositionRevision: string };
+};
+
+const checkedToken = <T extends { readonly access_token: string }, R>(
+  issue: Effect.Effect<{ readonly answer: Exchange; readonly token: Option.Option<T> }, never, R>,
+  client: Parameters<typeof bearerRevision>[1],
+  tenant: DevProofConfig['demoTenant'],
+  pin: PinnedConfig['pin'],
+) =>
+  Effect.gen(function* validateToken() {
+    const issued = yield* issue;
+    const now = yield* Clock.currentTimeMillis;
+    const valid =
+      pin.buildMarker !== '' &&
+      pin.compositionRevision !== '' &&
+      bearerRevision(issued, client, tenant, pin.buildMarker, now) === pin.compositionRevision;
+    return { answer: { ...issued.answer, body: '' }, token: valid ? issued.token : Option.none<T>() };
+  });
+
+const pinnedToken = (config: PinnedConfig, client: StorefrontClient) =>
+  checkedToken(issueToken(config, client), client, config.demoTenant, config.pin);
 
 /** The request of one storefront Search route with the client's token; the question is the JSON body only. */
 export const edgeRequest = (config: DevProofConfig, route: StorefrontRoute, token: Redacted.Redacted, body: JsonBody) =>
@@ -182,7 +245,7 @@ const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audienc
     const context = yield* issueApiKeyGatewayContext(
       { audience, compositionRevision: session.compositionRevision },
       { apiKey, baseUrl: `${session.shellOrigin}${SHELL_API}`, requestCorrelation: yield* newId },
-    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, 'shell-super-app', describeFailure(error))));
+    ).pipe(Effect.mapError(() => ownerRefused(PHASE, step, SHELL, 'Gateway credential issuance failed')));
     return {
       baseUrl: new URL(context.apiBaseUrl, session.shellOrigin).toString(),
       compositionRevision: context.compositionRevision,
@@ -271,9 +334,9 @@ export const readyForDetail = (runId: string, session: StaffSession, product: Se
   });
 
 /** Recheck the actual public destination, not a staff read or the cached Search name. */
-const openProduct = (config: DevProofConfig, client: StorefrontClient, product: SeededProduct, marker: string) =>
+const openProduct = (config: PinnedConfig, client: StorefrontClient, product: SeededProduct, marker: string) =>
   Effect.gen(function* openDetail() {
-    const issued = yield* issueToken(config, client);
+    const issued = yield* pinnedToken(config, client);
     const step = `open the guest detail for "${marker}"`;
     if (Option.isNone(issued.token)) {
       return yield* record(
@@ -381,34 +444,68 @@ const publishOnStorefront = (
   });
 
 /** demo-owner's own API key for the Tenant-context Assortment Actions, revoked again once they are done. */
-const withOwnerApiKey = <A, E, R>(
+export const withOwnerApiKey = <A, E, R>(
   runId: string,
   session: StaffSession,
   publish: (apiKey: Redacted.Redacted) => Effect.Effect<A, E, R>,
 ) =>
-  Effect.gen(function* ownerApiKey() {
-    const run = { runId };
-    const issued = yield* session.client.identity
+  Effect.acquireUseRelease(
+    session.client.identity
       .issueSelfApiKey({
-        headers: { 'idempotency-key': idempotencyKey(run, 'owner api key') },
+        headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key') },
         payload: { name: `dev-proof-${runId.replaceAll('-', '').slice(0, 20)}` },
       })
       .pipe(
-        Effect.mapError((error) => ownerRefused(PHASE, 'owner api key', 'shell-super-app', describeFailure(error))),
-      );
-    const revoke = session.client.identity
-      .setSelfApiKeyStatus({
-        headers: { 'idempotency-key': idempotencyKey(run, 'owner api key revoke') },
-        payload: {
-          authBindingId: issued.authBindingId,
-          expectedStatus: 'active',
-          newStatus: 'revoked',
-          reason: reason(run),
-        },
-      })
-      .pipe(Effect.ignore);
-    return yield* publish(issued.secret).pipe(Effect.ensuring(revoke));
-  });
+        Effect.timeout('10 seconds'),
+        Effect.mapError(() => ownerRefused(PHASE, 'owner api key', SHELL, 'API key issuance failed')),
+        Effect.tapCause(() =>
+          record(
+            check(PHASE, 'Owner API key cleanup unconfirmed', 'FAIL', {
+              expected: 'an issuance response identifying the key to revoke',
+            }),
+          ),
+        ),
+      ),
+    (issued) => publish(issued.secret),
+    (issued, publication) => {
+      const failure = ownerRefused(PHASE, 'owner api key revoke', SHELL, 'Owner API key revocation not confirmed');
+      return session.client.identity
+        .setSelfApiKeyStatus({
+          headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key revoke') },
+          payload: {
+            authBindingId: issued.authBindingId,
+            expectedStatus: 'active',
+            newStatus: 'revoked',
+            reason: reason({ runId }),
+          },
+        })
+        .pipe(
+          Effect.timeout('10 seconds'),
+          Effect.mapError(() => failure),
+          Effect.flatMap((result) =>
+            result.authBindingId === issued.authBindingId && !result.enabled && !result.cleanupPending
+              ? Effect.void
+              : Effect.fail(failure),
+          ),
+          Effect.tapCause(() =>
+            record(
+              check(PHASE, 'Owner API key revocation not confirmed', 'FAIL', {
+                expected: 'the issued key disabled with no cleanup pending',
+              }),
+            ),
+          ),
+          Effect.matchEffect({
+            onFailure: (error) => (Exit.isFailure(publication) ? Effect.void : Effect.fail(error)),
+            onSuccess: () => Effect.void,
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              Redacted.wipeUnsafe(issued.secret);
+            }),
+          ),
+        );
+    },
+  );
 
 /** The run Variant's codes: a dashed SKU `SKU-00<n>` and a GS1-valid GTIN-13, both unique to the run. */
 interface RunCodes {
@@ -514,9 +611,9 @@ const codePrefixes = (codes: RunCodes) => ({
   sku: codes.sku.toLowerCase().slice(0, 11),
 });
 
-const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, product: SeededProduct, codes: RunCodes) =>
+const checkExactCodes = (config: PinnedConfig, client: StorefrontClient, product: SeededProduct, codes: RunCodes) =>
   Effect.gen(function* exactCodes() {
-    const issued = yield* issueToken(config, client);
+    const issued = yield* pinnedToken(config, client);
     if (Option.isNone(issued.token)) {
       return yield* record(
         check(PHASE, 'exact codes', 'FAIL', { expected: 'a storefront token', ...statusField(issued.answer) }),
@@ -544,7 +641,7 @@ const checkExactCodes = (config: DevProofConfig, client: StorefrontClient, produ
   });
 
 interface PollOutcome {
-  readonly answer: Exchange;
+  readonly answer?: Exchange;
   readonly attempts: number;
   readonly elapsedMs: number;
   readonly fields: ProofFields;
@@ -553,17 +650,22 @@ interface PollOutcome {
   readonly passes: boolean;
 }
 
-/** A token is used for at most this long: well inside its 300 s lifetime, so no request carries an expired one. */
-const TOKEN_REUSE = Duration.seconds(240);
+export const timedBearer = <R,>(
+  issue: Effect.Effect<Parameters<typeof bearerRevision>[0], never, R>,
+  client: Parameters<typeof bearerRevision>[1],
+  tenant: DevProofConfig['demoTenant'],
+  pin?: PinnedConfig['pin'],
+): Effect.Effect<Redacted.Redacted, Exchange, R> =>
+  pin === undefined || pin.buildMarker === '' || pin.compositionRevision === ''
+    ? Effect.fail({ body: '', elapsedMs: 0, status: null })
+    : checkedToken(issue, client, tenant, pin).pipe(
+        Effect.flatMap(({ answer, token }) =>
+          Option.isSome(token) ? Effect.succeed(Redacted.make(token.value.access_token)) : Effect.fail(answer),
+        ),
+      );
 
-export const issueBearer = (config: DevProofConfig, client: StorefrontClient) =>
-  issueToken(config, client).pipe(
-    Effect.flatMap(({ answer, token }) =>
-      answer.status === 200 && Option.isSome(token)
-        ? Effect.succeed(Redacted.make(token.value.access_token))
-        : Effect.fail(answer),
-    ),
-  );
+export const issueBearer = (config: PinnedConfig, client: StorefrontClient) =>
+  timedBearer(issueToken(config, client), client, config.demoTenant, config.pin);
 
 const wipeBearer = (token: Redacted.Redacted) =>
   Effect.sync(() => {
@@ -602,34 +704,45 @@ export const pollSearch = <R,>(
 ) =>
   Effect.scoped(
     Effect.gen(function* poll() {
+      const timeoutMs = Duration.toMillis(timeout);
       const started = yield* Clock.currentTimeMillis;
-      const progress = yield* Ref.make({ attempts: 0, non200: 0, statuses: new Set<string>() });
+      const progress = yield* Ref.make<
+        Pick<PollOutcome, 'answer' | 'attempts' | 'non200'> & { readonly statuses: Set<string> }
+      >({
+        attempts: 0,
+        non200: 0,
+        statuses: new Set<string>(),
+      });
       const next = yield* scopedBearer(issue);
       const read = Effect.gen(function* readRoute() {
         const previous = yield* Ref.get(progress);
         const attempts = previous.attempts + 1;
-        const bearer = yield* next.pipe(Effect.mapError((answer) => ({ ...previous, answer, attempts })));
+        const bearer = yield* next.pipe(Effect.mapError(({ status }) => ({ ...previous, credentialStatus: status })));
         const answer = yield* search(bearer);
         const statuses = new Set(previous.statuses).add(answer.status === null ? 'none' : String(answer.status));
         const non200 = previous.non200 + (answer.status === 200 ? 0 : 1);
-        yield* Ref.set(progress, { attempts, non200, statuses });
+        yield* Ref.set(progress, { answer, attempts, non200, statuses });
         const products = productsOf(route, answer);
-        const passes = Option.exists(products, ({ productIds }) => holds(productIds));
         const elapsedMs = (yield* Clock.currentTimeMillis) - started;
+        const passes = elapsedMs <= timeoutMs && Option.exists(products, ({ productIds }) => holds(productIds));
         return { answer, attempts, elapsedMs, non200, passes, products, statuses };
       });
       return yield* Effect.repeat(read, {
         schedule: Schedule.spaced(POLL_INTERVAL),
         until: ({ answer: { status }, elapsedMs, passes }) =>
-          passes || status === null || (status >= 300 && status < 500) || elapsedMs >= Duration.toMillis(timeout),
+          passes || status === null || (status >= 300 && status < 500) || elapsedMs >= timeoutMs,
       }).pipe(
         Effect.matchEffect({
-          onFailure: ({ statuses, ...outcome }) =>
+          onFailure: ({ credentialStatus, statuses, ...outcome }) =>
             Clock.currentTimeMillis.pipe(
               Effect.map((now): PollOutcome => ({
                 ...outcome,
                 elapsedMs: now - started,
-                fields: { problem: `token ${problemOf(outcome.answer)}`, statuses: [...statuses].toSorted().join(',') },
+                fields: {
+                  credentialStatus,
+                  problem: 'credential refused',
+                  statuses: [...statuses].toSorted().join(','),
+                },
                 passes: false,
               })),
             ),
@@ -650,7 +763,7 @@ export const pollSearch = <R,>(
   );
 
 const pollRoute = (
-  config: DevProofConfig,
+  config: PinnedConfig,
   client: StorefrontClient,
   route: StorefrontRoute,
   query: string,
@@ -675,7 +788,7 @@ const recordPoll = (step: string, expected: string, query: string, outcome: Poll
         non200: outcome.non200,
         query,
       },
-      ...statusField(outcome.answer),
+      ...httpStatusField(outcome.answer?.status ?? null),
     }),
   );
 
@@ -695,7 +808,7 @@ const foundSearches = (prefixes: ReturnType<typeof codePrefixes>): readonly Code
 
 /** Each search by a code's start: the Product among the answer's products (`present`), or absent with HTTP 200. */
 const codeSearches = (
-  config: DevProofConfig,
+  config: PinnedConfig,
   client: StorefrontClient,
   productId: string,
   searches: readonly CodeSearch[],
@@ -714,7 +827,7 @@ const codeSearches = (
             : `${route} never names the unpublished Product for "${query}"`,
           present ? `${productId} among the products` : `${productId} absent, HTTP 200`,
           query,
-          present ? outcome : { ...outcome, passes: outcome.passes && outcome.answer.status === 200 },
+          present ? outcome : { ...outcome, passes: outcome.passes && outcome.answer?.status === 200 },
         );
       }),
     { discard: true },
@@ -725,7 +838,7 @@ const codeSearches = (
  * Product yet. A lane still catching up on the activation answers 503 meanwhile, so each search waits for its 200.
  */
 const codesWhileUnpublished = (
-  config: DevProofConfig,
+  config: PinnedConfig,
   client: StorefrontClient,
   run: { readonly runId: string; readonly session: StaffSession },
   product: SeededProduct,
@@ -747,7 +860,7 @@ const codesWhileUnpublished = (
 
 export interface StorefrontProofInput {
   readonly actor: Option.Option<StaffSession>;
-  readonly config: DevProofConfig;
+  readonly config: PinnedConfig;
   readonly freshnessTimeout: Duration.Duration;
   readonly product: Option.Option<SeededProduct>;
   /** Renames the run Category the Product is assigned to, a shared Catalog change, after the Product rename. */
@@ -766,6 +879,8 @@ export interface StorefrontProofResult {
   readonly query: string;
 }
 
+const edgeUnavailable = (answer: Exchange | undefined) => answer?.status === 404 || answer?.status === 302;
+
 export const runStorefrontProof = (input: StorefrontProofInput) =>
   Effect.gen(function* storefrontProof() {
     const { config } = input;
@@ -775,7 +890,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       return Option.none<StorefrontProofResult>();
     }
     const client = config.storefrontClient.value;
-    const issued = yield* issueToken(config, client);
+    const issued = yield* pinnedToken(config, client);
     yield* record(
       check(PHASE, 'storefront client token (client_credentials)', Option.isSome(issued.token) ? 'PASS' : 'FAIL', {
         expected: 'HTTP 200 with a Bearer access token',
@@ -840,7 +955,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       fresh,
     );
     if (!fresh.passes) {
-      if (fresh.answer.status === 404 || fresh.answer.status === 302) {
+      if (edgeUnavailable(fresh.answer)) {
         yield* needOnDev(STOREFRONT_EDGE_NEED);
       }
       return Option.none<StorefrontProofResult>();

@@ -9,7 +9,7 @@ import { check, record, recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
 import { decodeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffSearchMode } from './staff.mts';
-import { edgeRequest, issueBearer, productsOf, questionOf, scopedBearer } from './storefront.mts';
+import { edgeRequest, issueToken, productsOf, questionOf, scopedBearer, timedBearer } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
@@ -28,12 +28,9 @@ const BUDGETS = {
 } as const satisfies Record<TimingKind, number>;
 
 /** Nearest-rank percentile of sorted samples. */
-export const percentile = (sorted: readonly number[], fraction: number): number => {
-  if (sorted.length === 0) {
-    return 0;
-  }
+export const percentile = (sorted: Arr.NonEmptyReadonlyArray<number>, fraction: number): number => {
   const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1));
-  return sorted[index] ?? 0;
+  return Arr.getUnsafe(sorted, index);
 };
 
 export const summarizeTiming = (
@@ -46,19 +43,36 @@ export const summarizeTiming = (
     [...new Set(statusKeys)].map((key) => [key, statusKeys.filter((each) => each === key).length]),
   );
   const errors = samples.filter(({ ok, status }) => status !== 200 || !ok).length;
-  const maxMs = sorted.at(-1) ?? 0;
   const budgetMs = BUDGETS[kind];
-  return {
+  const counts = {
     budgetMs,
     errors,
     kind,
+    overBudget: samples.filter(({ elapsedMs }) => elapsedMs > budgetMs).length,
+    samples: samples.length,
+    statuses,
+  };
+  const [first] = samples;
+  if (!first || !Arr.isArrayNonEmpty(sorted)) {
+    return { ...counts, verdict: 'FAIL' };
+  }
+  const maxMs = Arr.lastNonEmpty(sorted);
+  let subsequentMaxMs: number | undefined;
+  for (const { elapsedMs } of samples.slice(1)) {
+    if (subsequentMaxMs === undefined || elapsedMs > subsequentMaxMs) {
+      subsequentMaxMs = elapsedMs;
+    }
+  }
+  const result: ProofTiming = {
+    ...counts,
+    firstMs: first.elapsedMs,
     maxMs,
     p50Ms: percentile(sorted, 0.5),
     p95Ms: percentile(sorted, 0.95),
-    samples: samples.length,
-    statuses,
-    verdict: errors === 0 && samples.length > 0 && maxMs <= budgetMs ? 'PASS' : 'FAIL',
+    slowestIndex: samples.findIndex(({ elapsedMs }) => elapsedMs === maxMs),
+    verdict: errors === 0 && maxMs <= budgetMs ? 'PASS' : 'FAIL',
   };
+  return subsequentMaxMs === undefined ? result : { ...result, subsequentMaxMs };
 };
 
 export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
@@ -89,6 +103,7 @@ export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
 export interface TimingInput {
   readonly config: DevProofConfig;
   readonly owner: Option.Option<{ readonly browser: StaffBrowser; readonly query: string; readonly revision: string }>;
+  readonly pin: { readonly buildMarker: string; readonly compositionRevision: string };
   readonly samples: number;
   readonly storefront: Option.Option<StorefrontProofResult>;
 }
@@ -114,8 +129,10 @@ export const runTimings = (input: TimingInput) =>
       ['storefront.full', 'full', query],
       ['storefront.suggestions', 'suggestions', typedPrefix(query)],
     ];
+    const next = yield* scopedBearer(
+      timedBearer(issueToken(input.config, client), client, input.config.demoTenant, input.pin),
+    );
     const measure = Effect.fnUntraced(function* measureRoute([kind, route, text]: (typeof routes)[number]) {
-      const next = yield* scopedBearer(issueBearer(input.config, client));
       yield* timeKind(
         kind,
         input.samples,
@@ -124,6 +141,6 @@ export const runTimings = (input: TimingInput) =>
           Effect.map((answer) => ({ answer, ok: Option.isSome(productsOf(route, answer)) })),
         ),
       );
-    }, Effect.scoped);
+    });
     yield* Effect.forEach(routes, measure, { concurrency: 1, discard: true });
-  });
+  }).pipe(Effect.scoped);

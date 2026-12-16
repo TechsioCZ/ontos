@@ -1,33 +1,24 @@
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Clock, Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import type { Cause } from 'effect';
 import { Flag } from 'effect/cli';
 import type { CliError } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
-import { decodeJwt } from 'jose';
-
-import {
-  GatewayContextV2ClaimsSchema,
-  STOREFRONT_ACCESS_TOKEN_USE,
-} from '../../packages/shared-contracts/src/gateway-context.ts';
-import {
-  commerceStorefrontApiApiContract as edge,
-  commerceStorefrontApiReadinessSchema,
-} from '../../verticals/commerce-storefront-api/shared/api.ts';
+import { FetchHttpClient, HttpClient } from 'effect/http';
+import { commerceStorefrontApiApiContract as edge } from '../../verticals/commerce-storefront-api/shared/api.ts';
 import { stepFailed } from '../search-local/outcomes.mts';
 import { ownerCallContext, signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { loadConfig } from './config.mts';
-import { decodeAnswer, exchange } from './http.mts';
+import { exchange } from './http.mts';
 import type { JsonBody } from './http.mts';
+import { devOrigin as origin, observeRelease, validSha } from './readiness.mts';
 import { check, ProofRecorder, ProofRecorderLive } from './report.mts';
 import { idempotencyKey } from './seed.mts';
-import { edgeRequest, issueToken, questionOf } from './storefront.mts';
+import { bearerRevision, edgeRequest, issueToken, questionOf } from './storefront.mts';
 import type { StorefrontRoute } from './storefront.mts';
 
-const origin = 'https://ontos.web-revolution.cz';
 export const tenantId = '3f3bacd0-8dc8-4228-820a-5b245f15c8c0';
 const legalEntityId = '6c182746-49ca-4074-93f5-3bdfa4d6139b';
 const storefront = 'ontos-demo-search';
@@ -43,22 +34,12 @@ const readBudget = Effect.timeoutOrElse({
   orElse: () => Effect.fail(failed('DEV read', 'response within 10 seconds')),
 });
 
-// The public edge publishes the app container's release. Its schema requires every readiness check and no skew.
 const ready = Effect.fn('GuestProof.ready')(function* ready(sha: string) {
-  const http = yield* HttpClient.HttpClient;
-  const answer = yield* exchange(http, HttpClientRequest.get(`${origin}${edge.readinessPath}`)).pipe(readBudget);
-  const status = decodeAnswer(commerceStorefrontApiReadinessSchema, answer);
-  if (
-    answer.status !== 200 ||
-    Option.isNone(status) ||
-    status.value.marker.appId !== edge.ownerId ||
-    status.value.marker.surface !== 'api' ||
-    status.value.marker.sourceRevision !== sha ||
-    status.value.marker.buildMarker.length === 0
-  ) {
+  const { release } = yield* observeRelease;
+  if (release === null || release.edgeSha !== sha) {
     return yield* failed('DEV readiness', 'healthy pinned storefront release');
   }
-  return status.value.marker.buildMarker;
+  return release.buildMarker;
 });
 
 const loadTarget = Effect.gen(function* loadTarget() {
@@ -123,30 +104,14 @@ const requireOwner = Effect.fn('GuestProof.requireOwner')(function* requireOwner
   return yield* Effect.void;
 });
 
-const validSha = (sha: string) => /^[a-f0-9]{40}$/u.test(sha);
-
 const guestTransport = Effect.fn('GuestProof.transport')(function* guestTransport(
   { client, config }: Target,
   sha: string,
   build: string,
 ) {
-  // Local decoding can only veto a mismatch. The real edge authenticates each storefront request.
   const issued = yield* issueToken(config, client).pipe(readBudget);
-  const claims = issued.token.pipe(
-    Option.flatMap(Option.liftThrowable(({ access_token }) => decodeJwt(access_token))),
-    Option.flatMap(Schema.decodeUnknownOption(GatewayContextV2ClaimsSchema, { onExcessProperty: 'error' })),
-    Option.getOrUndefined,
-  );
-  if (
-    issued.answer.status !== 200 ||
-    Option.isNone(issued.token) ||
-    claims?.tokenUse !== STOREFRONT_ACCESS_TOKEN_USE ||
-    claims.targetBuildMarker !== build ||
-    claims.principal.tenantId !== tenantId ||
-    claims.principal.legalEntityId !== legalEntityId ||
-    claims.principal.principalId !== client.clientId ||
-    claims.principal.trustedStorefrontId !== client.storefrontAppId
-  ) {
+  const compositionRevision = bearerRevision(issued, client, config.demoTenant, build, yield* Clock.currentTimeMillis);
+  if (compositionRevision === undefined || Option.isNone(issued.token)) {
     return yield* refuse('Storefront client binding or release mismatch.');
   }
   const token = Redacted.make(issued.token.value.access_token);
@@ -158,13 +123,13 @@ const guestTransport = Effect.fn('GuestProof.transport')(function* guestTranspor
   );
   const post = (route: StorefrontRoute, body: JsonBody) =>
     exchange(http, edgeRequest(config, route, token, body)).pipe(readBudget);
-  return { compositionRevision: claims.compositionRevision, pinned, post };
+  return { compositionRevision, pinned, post };
 });
 
 // Listing never opens a staff session. Defer client setup until the proof has validated its question and evidence.
 export const listingGuest = Effect.fn('GuestProof.listing')(function* listingGuest(sha: string) {
   if (!validSha(sha)) {
-    return yield* refuse('Require --sha <full DEV commit>.');
+    return yield* refuse('Require --sha <DEV storefront edge SHA>.');
   }
   const open = yield* Effect.cached(
     Effect.gen(function* open() {
@@ -187,7 +152,7 @@ const prepare = Effect.fn('GuestProof.prepare')(function* prepare(
   { apply, sha }: { readonly apply: boolean; readonly sha: string },
 ) {
   if (!apply || !validSha(sha)) {
-    return yield* refuse('Require --apply and --sha <full DEV commit>.');
+    return yield* refuse('Require --apply and --sha <DEV storefront edge SHA>.');
   }
   const target = yield* loadTarget;
   const { owner } = target;
@@ -254,7 +219,7 @@ export const proofFlags = {
     Flag.withDefault(false),
     Flag.withDescription('Apply one new, governed DEV proof.'),
   ),
-  sha: Flag.String('sha').pipe(Flag.withDescription('Full commit currently deployed to DEV')),
+  sha: Flag.String('sha').pipe(Flag.withDescription('Full source SHA of the installed DEV storefront edge unit')),
 };
 
 // Stay within the one five-minute guest token, with no renewal or retry.

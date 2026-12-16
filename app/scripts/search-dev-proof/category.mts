@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// From app/: node scripts/search-dev-proof/category.mts --apply --sha <full DEV commit> --product-query <text> --product-id <UUID>
+// From app/: node scripts/search-dev-proof/category.mts --apply --sha <DEV storefront edge SHA> --product-query <text> --product-id <UUID>
 import { Console, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
@@ -48,7 +48,7 @@ const prove = Effect.fn('CategoryProof.run')(function* prove(
   ) {
     for (let attempt = 1; ; attempt += 1) {
       const listing = productsOf('listing', yield* read('listing', query));
-      if (!Option.exists(listing, ({ productIds }) => productIds.includes(productId))) {
+      if (!Option.exists(listing, ({ productIds }) => productIds.some((id) => id === productId))) {
         return yield* failed(stage, 'unrelated product still listed');
       }
       const full = Option.getOrUndefined(decodeAnswer(StorefrontSearchResponseSchema, yield* read('full', word)));

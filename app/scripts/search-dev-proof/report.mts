@@ -7,7 +7,15 @@ import { Console, Context, Effect, Layer, Ref, Schema } from 'effect';
  * check of its own and says how many attempts and how long it took.
  */
 
-export const ProofPhaseSchema = Schema.Literals(['config', 'sign-in', 'access', 'seed', 'staff-search', 'storefront']);
+export const ProofPhaseSchema = Schema.Literals([
+  'config',
+  'release',
+  'sign-in',
+  'access',
+  'seed',
+  'staff-search',
+  'storefront',
+]);
 export type ProofPhase = typeof ProofPhaseSchema.Type;
 
 export const ProofVerdictSchema = Schema.Literals(['PASS', 'FAIL', 'MISSING', 'BLOCKED']);
@@ -45,11 +53,16 @@ export const ProofTimingSchema = Schema.Struct({
   budgetMs: Schema.Int,
   /** Requests that did not answer 200 with a body of the owner's schema; each counts against the kind. */
   errors: Schema.Int,
+  firstMs: Schema.optionalKey(Schema.Number),
   kind: TimingKindSchema,
-  maxMs: Schema.Number,
-  p50Ms: Schema.Number,
-  p95Ms: Schema.Number,
+  maxMs: Schema.optionalKey(Schema.Number),
+  overBudget: Schema.Int,
+  p50Ms: Schema.optionalKey(Schema.Number),
+  p95Ms: Schema.optionalKey(Schema.Number),
   samples: Schema.Int,
+  /** Zero-based index of the earliest maximum in request order. */
+  slowestIndex: Schema.optionalKey(Schema.Int),
+  subsequentMaxMs: Schema.optionalKey(Schema.Number),
   /** HTTP status → how many samples answered it (`transport` when no answer arrived). */
   statuses: Schema.Record(Schema.String, Schema.Int),
   verdict: ProofVerdictSchema,
@@ -92,10 +105,13 @@ export const checkLine = (proof: ProofCheck): string => {
   return (detail.length === 0 ? line : `${line} | ${detail}`).replaceAll(/[\r\n\t]+/gu, ' ').trimEnd();
 };
 
+const duration = (ms: number | undefined): string => (ms === undefined ? 'n/a' : `${String(ms)} ms`);
+
 export const timingLine = (timing: ProofTiming): string =>
   `${timing.verdict.padEnd(7)} ${'timing'.padEnd(12)} ${timing.kind} (${String(timing.samples)} sequential) | ` +
-  `p50 ${String(Math.round(timing.p50Ms))} ms p95 ${String(Math.round(timing.p95Ms))} ms max ` +
-  `${String(Math.round(timing.maxMs))} ms budget ${String(timing.budgetMs)} ms | errors ${String(timing.errors)} | ` +
+  `p50 ${duration(timing.p50Ms)} p95 ${duration(timing.p95Ms)} max ${duration(timing.maxMs)} ` +
+  `budget ${String(timing.budgetMs)} ms | first ${duration(timing.firstMs)} subsequent max ${duration(timing.subsequentMaxMs)} ` +
+  `slowest index ${String(timing.slowestIndex ?? 'n/a')} over budget ${String(timing.overBudget)} | errors ${String(timing.errors)} | ` +
   `statuses ${fieldText(timing.statuses)}`;
 
 export class ProofRecorder extends Context.Service<
@@ -156,16 +172,20 @@ export type ProofCounts = typeof CountsSchema.Type;
 
 export const ProofReportSchema = Schema.Struct({
   checks: Schema.Array(ProofCheckSchema),
+  compositionRevision: Schema.optionalKey(Schema.String),
   counts: CountsSchema,
+  edgeBuildMarker: Schema.optionalKey(Schema.String),
+  edgeSha: Schema.optionalKey(Schema.String),
   exitCode: Schema.Literals([0, 1]),
   finishedAt: Schema.DateTimeUtcFromString,
   kind: Schema.Literal('ontos.search-dev-proof.report'),
   mode: ProofModeSchema,
   needsOnDev: Schema.Array(Schema.String),
-  origins: Schema.Struct({ shell: Schema.String, storefrontApi: Schema.String }),
+  origins: Schema.optionalKey(Schema.Struct({ shell: Schema.String, storefrontApi: Schema.String })),
+  releaseStatus: Schema.Literals(['not-run', 'refused', 'stable', 'inconclusive', 'changed']),
   runId: ProofRunIdSchema,
   runToken: Schema.String,
-  schemaVersion: Schema.Literal(1),
+  schemaVersion: Schema.Literal(2),
   startedAt: Schema.DateTimeUtcFromString,
   timings: Schema.Array(ProofTimingSchema),
 });
@@ -182,7 +202,7 @@ export const exitCodeOf = (mode: ProofMode, verdicts: readonly ProofVerdict[]): 
     mode === 'dry-run'
       ? verdicts.every((verdict) => verdict !== 'FAIL')
       : verdicts.every((verdict) => verdict === 'PASS');
-  return clean ? 0 : 1;
+  return verdicts.length > 0 && clean ? 0 : 1;
 };
 
 export const countVerdicts = (verdicts: readonly ProofVerdict[]): ProofCounts => {

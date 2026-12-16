@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// From app/: node scripts/search-dev-proof/content.mts --apply --sha <full deployed DEV commit>
+// From app/: node scripts/search-dev-proof/content.mts --apply --sha <DEV storefront edge SHA>
 // A fresh run owns exactly one subjectless article and a new page use. Never adopt an existing record or retry a refusal.
 import { Console, Effect, Exit, Option, Schema } from 'effect';
 import { Command } from 'effect/cli';

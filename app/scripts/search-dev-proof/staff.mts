@@ -1,5 +1,6 @@
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
+import { HttpApiClient } from 'effect/http-api';
 
 import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
@@ -7,13 +8,15 @@ import {
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
   ShellCompositionSchema,
+  SignOutResponseSchema,
+  ShellAuthenticationApi,
+  shellAuthenticationApiContract,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import type {
   OntosSearchResponse,
   OntosSearchSuggestionsResponse,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { recordMarker } from '../search-local/seed-data.mts';
-import { signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { PROOF_ACCOUNT_KEYS } from './config.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
@@ -59,10 +62,25 @@ export interface StaffBrowser {
   readonly legalEntityId: Option.Option<string>;
 }
 
-export const signInAccount = (shellOrigin: string, account: ProofAccount) =>
+export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerCompany?: string) =>
   Effect.gen(function* signInOne() {
     const step = `${account.email} signs in`;
     const browser = yield* openShellBrowser(shellOrigin);
+    // The jar may already contain a session even when reading the sign-in body fails.
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* signOut() {
+        const result = yield* shellPost(browser, '/auth/sign-out', {}).pipe(Effect.timeoutOption('10 seconds'));
+        if (
+          Option.isNone(result) ||
+          result.value.status !== 200 ||
+          Option.isNone(decodeAnswer(SignOutResponseSchema, result.value))
+        ) {
+          yield* record(
+            check(SIGN_IN, `${account.email} signs out`, 'FAIL', { expected: 'confirmed session sign-out' }),
+          );
+        }
+      }),
+    );
     const signedIn = yield* shellPost(browser, '/auth/sign-in', {
       email: account.email,
       password: Redacted.value(account.password),
@@ -71,11 +89,20 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount) =>
       yield* record(
         check(SIGN_IN, step, 'FAIL', {
           expected: 'HTTP 200',
-          fields: { problem: problemOf(signedIn) },
+          fields: { problem: 'Sign-in failed' },
           ...statusField(signedIn),
         }),
       );
       return Option.none<StaffBrowser>();
+    }
+    if (ownerCompany !== undefined) {
+      const selected = yield* shellPost(browser, '/auth/legal-entity/switch', { legalEntityId: ownerCompany });
+      if (selected.status !== 200) {
+        yield* record(
+          check(SIGN_IN, step, 'FAIL', { expected: 'the configured owner company', ...statusField(selected) }),
+        );
+        return Option.none<StaffBrowser>();
+      }
     }
     const sessionAnswer = yield* shellGet(browser, '/auth/session');
     const session = decodeAnswer(CurrentSessionSchema, sessionAnswer);
@@ -101,8 +128,14 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount) =>
       onSome: (current) => current.state,
     });
     const passes =
+      (ownerCompany === undefined || Option.contains(legalEntityId, ownerCompany)) &&
       state === account.expectedState &&
       tenantId === account.tenantId &&
+      Option.isSome(session) &&
+      'identity' in session.value &&
+      session.value.identity.principalId === account.principalId &&
+      session.value.identity.email === account.email &&
+      session.value.identity.impersonating !== true &&
       (account.expectedState === 'access_blocked' || Option.isSome(compositionRevision));
     yield* record(
       check(SIGN_IN, step, passes ? 'PASS' : 'FAIL', {
@@ -126,7 +159,11 @@ export const signInAll = (config: DevProofConfig) =>
   Effect.gen(function* signInEvery() {
     const signedIn: Partial<Record<ProofAccountKey, StaffBrowser>> = {};
     for (const key of PROOF_ACCOUNT_KEYS) {
-      const browser = yield* signInAccount(config.shellOrigin, config.accounts[key]);
+      const browser = yield* signInAccount(
+        config.shellOrigin,
+        config.accounts[key],
+        key === 'owner' ? config.demoTenant.legalEntityId : undefined,
+      );
       if (Option.isSome(browser)) {
         signedIn[key] = browser.value;
       }
@@ -553,6 +590,22 @@ export const MODULE_ACTIVATION_NEED =
   'Actions, the Obchod / Sklad / Finance roles granted the LIST reads each person should search, and demo-sales and ' +
   'demo-finance holding tenant-wide party.registry.party.search and party.registry.party-search-identity.read.';
 
+/** Share the authenticated browser's cookie jar: the sign-in scope owns the session. */
+export const ownerSession = ({ account, browser }: StaffBrowser, compositionRevision: string) =>
+  HttpApiClient.makeWith(ShellAuthenticationApi, {
+    baseUrl: `${browser.origin}${shellAuthenticationApiContract.apiPrefix}`,
+    httpClient: browser.client,
+  }).pipe(
+    Effect.map((client): StaffSession => ({
+      client,
+      compositionRevision,
+      email: account.email,
+      principalId: account.principalId,
+      shellOrigin: browser.origin,
+      tenantId: account.tenantId,
+    })),
+  );
+
 export const runStaffProof = (input: StaffProofInput) =>
   Effect.gen(function* staffProof() {
     const { owner } = input.signedIn;
@@ -562,17 +615,8 @@ export const runStaffProof = (input: StaffProofInput) =>
       return Option.none<StaffProofResult>();
     }
     const { value: revision } = ownerRevision;
-    const account = input.config.accounts.owner;
-    const actor = yield* ownerStep(
-      'seed',
-      `${account.email} governed-Action session`,
-      signIn('seed', input.config.shellOrigin, { email: account.email, password: account.password }),
-      (session) => ({ compositionRevision: session.compositionRevision, principalId: session.principalId }),
-    );
-    if (Option.isNone(actor)) {
-      return Option.none<StaffProofResult>();
-    }
-    const seeded = yield* seedRun({ runId: input.runId, session: actor.value, token: input.token });
+    const actor = yield* ownerSession(owner, revision);
+    const seeded = yield* seedRun({ runId: input.runId, session: actor, token: input.token });
     if (seeded.records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);
     }
@@ -687,7 +731,7 @@ export const runStaffProof = (input: StaffProofInput) =>
     const market = yield* seedRetiringMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
-      session: actor.value,
+      session: actor,
       token: input.token,
     });
     if (Option.isNone(market)) {
@@ -719,7 +763,7 @@ export const runStaffProof = (input: StaffProofInput) =>
     const suspending = yield* seedSuspendingMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
-      session: actor.value,
+      session: actor,
       token: input.token,
     });
     if (Option.isNone(suspending)) {
@@ -753,7 +797,7 @@ export const runStaffProof = (input: StaffProofInput) =>
       () => Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind !== 'project' && kind !== 'party')),
     );
     return Option.some<StaffProofResult>({
-      actor: actor.value,
+      actor,
       owner,
       ownerRevision: revision,
       product: seeded.product,

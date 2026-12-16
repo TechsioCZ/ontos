@@ -56,6 +56,29 @@ it.effect('spaces reads after each answer and keeps availability evidence throug
   }),
 );
 
+it.effect(
+  'a matching answer arriving after the freshness deadline still counts as a successful HTTP read, not a pass',
+  () =>
+    Effect.gen(function* lateAnswer() {
+      const latency = Duration.millis(500);
+      const fiber = yield* pollSearch(
+        'suggestions',
+        () => true,
+        Duration.millis(100),
+        issue,
+        () => Effect.sleep(latency).pipe(Effect.as(answer(200))),
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust(latency);
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        answer: { status: 200 },
+        attempts: 1,
+        elapsedMs: 500,
+        non200: 0,
+        passes: false,
+      });
+    }),
+);
+
 it.effect('counts issuance toward renewal and stops on a refused renewal without another search', () =>
   Effect.gen(function* renewal() {
     let issued = 0;
@@ -63,7 +86,7 @@ it.effect('counts issuance toward renewal and stops on a refused renewal without
     const renew = Effect.gen(function* renew() {
       issued += 1;
       if (issued > 1) {
-        return yield* Effect.fail(answer(503));
+        return yield* Effect.fail(answer(401));
       }
       yield* Effect.sleep('2 seconds');
       return yield* issue;
@@ -82,9 +105,10 @@ it.effect('counts issuance toward renewal and stops on a refused renewal without
     ).pipe(Effect.forkChild);
     yield* TestClock.adjust('240 seconds');
     expect(yield* Fiber.join(fiber)).toMatchObject({
-      attempts: 2,
+      answer: { status: 503 },
+      attempts: 1,
       elapsedMs: 240_000,
-      fields: { problem: 'token problem' },
+      fields: { credentialStatus: 401, statuses: '503' },
       non200: 1,
       passes: false,
     });
@@ -112,5 +136,24 @@ it.effect('wipes a superseded credential immediately, then closes the last gener
       }),
     );
     expect(Redacted.wipeUnsafe(last)).toBe(false);
+  }),
+);
+
+it.effect('a refused initial credential has no Search status or attempt', () =>
+  Effect.gen(function* refused() {
+    const result = yield* pollSearch(
+      'listing',
+      () => true,
+      Duration.zero,
+      Effect.fail(answer(403)),
+      () => Effect.die('unexpected Search'),
+    );
+    expect(result.answer).toBeUndefined();
+    expect(result).toMatchObject({
+      attempts: 0,
+      fields: { credentialStatus: 403, statuses: '' },
+      non200: 0,
+      passes: false,
+    });
   }),
 );
