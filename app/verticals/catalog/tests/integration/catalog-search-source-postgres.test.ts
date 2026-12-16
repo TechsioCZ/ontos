@@ -1,3 +1,4 @@
+import { CatalogSearchPricingRequestSchema } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { PackageDefinitionRefSchema } from '@app/catalog-selection-contracts/resources/package-definition';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
@@ -46,6 +47,7 @@ import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts
 
 import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
 import { selectionSourcesCurrent } from '../../src/persistence/catalog-search-selections-rows.ts';
+import { readCatalogRetailSearchPricing } from '../../src/persistence/catalog-retail-search-pricing.ts';
 import { readCatalogSearchPricing } from '../../src/persistence/catalog-search-selections.ts';
 import { productTypeUntypedDecisionPersistenceForScope } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
 import { productUnitPersistenceForScope } from '../../src/persistence/product-unit-persistence.ts';
@@ -2257,6 +2259,34 @@ it.live(
         status: 'READY',
         unitRef,
       });
+
+      const emptyProduct = yield* uuid;
+      yield* addTitledProduct(admin, tenant, emptyProduct, 'No variants');
+      const emptyRef = refOf(tenant, emptyProduct);
+      const paired = yield* inTenant(runtime, scope, (tx) =>
+        Effect.gen(function* retailPricing() {
+          const request = yield* Schema.decodeUnknownEffect(CatalogSearchPricingRequestSchema)({
+            amount: '2.00',
+            expectedBasis: yield* clockBasis(tx, tenant),
+            productRefs: [emptyRef, productRef],
+          });
+          return yield* readCatalogRetailSearchPricing(tx, scope, request);
+        }).pipe(Effect.provide(NodeCrypto.layer)),
+      );
+      if (paired.kind !== 'verified') {
+        expect.unreachable('Expected both owner reads to verify the mixed page');
+      }
+      expect(paired.selections.products).toEqual([
+        { productRef: emptyRef, productRevision: 1, selections: [] },
+        ...priced.products,
+      ]);
+      expect(paired.pricing.products).toEqual(paired.selections.products);
+      expect(
+        paired.pricing.handoffs.map(({ quantity, selection }) => [selection, quantity.requested, quantity.resulting]),
+      ).toEqual([
+        [plain, '2', '2'],
+        [option, '2', '2'],
+      ]);
 
       // Keep the owner ledger intact: vary only the prepared value, never its target or revision.
       yield* inTenant(runtime, scope, (tx) =>

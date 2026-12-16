@@ -33,6 +33,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'catalog-media-content': () => import('./src/api/catalog-media-content-client.ts'),
       'catalog-media-current': () => import('./src/api/catalog-media-current-client.ts'),
       'catalog-product-inventory': () => import('@app/catalog-selection-contracts/catalog-product-inventory/client'),
+      'catalog-retail-search-pricing': () =>
+        import('@app/catalog-selection-contracts/catalog-retail-search-pricing/client'),
       'catalog-search-currentness': () => import('@app/catalog-selection-contracts/catalog-search-currentness/client'),
       'catalog-search-pricing': () => import('@app/catalog-selection-contracts/catalog-search-pricing/client'),
       'catalog-search-selections': () => import('@app/catalog-selection-contracts/catalog-search-selections/client'),

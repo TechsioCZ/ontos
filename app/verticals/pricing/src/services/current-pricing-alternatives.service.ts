@@ -116,17 +116,32 @@ const currentForSameSubject = (
   );
 };
 
+const guardedClock = (initial: string) => {
+  let latest = initial;
+  return () =>
+    Effect.gen(function* monotonicObservation() {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if (now < latest) {
+        return yield* Effect.fail(unavailable);
+      }
+      latest = now;
+      return now;
+    });
+};
+
 const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* confirmAtCut(
   { materialEvidence, projection }: CurrentPricingDecisionResolvedEvaluation,
   purchase: CurrentPricingDecisionSubjectAuthorityVerified | undefined,
   confirmThrough: ScopedEvaluation['confirmThrough'],
   cut: string,
+  readClock: () => Effect.Effect<string, typeof unavailable>,
 ) {
   const [line] = projection.lines;
   const request = materialEvidence.sourceEvidence;
   const original = purchase?.input.request.decision;
   const choice = original?.lines[0];
   if (
+    purchase === undefined ||
     original === undefined ||
     choice === undefined ||
     !sameDecision(original, request.commercialTotal.decision) ||
@@ -137,11 +152,15 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   ) {
     return null;
   }
-  const confirmedThrough = yield* confirmThrough(request);
-  if (confirmedThrough < cut || confirmedThrough > DateTime.formatIso(yield* DateTime.now)) {
+  const [dispatchedAt, confirmedThrough, returnedAt] = yield* Effect.all(
+    [readClock(), confirmThrough(request), readClock()],
+    { concurrency: 1 },
+  );
+  if (confirmedThrough < cut || confirmedThrough < dispatchedAt || confirmedThrough > returnedAt) {
     return null;
   }
   const [nextApplicabilityBoundary] = [
+    purchase.evidence.currentness.validTo,
     catalogBoundary(choice),
     ...request.ownerFenceRequest.sources.map((source) =>
       'sourceEvidence' in source
@@ -170,8 +189,10 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
     if (compositionRevision === undefined || readVerifiedGatewayCompositionRevision(scope) !== compositionRevision) {
       return unavailable;
     }
+    const startedAt = DateTime.formatIso(yield* DateTime.now);
+    const readClock = guardedClock(startedAt);
     const requests = decodePurchases(inputRequests);
-    if (Option.isNone(requests) || !comparable(requests.value, DateTime.formatIso(yield* DateTime.now))) {
+    if (Option.isNone(requests) || !comparable(requests.value, startedAt)) {
       return incomplete;
     }
     const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
@@ -188,16 +209,31 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
     // a fresh assertion on every verification, even when two purchases name the same context.
     const purchases = yield* Effect.forEach(
       requests.value,
-      (request) =>
-        readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope).pipe(
-          Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
-        ),
+      Effect.fn('Pricing.verifyAlternativePurchase')(function* verifyPurchase(request) {
+        yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
+        const dispatchedAt = yield* readClock();
+        const purchase = yield* verifyCurrentPricingDecisionSubject(request, trusted, authority.verify);
+        const returnedAt = yield* readClock();
+        const { observedAt } = purchase.evidence.currentness;
+        if (observedAt < dispatchedAt || observedAt > returnedAt) {
+          return yield* Effect.fail(unavailable);
+        }
+        return purchase;
+      }),
       { concurrency: 1 },
     );
-    if (!currentForSameSubject(purchases, scope, DateTime.formatIso(yield* DateTime.now))) {
+    const preparedAt = yield* readClock();
+    if (!currentForSameSubject(purchases, scope, preparedAt)) {
       return incomplete;
     }
-    return { compositionRevision, correlationId: scope.correlationId, kind: 'ready' as const, purchases, scope };
+    return {
+      compositionRevision,
+      correlationId: scope.correlationId,
+      kind: 'ready' as const,
+      preparedAt,
+      purchases,
+      scope,
+    };
   },
   Effect.orElseSucceed(() => unavailable),
 );
@@ -227,6 +263,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
         return unavailable;
       }
       yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
+      const readClock = guardedClock(prepared.preparedAt);
       const { makeScoped } = yield* CurrentPricingDecisionEvaluationFactory;
       if (makeScoped === undefined) {
         return unavailable;
@@ -245,16 +282,40 @@ export const makeCurrentPricingAlternativesEvaluator = (
         scope,
         currentPricingAlternativesRequirements,
       );
-      const results = yield* Effect.forEach(
-        purchases,
-        ({ evidence, input }) =>
-          evaluation.evaluate(input.request, {
-            purchaseContextEvidence: evidence,
-            sellingLegalEntityId: input.scope.sellingLegalEntityId,
-            tenantId: scope.tenantId,
-          }),
-        { concurrency: 1 },
-      );
+      const evaluatePurchase = Effect.fn('Pricing.evaluateAlternative')(function* evaluatePurchase({
+        evidence,
+        input,
+      }: CurrentPricingDecisionSubjectAuthorityVerified) {
+        const dispatchedAt = yield* readClock();
+        const [line] = input.request.decision.lines;
+        const { validTo } = evidence.currentness;
+        if (line === undefined || (validTo !== null && dispatchedAt >= validTo)) {
+          return yield* Effect.fail(unavailable);
+        }
+        const validUntil = catalogBoundary(line);
+        if (validUntil !== undefined && dispatchedAt >= validUntil) {
+          return yield* Effect.fail(unavailable);
+        }
+        const [result, returnedAt] = yield* Effect.all(
+          [
+            evaluation.evaluate(input.request, {
+              purchaseContextEvidence: evidence,
+              sellingLegalEntityId: input.scope.sellingLegalEntityId,
+              tenantId: scope.tenantId,
+            }),
+            readClock(),
+          ],
+          { concurrency: 1 },
+        );
+        if (result.kind === 'PRICE_RESOLVED') {
+          const { validatedAt } = result.materialEvidence;
+          if (validatedAt < dispatchedAt || validatedAt > returnedAt) {
+            return yield* Effect.fail(unavailable);
+          }
+        }
+        return result;
+      });
+      const results = yield* Effect.forEach(purchases, (purchase) => evaluatePurchase(purchase), { concurrency: 1 });
       if (
         results.some((result) => result.kind === 'NON_RESOLVED' && result.outcome.outcome !== 'NO_APPLICABLE_PRICE')
       ) {
@@ -276,13 +337,13 @@ export const makeCurrentPricingAlternativesEvaluator = (
       }
       const prices = yield* Effect.forEach(
         resolved,
-        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut),
+        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut, readClock),
         { concurrency: 1 },
       );
       if (!prices.every((price) => price !== null)) {
         return unavailable;
       }
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = yield* readClock();
       return prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary)
         ? unavailable
         : { kind: 'verified' as const, prices };

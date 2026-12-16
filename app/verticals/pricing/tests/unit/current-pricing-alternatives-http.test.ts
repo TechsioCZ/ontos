@@ -32,8 +32,9 @@ import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Ref, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
@@ -268,6 +269,9 @@ it.live(
           }),
         );
         const now = yield* DateTime.now;
+        const testServices = yield* Layer.build(TestClock.layer());
+        const operationClock = Context.make(Clock.Clock, Context.get(testServices, Clock.Clock));
+        yield* TestClock.setTime(DateTime.toEpochMillis(now)).pipe(Effect.provideContext(operationClock));
         const issuedAt = DateTime.toEpochSeconds(now);
         const sign = (jti: string, identity = principal) =>
           Effect.promise(() =>
@@ -289,6 +293,8 @@ it.live(
         const redeemed = yield* Ref.make<ReadonlySet<string>>(new Set());
         const requests: (typeof PricingPurchaseContextVerificationRequestSchema.Type)[] = [];
         const events: string[] = [];
+        const validations: string[] = [];
+        const confirmations: string[] = [];
         const answer: typeof globalThis.fetch = (input, init) => {
           expect(harness.openConnections()).toBe(0);
           const body = init?.body;
@@ -307,7 +313,7 @@ it.live(
                   evidence: {
                     currentness: {
                       evaluatedAt: request.operationTime,
-                      observedAt: request.operationTime,
+                      observedAt: DateTime.formatIso(now),
                       validFrom: request.operationTime,
                       validTo: null,
                     },
@@ -378,7 +384,13 @@ it.live(
                 confirmThrough: ({ commercialTotal }) => {
                   expect(harness.openConnections()).toBe(0);
                   events.push(`confirm:${commercialTotal.decision.lines[0]?.occurrenceId}`);
-                  return Effect.succeed(unitPriceFixtureEffectiveAt);
+                  return DateTime.now.pipe(
+                    Effect.map((clock) => {
+                      const confirmedAt = DateTime.formatIso(clock);
+                      confirmations.push(confirmedAt);
+                      return confirmedAt;
+                    }),
+                  );
                 },
                 evaluation: {
                   evaluate: ({ decision, subject }, trusted) =>
@@ -401,7 +413,9 @@ it.live(
                         decision,
                         publishedLines: relabel(total.publishedLines, occurrenceId),
                       };
-                      const material = makeIssue788MaterialEvidence(commercialTotal);
+                      const validatedAt = DateTime.formatIso(yield* DateTime.now);
+                      validations.push(validatedAt);
+                      const material = makeIssue788MaterialEvidence(commercialTotal, validatedAt);
                       const [selection] = material.externalOwnerEvidence.catalogSelections;
                       const group = material.externalOwnerEvidence.priceGroupAssignment;
                       assert(
@@ -571,18 +585,18 @@ it.live(
                                 currentnessEvidence: {
                                   ...groupProof,
                                   evaluatedAt: effectiveAt,
-                                  observedAt,
-                                  revalidatedAt: observedAt,
+                                  observedAt: validatedAt,
+                                  revalidatedAt: validatedAt,
                                   verificationMode: 'OWNER_CURRENT_SET_REVALIDATED',
                                 },
                                 effectiveAt,
                                 generation: groupProof.generation,
-                                observedAt,
+                                observedAt: validatedAt,
                                 profile,
                                 resolution,
                                 verificationReceipt: {
                                   ...groupProof,
-                                  issuedAt: observedAt,
+                                  issuedAt: validatedAt,
                                   ownerModuleId: 'commerce.customer-context',
                                   verificationRef: group.completeness.verification.verificationRef,
                                 },
@@ -661,7 +675,7 @@ it.live(
                 },
                 method: 'POST',
               }),
-              Context.empty(),
+              operationClock,
             ),
           );
         const unauthorized = yield* post('invalid');
@@ -682,15 +696,18 @@ it.live(
           currencyCode: 'CZK',
           monetaryBoundary: 'PRE_TAX',
           nextApplicabilityBoundary: boundary,
-          observedAt: unitPriceFixtureEffectiveAt,
         };
         expect(yield* Effect.promise(() => success.json())).toStrictEqual({
           kind: 'verified',
           prices: [
-            { ...common, amount: '19.99', occurrenceId: 'A' },
-            { ...common, amount: '24.99', occurrenceId: 'B' },
+            { ...common, amount: '19.99', observedAt: validations[0], occurrenceId: 'A' },
+            { ...common, amount: '24.99', observedAt: validations[1], occurrenceId: 'B' },
           ],
         });
+        expect(validations).toHaveLength(2);
+        expect(confirmations).toHaveLength(2);
+        const observations = [...validations, ...confirmations];
+        expect(observations).toEqual(Array.from({ length: 4 }, () => DateTime.formatIso(now)));
         expect(events).toEqual(['verify:1', 'verify:2', 'evaluate:A', 'evaluate:B', 'confirm:A', 'confirm:B']);
         events.length = 0;
         const replay = yield* post(token);

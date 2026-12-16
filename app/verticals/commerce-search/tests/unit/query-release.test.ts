@@ -202,7 +202,7 @@ describe('discovery release', () => {
     }),
   );
 
-  it('declares distinct requirements for all Guest calls and the two listing-only Retail calls', () => {
+  it('declares distinct requirements for all Guest calls and the three listing-only Retail calls', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({
       coreCapabilities: [],
@@ -218,7 +218,7 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(11);
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(12);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -255,6 +255,11 @@ describe('discovery release', () => {
         ],
         ...(consumerEntrypointKey === entrypoints[0]
           ? [
+              [
+                'catalogPricing',
+                'commerce.catalog.api.catalog-retail-search-pricing',
+                [{ kind: 'person', legalEntityScope: 'subject' }],
+              ],
               [
                 'disclosure',
                 'commerce.assortment.api.discovery-disclosure',

@@ -2872,6 +2872,9 @@ importers:
       '@app/catalog-customer-product-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-customer-product-contracts
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-selection-contracts
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts

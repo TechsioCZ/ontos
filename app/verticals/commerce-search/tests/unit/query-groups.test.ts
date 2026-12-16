@@ -278,6 +278,8 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 interface CatalogState {
   catchUp: readonly string[] | undefined;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  categoryReads: number;
+  contentReads: number;
   withdrawDuringGroupRead?: boolean;
   withdrawDuringVerification?: boolean;
 }
@@ -300,6 +302,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   patch,
   policyEpoch = '1',
   releaseDeadlineMs,
+  resealDuringCoverage = false,
   sealDurationMs = 60_000,
   stale = false,
   states = commerceSearchCapabilityStates,
@@ -325,6 +328,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
   readonly releaseDeadlineMs?: number;
+  readonly resealDuringCoverage?: boolean;
   readonly sealDurationMs?: number;
   readonly stale?: boolean;
   readonly states?: CommerceSearchCapabilityStates;
@@ -728,7 +732,7 @@ const fixture = Effect.fnUntraced(function* fixture({
       sliceState: 'ACTIVE',
     });
   // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
-  const catalogState: CatalogState = { catchUp, categories: [] };
+  const catalogState: CatalogState = { catchUp, categories: [], categoryReads: 0, contentReads: 0 };
   const applyWithdrawal = () => {
     if (catalogState.withdrawDuringVerification === true) {
       catalogState.categories = [];
@@ -760,6 +764,9 @@ const fixture = Effect.fnUntraced(function* fixture({
           DateTime.now.pipe(
             Effect.map((validFrom) => {
               applyWithdrawal();
+              if (resealDuringCoverage) {
+                serving.sealRevision = 2n;
+              }
               if (stale) {
                 return { _tag: 'Ok', value: { status: 'STALE' } } as const;
               }
@@ -854,13 +861,18 @@ const fixture = Effect.fnUntraced(function* fixture({
       groups: {
         categories: () =>
           Effect.sync(() => {
+            catalogState.categoryReads += 1;
             if (catalogState.withdrawDuringGroupRead === true) {
               catalogState.categories = [];
               catalogState.catchUp = [id('5')];
             }
             return catalogState.categories;
           }),
-        content: () => Effect.succeed([]),
+        content: () =>
+          Effect.sync(() => {
+            catalogState.contentReads += 1;
+            return [];
+          }),
       },
       storefrontFence: {
         catalogStamp: () =>
@@ -2035,8 +2047,8 @@ describe('commerce discovery groups', () => {
         };
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
         // The coverage call admits the Guest before the groups are read. No transaction spans a call.
-        // The failed group read then observes its unchanged publication once and is not run again.
-        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content', 'lane']);
+        // Owner refusal ends the request without another lane lookup or retry.
+        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content']);
       }),
   );
 
@@ -2900,7 +2912,157 @@ describe('storefront fast path', () => {
             expect(result).toMatchObject({ groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [] }]) });
           }
           expect(catalogState.categories).toEqual([]);
+          if (path === 'live') {
+            expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+          }
         }
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  for (const kind of ['full', 'suggestions', 'optional'] as const) {
+    const patch = kind === 'optional' ? { autocompleteLimits: { products: 0 } } : {};
+    const run = ({ context, options }: Selected, readers = storefrontGroupReaders(context)) =>
+      kind === 'full'
+        ? runFullSearch(query, options, context, readers)
+        : runSuggestions(query, options, context, readers);
+    it.effect(`restarts ${kind} before dispatching owners when coverage overlaps a same-lane reseal`, () =>
+      Effect.gen(function* resealDuringCoverage() {
+        const selected = yield* fixture({ patch, resealDuringCoverage: true, states: groupStates });
+        yield* yield* answer(selected, () => run(selected));
+        expect(selected.events.filter((event) => event === 'call:coverage')).toHaveLength(2);
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`skips ${kind} owners when the fence withdraws a warm lane`, () =>
+      Effect.gen(function* withdrawnWarmLane() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, () => run(selected), memo);
+        yield* yield* read();
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+        selected.serving.withdrawn = true;
+        const result = yield* read();
+        expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.localLaneReads.length).toBeGreaterThan(1);
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `preserves a one-shot ${kind} owner failure across a concurrent withdrawal (%s)`,
+      (path) =>
+        Effect.gen(function* failedOwner() {
+          for (const defect of [false, true]) {
+            const selected = yield* fixture({ patch, states: groupStates });
+            selected.catalogState.withdrawDuringGroupRead = true;
+            let reads = 0;
+            const failure = new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
+            const readers = {
+              ...storefrontGroupReaders(selected.context),
+              content: () =>
+                Effect.suspend(() => {
+                  reads += 1;
+                  if (reads > 1) {
+                    return Effect.succeed([]);
+                  }
+                  return defect ? Effect.die(failure) : Effect.fail(failure);
+                }),
+            };
+            const memo = path === 'fast' ? yield* makeMemo : undefined;
+            const result = yield* answer(selected, () => run(selected, readers), memo);
+            if (defect) {
+              expect(Exit.hasDies(result)).toBe(true);
+            } else {
+              expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+            }
+            expect(reads).toBe(1);
+            expect(selected.catalogState.categoryReads).toBe(1);
+          }
+        }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`attempts ${kind} Content after a typed Category failure`, () =>
+      Effect.gen(function* failedCategory() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const readers = {
+          ...storefrontGroupReaders(selected.context),
+          categories: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
+        };
+        const result = yield* answer(selected, () => run(selected, readers), yield* makeMemo);
+        expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.catalogState.contentReads).toBe(1);
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `does not dispatch ${kind} groups when Catalog coverage refuses release (%s)`,
+      (path) =>
+        Effect.gen(function* staleGroups() {
+          const selected = yield* fixture({ patch, stale: true, states: groupStates });
+          const { catalogState } = selected;
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const result = yield* answer(selected, () => run(selected), memo);
+          expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+          expect(catalogState).toMatchObject({ categoryReads: 0, contentReads: 0 });
+        }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`does not dispatch ${kind} groups on a stale fast admission`, () =>
+      Effect.gen(function* staleAdmission() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const { catalogState } = selected;
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, () => run(selected), memo);
+        yield* yield* read();
+        selected.ownerGenerations.registry = '2';
+        selected.guestAnswer.denied = true;
+        expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
+        expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `propagates ${kind} Content interruption even when the Category stamp changes (%s)`,
+      (path) =>
+        Effect.gen(function* interruptedGroups() {
+          for (const withdraw of [false, true]) {
+            const selected = yield* fixture({ patch, states: groupStates });
+            const { catalogState } = selected;
+            catalogState.withdrawDuringGroupRead = withdraw;
+            let reads = 0;
+            const readers = {
+              ...storefrontGroupReaders(selected.context),
+              content: () =>
+                Effect.suspend(() => {
+                  reads += 1;
+                  return Effect.interrupt;
+                }),
+            };
+            const memo = path === 'fast' ? yield* makeMemo : undefined;
+            const result = yield* answer(selected, () => run(selected, readers), memo);
+            expect(Exit.hasInterrupts(result)).toBe(true);
+            expect(reads).toBe(1);
+            expect(catalogState.categoryReads).toBe(1);
+          }
+        }).pipe(Effect.provide(keyring)),
+    );
+  }
+
+  it.effect.each(['fast', 'coverage'] as const)(
+    'retries optional-only suggestions inside the release transaction when a Category disappears (%s)',
+    (path) =>
+      Effect.gen(function* optionalOnly() {
+        const selected = yield* fixture({ patch: { autocompleteLimits: { products: 0 } }, states: groupStates });
+        const { catalogState, context, options } = selected;
+        catalogState.categories = [categoryHit('3')];
+        catalogState.withdrawDuringGroupRead = true;
+        const readers = storefrontGroupReaders({ transaction: () => Effect.die('separate group transaction') });
+        const memo = path === 'fast' ? yield* makeMemo : undefined;
+        const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+        expect(result).toEqual({
+          groups: [
+            { group: 'CATEGORIES', hits: [] },
+            { group: 'CONTENT', hits: [] },
+          ],
+          state: 'suggestions',
+        });
+        expect(catalogState.categoryReads).toBe(2);
+        expect(selected.requests).toEqual([]);
       }).pipe(Effect.provide(keyring)),
   );
 
@@ -3016,6 +3178,21 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
   }
+  it.effect('renews a warm optional-only lane when Core replaces its generation', () =>
+    Effect.gen(function* renewOptionalLane() {
+      const selected = yield* fixture({ patch: { autocompleteLimits: { products: 0 } }, states: groupStates });
+      const { context, options } = selected;
+      const memo = yield* makeMemo;
+      const read = () =>
+        answer(selected, () => runSuggestions(query, options, context, storefrontGroupReaders(context)), memo);
+      yield* yield* read();
+      yield* selected.replaceGeneration;
+      selected.serving.sealRevision = 2n;
+      expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
+      expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();

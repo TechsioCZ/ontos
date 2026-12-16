@@ -97,6 +97,7 @@ import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-curre
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
 import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
 import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
+import { catalogRetailSearchPricingRead } from '../../src/api/catalog-retail-search-pricing.read.ts';
 import { catalogSearchPricingRead } from '../../src/api/catalog-search-pricing.read.ts';
 import { catalogSearchSelectionsRead } from '../../src/api/catalog-search-selections.read.ts';
 import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
@@ -245,6 +246,7 @@ const reads = [
   catalogSourceResolutionRead,
   catalogProductInventoryRead,
   catalogSearchCurrentnessRead,
+  catalogRetailSearchPricingRead,
   catalogSearchPricingRead,
   catalogSearchSelectionsRead,
   catalogSearchSourceRead,

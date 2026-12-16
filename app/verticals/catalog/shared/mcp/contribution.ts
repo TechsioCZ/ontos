@@ -576,6 +576,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner build/verifier read; never a general agent tool.
     'catalog-search-currentness': OntosMcpHidden,
     // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-retail-search-pricing': OntosMcpHidden,
     'catalog-search-pricing': OntosMcpHidden,
     'catalog-search-selections': OntosMcpHidden,
     'catalog-search-source': OntosMcpHidden,

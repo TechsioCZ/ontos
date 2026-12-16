@@ -11,7 +11,10 @@ import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { CurrentPricingAlternativesResponseSchema } from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
+import { PRICING_CZK_PUBLICATION_PROFILE_VERSION } from '@app/pricing-contracts/domain/exact-decimal';
+import { PricingCustomerContextPurchaseFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
 import { sumQuantityTierNormalizedQuantities } from '@app/pricing-contracts/domain/quantity-tier-aggregation';
+import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contracts/domain/source-revision-evidence';
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
@@ -58,6 +61,11 @@ import {
   makeCurrentPricingDecisionWholeEvaluationService,
 } from '../../src/services/current-pricing-decision-whole-evaluation.service.ts';
 import { makeExactPriceResolutionService } from '../../src/services/exact-price-resolution.service.ts';
+import { projectPricingCommercialTotal } from '../../src/services/commercial-total-projection.service.ts';
+import { calculatePricingCommercialTotals } from '../../src/services/commercial-totals.service.ts';
+import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
+import { candidateRef, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
+import { makeIssue788MaterialEvidence } from './support/issue-788-confirmation.fixture.ts';
 import { testCompositionRevision, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import {
   unitPriceCalculationAttempt,
@@ -138,7 +146,13 @@ const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
 );
 const unexpected = () => Effect.die('No publication without the remaining owner proofs');
-const customerContext = (denySecond = false) => {
+const customerContext = (
+  denySecond = false,
+  firstExpiry: string | null = null,
+  secondExpiry: string | null = null,
+  observation?: string,
+) => {
+  const verifications: ReturnType<typeof decodeVerification>[] = [];
   let issued = 0;
   const calls: Request[] = [];
   const issuer = CurrentPricingDecisionCustomerContextGatewayIssuer.of({
@@ -158,6 +172,7 @@ const customerContext = (denySecond = false) => {
     calls.push(new Request(input, init));
     const body = init?.body;
     const request = decodeVerification(ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : body);
+    verifications.push(request);
     const response = Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)(
       denySecond && calls.length === 2
         ? {
@@ -169,9 +184,9 @@ const customerContext = (denySecond = false) => {
             evidence: {
               currentness: {
                 evaluatedAt: request.operationTime,
-                observedAt: request.operationTime,
+                observedAt: observation ?? request.operationTime,
                 validFrom: request.operationTime,
-                validTo: null,
+                validTo: calls.length === 1 ? firstExpiry : secondExpiry,
               },
               ownerRef: request.purchasingContext.contextRef,
               ownerRevisionRef: request.purchasingContext.contextRevision,
@@ -204,11 +219,26 @@ const customerContext = (denySecond = false) => {
       Effect.provideService(FetchHttpClient.Fetch, answer),
       Effect.provideService(CurrentPricingDecisionSubjectAuthority, { verify: unexpected }),
     ] as const,
+    verifications,
   };
 };
 
-const purchaseFor = (lines: readonly PricingLine[], guestSessionRef = 'guest:one') => {
+const guestContext = (guestSessionRef = 'guest:one') => {
   const subject = { guestEvidenceRef: 'guest-evidence:1696', guestSessionRef, kind: 'GUEST' as const };
+  return {
+    accessDecision: { decisionRef: 'access:1696', decisionRevision: '1' },
+    actor: subject,
+    commercialSettingsDecision: { decisionRef: 'settings:1696', decisionRevision: '1' },
+    contextRef: 'purchase:1696',
+    contextRevision: '1',
+    currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency:1696', resolutionRevision: '1' },
+    subject,
+  } as const;
+};
+
+const purchaseFor = (lines: readonly PricingLine[], guestSessionRef = 'guest:one') => {
+  const purchasingContext = guestContext(guestSessionRef);
+  const { subject } = purchasingContext;
   return Schema.decodeSync(CurrentPricingDecisionRequestSchema)({
     decision: {
       commercialScope: { channelId: 'B2C', marketId: 'cz-launch', sellingLegalEntityId },
@@ -216,15 +246,7 @@ const purchaseFor = (lines: readonly PricingLine[], guestSessionRef = 'guest:one
       lines,
       monetaryBoundary: 'PRE_TAX',
       operationTime: unitPriceFixtureEffectiveAt,
-      purchasingContext: {
-        accessDecision: { decisionRef: 'access:1696', decisionRevision: '1' },
-        actor: subject,
-        commercialSettingsDecision: { decisionRef: 'settings:1696', decisionRevision: '1' },
-        contextRef: 'purchase:1696',
-        contextRevision: '1',
-        currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency:1696', resolutionRevision: '1' },
-        subject,
-      },
+      purchasingContext,
       tenantId: scope.tenantId,
     },
     subject,
@@ -377,7 +399,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
       },
     },
   });
-  const customerOwner = customerContext();
+  const customerOwner = customerContext(false, null, null, currencySupport.observedAt);
   const observations: string[] = [];
   const constructions: string[] = [];
   const evaluate = makeCurrentPricingAlternativesEvaluator(
@@ -501,6 +523,170 @@ it('publishes only distinct pre-tax alternatives through a sensitive legal-entit
   expect(() => decode({ kind: 'unavailable', prices: [price] })).toThrow();
 });
 
+const start = DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt));
+const instant = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(start + ms));
+// The publication clock is under test, not owner settlement. Build each single-unit
+// purchase from its own calculated line; evaluation and replay below are scripted.
+const publicationPurchase = Effect.fn('Pricing.publicationPurchase')(function* publicationPurchase(
+  occurrenceId: string,
+) {
+  const { fixture, preRound } = yield* makeIssue779PreRoundScenario({
+    discounts: ['0', '0', '0'],
+    feeAmount: '0',
+    occurrenceId,
+    priceAmount: '900',
+    promotionAmount: '0',
+    purchasingContext: guestContext(),
+  });
+  const { line, quantityBasis } = fixture.unitPrice.input;
+  assert(quantityBasis.outcome === 'NO_CONVERSION_REQUIRED');
+  const purchase = purchaseFor([line]);
+  expect(preRound.decision).toEqual(purchase.decision);
+  const input = { candidateRef, decision: preRound.decision, preRound };
+  const publication = yield* publishPricingLineValues({
+    ...input,
+    publicationProfileVersion: PRICING_CZK_PUBLICATION_PROFILE_VERSION,
+  });
+  assert(publication.outcome === 'LINE_VALUES_PUBLISHED');
+  const commercialTotal = yield* calculatePricingCommercialTotals({
+    ...input,
+    publishedLines: publication.publishedLines,
+  });
+  assert(commercialTotal.outcome === 'COMMERCIAL_TOTAL_READY');
+  const projection = yield* projectPricingCommercialTotal(commercialTotal);
+  const handoff = line.catalog;
+  const verificationMaterial = {
+    compatibilityRequest: {
+      effectiveAt: handoff.evidence.assessedAt,
+      handoff,
+      price: {
+        quantity: line.pricingBasis.quantity,
+        quantityBasis: { ...handoff.quantityBasis, unitRef: line.pricingBasis.unitRef },
+      },
+    },
+    compatibilityResponse: quantityBasis.evidence,
+    handoff,
+    kind: 'CATALOG_LINE_AUTHORITY',
+    line,
+    request: { amount: handoff.quantity.requested, purpose: 'PRICING', selection: handoff.selection },
+  } as const;
+  return { commercialTotal, projection, purchase, verificationMaterial };
+});
+type PublicationPurchase = Effect.Success<ReturnType<typeof publicationPurchase>>;
+const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* runPublicationBatch(
+  purchases: readonly [PublicationPurchase, PublicationPurchase],
+  {
+    firstDispatch = 50,
+    firstReturn = 60,
+    observation = 50,
+    release = 99,
+    retainedExpiry,
+    secondExpiry = null,
+    secondProof,
+    secondReturn = 60,
+    secondValidation = 60,
+  }: {
+    firstDispatch?: number;
+    firstReturn?: number;
+    observation?: number;
+    release?: number;
+    retainedExpiry?: number;
+    secondExpiry?: string | null;
+    secondProof?: number;
+    secondReturn?: number;
+    secondValidation?: number;
+  } = {},
+) {
+  const requests = purchases.map(({ purchase }) => purchase);
+  const evaluate = makeCurrentPricingAlternativesEvaluator(
+    () => TestClock.setTime(start + firstDispatch).pipe(Effect.as({ loadFresh: unexpected })),
+    pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
+  );
+  const owner = customerContext(false, instant(100), secondExpiry, instant(observation));
+  yield* TestClock.setTime(start + 50);
+  let confirmations = 0;
+  let evaluations = 0;
+  const result = yield* compare(requests, scope, testCompositionRevision, evaluate).pipe(
+    Effect.provideService(CurrentPricingDecisionEvaluationFactory, {
+      make: () => ({ evaluate: unexpected }),
+      makeScoped: () => ({
+        confirmThrough: () =>
+          Effect.gen(function* replay() {
+            confirmations += 1;
+            yield* TestClock.setTime(start + (confirmations === 1 ? Math.max(80, secondReturn) : release));
+            if (confirmations === 2 && secondProof !== undefined) {
+              return instant(secondProof);
+            }
+            return DateTime.formatIso(yield* DateTime.now);
+          }),
+        evaluation: {
+          evaluate: ({ decision, subject }, { purchaseContextEvidence }) =>
+            Effect.gen(function* resolve() {
+              evaluations += 1;
+              const occurrenceId = decision.lines[0]?.occurrenceId;
+              assert(occurrenceId !== undefined);
+              const first = occurrenceId === 'A';
+              const request = owner.verifications[first ? 0 : 1];
+              assert(request !== undefined);
+              const validatedAt = instant(first ? 50 : secondValidation);
+              yield* TestClock.setTime(start + (first ? firstReturn : secondReturn));
+              const { commercialTotal, projection, verificationMaterial } = purchases[first ? 0 : 1];
+              expect(decision).toEqual(commercialTotal.decision);
+              const material = makeIssue788MaterialEvidence(commercialTotal, validatedAt);
+              const [selection] = material.externalOwnerEvidence.catalogSelections;
+              assert(
+                selection !== undefined &&
+                  Schema.is(PricingSourceEvidenceVerifiedPresentSchema)(selection.sourceEvidence),
+              );
+              const { operationTime } = decision;
+              return {
+                commercialTotal,
+                kind: 'PRICE_RESOLVED' as const,
+                materialEvidence: {
+                  ...material,
+                  sourceEvidence: {
+                    ...material.sourceEvidence,
+                    commercialTotal,
+                    ownerFenceRequest: {
+                      candidateRef: commercialTotal.candidateRef,
+                      decision,
+                      effectiveAt: operationTime,
+                      evaluatedAt: operationTime,
+                      requestedAt: operationTime,
+                      sources: [
+                        { sourceEvidence: selection.sourceEvidence, verificationMaterial },
+                        yield* Schema.decodeUnknownEffect(PricingCustomerContextPurchaseFenceSourceSchema)({
+                          verificationMaterial: {
+                            evidence:
+                              first && retainedExpiry !== undefined
+                                ? {
+                                    ...purchaseContextEvidence,
+                                    currentness: {
+                                      ...purchaseContextEvidence.currentness,
+                                      validTo: instant(retainedExpiry),
+                                    },
+                                  }
+                                : purchaseContextEvidence,
+                            kind: 'CUSTOMER_CONTEXT_PURCHASE_AUTHORITY',
+                            request,
+                          },
+                        }).pipe(Effect.orDie),
+                      ],
+                      subject,
+                    },
+                  },
+                },
+                projection,
+              };
+            }),
+        },
+      }),
+    }),
+    ...owner.services,
+  );
+  return { confirmations, evaluations, result };
+});
+
 it.layer(services)('Current Pricing alternatives', (suite) => {
   suite.effect('rejects a missing lease, another verified scope or different composition before asking CCC', () => {
     const owner = customerContext();
@@ -568,6 +754,73 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
       expect(owner.calls).toHaveLength(1);
     }).pipe(...owner.services);
   });
+
+  suite.effect('holds each original CCC cutoff through release and bounds each validation by its dispatch', () =>
+    withModuleOperationExecution(
+      execution,
+      Effect.gen(function* publicationWindow() {
+        const purchases = [yield* publicationPurchase('A'), yield* publicationPurchase('B')] as const;
+        const second = purchases[1].verificationMaterial.line;
+        for (const observation of [49, 51]) {
+          expect(yield* runPublicationBatch(purchases, { observation })).toStrictEqual({
+            confirmations: 0,
+            evaluations: 0,
+            result: { kind: 'unavailable' },
+          });
+        }
+        // A rollback between authority verification and dispatch is independent of every proof timestamp.
+        expect(yield* runPublicationBatch(purchases, { firstDispatch: 49 })).toStrictEqual({
+          confirmations: 0,
+          evaluations: 0,
+          result: { kind: 'unavailable' },
+        });
+        expect(yield* runPublicationBatch(purchases)).toMatchObject({
+          confirmations: 2,
+          result: {
+            kind: 'verified',
+            prices: [
+              { nextApplicabilityBoundary: instant(100), occurrenceId: 'A' },
+              { nextApplicabilityBoundary: second.catalog.evidence.validUntil, occurrenceId: 'B' },
+            ],
+          },
+        });
+        for (const timing of [
+          { release: 100 },
+          { retainedExpiry: 99 },
+          { release: 100, retainedExpiry: 110 },
+          { release: 70 },
+          { release: 101, secondReturn: 100 },
+          { secondProof: 59 },
+          // Above the common cut (60), but before the second dispatch (80). Local time advances to 99.
+          { secondProof: 79 },
+          { secondProof: 100 },
+        ]) {
+          expect(yield* runPublicationBatch(purchases, timing)).toStrictEqual({
+            confirmations: 2,
+            evaluations: 2,
+            result: { kind: 'unavailable' },
+          });
+        }
+        const { validUntil } = second.catalog.evidence;
+        assert(validUntil !== undefined);
+        const catalogExpiry = DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)) - start;
+        for (const timing of [{ secondExpiry: instant(60) }, { firstReturn: catalogExpiry }]) {
+          expect(yield* runPublicationBatch(purchases, timing)).toStrictEqual({
+            confirmations: 0,
+            evaluations: 1,
+            result: { kind: 'unavailable' },
+          });
+        }
+        for (const invalid of [59, 61]) {
+          expect(yield* runPublicationBatch(purchases, { secondValidation: invalid })).toStrictEqual({
+            confirmations: 0,
+            evaluations: 2,
+            result: { kind: 'unavailable' },
+          });
+        }
+      }),
+    ),
+  );
 
   suite.effect('a second CCC denial withholds every amount before any Pricing evaluation', () => {
     const owner = customerContext(true);

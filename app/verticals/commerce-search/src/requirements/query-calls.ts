@@ -1,6 +1,7 @@
 import { decideGuestDiscoveryNowOperation } from '@app/assortment-contracts/decide-guest-discovery-now';
 import { discoveryDisclosureOperation } from '@app/assortment-contracts/discovery-disclosure';
 import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
@@ -14,6 +15,10 @@ type DiscoveryQueryEntrypointKey = `commerce.search.api.${
 
 const listingKey = 'commerce.search.api.storefront-product-search';
 export const retailQueryCalls = {
+  catalogPricing: declaredCall(
+    catalogRetailSearchPricingOperation,
+    `${listingKey}.requirement.catalog-retail-search-pricing`,
+  ),
   disclosure: declaredCall(discoveryDisclosureOperation, `${listingKey}.requirement.signed-in-discovery-disclosure`),
   signedIn: declaredCall(
     signedInStorefrontDiscoveryContextOperation,
@@ -57,6 +62,14 @@ const retailRequirements = [
     evidence: ['commerce.assortment.evidence.signed-in-discovery-disclosure-current'],
     key: retailQueryCalls.disclosure.requirementKey,
     provider: retailQueryCalls.disclosure.operation.provider,
+  },
+  {
+    callers: storefrontCaller,
+    condition: 'commerce.search.condition.signed-in-listing-pricing',
+    entrypointKey: listingKey,
+    evidence: ['commerce.catalog.evidence.retail-search-pricing-current'],
+    key: retailQueryCalls.catalogPricing.requirementKey,
+    provider: retailQueryCalls.catalogPricing.operation.provider,
   },
 ] as const satisfies readonly (typeof OntosOperationRequirementSchema.Type)[];
 

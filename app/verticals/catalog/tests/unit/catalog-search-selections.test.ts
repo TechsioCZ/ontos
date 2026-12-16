@@ -1,8 +1,10 @@
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
+  CatalogSearchPricingRequestSchema,
   CatalogSearchPricingResponseSchema,
   catalogSearchPricingMatchesRequest,
 } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { CatalogSearchSelectionsResponseSchema } from '@app/catalog-selection-contracts/catalog-search-selections';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import {
   CatalogSelectionBasisSchema,
@@ -15,6 +17,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Layer, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
@@ -23,6 +26,10 @@ import { assembleCatalogQuantityHandoff } from '../../shared/domain/catalog-quan
 import { normalizePurchaseQuantity } from '../../shared/domain/purchase-quantity.ts';
 import type { CatalogQuantityHandoffRequest } from '../../src/persistence/catalog-quantity-handoff.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
+import {
+  readCatalogRetailSearchPricing,
+  readCatalogRetailSearchPricingWith,
+} from '../../src/persistence/catalog-retail-search-pricing.ts';
 import { catalogSearchMemberStatements } from '../../src/persistence/catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from '../../src/persistence/catalog-search-member-facts.ts';
 import {
@@ -191,6 +198,7 @@ interface Script {
   readonly releaseBoundary?: string | null;
   readonly releaseCurrent?: boolean;
   readonly releaseEpoch?: string;
+  readonly secondHeadRevision?: number;
   readonly substitute?: boolean;
   readonly variantCount?: number;
 }
@@ -212,7 +220,7 @@ const basisResponse = (script: Script, release: boolean) => {
     ),
   ]);
 };
-const read = (script: Script = {}) => {
+const fixture = (script: Script) => {
   const members = script.members ?? one;
   const input = script.input ?? request;
   const productIds = input.productRefs.map(({ resourceId }) => resourceId);
@@ -299,6 +307,7 @@ const read = (script: Script = {}) => {
   };
   const releases: (readonly unknown[])[] = [];
   const owned: string[] = [];
+  let headReads = 0;
   const execute = (text: string, params: readonly unknown[]) => {
     if (text.includes("set_config('ontos.tenant_id'")) {
       return Effect.succeed([{ legal_entity_id: '', role, tenant_id: tenantId }]);
@@ -323,6 +332,10 @@ const read = (script: Script = {}) => {
     expect(params).toContain(tenantId);
     expect(params).toContainEqual(productIds);
     if (text.includes('to_jsonb(head)')) {
+      headReads += 1;
+      if (headReads === 2 && script.secondHeadRevision !== undefined) {
+        return Effect.succeed(heads.map(({ row: head }) => row({ ...head, revision: script.secondHeadRevision })));
+      }
       return Effect.succeed(script.headAbsent === true ? [] : heads);
     }
     if (text.includes('to_jsonb(grant_head)')) {
@@ -349,6 +362,10 @@ const read = (script: Script = {}) => {
       );
     },
   });
+  return { headReads: () => headReads, input, layer, members, owned, owner, prepare, prepared, reads, releases };
+};
+const read = (script: Script = {}, mode?: 'retail-roster') => {
+  const { input, layer, members, owned, owner, prepare, prepared, reads, releases } = fixture(script);
   return Effect.gen(function* run() {
     const db = yield* makeWithDefaults();
     const result = yield* db.transaction((transaction) =>
@@ -360,7 +377,7 @@ const read = (script: Script = {}) => {
                 executor,
                 input,
                 owner,
-                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', owner: { prepare } },
+                script.pricing === undefined ? mode : { amount: script.amount ?? '2', owner: { prepare } },
               ),
         ),
       ),
@@ -628,5 +645,70 @@ it.effect('matches an independent selection read and rejects a different head fo
       throw new Error('Expected changed roster');
     }
     expect(catalogSearchPricingMatchesRequest(pricingRequest, priced, changed.result.products)).toBe(false);
+  }),
+);
+
+const retail = (script: Script) => {
+  const { headReads, input, layer, releases } = fixture(script);
+  return Effect.gen(function* paired() {
+    const db = yield* makeWithDefaults();
+    const pricingRequest = Schema.decodeUnknownSync(CatalogSearchPricingRequestSchema)({ ...input, amount: '2.00' });
+    const result = yield* db.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((executor) => readCatalogRetailSearchPricing(executor, scope, pricingRequest)),
+      ),
+    );
+    return { headReads: headReads(), releases: releases.length, result };
+  }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
+};
+
+it.effect('pairs two independently released empty rosters only at the same Product revision', () =>
+  Effect.gen(function* pairedEmpty() {
+    const script = { grants: [], headRevision: 17, members: empty };
+    const selections = {
+      basis: expectedBasis,
+      kind: 'verified',
+      products: [{ productRef, productRevision: 17, selections: [] }],
+    };
+    expect(yield* retail(script)).toStrictEqual({
+      headReads: 2,
+      releases: 2,
+      result: { kind: 'verified', pricing: { ...selections, handoffs: [] }, selections },
+    });
+    expect(yield* retail({ ...script, secondHeadRevision: 18 })).toStrictEqual({
+      headReads: 2,
+      releases: 2,
+      result: { kind: 'unavailable' },
+    });
+  }),
+);
+
+it.effect('allows 30 Retail targets and denies 31 before any owner assessment or pricing read', () =>
+  Effect.gen(function* overflow() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(at));
+    const members = population(28);
+    const accepted = yield* read({ members }, 'retail-roster');
+    const priced = yield* read({ members, pricing: 'exact' });
+    const paired = yield* readCatalogRetailSearchPricingWith(
+      { ...request, amount: '2' },
+      {
+        pricing: () => Effect.succeed(Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema)(priced.result)),
+        selections: () =>
+          Effect.succeed(Schema.decodeUnknownSync(CatalogSearchSelectionsResponseSchema)(accepted.result)),
+      },
+    ).pipe(Effect.provide(NodeCrypto.layer));
+    expect(paired.kind).toBe('verified');
+    if (paired.kind === 'verified') {
+      expect(paired.selections.products[0]?.selections).toHaveLength(30);
+      expect(paired.pricing.handoffs).toHaveLength(30);
+    }
+    const excess = yield* read({ members: population(29) }, 'retail-roster');
+    expect(excess.reads).toHaveLength(0);
+    expect(excess.result).toStrictEqual({ kind: 'incomplete' });
+    expect(yield* retail({ members: population(29) })).toStrictEqual({
+      headReads: 1,
+      releases: 0,
+      result: { kind: 'unavailable' },
+    });
   }),
 );

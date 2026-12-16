@@ -38,6 +38,7 @@ import { CatalogMediaContentApi } from './apis/catalog-media-content.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
+import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
@@ -297,6 +298,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogSourceProductPageApi
   | typeof CatalogProductInventoryApi
   | typeof CatalogSearchCurrentnessApi
+  | typeof CatalogRetailSearchPricingApi
   | typeof CatalogSearchPricingApi
   | typeof CatalogSearchSelectionsApi
   | typeof CatalogSearchSourceApi
@@ -533,6 +535,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogProductInventoryApi)
   .addHttpApi(CatalogSearchCurrentnessApi)
+  .addHttpApi(CatalogRetailSearchPricingApi)
   .addHttpApi(CatalogSearchPricingApi)
   .addHttpApi(CatalogSearchSelectionsApi)
   .addHttpApi(CatalogSearchSourceApi)
@@ -968,6 +971,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.catalog-product-inventory',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-retail-search-pricing': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-retail-search-pricing',
     scope: 'tenant',
     version: '1',
   },
@@ -2660,6 +2671,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-product-inventory',
     'commerce.catalog.read.catalog-search-currentness',
+    'commerce.catalog.read.catalog-retail-search-pricing',
     'commerce.catalog.read.catalog-search-pricing',
     'commerce.catalog.read.catalog-search-selections',
     'commerce.catalog.read.catalog-search-source',

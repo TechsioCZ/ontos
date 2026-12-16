@@ -712,6 +712,24 @@ describe('ordering and keyset', () => {
     );
   });
 
+  it('shares identical tier scores but counts each occurrence of a repeated token', () => {
+    const direct = scoreOf(TRIKO);
+    const expanded = scoreOf(CERVENY);
+    const compiled: CompiledStructuredQuery = {
+      ...textQuery,
+      scoreQueries: [
+        [direct, expanded, expanded],
+        [direct, direct, direct],
+      ],
+      tierFormulas: [...tierFormulas, { formula: leaf(2), mechanism: 'synonym' }],
+    };
+    const ranked = render(structuredRankedSql(planOf(compiled)));
+    expect(ranked.sql).toContain('when r.text_tier in (0) then 2 * (case when ');
+    expect(ranked.sql).toContain('when r.text_tier in (1, 2) then (case when ');
+    expect(ranked.sql.match(/ then w\.a /gu)).toHaveLength(3);
+    expect(ranked.sql).toContain('case r.text_tier when 0 then 2 when 1 then 3 when 2 then 4 end');
+  });
+
   it('ranks by tier base, field score and clamped adjustment; the protected tier ignores pins and adjustments', () => {
     const order: ResolvedOrder = {
       ...relevance,
@@ -736,7 +754,7 @@ describe('ordering and keyset', () => {
     // The field score reads the short vector, inline or on its segments, in one pass for every slot,
     // level and weight class; the class weights are bound once.
     expect(ranked.sql).toContain(
-      '(case r.text_tier when 0 then (case when (1 = any(ts.held)) then w.a when (2 = any(ts.held)) then w.b when (3 = any(ts.held)) then w.c else w.d end) + ',
+      '(case when r.text_tier in (0) then (case when (1 = any(ts.held)) then w.a when (2 = any(ts.held)) then w.b when (3 = any(ts.held)) then w.c else w.d end) + ',
     );
     expect(ranked.sql).toContain(
       'cross join (select $9::integer as a, $10::integer as b, $11::integer as c, $12::integer as d) w cross join lateral (select coalesce(array_agg(p.ordinal), \'{}\'::integer[]) as held from (select v.stored, v.stored as view, null::tsvector as positionless from (select v.stored || \'\'::tsvector as stored, v.segment from (select s.lexemes as stored, true as segment from "core"."search_structured_text_segments" s where e.segmented and s.entry_id = e.entry_id and s.vector_kind = 2 and s.member_ordinal = 0 union all select e.lex_short, false where not e.segmented) v offset 0) v offset 0) v',

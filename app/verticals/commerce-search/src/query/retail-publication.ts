@@ -1,16 +1,44 @@
 import {
+  catalogRetailBasisCurrent,
+  catalogRetailSearchPricingCurrent,
+  catalogRetailSearchPricingMatchesRequest,
+} from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import {
   decodeGuestSearchFenceRow,
   guestSearchFenceVerdict,
 } from '@app/catalog-selection-contracts/guest-search-fence';
 import type { CoreSearchGenerationState } from '@app/core-runtime';
-import { coreSearchStableDigest } from '@app/core-runtime/search/structured/contracts';
+import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredReadConstraint } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Effect, Option } from 'effect';
+import { DateTime, Effect, Equal, Option, Result } from 'effect';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import type { CursorBindingInput } from './cursor.ts';
 import { unavailableCoreQuery } from './order.ts';
+import { decodeServingEntry } from './slice-directory.ts';
 import type { DiscoveryReleaseEvidence, DiscoveryReleaseIdentity } from './release.ts';
+
+// The bound copy can have private symbol markers. Compare JSON by its persisted value, including
+// the previous staging record that may legitimately remain attached to an already sealed lane.
+const sameSealedLane = (a: DiscoveryContext['lane'], b: DiscoveryContext['lane']) =>
+  a.sliceId === b.sliceId &&
+  a.sliceBasisKey === b.sliceBasisKey &&
+  a.coverageSetId === b.coverageSetId &&
+  a.coverageDigest === b.coverageDigest &&
+  a.sealRevision === b.sealRevision &&
+  a.coreActiveRevision === b.coreActiveRevision &&
+  a.coreInvalidationRevision === b.coreInvalidationRevision &&
+  a.classificationBasis === b.classificationBasis &&
+  a.profileFingerprint === b.profileFingerprint &&
+  a.analyzerIdentity === b.analyzerIdentity &&
+  a.policyEpoch === b.policyEpoch &&
+  Equal.equals(a.releaseDeadline, b.releaseDeadline) &&
+  DateTime.Order(a.validFrom, b.validFrom) === 0 &&
+  DateTime.Order(a.validUntil, b.validUntil) === 0 &&
+  coreSearchStableJson(a.catalogBasis) === coreSearchStableJson(b.catalogBasis) &&
+  coreSearchStableJson(a.attributeRoleBindings) === coreSearchStableJson(b.attributeRoleBindings) &&
+  coreSearchStableJson(a.successor) === coreSearchStableJson(b.successor);
 
 /** Only metadata from the published lane. Neither the physical slice nor its Guest seal grants Retail access. */
 export const readRetailInventory = Effect.fnUntraced(function* readRetailInventory(
@@ -40,6 +68,22 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
     })
     .pipe(Effect.catch(unavailableCoreQuery));
   const now = yield* DateTime.now;
+  if (
+    Option.isNone(fence.entry) ||
+    fence.entry.value.sliceState !== 'ACTIVE' ||
+    fence.entry.value.marketId !== dimensions.marketId
+  ) {
+    return yield* unavailableCoreQuery();
+  }
+  // The inventory requires a sealed lane. Resolving against the earlier Core generation here
+  // could hide a successor staged between that read and the final statement.
+  const served = decodeServingEntry(fence.entry, dimensions, now, (row) => row, {
+    expectedState: 'SERVING',
+    laneId: identity.laneId,
+  });
+  if (Result.isFailure(served) || !sameSealedLane(served.success.lane, lane)) {
+    return yield* unavailableCoreQuery();
+  }
   const catalog = decodeGuestSearchFenceRow(fence.catalog).pipe(
     // A draft-only advance can be CURRENT for Guest but changes Retail's full inventory.
     Option.filter(
@@ -49,11 +93,11 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
     Option.getOrUndefined,
   );
   if (
+    served.success.configurationGeneration !== identity.configurationGeneration ||
     catalog?.searchBasis !== 'CURRENT' ||
     catalog.classificationBasis !== lane.classificationBasis ||
     Option.isNone(fence.policyEpoch) ||
-    (catalogBasis.nextBoundary !== undefined &&
-      DateTime.formatIso(DateTime.add(now, { milliseconds: 1 })).replace('Z', '000Z') > catalogBasis.nextBoundary)
+    !catalogRetailBasisCurrent(now, catalogBasis.nextBoundary)
   ) {
     return yield* unavailableCoreQuery();
   }
@@ -82,6 +126,36 @@ const retailCustomer = ({
     tenantId,
   },
 });
+
+const pricingDeadline = (
+  approvedUntil: DateTime.Utc,
+  laneUntil: DateTime.Utc,
+  { catalogBasis, releaseDeadline }: DiscoveryReleaseIdentity,
+) => {
+  const end = DateTime.min(approvedUntil, laneUntil);
+  const sealed = releaseDeadline === null ? end : DateTime.min(end, releaseDeadline);
+  return catalogBasis.nextBoundary === undefined
+    ? sealed
+    : DateTime.min(sealed, DateTime.makeUnsafe(catalogBasis.nextBoundary));
+};
+
+const matchesPricingScope = (
+  context: RetailAdmission['context'],
+  guest: DiscoveryContext['guest'],
+  { catalogBasis, coreActiveRevision, coreInvalidationRevision }: DiscoveryReleaseIdentity,
+  pin: RetailInventory['population']['pin'],
+) =>
+  context.tenantId === guest.tenantId &&
+  context.marketId === guest.marketId &&
+  context.sellingLegalEntityId === guest.sellingLegalEntityId &&
+  context.storefrontAppId === guest.storefrontAppId &&
+  context.languageTag === guest.languageTag &&
+  context.channel === guest.channel &&
+  context.visibility === 'PUBLIC' &&
+  catalogBasis.tenantId === context.tenantId &&
+  catalogBasis.locale === context.languageTag &&
+  pin.activeRevision === coreActiveRevision &&
+  pin.invalidationRevision === coreInvalidationRevision;
 
 /** Ask about the complete Catalog page, not just Guest matches. Core must see exactly the approved inventory. */
 export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeRetailPublication(
@@ -136,11 +210,75 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     }
     return DateTime.min(validUntil, renewed.validUntil);
   });
+  const stamp = coreSearchStableDigest({ evidenceRef: context.evidenceRef, inventoryStamp, resourceIds });
+  const price = Effect.fnUntraced(function* price(
+    refs: DiscoveryReleaseEvidence['productRefs'],
+    { guest, lane }: DiscoveryContext,
+    identity: DiscoveryReleaseIdentity,
+    readAt: DateTime.Utc,
+  ) {
+    if (admission.pricing === undefined) {
+      return yield* Effect.void;
+    }
+    const ids = new Set(refs.map(({ resourceId }) => resourceId));
+    if (ids.size !== refs.length) {
+      return yield* unavailableCoreQuery();
+    }
+    const ordered = productRefs.filter(({ resourceId }) => ids.has(resourceId));
+    const { catalogBasis, releaseDeadline } = identity;
+    const start = yield* DateTime.now;
+    let end = pricingDeadline(validUntil, lane.validUntil, identity);
+    if (
+      !matchesPricingScope(context, guest, identity, pin) ||
+      DateTime.isLessThan(start, readAt) ||
+      DateTime.isLessThan(start, context.evaluatedAt) ||
+      DateTime.isLessThan(readAt, lane.validFrom) ||
+      !DateTime.isLessThan(start, end) ||
+      ordered.length !== refs.length ||
+      new Set(ordered.map((ref) => ref.resourceId)).size !== ids.size ||
+      !refs.every((ref) => ref.tenantId === context.tenantId && approvedIds.has(ref.resourceId)) ||
+      !ordered.every((ref) => ref.tenantId === context.tenantId && published.has(ref.resourceId))
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    const request = { amount: '1', expectedBasis: catalogBasis, productRefs: ordered } as const;
+    const catalog = yield* admission.pricing(request).pipe(Effect.catch(unavailableCoreQuery));
+    const now = yield* DateTime.now;
+    if (
+      DateTime.isLessThan(now, start) ||
+      !DateTime.isLessThan(now, end) ||
+      !catalogRetailSearchPricingMatchesRequest(request, catalog) ||
+      !catalogRetailSearchPricingCurrent(catalog, now)
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    for (const { evidence } of catalog.pricing.handoffs) {
+      if (evidence.validUntil === undefined || DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), start)) {
+        return yield* unavailableCoreQuery();
+      }
+      end = DateTime.min(end, DateTime.makeUnsafe(evidence.validUntil));
+    }
+    const publication = coreSearchStableDigest({
+      authority: stamp,
+      customer: retailCustomer(context),
+      guest,
+      identity: { ...identity, releaseDeadline: releaseDeadline === null ? null : DateTime.formatIso(releaseDeadline) },
+      pin,
+      storefrontApplicationId: context.storefrontApplicationId,
+    });
+    return (renewedUntil: DateTime.Utc): RetailListingPricing => ({
+      catalog,
+      context,
+      publication,
+      validUntil: DateTime.min(end, renewedUntil),
+    });
+  });
   return {
     constraint,
     customer: retailCustomer(context),
     matches: (current: RetailInventory) => coreSearchStableDigest(current) === inventoryStamp,
+    price,
     renew,
-    stamp: coreSearchStableDigest({ evidenceRef: context.evidenceRef, inventoryStamp, resourceIds }),
+    stamp,
   };
 });

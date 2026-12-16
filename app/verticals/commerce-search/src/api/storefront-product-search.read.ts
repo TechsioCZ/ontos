@@ -2,6 +2,7 @@
 import { decideGuestDiscoveryNowOperation } from '@app/assortment-contracts/decide-guest-discovery-now';
 import { discoveryDisclosureOperation } from '@app/assortment-contracts/discovery-disclosure';
 import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
@@ -26,6 +27,7 @@ import { admitStorefrontRetail } from '../services/retail-admission.ts';
 const entrypointKey = 'commerce.search.api.storefront-product-search';
 
 const storefrontProductSearchCalls = {
+  catalogPricing: declaredCall(catalogRetailSearchPricingOperation, retailQueryCalls.catalogPricing.requirementKey),
   coverage: declaredCall(
     verifyGuestDiscoveryCoverageOperation,
     'commerce.search.api.storefront-product-search.requirement.verify-guest-discovery-coverage',

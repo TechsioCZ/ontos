@@ -1,12 +1,14 @@
 import { Schema } from 'effect';
 
 /** Search-only folding. Never use this for Catalog identifiers or displayed owner values. */
-export const normalizeLexicalText = (value: string): string =>
-  value
-    .normalize('NFKD')
-    .replaceAll(/\p{M}+/gu, '')
-    .toLocaleLowerCase('und')
-    .normalize('NFC');
+export const normalizeLexicalText = (value: string): string => {
+  // ASCII needs neither decomposition nor recomposition. Default Unicode casing is locale independent.
+  if (!/\P{ASCII}/u.test(value)) {
+    return value.toLowerCase();
+  }
+  const folded = value.normalize('NFKD').replaceAll(/\p{M}/gu, '').toLowerCase();
+  return /\P{ASCII}/u.test(folded) ? folded.normalize('NFC') : folded;
+};
 
 const regexEscape = (codePoint: number): string =>
   codePoint > 0xff_ff
@@ -76,12 +78,12 @@ const chunkTokens = (chunk: string, offset: number): readonly LexicalToken[] => 
     index += 1;
     const { index: start } = word;
     let end = start + word[0].length;
-    const url = start === urlStart || (word[0].toLocaleLowerCase('und') === 'www' && chunk.charAt(end) === '.');
+    const url = start === urlStart || (chunk.charAt(end) === '.' && word[0].toLowerCase() === 'www');
     if (url) {
       end = chunk.length;
     } else {
       let next = words[index];
-      while (next !== undefined && /^[-_@./:]$/u.test(chunk.slice(end, next.index))) {
+      while (next !== undefined && next.index === end + 1 && '-_@./:'.includes(chunk.charAt(end))) {
         end = next.index + next[0].length;
         index += 1;
         next = words[index];

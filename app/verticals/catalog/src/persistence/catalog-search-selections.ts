@@ -305,7 +305,7 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
     executor: CatalogSearchBasisExecutor,
     request: CatalogSearchSelectionsRequest,
     owner: Pick<ReturnType<typeof catalogSelectionEvidenceForScope>, 'assessMany'>,
-    pricing?: SearchPricingInput,
+    pricing?: SearchPricingInput | 'retail-roster',
   ) {
     const parsed = Schema.decodeUnknownOption(CatalogSearchSelectionsRequestSchema)(
       request,
@@ -355,7 +355,13 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
     if (verified === null) {
       return incomplete;
     }
-    return yield* releaseSelections(executor, pin, selected.products, verified, pricing);
+    return yield* releaseSelections(
+      executor,
+      pin,
+      selected.products,
+      verified,
+      pricing === 'retail-roster' ? undefined : pricing,
+    );
   },
   Effect.catchTag(['DiscoveryAuthorityInvalid', 'SchemaError'], () => Effect.succeed(incomplete)),
   Effect.orElseSucceed(() => unavailable),
@@ -369,9 +375,10 @@ export const readCatalogSearchSelections = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   request: CatalogSearchSelectionsRequest,
+  mode?: 'retail-roster',
 ): Effect.Effect<CatalogSearchSelectionsResponse, never, SecureRandom.SecureRandom> =>
   transaction.scope.tenantId === scope.tenantId && transaction.scope.legalEntityId === scope.legalEntityId
-    ? readCatalogSearchSelectionsWith(transaction, request, catalogSelectionEvidenceForScope(transaction, scope))
+    ? readCatalogSearchSelectionsWith(transaction, request, catalogSelectionEvidenceForScope(transaction, scope), mode)
     : Effect.succeed(incomplete);
 
 export const readCatalogSearchPricing = Effect.fn('Catalog.readSearchPricing')(function* readPricing(
