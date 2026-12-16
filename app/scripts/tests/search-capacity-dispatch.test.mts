@@ -122,11 +122,21 @@ it.effect('refuses same-SHA rebuilds at each window boundary, including the firs
           windowGapSeconds: 1,
         },
         pin,
-      ).pipe(Effect.provideService(HttpClient.HttpClient, readiness), noSnapshots, Effect.isFailure, Effect.forkChild);
+      ).pipe(Effect.provideService(HttpClient.HttpClient, readiness), noSnapshots, Effect.forkChild);
       yield* TestClock.adjust('3 seconds');
-      expect(yield* Fiber.join(fiber)).toBe(changedAt !== null);
+      const { records, stop } = yield* Fiber.join(fiber);
+      expect(stop).toEqual(
+        changedAt === null
+          ? null
+          : {
+              boundary: changedAt % 2 === 1 ? 'before' : 'after',
+              outcome: 'edge-unverified',
+              window: Math.floor((changedAt - 1) / 2),
+            },
+      );
       expect(probes).toBe(changedAt ?? 6);
       expect(sends).toBe(Math.floor((changedAt ?? 6) / 2));
+      expect(records).toHaveLength(sends);
     }
   }),
 );

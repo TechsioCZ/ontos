@@ -29,7 +29,7 @@ import { CAPACITY_CLIENT_LIMITS } from './fixture.mts';
 import { capacityClasses, catalogEvidence, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
-import type { MeasuredAttempt } from './measure.mts';
+import type { CapacityStop, MeasuredAttempt } from './measure.mts';
 import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
@@ -182,7 +182,7 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
     expectedSha: options.expectedSha,
     fixture: {
       digest: manifestDigest,
-      population: manifest.population,
+      population: { ...manifest.population, locales: manifest.population.locales.length },
       questions: manifest.questions.length,
       seed: { digest: manifest.seed.digest, seed: manifest.seed.seed },
       unmeasured: manifest.unmeasured.length,
@@ -260,11 +260,14 @@ export const runWindows = (
       readonly label: string;
       readonly window: number;
     }[] = [];
+    const finish = (stop: CapacityStop | null) => ({ cpu, records, stop, throughput });
     for (const [window, segments] of schedule.windows.entries()) {
       if (window > 0) {
         yield* Effect.sleep(Duration.seconds(options.windowGapSeconds));
       }
-      yield* observeEdge(target, edge);
+      if (yield* Effect.isFailure(observeEdge(target, edge))) {
+        return finish({ boundary: 'before', outcome: 'edge-unverified', window });
+      }
       for (const segment of segments) {
         yield* Console.log(
           `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} planned, target ${String(CAPACITY_IN_FLIGHT)} in flight`,
@@ -284,7 +287,7 @@ export const runWindows = (
         records.push(...answered);
         if (stop !== null) {
           // No further probes or CPU snapshots after the stop. Session cleanup still runs.
-          return { cpu, records, stop, throughput };
+          return finish(stop);
         }
         const after = yield* takeSnapshot(options.cpuSnapshot);
         if (Option.isSome(before) && Option.isSome(after)) {
@@ -298,9 +301,11 @@ export const runWindows = (
           }
         }
       }
-      yield* observeEdge(target, edge);
+      if (yield* Effect.isFailure(observeEdge(target, edge))) {
+        return finish({ boundary: 'after', outcome: 'edge-unverified', window });
+      }
     }
-    return { cpu, records, stop: null, throughput };
+    return finish(null);
   });
 
 type CapacityPins = Effect.Success<ReturnType<typeof recordedPins>>;

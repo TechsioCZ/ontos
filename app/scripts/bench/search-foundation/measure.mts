@@ -40,13 +40,19 @@ export interface MeasuredAttempt extends AttemptRecord {
   readonly inFlightAtStart: number;
 }
 
-export interface CapacityStop {
-  readonly failureCount: number;
-  readonly label: ScheduleSegment['label'];
-  readonly outcome: Exclude<AttemptOutcome['kind'], 'answered'>;
-  readonly sequence: number;
-  readonly window: number;
-}
+export type CapacityStop =
+  | {
+      readonly failureCount: number;
+      readonly label: ScheduleSegment['label'];
+      readonly outcome: Exclude<AttemptOutcome['kind'], 'answered'>;
+      readonly sequence: number;
+      readonly window: number;
+    }
+  | {
+      readonly boundary: 'before' | 'after';
+      readonly outcome: 'edge-unverified';
+      readonly window: number;
+    };
 
 /** Uncached p99 bounds from docs/architecture/search/OVERVIEW.md. */
 export const capacityBudgets = {

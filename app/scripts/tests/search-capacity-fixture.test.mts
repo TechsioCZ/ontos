@@ -380,6 +380,20 @@ it.effect('requires a complete population, measured opens and sustained windows 
     const evidence = { catalog, failedSignOuts: 0, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
+    const changed = judgeCapacity(
+      complete,
+      schedule,
+      records,
+      {
+        boundary: 'after',
+        outcome: 'edge-unverified',
+        window: 2,
+      },
+      evidence,
+    );
+    expect(changed.outcome).toBe('FAIL');
+    expect(changed.windows.map(({ complete: verified }) => verified)).toEqual([true, true, false]);
+    expect(changed.missing).toContain('Storefront edge pin not confirmed after window 3');
     expect(judgeCapacity(complete, schedule, records, null, { ...evidence, failedSignOuts: 1 }).outcome).toBe('FAIL');
     for (const omitted of ['identity', 'total', 'both'] as const) {
       const questions = fixture.questions.map((question): CapacityQuestion => {

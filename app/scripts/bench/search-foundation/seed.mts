@@ -283,6 +283,9 @@ const fatal = (outcome: HarnessOutcome) => {
   return verdict === 'FAIL' || verdict === 'MISSING';
 };
 
+const reserveManifest = (options: SeedOptions) =>
+  FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.open(options.manifestPath, { flag: 'wx', mode: 0o600 })));
+
 const seedOnTarget =
   (options: SeedOptions, projectionApiKey: Redacted.Redacted) => (registerSignOut: RegisterSignOut) =>
     Effect.gen(function* seedTarget() {
@@ -304,6 +307,8 @@ const seedOnTarget =
       if (Option.isNone(signedIn)) {
         return yield* new CapacityTargetError({ reason: 'the owner cannot sign in' });
       }
+      // Allow retries after credential errors, but never start a governed write without a private destination.
+      const output = yield* reserveManifest(options);
       const session = signedIn.value;
       const runId = yield* newRunId;
       const token = runToken(runId);
@@ -361,7 +366,7 @@ const seedOnTarget =
       if (root === undefined) {
         return yield* new CapacityTargetError({ reason: 'no realistic Category was seeded' });
       }
-      return {
+      const facts = {
         deep: { categoryIds: deep.value.categoryIds, leaf: deep.value.leaf, product: deep.value.product },
         languageTag: options.locale,
         legalEntityId: options.legalEntityId,
@@ -385,6 +390,7 @@ const seedOnTarget =
           variantId: seeded.worstCase.value.variantId,
         },
       } satisfies CapacitySeedFacts;
+      return { facts, output };
     });
 
 /** A lowercase UUID derived from a label, so a dry run is reproducible and names no real record. */
@@ -447,11 +453,11 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const seedCapacity = Effect.fn('SearchCapacity.seed')(function* seedCapacity(options: SeedOptions) {
-  // Reserve the private destination before a governed write can create records or grant access.
-  const fs = yield* FileSystem.FileSystem;
-  const output = yield* fs.open(options.manifestPath, { flag: 'wx', mode: 0o600 });
-  const { failedSignOuts, value: facts } = options.dryRun
-    ? { failedSignOuts: 0, value: syntheticFacts(options) }
+  const {
+    failedSignOuts,
+    value: { facts, output },
+  } = options.dryRun
+    ? { failedSignOuts: 0, value: { facts: syntheticFacts(options), output: yield* reserveManifest(options) } }
     : yield* withStaffSessions(
         seedOnTarget(
           options,
