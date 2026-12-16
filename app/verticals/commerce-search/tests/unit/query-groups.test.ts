@@ -42,7 +42,7 @@ import type {
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Logger, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -77,6 +77,7 @@ import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
+import { withGuestTiming } from '../../src/query/guest-timing.ts';
 import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
 import type { GroupRoutineReads } from '../../src/query/group-readers.ts';
 import {
@@ -2925,6 +2926,43 @@ describe('storefront fast path', () => {
         }),
       { discard: true },
     ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('times Guest admission and lane only on the cold request, but page and release on both', () =>
+    Effect.gen(function* guestTiming() {
+      const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+      const memo = yield* makeMemo;
+      const entries: unknown[] = [];
+      const logger = Logger.make((options) => {
+        const { annotations, message } = Logger.formatStructured.log(options);
+        if (message === 'Commerce Search guest timing') {
+          entries.push(annotations);
+        }
+      });
+      const read = () =>
+        answer(selected, operations.full, memo).pipe(
+          withGuestTiming(selected.context.scope, 'full'),
+          Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+        );
+      const cold = yield* yield* read();
+      const warm = yield* yield* read();
+      const shared = {
+        correlationId: id('f'),
+        operation: 'full',
+        pageCalls: 1,
+        pageMillis: expect.any(Number),
+        releaseCalls: 1,
+        releaseMillis: expect.any(Number),
+        totalMillis: expect.any(Number),
+      };
+      expect(entries).toStrictEqual([
+        { ...shared, admissionMillis: expect.any(Number), laneMillis: expect.any(Number) },
+        shared,
+      ]);
+      expect(JSON.stringify([cold, warm])).not.toMatch(
+        /(?:page|release)Calls|(?:admission|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
+      );
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect(

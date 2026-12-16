@@ -4,9 +4,11 @@ import { storefrontEdgeRelay } from '../services/guest-admission.ts';
 
 const operationSchema = Schema.Literals(['listing', 'full', 'suggestions']);
 const correlationSchema = Schema.String.check(Schema.isUUID(4), Schema.isLowercased());
-const phases = ['page', 'release', 'links', 'recheck'] as const;
+const phases = ['admission', 'lane', 'memoWait', 'publication', 'page', 'release', 'links', 'recheck'] as const;
 type Phase = (typeof phases)[number];
-type Timings = Partial<Record<Phase, bigint>> & { readonly pageCalls: number };
+const counters = ['pageCalls', 'releaseCalls'] as const;
+type Counter = (typeof counters)[number];
+type Timings = Partial<Record<Phase, bigint>> & Readonly<Record<Counter, number>>;
 const currentTiming = Context.Reference<Option.Option<Ref.Ref<Timings>>>('@app/commerce-search/query/guest-timing', {
   defaultValue: Option.none,
 });
@@ -19,22 +21,23 @@ const finishPhase = Effect.fnUntraced(function* finishPhase(timing: Ref.Ref<Timi
   });
 });
 
-/** Count each started page, even on a failed or interrupted attempt. Sum before rounding across restarts. */
+/** Count each started page or release, even on a failed or interrupted attempt. Sum before rounding across restarts. */
 export const timeGuestPhase = (phase: Phase) =>
   Effect.fnUntraced(function* measure<A, E, R>(query: Effect.Effect<A, E, R>) {
     const timing = yield* currentTiming;
     if (Option.isNone(timing)) {
       return yield* query;
     }
-    if (phase === 'page') {
-      yield* Ref.update(timing.value, (state) => ({ ...state, pageCalls: state.pageCalls + 1 }));
+    if (phase === 'page' || phase === 'release') {
+      const counter = `${phase}Calls` as const;
+      yield* Ref.update(timing.value, (state) => ({ ...state, [counter]: state[counter] + 1 }));
     }
     const start = yield* Clock.monotonicTimeNanos;
     return yield* query.pipe(Effect.ensuring(finishPhase(timing.value, phase, start)));
   });
 
 const measurements = (state: Timings, total: bigint) => {
-  const durations: Partial<Record<`${Phase | 'total'}Millis` | 'pageCalls', number>> = {};
+  const durations: Partial<Record<`${Phase | 'total'}Millis` | Counter, number>> = {};
   for (const phase of ['total', ...phases] as const) {
     const nanos = phase === 'total' ? total : state[phase];
     if (nanos !== undefined && nanos >= 0n && nanos <= 60_000_000_000n) {
@@ -42,8 +45,10 @@ const measurements = (state: Timings, total: bigint) => {
     }
   }
   // Diagnostic count only, not a limit on the serving path or its restart policy.
-  if (state.pageCalls > 0 && state.pageCalls <= 255) {
-    durations.pageCalls = state.pageCalls;
+  for (const counter of counters) {
+    if (state[counter] > 0 && state[counter] <= 255) {
+      durations[counter] = state[counter];
+    }
   }
   return durations;
 };
@@ -59,7 +64,7 @@ export const withGuestTiming = (scope: OperationalScope, operation: typeof opera
     ) {
       return yield* query;
     }
-    const timing = yield* Ref.make<Timings>({ pageCalls: 0 });
+    const timing = yield* Ref.make<Timings>({ pageCalls: 0, releaseCalls: 0 });
     const start = yield* Clock.monotonicTimeNanos;
     const record = Effect.gen(function* recordTiming() {
       const elapsed = (yield* Clock.monotonicTimeNanos) - start;

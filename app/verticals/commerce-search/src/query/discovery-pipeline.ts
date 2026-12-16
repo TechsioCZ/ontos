@@ -1364,7 +1364,10 @@ const publicationMoved = (bound: DiscoveryContext, context: QueryContext) =>
         return !matchesPublication(generation, bound.lane);
       }),
     )
-    .pipe(Effect.orElseSucceed(() => false));
+    .pipe(
+      (transaction) => (context.retail === undefined ? transaction.pipe(timeGuestPhase('publication')) : transaction),
+      Effect.orElseSucceed(() => false),
+    );
 
 /**
  * Run a storefront read again when it was refused because the serving publication moved under it. A catch-up advances

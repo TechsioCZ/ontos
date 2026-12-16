@@ -47,6 +47,10 @@ describe('guest timing', () => {
     Effect.gen(function* repeated() {
       const { entries, record } = capture();
       const result = yield* Effect.gen(function* result() {
+        for (const phase of ['admission', 'lane', 'memoWait', 'publication'] as const) {
+          yield* TestClock.adjust(Duration.micros(1500n)).pipe(timeGuestPhase(phase));
+          yield* TestClock.adjust(Duration.micros(2500n)).pipe(timeGuestPhase(phase));
+        }
         yield* TestClock.adjust(Duration.micros(3500n)).pipe(timeGuestPhase('page'));
         yield* TestClock.adjust(5).pipe(timeGuestPhase('release'));
         yield* TestClock.adjust(Duration.micros(6500n)).pipe(timeGuestPhase('page'));
@@ -63,14 +67,19 @@ describe('guest timing', () => {
       expect(result).toBe('private result');
       expect(entries).toEqual([
         timing({
+          admissionMillis: 4,
           correlationId,
+          laneMillis: 4,
           linksMillis: 13,
+          memoWaitMillis: 4,
           operation: 'full',
           pageCalls: 2,
           pageMillis: 10,
+          publicationMillis: 4,
           recheckMillis: 17,
+          releaseCalls: 2,
           releaseMillis: 16,
-          totalMillis: 56,
+          totalMillis: 72,
         }),
       ]);
     }),
@@ -89,7 +98,9 @@ describe('guest timing', () => {
         record,
       );
       expect(error).toBe(failure);
-      expect(entries).toEqual([timing({ correlationId, operation: 'listing', releaseMillis: 9, totalMillis: 9 })]);
+      expect(entries).toEqual([
+        timing({ correlationId, operation: 'listing', releaseCalls: 1, releaseMillis: 9, totalMillis: 9 }),
+      ]);
     }),
   );
 
@@ -114,6 +125,49 @@ describe('guest timing', () => {
     }),
   );
 
+  it.effect('counts interrupted and failed releases across restarts', () =>
+    Effect.gen(function* restart() {
+      const { entries, record } = capture();
+      const pending = yield* Effect.never.pipe(
+        timeGuestPhase('release'),
+        Effect.timeoutOption(10),
+        Effect.andThen(Effect.fail('restart').pipe(timeGuestPhase('release'), Effect.flip)),
+        Effect.andThen(Effect.void.pipe(timeGuestPhase('release'))),
+        withGuestTiming(scope(), 'full'),
+        record,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(10);
+      yield* Fiber.join(pending);
+      expect(entries).toEqual([
+        timing({ correlationId, operation: 'full', releaseCalls: 3, releaseMillis: 10, totalMillis: 10 }),
+      ]);
+    }),
+  );
+
+  it.effect('keeps 255 calls and omits overflow independently of phase durations', () =>
+    Effect.gen(function* counts() {
+      const { entries, record } = capture();
+      for (const count of [255, 256]) {
+        yield* Effect.gen(function* attempts() {
+          yield* Effect.void.pipe(timeGuestPhase('page'));
+          for (let i = 0; i < count; i += 1) {
+            yield* Effect.void.pipe(timeGuestPhase('release'));
+          }
+        }).pipe(withGuestTiming(scope(), 'full'), record);
+      }
+      const fields = {
+        correlationId,
+        operation: 'full',
+        pageCalls: 1,
+        pageMillis: 0,
+        releaseMillis: 0,
+        totalMillis: 0,
+      };
+      expect(entries).toEqual([timing({ ...fields, releaseCalls: 255 }), timing(fields)]);
+    }),
+  );
+
   it.effect('omits out-of-range durations but keeps the inclusive limit', () =>
     Effect.gen(function* bounds() {
       const { entries, record } = capture();
@@ -123,7 +177,7 @@ describe('guest timing', () => {
         withGuestTiming(scope(), 'full'),
         record,
       );
-      expect(entries).toEqual([timing({ correlationId, linksMillis: 60_000, operation: 'full' })]);
+      expect(entries).toEqual([timing({ correlationId, linksMillis: 60_000, operation: 'full', releaseCalls: 1 })]);
     }),
   );
 

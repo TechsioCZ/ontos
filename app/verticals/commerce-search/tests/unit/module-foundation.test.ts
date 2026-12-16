@@ -2173,6 +2173,9 @@ const linkedReads = [
  * `run*` functions, over the real pipeline, with only the application scripted.
  */
 describe('storefront reads and the confirmed address of their hits', () => {
+  const privateTiming =
+    /(?:page|release)Calls|(?:admission|lane|links|memoWait|page|publication|recheck|release|total)Millis/u;
+
   it.effect.each(linkedReads)(
     'answers the $name hits with their confirmed address, asked in the page language, Market and deadline',
     ({ deadline, entrypointKey, operation: route, run }) =>
@@ -2184,16 +2187,18 @@ describe('storefront reads and the confirmed address of their hits', () => {
         expect(timing.entries).toEqual([
           {
             correlationId: pipelineSubject.correlationId,
+            laneMillis: expect.any(Number),
             linksMillis: expect.any(Number),
             operation: route,
             pageCalls: 1,
             pageMillis: expect.any(Number),
             recheckMillis: expect.any(Number),
+            releaseCalls: 1,
             releaseMillis: expect.any(Number),
             totalMillis: expect.any(Number),
           },
         ]);
-        expect(result).not.toMatch(/pageCalls|(?:links|page|recheck|release|total)Millis/u);
+        expect(result).not.toMatch(privateTiming);
         expect(application.asked).toHaveLength(1);
         expect(application.asked[0]?.correlation).toStrictEqual(Option.some(pipelineId('f')));
         expect(application.asked[0]?.request).toMatchObject({
@@ -2221,13 +2226,16 @@ describe('storefront reads and the confirmed address of their hits', () => {
         expect(timing.entries).toEqual([
           {
             correlationId: pipelineSubject.correlationId,
+            laneMillis: expect.any(Number),
             operation: route,
             pageCalls: 1,
             pageMillis: expect.any(Number),
+            releaseCalls: 1,
             releaseMillis: expect.any(Number),
             totalMillis: expect.any(Number),
           },
         ]);
+        expect(result).not.toMatch(privateTiming);
         expect(result).toContain('"link":{"reason":"TEMPORARILY_UNAVAILABLE","state":"unavailable"}');
         expect(result).not.toContain('"state":"available"');
       }),
