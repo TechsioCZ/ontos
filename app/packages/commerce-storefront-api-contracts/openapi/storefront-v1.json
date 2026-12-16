@@ -28077,6 +28077,36 @@
                         "paymentAvailable": {
                           "type": "boolean"
                         },
+                        "paymentMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "ONLINE_GATEWAY"
+                                ]
+                              },
+                              "priceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "priceMinor",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "shippingMethods": {
                           "type": "array",
                           "items": {
@@ -28361,6 +28391,7 @@
                                     "STATUS",
                                     "LINES",
                                     "SHIPPING",
+                                    "PAYMENT",
                                     "ADDRESS",
                                     "CONTACT",
                                     "NOTE"
@@ -28646,6 +28677,55 @@
                             "minLength": 1,
                             "maxLength": 300
                           },
+                          "payment": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "method": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "ONLINE_GATEWAY"
+                                ]
+                              },
+                              "priceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "provider": {
+                                "type": "string",
+                                "enum": [
+                                  "MOCK_HOSTED"
+                                ]
+                              },
+                              "providerRef": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "UNPAID",
+                                  "PENDING",
+                                  "PAID",
+                                  "FAILED",
+                                  "CANCELLED"
+                                ]
+                              },
+                              "updatedAt": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "method",
+                              "priceMinor"
+                            ],
+                            "additionalProperties": false
+                          },
                           "pricesIncludeVat": {
                             "type": "boolean"
                           },
@@ -28732,6 +28812,38 @@
                             },
                             "number": {
                               "type": "string"
+                            },
+                            "payment": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "method": {
+                                  "type": "string",
+                                  "enum": [
+                                    "BANK_TRANSFER_ADVANCE",
+                                    "CASH_ON_DELIVERY",
+                                    "ONLINE_GATEWAY"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "UNPAID",
+                                    "PENDING",
+                                    "PAID",
+                                    "FAILED",
+                                    "CANCELLED"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "label",
+                                "method",
+                                "status"
+                              ],
+                              "additionalProperties": false
                             },
                             "status": {
                               "type": "string",
@@ -31193,6 +31305,36 @@
                         "paymentAvailable": {
                           "type": "boolean"
                         },
+                        "paymentMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "ONLINE_GATEWAY"
+                                ]
+                              },
+                              "priceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "priceMinor",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "shippingMethods": {
                           "type": "array",
                           "items": {
@@ -31477,6 +31619,7 @@
                                     "STATUS",
                                     "LINES",
                                     "SHIPPING",
+                                    "PAYMENT",
                                     "ADDRESS",
                                     "CONTACT",
                                     "NOTE"
@@ -31762,6 +31905,55 @@
                             "minLength": 1,
                             "maxLength": 300
                           },
+                          "payment": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "method": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "ONLINE_GATEWAY"
+                                ]
+                              },
+                              "priceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "provider": {
+                                "type": "string",
+                                "enum": [
+                                  "MOCK_HOSTED"
+                                ]
+                              },
+                              "providerRef": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "UNPAID",
+                                  "PENDING",
+                                  "PAID",
+                                  "FAILED",
+                                  "CANCELLED"
+                                ]
+                              },
+                              "updatedAt": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "method",
+                              "priceMinor"
+                            ],
+                            "additionalProperties": false
+                          },
                           "pricesIncludeVat": {
                             "type": "boolean"
                           },
@@ -31848,6 +32040,38 @@
                             },
                             "number": {
                               "type": "string"
+                            },
+                            "payment": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "method": {
+                                  "type": "string",
+                                  "enum": [
+                                    "BANK_TRANSFER_ADVANCE",
+                                    "CASH_ON_DELIVERY",
+                                    "ONLINE_GATEWAY"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "UNPAID",
+                                    "PENDING",
+                                    "PAID",
+                                    "FAILED",
+                                    "CANCELLED"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "label",
+                                "method",
+                                "status"
+                              ],
+                              "additionalProperties": false
                             },
                             "status": {
                               "type": "string",
@@ -33920,7 +34144,72 @@
                         "PLACED",
                         "REPLAYED",
                         "REJECTED",
-                        "VALID"
+                        "VALID",
+                        "PAYMENT_RECORDED"
+                      ]
+                    },
+                    "payment": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "BANK_TRANSFER_ADVANCE",
+                            "CASH_ON_DELIVERY",
+                            "ONLINE_GATEWAY"
+                          ]
+                        },
+                        "priceMinor": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "MOCK_HOSTED"
+                          ]
+                        },
+                        "providerRef": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "UNPAID",
+                            "PENDING",
+                            "PAID",
+                            "FAILED",
+                            "CANCELLED"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "method",
+                        "priceMinor"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "paymentMinor": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "paymentStatus": {
+                      "type": "string",
+                      "enum": [
+                        "UNPAID",
+                        "PENDING",
+                        "PAID",
+                        "FAILED",
+                        "CANCELLED"
                       ]
                     },
                     "shippingPriceMinor": {
@@ -34122,7 +34411,7 @@
             }
           }
         },
-        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
+        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -34130,303 +34419,350 @@
                 "type": "object",
                 "properties": {
                   "command": {
-                    "type": "object",
-                    "properties": {
-                      "_tag": {
-                        "type": "string",
-                        "enum": [
-                          "PlaceStorefrontOrder"
-                        ]
-                      },
-                      "billingAddress": {
+                    "anyOf": [
+                      {
                         "type": "object",
                         "properties": {
-                          "city": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "PlaceStorefrontOrder"
+                            ]
+                          },
+                          "billingAddress": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              },
+                              "country": {
+                                "type": "string"
+                              },
+                              "postalCode": {
+                                "type": "string"
+                              },
+                              "street": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "city",
+                              "postalCode",
+                              "street"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "billingCompany": {
+                            "type": "object",
+                            "properties": {
+                              "dic": {
+                                "type": "string"
+                              },
+                              "ico": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
+                          "clientRequestId": {
                             "type": "string"
                           },
-                          "country": {
-                            "type": "string"
+                          "contact": {
+                            "type": "object",
+                            "properties": {
+                              "email": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "phone": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "email",
+                              "name"
+                            ],
+                            "additionalProperties": false
                           },
-                          "postalCode": {
-                            "type": "string"
+                          "customerAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
                           },
-                          "street": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "city",
-                          "postalCode",
-                          "street"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "billingCompany": {
-                        "type": "object",
-                        "properties": {
-                          "dic": {
-                            "type": "string"
+                          "deliveryAddress": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              },
+                              "country": {
+                                "type": "string"
+                              },
+                              "postalCode": {
+                                "type": "string"
+                              },
+                              "street": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "city",
+                              "postalCode",
+                              "street"
+                            ],
+                            "additionalProperties": false
                           },
-                          "ico": {
-                            "type": "string"
+                          "deliveryRecipient": {
+                            "type": "object",
+                            "properties": {
+                              "firstName": {
+                                "type": "string"
+                              },
+                              "lastName": {
+                                "type": "string"
+                              },
+                              "phone": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "firstName",
+                              "lastName",
+                              "phone"
+                            ],
+                            "additionalProperties": false
                           },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "additionalProperties": false,
-                        "minProperties": 1
-                      },
-                      "clientRequestId": {
-                        "type": "string"
-                      },
-                      "contact": {
-                        "type": "object",
-                        "properties": {
-                          "email": {
-                            "type": "string"
+                          "dryRun": {
+                            "type": "boolean"
                           },
-                          "name": {
-                            "type": "string"
+                          "expectedShippingPriceMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
                           },
-                          "phone": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "email",
-                          "name"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "customerAccountId": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 300
-                      },
-                      "deliveryAddress": {
-                        "type": "object",
-                        "properties": {
-                          "city": {
-                            "type": "string"
-                          },
-                          "country": {
-                            "type": "string"
-                          },
-                          "postalCode": {
-                            "type": "string"
-                          },
-                          "street": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "city",
-                          "postalCode",
-                          "street"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "deliveryRecipient": {
-                        "type": "object",
-                        "properties": {
-                          "firstName": {
-                            "type": "string"
-                          },
-                          "lastName": {
-                            "type": "string"
-                          },
-                          "phone": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "firstName",
-                          "lastName",
-                          "phone"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "dryRun": {
-                        "type": "boolean"
-                      },
-                      "expectedShippingPriceMinor": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 9007199254740991
-                      },
-                      "lines": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "customerGroupPrice": {
+                          "lines": {
+                            "type": "array",
+                            "items": {
                               "type": "object",
                               "properties": {
-                                "catalogVariantId": {
-                                  "type": "string",
-                                  "minLength": 1,
-                                  "maxLength": 200
+                                "customerGroupPrice": {
+                                  "type": "object",
+                                  "properties": {
+                                    "catalogVariantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 200
+                                    },
+                                    "netMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "priceGroupId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 200
+                                    }
+                                  },
+                                  "required": [
+                                    "catalogVariantId",
+                                    "netMinor",
+                                    "priceGroupId"
+                                  ],
+                                  "additionalProperties": false
                                 },
-                                "netMinor": {
+                                "cut": {
+                                  "type": "object",
+                                  "properties": {
+                                    "cutLengthMm": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 100000
+                                    },
+                                    "pieceCount": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 100
+                                    }
+                                  },
+                                  "required": [
+                                    "cutLengthMm",
+                                    "pieceCount"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "expectedCutGrossMinor": {
                                   "type": "integer",
                                   "minimum": 0,
                                   "maximum": 9007199254740991
                                 },
-                                "priceGroupId": {
+                                "expectedCutMaterialNetMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "expectedCutProfile": {
+                                  "type": "object",
+                                  "properties": {
+                                    "cuttingNetMinorPerCut": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9999999
+                                    },
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "freeCutsPerBar": {
+                                      "type": "number",
+                                      "enum": [
+                                        0,
+                                        1
+                                      ]
+                                    },
+                                    "kerfMm": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 25
+                                    },
+                                    "minimumLengthMm": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 100000
+                                    },
+                                    "productionLengthMm": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 100000
+                                    },
+                                    "stepMm": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 100000
+                                    }
+                                  },
+                                  "required": [
+                                    "cuttingNetMinorPerCut",
+                                    "enabled",
+                                    "freeCutsPerBar",
+                                    "kerfMm",
+                                    "minimumLengthMm",
+                                    "productionLengthMm",
+                                    "stepMm"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "expectedUnitPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "productId": {
                                   "type": "string",
                                   "minLength": 1,
-                                  "maxLength": 200
-                                }
-                              },
-                              "required": [
-                                "catalogVariantId",
-                                "netMinor",
-                                "priceGroupId"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "cut": {
-                              "type": "object",
-                              "properties": {
-                                "cutLengthMm": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 100000
+                                  "maxLength": 300
                                 },
-                                "pieceCount": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 100
-                                }
-                              },
-                              "required": [
-                                "cutLengthMm",
-                                "pieceCount"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "expectedCutGrossMinor": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            "expectedCutMaterialNetMinor": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            "expectedCutProfile": {
-                              "type": "object",
-                              "properties": {
-                                "cuttingNetMinorPerCut": {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 9999999
-                                },
-                                "enabled": {
-                                  "type": "boolean"
-                                },
-                                "freeCutsPerBar": {
+                                "quantity": {
                                   "type": "number",
-                                  "enum": [
-                                    0,
-                                    1
-                                  ]
+                                  "minimum": 0.001,
+                                  "maximum": 1000000
                                 },
-                                "kerfMm": {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "maximum": 25
-                                },
-                                "minimumLengthMm": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 100000
-                                },
-                                "productionLengthMm": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 100000
-                                },
-                                "stepMm": {
-                                  "type": "integer",
-                                  "minimum": 1,
-                                  "maximum": 100000
+                                "variantId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
                                 }
                               },
                               "required": [
-                                "cuttingNetMinorPerCut",
-                                "enabled",
-                                "freeCutsPerBar",
-                                "kerfMm",
-                                "minimumLengthMm",
-                                "productionLengthMm",
-                                "stepMm"
+                                "expectedUnitPriceMinor",
+                                "productId",
+                                "quantity"
                               ],
                               "additionalProperties": false
                             },
-                            "expectedUnitPriceMinor": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            "productId": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 300
-                            },
-                            "quantity": {
-                              "type": "number",
-                              "minimum": 0.001,
-                              "maximum": 1000000
-                            },
-                            "variantId": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 300
-                            }
+                            "minItems": 1,
+                            "maxItems": 50
                           },
-                          "required": [
-                            "expectedUnitPriceMinor",
-                            "productId",
-                            "quantity"
-                          ],
-                          "additionalProperties": false
+                          "marketId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "note": {
+                            "type": "string"
+                          },
+                          "partyId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "paymentMethod": {
+                            "type": "string",
+                            "enum": [
+                              "BANK_TRANSFER_ADVANCE",
+                              "CASH_ON_DELIVERY",
+                              "ONLINE_GATEWAY"
+                            ]
+                          },
+                          "shippingMethod": {
+                            "type": "string",
+                            "enum": [
+                              "ZASILKOVNA",
+                              "PPL",
+                              "CESKA_POSTA",
+                              "OSOBNI_ODBER"
+                            ]
+                          }
                         },
-                        "minItems": 1,
-                        "maxItems": 50
+                        "required": [
+                          "_tag",
+                          "clientRequestId",
+                          "lines",
+                          "shippingMethod"
+                        ],
+                        "additionalProperties": false
                       },
-                      "marketId": {
-                        "type": "string",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                        "format": "uuid"
-                      },
-                      "note": {
-                        "type": "string"
-                      },
-                      "partyId": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 300
-                      },
-                      "shippingMethod": {
-                        "type": "string",
-                        "enum": [
-                          "ZASILKOVNA",
-                          "PPL",
-                          "CESKA_POSTA",
-                          "OSOBNI_ODBER"
-                        ]
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "RecordStorefrontPayment"
+                            ]
+                          },
+                          "orderId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "outcome": {
+                            "type": "string",
+                            "enum": [
+                              "PAID",
+                              "FAILED",
+                              "CANCELLED"
+                            ]
+                          },
+                          "providerRef": {
+                            "type": "string",
+                            "pattern": "^mock-[a-f0-9-]{36}$"
+                          }
+                        },
+                        "required": [
+                          "_tag",
+                          "orderId",
+                          "outcome",
+                          "providerRef"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "_tag",
-                      "clientRequestId",
-                      "lines",
-                      "shippingMethod"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   "expectedRevision": {
                     "type": "integer",
