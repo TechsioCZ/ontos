@@ -151,7 +151,7 @@ const pricePredicate = Effect.fn('CommerceSearch.pricePredicate')(function* pric
   range: MetricRequest['priceRange'],
 ) {
   if (range === undefined) {
-    return () => true;
+    return { inRange: () => true, max: null, min: null };
   }
   const min =
     range.min === undefined
@@ -167,10 +167,11 @@ const pricePredicate = Effect.fn('CommerceSearch.pricePredicate')(function* pric
   ) {
     return yield* invalid();
   }
-  return (price: ReturnType<typeof minimumPrice>) =>
+  const inRange = (price: ReturnType<typeof minimumPrice>) =>
     price.kind === 'known' &&
     (min === undefined || compareCoreSearchDecimal(price.value, min) >= 0) &&
     (max === undefined || compareCoreSearchDecimal(price.value, max) <= 0);
+  return { inRange, max, min };
 });
 
 const requiredOwnerMissing = ({ evidence, priceRange, priceSort, requireAvailable }: MetricRequest) => {
@@ -181,7 +182,11 @@ const requiredOwnerMissing = ({ evidence, priceRange, priceSort, requireAvailabl
   return (needsPrice && evidence.prices === undefined) || (requireAvailable && evidence.availability === undefined);
 };
 
-const resolveAt = Effect.fnUntraced(function* resolveAt(request: MetricRequest, now: DateTime.Utc) {
+const resolveAt = Effect.fnUntraced(function* resolveAt(
+  request: MetricRequest,
+  now: DateTime.Utc,
+  inRange: (price: ReturnType<typeof minimumPrice>) => boolean,
+) {
   const {
     candidate: { productRef },
     context,
@@ -199,7 +204,6 @@ const resolveAt = Effect.fnUntraced(function* resolveAt(request: MetricRequest, 
   ) {
     return yield* unavailable();
   }
-  const inRange = yield* pricePredicate(priceRange);
   if (!cohort.matches || evidence.kind !== 'complete' || !currentRoster(request, evidence, targets, now)) {
     return {
       availability: unknown,
@@ -237,7 +241,7 @@ export const resolveProductMetrics = Effect.fn('CommerceSearch.resolveProductMet
   input: ProductMetricInput,
 ) {
   const request = yield* decodeRequest(input);
-  return yield* resolveAt(request, yield* DateTime.now);
+  return yield* resolveAt(request, yield* DateTime.now, (yield* pricePredicate(request.priceRange)).inRange);
 });
 
 export type ProductMetrics = Effect.Success<ReturnType<typeof resolveProductMetrics>>;
@@ -260,27 +264,46 @@ const compareProductPrice = (left: ProductMetrics, right: ProductMetrics, sort: 
 export const orderProductPrices = Effect.fn('CommerceSearch.orderProductPrices')(function* orderProductPrices(
   inputs: readonly ProductMetricInput[],
 ) {
-  const requests = yield* Effect.forEach(inputs, decodeRequest, { concurrency: 1 });
+  const requests = yield* Effect.forEach(
+    inputs,
+    Effect.fnUntraced(function* decodeProduct(input: ProductMetricInput) {
+      const request = yield* decodeRequest(input);
+      return { range: yield* pricePredicate(request.priceRange), request };
+    }),
+    { concurrency: 1 },
+  );
   const [first] = requests;
   if (first === undefined) {
     return [];
   }
-  const { context, options, priceSort, requireAvailable } = first;
-  if (
-    priceSort === undefined ||
-    requests.some(
-      (request) =>
-        !sameMetricContext(context, request.context) ||
-        request.options.priceAvailabilityPolicy !== options.priceAvailabilityPolicy ||
-        request.options.variantPolicy !== options.variantPolicy ||
-        request.requireAvailable !== requireAvailable ||
-        request.priceSort !== priceSort,
-    )
-  ) {
+  const {
+    range,
+    request: { context, options, priceSort, requireAvailable },
+  } = first;
+  if (priceSort === undefined) {
     return yield* unavailable();
   }
+  const seen = new Set<string>();
+  for (const { range: current, request } of requests) {
+    const key = catalogSearchRefKey(request.candidate.productRef);
+    if (
+      seen.has(key) ||
+      current.min !== range.min ||
+      current.max !== range.max ||
+      !sameMetricContext(context, request.context) ||
+      request.options.priceAvailabilityPolicy !== options.priceAvailabilityPolicy ||
+      request.options.variantPolicy !== options.variantPolicy ||
+      request.requireAvailable !== requireAvailable ||
+      request.priceSort !== priceSort
+    ) {
+      return yield* unavailable();
+    }
+    seen.add(key);
+  }
   const now = yield* DateTime.now;
-  const products = yield* Effect.forEach(requests, (request) => resolveAt(request, now), { concurrency: 1 });
+  const products = yield* Effect.forEach(requests, ({ request }) => resolveAt(request, now, range.inRange), {
+    concurrency: 1,
+  });
   return products
     .filter(({ matches }) => matches)
     .toSorted((left, right) => compareProductPrice(left, right, priceSort));

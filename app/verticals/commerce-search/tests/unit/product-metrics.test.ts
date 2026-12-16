@@ -73,7 +73,11 @@ const b2b = (digit: string) =>
         kind: 'b2b',
         principal: { principalId: red.resourceId, tenantId },
       },
-      storefront: { ...context.claims.storefront, allowedChannels: ['B2B'], requestedChannel: 'B2B' },
+      storefront: {
+        ...context.claims.storefront,
+        allowedChannels: ['B2B'],
+        requestedChannel: 'B2B',
+      },
     },
   }) as const satisfies ProductMetricInput['context'];
 const member = (variantRef: typeof red, text: string) =>
@@ -146,8 +150,20 @@ const optionTarget = {
     packageOption: { contentRevision: { resourceRef: optionRef, revision: 4 }, optionRef },
   },
 };
-const redPrice = { ...redTarget, amount: '100.00', context, evidenceRef: 'price-red', observedAt: at };
-const bluePrice = { ...blueTarget, amount: '500', context, evidenceRef: 'price-blue', observedAt: at };
+const redPrice = {
+  ...redTarget,
+  amount: '100.00',
+  context,
+  evidenceRef: 'price-red',
+  observedAt: at,
+};
+const bluePrice = {
+  ...blueTarget,
+  amount: '500',
+  context,
+  evidenceRef: 'price-blue',
+  observedAt: at,
+};
 const redAvailability = {
   ...redTarget,
   context,
@@ -250,7 +266,10 @@ describe('owner-backed Product Search Price Metric', () => {
     () =>
       Effect.gen(function* verify() {
         yield* atAdmission;
-        const lower = yield* resolveProductMetrics({ ...input, priceRange: { max: '500', min: '150' } });
+        const lower = yield* resolveProductMetrics({
+          ...input,
+          priceRange: { max: '500', min: '150' },
+        });
         expect(lower.matches).toBe(false);
         expect(lower.price).toEqual({
           ...redTarget,
@@ -297,6 +316,57 @@ describe('owner-backed Product Search Price Metric', () => {
     }),
   );
 
+  it.effect('rejects repeated Products before filtering, regardless of revision', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      const first = product('1', ['1', '2'], 'PRICE_ASC');
+      const revised = {
+        ...first,
+        candidate: {
+          ...first.candidate,
+          vector: { ...first.candidate.vector, product: 2 },
+        },
+        matchingVariantKeys: [],
+      };
+      expect((yield* resolveProductMetrics(revised)).matches).toBe(false);
+      for (const duplicate of [first, revised]) {
+        expect(yield* Effect.flip(orderProductPrices([first, duplicate]))).toMatchObject({
+          code: 'invalid_facet_owner_facts',
+        });
+      }
+    }),
+  );
+
+  it.effect('requires one exact range across Products, distinguishing absent bounds from zero', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      const first = product('1', ['1', '2'], 'PRICE_DESC');
+      const second = product('2', ['3', '4'], 'PRICE_DESC');
+      const ranged = { ...first, priceRange: { max: '9007199254740992', min: '0' } };
+      const ordered = yield* orderProductPrices([
+        ranged,
+        { ...product('3', ['9007199254740993', '9007199254740994'], 'PRICE_DESC'), priceRange: ranged.priceRange },
+        { ...second, priceRange: { max: '9007199254740992.0', min: '0.00' } },
+      ]);
+      expect(ordered.map((item) => item.productRef)).toEqual([second.candidate.productRef, first.candidate.productRef]);
+      expect(
+        yield* Effect.flip(orderProductPrices([ranged, { ...second, priceRange: { max: '1', min: '2' } }])),
+      ).toMatchObject({
+        code: 'invalid_facet_filter',
+      });
+      for (const other of [
+        second,
+        { ...second, priceRange: { max: '9007199254740992' } },
+        { ...second, priceRange: { max: '9007199254740993', min: '0' } },
+        { ...second, priceRange: { max: '9007199254740992', min: '5' } },
+      ]) {
+        expect(yield* Effect.flip(orderProductPrices([ranged, other]))).toMatchObject({
+          code: 'invalid_facet_owner_facts',
+        });
+      }
+    }),
+  );
+
   it.effect('refuses to order independently valid prices without one authorized comparison basis', () =>
     Effect.gen(function* verify() {
       yield* atAdmission;
@@ -316,7 +386,10 @@ describe('owner-backed Product Search Price Metric', () => {
           { ...context, unitRuleRevision: 8 },
         ].map((basis) => product('2', ['3', '4'], 'PRICE_ASC', basis)),
       ]) {
-        expect((yield* resolveProductMetrics(other)).price).toMatchObject({ kind: 'known', value: '3' });
+        expect((yield* resolveProductMetrics(other)).price).toMatchObject({
+          kind: 'known',
+          value: '3',
+        });
         expect(yield* Effect.flip(orderProductPrices([first, other]))).toMatchObject({
           code: 'invalid_facet_owner_facts',
         });
@@ -362,13 +435,24 @@ describe('owner-backed Product Search Price Metric', () => {
           ...input,
           evidence: { ...evidence, prices: [bluePrice, { ...redPrice, quantityBasis: changed }] },
         });
-        expect(stalePrice).toMatchObject({ availability: { kind: 'available' }, matches: true, price: unknown });
+        expect(stalePrice).toMatchObject({
+          availability: { kind: 'available' },
+          matches: true,
+          price: unknown,
+        });
         const staleAvailability = yield* resolveProductMetrics({
           ...input,
-          evidence: { ...evidence, availability: [blueAvailability, { ...redAvailability, quantityBasis: changed }] },
+          evidence: {
+            ...evidence,
+            availability: [blueAvailability, { ...redAvailability, quantityBasis: changed }],
+          },
           requireAvailable: true,
         });
-        expect(staleAvailability).toMatchObject({ availability: unknown, matches: false, price: unknown });
+        expect(staleAvailability).toMatchObject({
+          availability: unknown,
+          matches: false,
+          price: unknown,
+        });
       }
     }),
   );
@@ -400,8 +484,17 @@ describe('owner-backed Product Search Price Metric', () => {
         yield* TestClock.adjust(1);
         for (const request of [
           { ...input, evidence: expiring },
-          { ...input, evidence: { ...evidence, completeness: { ...completeness, nextApplicabilityBoundary: edge } } },
-          { ...input, candidate: { ...candidate, validUntil: { at: edge, kind: 'BOUNDED' } as const } },
+          {
+            ...input,
+            evidence: {
+              ...evidence,
+              completeness: { ...completeness, nextApplicabilityBoundary: edge },
+            },
+          },
+          {
+            ...input,
+            candidate: { ...candidate, validUntil: { at: edge, kind: 'BOUNDED' } as const },
+          },
         ]) {
           expect(yield* resolveProductMetrics(request)).toMatchObject({
             availability: unknown,
@@ -413,7 +506,10 @@ describe('owner-backed Product Search Price Metric', () => {
         for (const storefront of [
           { ...claims.storefront, effectiveAt: '2026-12-01T10:00:00.002Z' },
           { ...claims.storefront, nextApplicabilityBoundary: edge },
-          { ...claims.storefront, effectiveInterval: { ...claims.storefront.effectiveInterval, effectiveTo: edge } },
+          {
+            ...claims.storefront,
+            effectiveInterval: { ...claims.storefront.effectiveInterval, effectiveTo: edge },
+          },
         ]) {
           const staleScope = { ...context, claims: { ...claims, storefront } };
           expect(yield* Effect.flip(resolveProductMetrics({ ...input, context: staleScope }))).toMatchObject({
@@ -441,16 +537,30 @@ describe('owner-backed Product Search Price Metric', () => {
         { ...evidence, catalogDigest: 'c'.repeat(64) },
         {
           ...evidence,
-          completeness: { ...completeness, nextApplicabilityBoundary: at, observedAt: '2026-11-01T10:00:00.000Z' },
+          completeness: {
+            ...completeness,
+            nextApplicabilityBoundary: at,
+            observedAt: '2026-11-01T10:00:00.000Z',
+          },
         },
-        { ...evidence, completeness: { ...completeness, observedAt: '2026-12-02T10:00:00.000Z' } },
         {
           ...evidence,
-          completeness: { ...completeness, scope: { ...completeness.scope, predicateRef: 'other-predicate' } },
+          completeness: { ...completeness, observedAt: '2026-12-02T10:00:00.000Z' },
+        },
+        {
+          ...evidence,
+          completeness: {
+            ...completeness,
+            scope: { ...completeness.scope, predicateRef: 'other-predicate' },
+          },
         },
         { kind: 'incomplete' } as const,
       ]) {
-        const result = yield* resolveProductMetrics({ ...input, evidence: changed, priceRange: { min: '0' } });
+        const result = yield* resolveProductMetrics({
+          ...input,
+          evidence: changed,
+          priceRange: { min: '0' },
+        });
         expect(result).toMatchObject({ matches: false, price: unknown });
       }
       const explicitZero = yield* resolveProductMetrics({
@@ -478,10 +588,19 @@ describe('owner-backed Product Search Price Metric', () => {
           unitRef: { ...unitRef, tenantId: otherTenant },
         },
         b2b('1'),
-        { ...context, claims: { ...claims, storefront: { ...claims.storefront, storefrontAppId: 'other-shop' } } },
         {
           ...context,
-          claims: { ...claims, legalEntityRef: { ...claims.legalEntityRef, resourceId: blue.resourceId } },
+          claims: {
+            ...claims,
+            storefront: { ...claims.storefront, storefrontAppId: 'other-shop' },
+          },
+        },
+        {
+          ...context,
+          claims: {
+            ...claims,
+            legalEntityRef: { ...claims.legalEntityRef, resourceId: blue.resourceId },
+          },
         },
         { ...context, marketId: 'other' },
         { ...context, currency: 'USD' },
@@ -492,7 +611,10 @@ describe('owner-backed Product Search Price Metric', () => {
         { ...context, unitRef: ref('product-unit', '9') },
         {
           ...context,
-          claims: { ...claims, storefront: { ...claims.storefront, effectiveAt: '2026-12-02T10:00:00.000Z' } },
+          claims: {
+            ...claims,
+            storefront: { ...claims.storefront, effectiveAt: '2026-12-02T10:00:00.000Z' },
+          },
         },
       ]) {
         const result = yield* resolveProductMetrics({
@@ -540,7 +662,11 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
         variantAxes: true,
       });
       const [color] = yield* compileDiscoveryFilters([
-        { key: { definitionRef, kind: 'axis' }, kind: 'terms', values: [{ kind: 'text', text: 'blue' }] },
+        {
+          key: { definitionRef, kind: 'axis' },
+          kind: 'terms',
+          values: [{ kind: 'text', text: 'blue' }],
+        },
       ]);
       const matchingVariantKeys = mapped.members
         .filter(
@@ -567,16 +693,28 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
       const onePrice = { ...filtered, evidence: { ...evidence, prices: [bluePrice] } };
       expect((yield* resolveProductMetrics(onePrice)).price).toMatchObject({ value: '500' });
       expect((yield* resolveProductMetrics({ ...onePrice, options: productLevel })).price).toEqual(unknown);
-      const conflict = { ...filtered, exactTargets: [{ kind: 'variant', variantRef: red }] } as const;
+      const conflict = {
+        ...filtered,
+        exactTargets: [{ kind: 'variant', variantRef: red }],
+      } as const;
       for (const policy of [options, productLevel]) {
         expect((yield* resolveProductMetrics({ ...conflict, options: policy })).matches).toBe(false);
-        const broadInput = { ...conflict, options: { ...policy, variantPolicy: broad.variantPolicy } };
+        const broadInput = {
+          ...conflict,
+          options: { ...policy, variantPolicy: broad.variantPolicy },
+        };
         expect((yield* resolveProductMetrics({ ...broadInput, matchingVariantKeys: [] })).matches).toBe(false);
         const result = yield* resolveProductMetrics(broadInput);
-        expect(result).toMatchObject({ matches: true, price: { value: policy === options ? '500' : '100' } });
+        expect(result).toMatchObject({
+          matches: true,
+          price: { value: policy === options ? '500' : '100' },
+        });
       }
       const active = { ...filtered, priceRange: { max: '200' }, requireAvailable: true };
-      expect(yield* resolveProductMetrics(active)).toMatchObject({ matches: false, price: unknown });
+      expect(yield* resolveProductMetrics(active)).toMatchObject({
+        matches: false,
+        price: unknown,
+      });
       expect(yield* resolveProductMetrics({ ...active, options: productLevel })).toMatchObject({
         availability: { kind: 'available', selection: redTarget.selection },
         matches: true,
@@ -597,8 +735,16 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
             { ...blueAvailability, outcome: 'AVAILABLE' },
           ],
         } as const;
-        const request = { ...input, evidence: changed, priceRange: { max: '200' }, requireAvailable: true };
-        expect(yield* resolveProductMetrics(request)).toMatchObject({ matches: false, price: { value: '500' } });
+        const request = {
+          ...input,
+          evidence: changed,
+          priceRange: { max: '200' },
+          requireAvailable: true,
+        };
+        expect(yield* resolveProductMetrics(request)).toMatchObject({
+          matches: false,
+          price: { value: '500' },
+        });
         expect(yield* resolveProductMetrics({ ...request, options: productLevel })).toMatchObject({
           availability: { kind: 'available', selection: blueTarget.selection },
           matches: true,
@@ -610,7 +756,10 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
           [{ ...redAvailability, context: { ...context, quantity: '2' } }],
           [redAvailability, redAvailability],
         ]) {
-          const result = yield* resolveProductMetrics({ ...request, evidence: { ...evidence, availability } });
+          const result = yield* resolveProductMetrics({
+            ...request,
+            evidence: { ...evidence, availability },
+          });
           expect(result).toMatchObject({ availability: unknown, matches: false, price: unknown });
         }
       }),
@@ -694,7 +843,13 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
   it.effect('checks the exact selectable Option and both revisions; a packaging level cannot supply a price', () =>
     Effect.gen(function* verify() {
       yield* atAdmission;
-      const entry = { ...optionTarget, amount: '220', context, evidenceRef: 'option-price', observedAt: at };
+      const entry = {
+        ...optionTarget,
+        amount: '220',
+        context,
+        evidenceRef: 'option-price',
+        observedAt: at,
+      };
       const option = {
         contentRevision: 4,
         definitionRef: optionRef,
@@ -747,7 +902,10 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
           ...optionTarget,
           selection: {
             ...optionTarget.selection,
-            packageOption: { contentRevision: { resourceRef: optionRef, revision: 3 }, optionRef },
+            packageOption: {
+              contentRevision: { resourceRef: optionRef, revision: 3 },
+              optionRef,
+            },
           },
         },
       ]) {
@@ -764,7 +922,12 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
       for (const changed of [
         { ...option, roleRevision: 4 },
         { ...option, contentRevision: 3 },
-        { contentRevision: 4, definitionRef: optionRef, role: 'PACKAGE_LEVEL', uses: ['MATCH'] } as const,
+        {
+          contentRevision: 4,
+          definitionRef: optionRef,
+          role: 'PACKAGE_LEVEL',
+          uses: ['MATCH'],
+        } as const,
       ]) {
         const row = {
           ...candidate,
@@ -798,7 +961,9 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
         { ...input, evidence: { ...roster, prices }, requireAvailable: true },
         { ...input, evidence: { ...roster, availability }, priceSort: 'PRICE_DESC' } as const,
       ]) {
-        expect(yield* Effect.flip(resolveProductMetrics(request))).toMatchObject({ code: 'invalid_facet_owner_facts' });
+        expect(yield* Effect.flip(resolveProductMetrics(request))).toMatchObject({
+          code: 'invalid_facet_owner_facts',
+        });
       }
       const invalid = { ...redAvailability, stock: 100 };
       expect(
