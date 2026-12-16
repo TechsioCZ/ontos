@@ -1,4 +1,4 @@
-import { Effect, Fiber } from 'effect';
+import { Clock, Duration, Effect, Fiber, Latch } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -85,19 +85,46 @@ const maskedPaths = ['/cs/cs-p/nikdy', `/cs/cs-p/${hiddenSlug}`, '/cs/cs-p/hidde
 
 it.effect('holds missing, hidden and alias-to-hidden answers to the same floor and makes the same API reads', () =>
   Effect.gen(function* masked() {
-    const fibers = [];
+    const clock = yield* Clock.Clock;
+    const pending = [];
     for (const path of maskedPaths) {
-      fibers.push(yield* Effect.forkChild(request({ floorMillis: 300 }, path)));
+      const sleeping = yield* Latch.make();
+      const completed = yield* Latch.make();
+      const answer = request({ floorMillis: 300 }, path).pipe(
+        Effect.provideService(Clock.Clock, {
+          currentTimeMillis: clock.currentTimeMillis,
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeNanos: clock.currentTimeNanos,
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          monotonicTimeNanos: clock.monotonicTimeNanos,
+          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+          sleep: (duration) =>
+            Effect.gen(function* observeFloor() {
+              if (Duration.toMillis(duration) !== 300) {
+                return yield* clock.sleep(duration);
+              }
+              // Register the real TestClock sleep before allowing time to advance past HTTP decoding.
+              const timer = yield* Effect.forkChild(clock.sleep(duration), { startImmediately: true });
+              yield* sleeping.open;
+              yield* Fiber.join(timer);
+              return yield* completed.open;
+            }),
+        }),
+      );
+      pending.push({ completed, fiber: yield* Effect.forkChild(answer), sleeping });
+    }
+    for (const { sleeping } of pending) {
+      yield* TestClock.withLive(sleeping.await.pipe(Effect.timeout('2 seconds')));
     }
     yield* TestClock.adjust('299 millis');
-    for (const fiber of fibers) {
+    for (const { fiber } of pending) {
       expect(fiber.pollUnsafe()).toBeUndefined();
     }
-    // HTTP decoding can complete asynchronously during the first adjustment.
-    yield* TestClock.adjust('300 millis');
+    yield* TestClock.adjust('1 millis');
     const responses: Effect.Success<ReturnType<typeof bytesOf>>[] = [];
-    for (const fiber of fibers) {
-      const { decision, world } = yield* Fiber.join(fiber);
+    for (const { completed, fiber } of pending) {
+      const { decision, world } = yield* TestClock.withLive(Fiber.join(fiber).pipe(Effect.timeout('2 seconds')));
+      expect(completed.isOpen()).toBe(true);
       expect(world.reads().map(({ url }) => url.pathname.split('/').at(-1))).toEqual(['context', 'addresses']);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(404);
       if (decision.kind === 'ANSWER') {

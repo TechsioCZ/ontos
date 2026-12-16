@@ -291,7 +291,7 @@ interface CatalogState {
   contentReads: number;
   oldestImpactAt?: number;
   withdrawDuringGroupRead?: boolean;
-  withdrawDuringVerification?: boolean;
+  withdrawProductDuringVerification?: string;
 }
 
 const categoryHit = (digit: string) =>
@@ -753,9 +753,9 @@ const fixture = Effect.fnUntraced(function* fixture({
   // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
   const catalogState: CatalogState = { catchUp, categories: [], categoryReads: 0, contentReads: 0 };
   const applyWithdrawal = () => {
-    if (catalogState.withdrawDuringVerification === true) {
+    if (catalogState.withdrawProductDuringVerification !== undefined) {
       catalogState.categories = [];
-      catalogState.catchUp = [id('5')];
+      catalogState.catchUp = [catalogState.withdrawProductDuringVerification];
     }
   };
   const catchUpImpacts = (productIds: readonly string[]) => ({
@@ -2942,7 +2942,7 @@ describe('storefront fast path', () => {
   it.effect('hides a Product withdrawn by Catalog while live Assortment admits the entire page', () =>
     Effect.gen(function* withdrawDuringDecision() {
       const selected = yield* fixture({ liveDecision: 'admits-all', policyEpoch: '2' });
-      selected.catalogState.withdrawDuringVerification = true;
+      selected.catalogState.withdrawProductDuringVerification = id('5');
       const result = yield* yield* answer(
         selected,
         () => runProductListing({ ...listing, pageSize: 2 }, selected.listingOptions, selected.context),
@@ -2968,6 +2968,36 @@ describe('storefront fast path', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('drops the exact Variant suggestion when Catalog withdraws its Product during live admission', () =>
+    Effect.gen(function* withdrawExactVariant() {
+      const selected = yield* fixture({
+        liveDecision: 'admits-all',
+        patch: disabledOptions,
+        policyEpoch: '2',
+        withVariants: true,
+      });
+      const memo = yield* makeMemo;
+      const request = { languageTag, query: 'RED-01' };
+      const read = () => answer(selected, () => runSuggestions(request, selected.options, selected.context), memo);
+      const hit = {
+        exactTarget: publicRedTarget,
+        identity: { kind: 'product', productRef: catalogRef('product', '4') },
+        matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+        title: 'Table 0',
+      };
+      const expected = { groups: [{ group: 'PRODUCTS', hits: [hit] }], state: 'suggestions' };
+      expect(yield* yield* read()).toEqual(expected);
+      // The withdrawal must remove a hit that also survives a warm read of this memo.
+      expect(yield* yield* read()).toEqual(expected);
+
+      const start = selected.events.length;
+      selected.catalogState.withdrawProductDuringVerification = id('4');
+      const result = yield* yield* read();
+      expect(selected.events.slice(start)).toContain('call:decideNow');
+      expect(result).toEqual({ groups: [{ group: 'PRODUCTS', hits: [] }], state: 'suggestions' });
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect.each(['fast', 'coverage', 'live'] as const)(
     'does not serve a Category withdrawn during Product verification (%s)',
     (path) =>
@@ -2976,7 +3006,7 @@ describe('storefront fast path', () => {
           const selected = yield* fixture({ policyEpoch: path === 'live' ? '2' : '1', states: groupStates });
           const { catalogState, context, options } = selected;
           catalogState.categories = [categoryHit('3')];
-          catalogState.withdrawDuringVerification = true;
+          catalogState.withdrawProductDuringVerification = id('5');
           const readers = storefrontGroupReaders(context);
           const memo = path === 'coverage' ? undefined : yield* makeMemo;
           if (kind === 'full') {
