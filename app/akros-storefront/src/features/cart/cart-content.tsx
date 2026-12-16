@@ -3,6 +3,7 @@ import StoreLink from "@/components/store-link";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { useCartQuote } from "@/ontos/cart-revalidation";
+import { CartRemovalNotice } from "@/features/cart/cart-notifications";
 import { useCart } from "./cart-provider";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import { CartServices } from "@/features/checkout/cart-services";
@@ -20,6 +21,7 @@ export const CartContent = () => {
       <section className="grid justify-items-center gap-6 rounded-sm bg-(--color-base) px-6 py-12 text-center">
         <h1 className="text-lg font-medium">{cs.cart.title}</h1>
         <p>{cs.cart.empty}</p>
+        <CartRemovalNotice />
         <LinkButton
           as={StoreLink}
           href="/kategorie/nerezovy-spojovaci-material"

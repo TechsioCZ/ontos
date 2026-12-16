@@ -8,6 +8,7 @@ import { Link } from "@techsio/ui-kit/atoms/link";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Table } from "@techsio/ui-kit/organisms/table";
+import { CartRemovalNotice } from "@/features/cart/cart-notifications";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   cartLineKey,
@@ -334,6 +335,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
           ))}
         </Table.Body>
       </Table>
+      <CartRemovalNotice />
     </div>
   );
 };

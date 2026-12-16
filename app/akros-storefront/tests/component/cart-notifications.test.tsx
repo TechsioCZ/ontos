@@ -7,7 +7,7 @@ import { toaster } from "@techsio/ui-kit/molecules/toast";
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
-import { CartItemsTable } from "@/features/checkout/cart-items-table";
+import { CartContent } from "@/features/cart/cart-content";
 import { browserAt, serveHttp } from "../support/http";
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
 
@@ -48,7 +48,7 @@ const renderCart = (quantity = 0.5, product = item) =>
     <StrictMode>
       <CartProvider>
         <AddToCartButton item={product} quantity={quantity} />
-        <CartItemsTable />
+        <CartContent />
         <CartProbe />
         <CartNotifications />
       </CartProvider>
@@ -307,25 +307,32 @@ describe("cart action notifications", () => {
     expect(screen.queryByRole("button", { name: "Obnovit" })).toBeNull();
   });
 
-  it("restores only the most recently removed item", async () => {
-    const other = { ...item, quantity: 1, sku: "ROD-A4", variantId: "rod-a4" };
+  it("keeps undo out of the way of the next removal and restores only the last row", async () => {
+    const washer = { ...item, name: "Podložka", productId: "washer", unit: "ks" };
+    const first = { ...washer, quantity: 2, variantId: "13", variantLabel: "Podložka 13" };
+    const other = { ...washer, quantity: 1, variantId: "15", variantLabel: "Podložka 15" };
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        lines: [{ ...item, quantity: 2 }, other],
+        lines: [first, other],
         version: 3,
       }),
     );
     const user = userEvent.setup();
     renderCart();
-    await screen.findByDisplayValue("2");
-    await user.click(screen.getAllByRole("button", { name: "Odebrat Tyč" })[0]);
-    await screen.findByRole("button", { name: "Obnovit" });
-    await user.click(screen.getByRole("button", { name: "Odebrat Tyč" }));
+    const remove = { name: "Odebrat Podložka" };
+    const buttons = await screen.findAllByRole("button", remove);
+    await user.click(buttons[0]);
+    const undo = await screen.findByRole("button", { name: "Obnovit" });
+    const next = screen.getByRole("button", remove);
+    // DOM clicks alone bypass hit testing, even when a fixed toast covers the next row.
+    expect(undo.closest('[data-scope="toast"]')).toBeNull();
+    expect(next.compareDocumentPosition(undo)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(next);
     expect(screen.getAllByRole("button", { name: "Obnovit" })).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Obnovit" }));
     await waitFor(() => expect(lines()).toHaveLength(1));
-    expect(lines()[0].variantId).toBe("rod-a4");
+    expect(lines()[0].variantId).toBe("15");
     expect(lines()[0].quantity).toBe(1);
   });
 
