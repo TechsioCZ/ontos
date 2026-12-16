@@ -8,6 +8,14 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 
 import { catalog, limitProductIds, title } from './commerce-search-discovery-retail.spec.mts';
 
+export const rankingProductIds = [
+  '11111111-1111-4111-8111-111111111110',
+  '11111111-1111-4111-8111-111111111112',
+  '11111111-1111-4111-8111-111111111111',
+  '11111111-1111-4111-8111-111111111113',
+  '11111111-1111-4111-8111-111111111114',
+  '11111111-1111-4111-8111-111111111115',
+] as const;
 const ids = () => ({ contentId: randomUUID(), revisionId: randomUUID(), variantId: randomUUID() });
 const article = { ...ids(), useKey: 'discovery-mug-news' };
 const page = { ...ids(), useKey: 'discovery-mug-guide' };

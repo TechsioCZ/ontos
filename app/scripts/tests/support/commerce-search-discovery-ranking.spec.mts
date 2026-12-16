@@ -6,17 +6,11 @@ import { expect } from 'effect-rstest';
 
 import { discoveryOwnerActionLayer } from '../../integration/support/commerce-search-discovery-owner-facts.mts';
 import { verifyDiscoveryRanking } from '../../integration/support/commerce-search-discovery-ranking.mts';
-import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
+import { groupFixture, rankingProductIds } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
-export const rankingProductIds = [
-  '11111111-1111-4111-8111-111111111110',
-  '11111111-1111-4111-8111-111111111112',
-  '11111111-1111-4111-8111-111111111111',
-  '11111111-1111-4111-8111-111111111113',
-  '11111111-1111-4111-8111-111111111114',
-  '11111111-1111-4111-8111-111111111115',
-] as const;
+import { secondRelevance } from './commerce-search-discovery-tenants.spec.mts';
+
 const hit = (productId: string, name: string, ...mechanisms: string[]) => ({
   matches: mechanisms.map((mechanism) => ({ field: 'PRODUCT_TITLE', kind: 'text', mechanism })),
   name,
@@ -62,6 +56,7 @@ const questions: { body: Reply['body']; payload: Schema.JsonObject; route: strin
   products(relevance, 'RELEVANCE'),
   products(descending, 'TITLE_DESC'),
   configured,
+  secondRelevance,
   products(relevance),
 ];
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
@@ -122,7 +117,7 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const index = seen.size;
-      const expectedBeforeRestore = index < 10 ? 3 : 0;
+      const expectedBeforeRestore = index < 11 ? 3 : 0;
       expect(actions.length).toBe(index < 6 ? 6 : expectedBeforeRestore);
       const question = questions[index];
       if (!question) {
@@ -131,7 +126,9 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
       const { body, route } = question;
       expect(url.href).toBe(`https://storefront.invalid/storefront/v1/${route}`);
       expect(request.method).toBe('POST');
-      expect(request.headers['authorization']).toBe('Bearer offline-category-bearer');
+      expect(request.headers['authorization']).toBe(
+        index === 10 ? 'Bearer offline-second-bearer' : 'Bearer offline-category-bearer',
+      );
       expect(request.headers['ontos-channel']).toBe('B2C');
       expect(request.headers['ontos-customer-session']).toBeUndefined();
       expect(request.headers['cookie']).toBeUndefined();

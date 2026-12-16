@@ -7,6 +7,7 @@ import { normalize, policyExchange } from './commerce-search-discovery-policy-ex
 import { observeDiscoveryTitleOrder } from './commerce-search-discovery-configuration.mts';
 import type {
   DiscoveryConfigurationAccess,
+  DiscoveryConfigurationProof,
   DiscoveryRefusedPolicyProof,
 } from './commerce-search-discovery-configuration.mts';
 import {
@@ -18,7 +19,13 @@ import {
 import { isDiscoveryMembershipProof } from './commerce-search-discovery-groups.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 
-type Receipt = Parameters<typeof isDiscoveryMembershipProof>[0] & { readonly rankingProductIds: readonly string[] };
+import { isDiscoveryTenantsProof, observeDiscoverySecondRelevance } from './commerce-search-discovery-tenants.mts';
+import type { DiscoveryTenantsProof } from './commerce-search-discovery-tenants.mts';
+
+type Receipt = Parameters<typeof isDiscoveryTenantsProof>[1] & {
+  readonly rankingProductIds: readonly string[];
+  readonly tenantsProof: DiscoveryTenantsProof;
+};
 interface Input extends Receipt {
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
@@ -27,20 +34,26 @@ interface Input extends Receipt {
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryRankingProof'));
 export type DiscoveryRankingProof = typeof Proof.Type;
-const receipts = new WeakMap<object, Receipt & { readonly activationRevision: () => string }>();
-export const discoveryRankingRevision = (proof: typeof Schema.Unknown.Type, input: Receipt): string | null => {
+const receipts = new WeakMap<
+  object,
+  Receipt & {
+    readonly activationRevision: () => string;
+    readonly restoredConfigurationProof: DiscoveryConfigurationProof;
+  }
+>();
+const rankingReceipt = (proof: typeof Schema.Unknown.Type, input: Receipt) => {
   const saved = Schema.is(Proof)(proof) ? receipts.get(proof) : undefined;
   return saved !== undefined &&
-    saved.catalog === input.catalog &&
-    saved.groupsProof === input.groupsProof &&
-    saved.configurationProof === input.configurationProof &&
-    saved.productsOnlyProof === input.productsOnlyProof &&
-    saved.projectionRevision === input.projectionRevision &&
-    isDeepStrictEqual(saved.limitProductIds, input.limitProductIds) &&
+    saved.tenantsProof === input.tenantsProof &&
+    isDiscoveryTenantsProof(saved.tenantsProof, input) &&
     isDeepStrictEqual(saved.rankingProductIds, input.rankingProductIds)
-    ? saved.activationRevision()
+    ? saved
     : null;
 };
+export const discoveryRankingRevision = (proof: typeof Schema.Unknown.Type, input: Receipt) =>
+  rankingReceipt(proof, input)?.activationRevision() ?? null;
+export const discoveryRankingRestoredConfiguration = (proof: typeof Schema.Unknown.Type, input: Receipt) =>
+  rankingReceipt(proof, input)?.restoredConfigurationProof ?? null;
 export const isDiscoveryRankingProof = (proof: typeof Schema.Unknown.Type, input: Receipt) =>
   discoveryRankingRevision(proof, input) !== null;
 const {
@@ -111,11 +124,14 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
   const receipt = {
     catalog,
     configurationProof,
+    englishProjectionRevision: input.englishProjectionRevision,
     groupsProof,
     limitProductIds,
     productsOnlyProof,
     projectionRevision,
     rankingProductIds,
+    tenants: structuredClone(input.tenants),
+    tenantsProof: input.tenantsProof,
   };
   const lane = projectionRevision.split(':')[0] ?? projectionRevision;
   const existing = new Set([
@@ -124,12 +140,15 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
     catalog.permitted,
     catalog.permittedVariant,
     ...limitProductIds,
+    ...receipt.tenants.second.productIds,
+    ...receipt.tenants.second.variantIds,
     lane,
   ]);
   if (
     input.rankingConfiguration.groupsProof !== groupsProof ||
     !servingRevision(projectionRevision) ||
     !isDiscoveryMembershipProof(receipt) ||
+    !isDiscoveryTenantsProof(receipt.tenantsProof, receipt) ||
     !Schema.is(RankingIds)(rankingProductIds) ||
     new Set(rankingProductIds).size !== products.length ||
     rankingProductIds.some((id) => existing.has(id))
@@ -160,12 +179,12 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
     return yield* Effect.void;
   });
   yield* ask(before);
-  const activationRevision = yield* observeDiscoveryTitleOrder(
+  const activation = yield* observeDiscoveryTitleOrder(
     { ...input.rankingConfiguration, configurationProof, refusedPolicyProof: input.refusedPolicyProof },
-    ask(configured),
+    Effect.andThen(ask(configured), observeDiscoverySecondRelevance(receipt.tenantsProof, receipt)),
   );
   yield* ask(restored);
   const proof = Proof.make(Object.freeze({}));
-  receipts.set(proof, { ...receipt, activationRevision });
+  receipts.set(proof, { ...receipt, ...activation });
   return proof;
 });

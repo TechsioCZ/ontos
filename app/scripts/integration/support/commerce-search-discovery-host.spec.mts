@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { Config, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Base64Url } from 'effect/encoding';
 
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import {
@@ -122,7 +124,26 @@ type Owner = (typeof owners)[number];
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const { languageTag } = facts.intent;
 
+const discoveryPreviewKeys = Effect.acquireRelease(
+  Effect.acquireUseRelease(
+    SecureRandom.SecureRandom.use((random) => random.randomBytes(32)),
+    (bytes) => Effect.sync(() => Redacted.make(JSON.stringify([{ id: 'discovery', key: Base64Url.encode(bytes) }]))),
+    (bytes) =>
+      Effect.sync(() => {
+        bytes.fill(0);
+      }),
+  ),
+  (keys) =>
+    Effect.sync(() => {
+      Redacted.wipeUnsafe(keys);
+    }),
+);
+
 const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost() {
+  // Native children inherit the parent environment, including workers and unrelated owners.
+  if (Option.isSome(yield* Config.option(Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS')))) {
+    return yield* Effect.fail(new Error('Discovery fixture: inherited preview keys are not allowed'));
+  }
   const ports = yield* nativePorts(owners);
   const backends = Object.fromEntries([...ports].map(([owner, port]) => [owner, `http://127.0.0.1:${port}/`]));
   const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(owners), backends);
@@ -169,7 +190,10 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
     const { transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
-      environment,
+      environment:
+        owner === search
+          ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
+          : environment,
       port,
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
@@ -774,7 +798,23 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   });
   const cursor = yield* startDiscoveryCursor({ ...groups, axis });
   const finishLexical = yield* startDiscoveryLexical({ ...groups, englishProjectionRevision, groupsProof });
-  const configurationProof = yield* activateDiscoveryProductsOnly({ ...configuration, restoredProof });
+  const moduleApiKey = host.credentials.get(edge);
+  if (moduleApiKey === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing storefront delegation authority'));
+  }
+  const configurationProof = yield* activateDiscoveryProductsOnly({
+    ...configuration,
+    preview: {
+      bearer: client.bearer,
+      hiddenProductId: catalog.hidden,
+      moduleApiKey,
+      productId: catalog.permitted,
+      rankingProductIds,
+      shellBaseUrl: guest.shellBaseUrl,
+      signPreviewStaff: host.signPreviewStaff,
+    },
+    restoredProof,
+  });
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
@@ -796,11 +836,14 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   const rankingProof = yield* verifyDiscoveryRanking({
     ...groups,
     configurationProof,
+    englishProjectionRevision,
     groupsProof,
     productsOnlyProof,
     rankingConfiguration: configuration,
     rankingProductIds,
     refusedPolicyProof,
+    tenants,
+    tenantsProof,
   });
   const finishOrder = yield* startDiscoveryOrder(cursorProof);
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.

@@ -5,6 +5,8 @@ import { HttpBody, HttpClient } from 'effect/http';
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));
 export const normalize = (value: string) => value.normalize('NFC').toLowerCase();
+const cursorEnvelope = /v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+/u;
+export const opaqueCursor = new RegExp(`^${cursorEnvelope.source}$`, 'u');
 const allowed = new Set([
   'cache-control',
   'content-type',
@@ -49,7 +51,7 @@ export const policyExchange = (
       Object.keys(headers).some((key) => !allowed.has(key)) ||
       !isCorrelation(received) ||
       correlations.has(received.toLowerCase()) ||
-      fields.some((field) => field.includes(normalize(credential))) ||
+      fields.some((field) => cursorEnvelope.test(field) || field.includes(normalize(credential))) ||
       privateHeaders.some((secret) => fields.some((field) => field.includes(secret)))
     ) {
       return yield* Effect.fail(failure('invalid headers or status'));

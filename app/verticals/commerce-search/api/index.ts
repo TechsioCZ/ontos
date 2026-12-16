@@ -56,7 +56,7 @@ import {
 } from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
-import { previewKeysLayer } from './preview-keys.ts';
+import { previewCapabilitiesLayer, previewKeysLayer } from './preview-keys.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -268,7 +268,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
       commerceSearchHttpCapabilities.pipe(
         Layer.provide(
           Layer.mergeAll(
-            capabilities,
+            previewCapabilitiesLayer.pipe(Layer.provide(capabilities)),
             GatewaySearchCursorKeysLive,
             EffectiveConfigurationCacheLive,
             // The storefront fast path's per-process memo of Guest admissions and serving lanes.

@@ -185,7 +185,7 @@ const stateParts = (state: CapabilityState): readonly string[] => {
     : [state.kind, state.adapterRevision, state.data.version, state.data.coverage];
 };
 
-/** Deterministic identity of a registry content; part of the effective-policy cache key. */
+/** The revision identifies every state reported by this specific host. */
 export const capabilitiesRevisionOf = (states: CommerceSearchCapabilityStates): string =>
   commerceSearchCapabilityKeys.map((key) => `${key}=${stateParts(states[key]).map(lengthPrefixed).join('')}`).join(';');
 
@@ -251,6 +251,15 @@ export const commerceSearchCapabilitiesLayer = (
       } satisfies CommerceSearchCapabilitiesService;
     }),
   );
+
+export const withGuestPreview = Effect.gen(function* previewRegistry() {
+  const service = yield* CommerceSearchCapabilities;
+  const states: CommerceSearchCapabilityStates = {
+    ...(yield* service.read),
+    'preview.guest-test-scope': { adapterRevision: 'commerce.search.guest-preview.v2', kind: installedKind },
+  };
+  return { ...service, read: Effect.succeed(states), revision: capabilitiesRevisionOf(states) };
+});
 
 /** The keyring is installed exactly when the host derived one from its provisioned module credential. */
 const cursorKeyringInstalled: CapabilityState = { adapterRevision: CURSOR_KEY_DERIVATION_INFO, kind: installedKind };

@@ -553,6 +553,30 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('requires independent Guest evidence for private preview even when hidden-pair evidence exists', () =>
+    runWithNode(
+      Effect.gen(function* checkPreviewProducer() {
+        const preview = 'commerce/#1705/H2-09/d24/NATIVE_COMPOSITION';
+        const unchecked = yield* invoke([proof, scenarioFlag, preview]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === preview)).toMatchObject({
+          fixtureId: 'disclosure-isolation',
+          reasonCode: missingEvidence,
+          routeOrOperation: 'storefrontSearch',
+          scopedFixtureRefs: { subjectClass: 'guest' },
+          status: notRun,
+        });
+        const relabelled = yield* proofFixture(preview, {
+          reportedKey: 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION',
+        });
+        const rejected = yield* invoke(relabelled.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stdout).toBe('');
+      }),
+    ),
+  );
+
   it.effect('admits only producers discovered in the active focused Rstest project', () =>
     runWithNode(
       Effect.gen(function* checkDiscovery() {

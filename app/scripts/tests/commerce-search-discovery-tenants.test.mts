@@ -206,7 +206,8 @@ describe('D24 tenant isolation across storefront activation', () => {
       for (const patch of [
         { categories: { state: 'disabled' } },
         { content: { state: 'disabled' } },
-        { products: { items: [copper, amber], total: 1 } },
+        { products: { items: [amber, copper], total: 1 } },
+        { products: { items: [copper, amber], total: 2 } },
         { products: { items: [copper, copper], total: 2 } },
         { products: { items: [copper, title], total: 2 } },
       ] as const) {
@@ -214,13 +215,13 @@ describe('D24 tenant isolation across storefront activation', () => {
       }
       const categories = { group: 'CATEGORIES', items: [] };
       const content = { group: 'CONTENT', items: [] };
-      const products = { group: 'PRODUCTS', items: [copper, amber] };
+      const products = { group: 'PRODUCTS', items: [amber, copper] };
       for (const changedGroups of [
         [products],
         [products, content, categories],
         [products, categories, content, content],
         [{ ...products, items: [copper] }, categories, content],
-        [{ ...products, items: [amber, copper] }, categories, content],
+        [{ ...products, items: [copper, amber] }, categories, content],
       ]) {
         yield* reject(input, 49, (reply) => ({ ...reply, body: { ...reply.body, groups: changedGroups } }));
       }

@@ -232,6 +232,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         holders: [
           {
             capabilityKeys: [
+              'commerce.search.preview.authorize',
               'commerce.search.search-projection-status.read',
               'commerce.customer-context.assortment-retail-profile-current.read',
             ],
@@ -417,6 +418,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     },
     executor,
     ...authority,
+    // Core binds preview correlation from the governed Read header, not the Shell session assertion.
     portalEnvironment: {
       ...portalEnvironment,
       COMMERCE_CORE_IDENTITY_API_KEY: Redacted.value(bindingReaderKey.secret),
@@ -430,5 +432,10 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ),
     ),
     second,
+    signPreviewStaff: () =>
+      shell.issueFixtureSetupGateway({ audience: searchAudience, legalEntityId: first.legalEntityId }).pipe(
+        Effect.mapError(() => unavailable('Search preview staff authorization')),
+        Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+      ),
   };
 });

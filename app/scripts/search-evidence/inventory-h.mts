@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v11';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v12';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -521,7 +521,10 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ['H2-06', 'Staff-only records, private Catalog fields and drafts do not affect customer search.'],
     ['H2-07', 'Staff selectors or admin operations are refused without an existence oracle.'],
     ['H2-08', 'Unsafe fields or targets requested by advanced policy cannot influence active customer results.'],
-    ['H2-09', 'Admin preview never contributes staff rights to a simulated customer subject.'],
+    [
+      'H2-09',
+      'Private preview through Shell never grants Staff Session rights to the simulated Guest across seven direct Search HTTP calls using single-use D24 delegation.',
+    ],
     ['H2-10', 'Foreign/tampered cursors or unavailable authority safely fail with no internal metadata.'],
     ['H2-J', 'Every candidate, model input, representation, relation hop and evidence claim is authorized before use.'],
   ]),

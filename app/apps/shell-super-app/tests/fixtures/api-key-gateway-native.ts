@@ -85,6 +85,7 @@ const issuerDiagnosticsTag = 'issuer-diagnostics';
 const requestDiagnosticsTag = 'request-diagnostics';
 const releaseDiagnosticsTag = 'release-diagnostics';
 const systemWorkloadEnrollmentTag = 'system-workload-enrollment';
+const searchAppId = 'commerce-search';
 const marketAppId = 'commerce-market-catalog';
 const customerContextAppId = 'commerce-customer-context';
 export interface ApiKeyGatewayNativeFixtureOptions {
@@ -108,7 +109,7 @@ export const ShellNativeRelaySourceSchema = Schema.Struct({
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'assortment',
-  'commerce-search',
+  searchAppId,
   'party-registry',
   customerContextAppId,
   'privacy',
@@ -205,7 +206,7 @@ export const ShellNativeSessionGatewayResponseSchema = Schema.TaggedStruct(sessi
   gateway: GatewayContextResponseSchema,
 });
 export const ShellNativeTenantSetupGatewayRequestSchema = Schema.Struct({
-  audience: Schema.Literals(['assortment', 'catalog', 'commerce-search', 'inventory', 'pricing']),
+  audience: Schema.Literals(['assortment', 'catalog', searchAppId, 'inventory', 'pricing']),
   legalEntityId: Schema.optionalKey(Schema.Never),
 });
 export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
@@ -215,6 +216,7 @@ export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
       marketAppId,
       'assortment',
       'catalog',
+      searchAppId,
       'pricing',
       'privacy',
       'party-registry',

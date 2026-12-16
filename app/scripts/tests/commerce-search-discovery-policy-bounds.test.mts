@@ -9,13 +9,12 @@ import {
   policyBoundsExchangeCount,
 } from '../integration/support/commerce-search-discovery-policy-bounds.mts';
 import { axis, red } from './support/commerce-search-discovery-compatibility.spec.mts';
-import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
+import { rankingProductIds, groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import {
   boundsReplies,
   maximumProductIds,
   policyBoundsClient,
 } from './support/commerce-search-discovery-policy-bounds.spec.mts';
-import { rankingProductIds } from './support/commerce-search-discovery-ranking.spec.mts';
 
 const listingRoute = 'product-searches';
 const input = {
@@ -77,6 +76,19 @@ for (const mode of ['default', 'maximum'] as const) {
         const other = boundsReplies(mode === 'default' ? 'maximum' : 'default');
         yield* Effect.flip(observe({ at: 7, body: other[7] }));
         yield* Effect.flip(observe({ at: 7, body: { ...replies[7], items: [red], total: 1 } }));
+      }),
+    );
+    it.effect('rejects a continuation in Vary on the issuing response before following it', () =>
+      Effect.gen(function* leakedCursor() {
+        const calls: string[] = [];
+        const fresh = boundsReplies(mode);
+        const { 4: body } = fresh;
+        const override = { at: 4, body, vary: `Accept-Encoding, ${body.nextCursor}` };
+        yield* observeDiscoveryPolicyBounds(input, mode).pipe(
+          Effect.provideService(HttpClient.HttpClient, policyBoundsClient(mode, override, calls, fresh)),
+          Effect.flip,
+        );
+        expect(calls).toHaveLength(5);
       }),
     );
     it.effect('rejects a cursor reused across phases before sending it again', () =>
@@ -212,9 +224,11 @@ for (const mode of ['default', 'maximum'] as const) {
         yield* Effect.flip(observe({ at: 3, body: other[3] }));
         const productLimit = mode === 'default' ? 5 : 6;
         for (const [index, all] of [full.products.items, full.categories.items, full.content.items].entries()) {
-          const prefix = all.slice(0, index === 0 ? productLimit : 2);
+          const ownerLimit = mode === 'default' ? 2 : 3;
+          const prefix = all.slice(0, index === 0 ? productLimit : ownerLimit);
           for (const items of [
-            prefix.slice(1),
+            prefix.slice(0, -1),
+            [...prefix.slice(0, -1), prefix[0]],
             [...prefix, all.at(-1)],
             all.slice(1, prefix.length + 1),
             prefix.toReversed(),

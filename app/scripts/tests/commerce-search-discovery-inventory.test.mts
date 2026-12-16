@@ -1,3 +1,4 @@
+import { rankingProductIds } from './support/commerce-search-discovery-groups.spec.mts';
 import { randomUUID } from 'node:crypto';
 
 import { Effect } from 'effect';
@@ -5,7 +6,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { isDiscoveryInventoryProof } from '../integration/support/commerce-search-discovery-inventory.mts';
 import { inventoryFaults, runInventory } from './support/commerce-search-discovery-inventory.spec.mts';
-import { rankingProductIds } from './support/commerce-search-discovery-ranking.spec.mts';
+
 import { catalog } from './support/commerce-search-discovery-retail.spec.mts';
 
 describe('D26 discovery inventory', () => {

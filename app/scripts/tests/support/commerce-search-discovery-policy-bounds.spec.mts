@@ -5,8 +5,7 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { axis, broad } from './commerce-search-discovery-compatibility.spec.mts';
-import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
-import { rankingProductIds } from './commerce-search-discovery-ranking.spec.mts';
+import { rankingProductIds, groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
 
 const listingRoute = 'product-searches';
 const maximumQuery = { locale: 'cs-CZ', query: 'Zinkovník' };
@@ -60,8 +59,8 @@ export const boundsReplies = (mode: 'default' | 'maximum') => {
     {
       groups: [
         { group: 'PRODUCTS', items: ranked.slice(0, mode === 'default' ? 5 : 6) },
-        { group: 'CATEGORIES', items: categories.slice(0, 2) },
-        { group: 'CONTENT', items: content.slice(0, 2) },
+        { group: 'CATEGORIES', items: categories.slice(0, mode === 'default' ? 2 : 3) },
+        { group: 'CONTENT', items: content.slice(0, mode === 'default' ? 2 : 3) },
       ],
       state: 'suggestions',
     },
@@ -112,7 +111,7 @@ const requestsFor = (cursor: string) =>
   ] as const;
 export const policyBoundsClient = (
   mode: 'default' | 'maximum',
-  override?: { at: number; body: object },
+  override?: { at: number; body: object; vary?: string },
   calls: string[] = [],
   replies = boundsReplies(mode),
 ) => {
@@ -138,6 +137,9 @@ export const policyBoundsClient = (
     );
     expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text)).toStrictEqual(payload);
     const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() });
+    if (override?.at === index && override.vary !== undefined) {
+      headers.set('vary', override.vary);
+    }
     const body = override?.at === index ? override.body : replies[index];
     return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { headers })));
   });

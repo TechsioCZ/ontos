@@ -80,7 +80,8 @@ const guest = [
   ...en('private'),
 ];
 const payload = { locale: set.locale, query: set.query };
-const items = [copper, amber];
+const items = [amber, copper];
+export const secondRelevance = { body: result(...items), payload, route: 'product-searches' };
 const groups = [
   {
     body: {

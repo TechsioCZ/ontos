@@ -49,7 +49,13 @@ interface Input extends Omit<Receipt, keyof Controls> {
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryTenantsProof'));
 export type DiscoveryTenantsProof = typeof Proof.Type;
-const receipts = new WeakMap<object, Receipt & { readonly snapshot: Receipt['catalog'] }>();
+const receipts = new WeakMap<
+  object,
+  Receipt & {
+    readonly relevance: Effect.Effect<void, Error, HttpClient.HttpClient>;
+    readonly snapshot: Receipt['catalog'];
+  }
+>();
 export const isDiscoveryTenantsProof = (proof: typeof Schema.Unknown.Type, input: Receipt) => {
   const saved = Schema.is(Proof)(proof) ? receipts.get(proof) : undefined;
   return (
@@ -94,6 +100,10 @@ const allowed = new Set([
   'x-correlation-id',
 ]);
 const failure = () => new Error('D24 tenants: invalid discovery exchange');
+export const observeDiscoverySecondRelevance = (proof: DiscoveryTenantsProof, input: Receipt) => {
+  const saved = receipts.get(proof);
+  return saved && isDiscoveryTenantsProof(proof, input) ? saved.relevance : Effect.fail(failure());
+};
 const conflict = (correlationId: string) => ({
   _tag: 'StorefrontConflictProblem',
   code: 'SEARCH_RESTART_REQUIRED',
@@ -222,7 +232,13 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     }
     return null;
   });
-  return Effect.fnUntraced(function* observe(active: boolean) {
+  const relevanceRequest = { locale: intent.languageTag, query: discoveryLimitCorpus.query };
+  // Both direct title hits have equal field scores; the complete title breaks the tie.
+  const items = discoverySecondCorpus.products.map((name, index) => title(name, second.productIds[index]));
+  const relevance = Effect.asVoid(
+    ask('second', relevanceRequest, { items, sort: 'RELEVANCE', state: 'results', total: 2 }),
+  );
+  const observe = Effect.fnUntraced(function* observe(active: boolean) {
     const code = { locale: intent.languageTag, query: intent.permittedSku };
     const firstSku = listing(sku(intent.permittedTitle, catalog.permitted, catalog.permittedVariant));
     const secondSku = listing(sku(discoverySecondCorpus.products[0], second.productIds[0], second.variantIds[0]));
@@ -283,22 +299,19 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
       yield* ask('first', request, own);
       yield* ask('second', request, other);
     }
-    const request = czech(discoveryLimitCorpus.query);
-    const { answer: full } = yield* exchange('searches', 'second', request, 200);
-    const products = discoverySecondCorpus.products.map((name, index) => title(name, second.productIds[index]));
-    // Full determines relevance order; Suggest must preserve that exact two-hit prefix.
-    const items = [products, products.toReversed()].find((hits) =>
-      isDeepStrictEqual(full, {
+
+    const { answer: full } = yield* exchange('searches', 'second', relevanceRequest, 200);
+    if (
+      !isDeepStrictEqual(full, {
         categories: { items: [], state: 'ready' },
         content: { items: [], state: 'ready' },
-        products: { items: hits, total: 2 },
+        products: { items, total: 2 },
         state: 'results',
-      }),
-    );
-    if (items === undefined) {
+      })
+    ) {
       return yield* Effect.fail(failure());
     }
-    const { answer: suggest } = yield* exchange('search-suggestions', 'second', request, 200);
+    const { answer: suggest } = yield* exchange('search-suggestions', 'second', relevanceRequest, 200);
     if (
       !isDeepStrictEqual(suggest, {
         groups: [
@@ -316,6 +329,7 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     }
     return yield* Effect.void;
   });
+  return { observe, relevance };
 };
 export const startDiscoveryTenants = Effect.fn('Discovery.startTenants')(function* start(input: Input) {
   const { bearer, catalog, d24BaseUrl, englishProjectionRevision, groupsProof, projectionRevision, secondBearer } =
@@ -362,7 +376,7 @@ export const startDiscoveryTenants = Effect.fn('Discovery.startTenants')(functio
     return yield* Effect.fail(failure());
   }
   const publication = { catalog, englishProjectionRevision, groupsProof, limitProductIds, projectionRevision, tenants };
-  const observe = observeWith(
+  const { observe, relevance } = observeWith(
     {
       ...publication,
       bearer,
@@ -407,7 +421,7 @@ export const startDiscoveryTenants = Effect.fn('Discovery.startTenants')(functio
       return yield* Effect.fail(failure());
     }
     const proof = Proof.make(Object.freeze({}));
-    receipts.set(proof, { ...receipt, snapshot });
+    receipts.set(proof, { ...receipt, relevance, snapshot });
     return proof;
   });
 });

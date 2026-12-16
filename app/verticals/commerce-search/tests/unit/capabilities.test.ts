@@ -16,6 +16,7 @@ import {
   commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
   commerceSearchRequestContext,
+  withGuestPreview,
 } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
@@ -155,6 +156,19 @@ describe('capability registry', () => {
       );
       expect(capabilities.revision).not.toBe(commerceSearchCapabilitiesRevision);
     }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters))),
+  );
+
+  it.effect('reports a distinct registry revision on a keyed HTTP host without changing worker capabilities', () =>
+    Effect.gen(function* previewIdentity() {
+      const worker = yield* CommerceSearchCapabilities;
+      const http = yield* withGuestPreview;
+      const states = yield* http.read;
+      expect(states['preview.guest-test-scope'].kind).toBe('installed');
+      expect((yield* worker.read)['preview.guest-test-scope'].kind).toBe('not_installed');
+      expect(capabilitiesRevisionOf(states)).toBe(http.revision);
+      expect(http.revision).not.toBe(worker.revision);
+      expect(http.scopeEvidence).toBe(worker.scopeEvidence);
+    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
   it('changes the revision when the lexicon data changes', () => {

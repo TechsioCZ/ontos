@@ -21,7 +21,10 @@ import type { DiscoveryFieldsetProof } from './commerce-search-discovery-fieldse
 import { isDiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
 import type { DiscoveryCompatibilityProof } from './commerce-search-discovery-compatibility.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
-import { discoveryConfigurationRevision } from './commerce-search-discovery-configuration.mts';
+import {
+  discoveryConfigurationRevision,
+  discoveryPreviewRevision,
+} from './commerce-search-discovery-configuration.mts';
 import type { DiscoveryConfigurationProof } from './commerce-search-discovery-configuration.mts';
 import {
   isDiscoveryGroupsProof,
@@ -98,7 +101,11 @@ import {
 import type { DiscoveryQuestionsProof } from './commerce-search-discovery-questions.mts';
 import { isDiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
 import type { DiscoveryPublicationProof } from './commerce-search-discovery-publication.mts';
-import { discoveryRankingRevision, isDiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
+import {
+  discoveryRankingRestoredConfiguration,
+  discoveryRankingRevision,
+  isDiscoveryRankingProof,
+} from './commerce-search-discovery-ranking.mts';
 import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import { isDiscoveryRetailProof, isDiscoverySubjectProof } from './commerce-search-discovery-retail.mts';
 import type { DiscoveryRetailProof } from './commerce-search-discovery-retail.mts';
@@ -122,6 +129,7 @@ export const hiddenScenarioKey = 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION';
 export const privateFactsScenarioKey = 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION';
 export const staffRefusalScenarioKey = 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION';
 export const policyIsolationScenarioKey = 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION';
+export const previewScenarioKey = 'commerce/#1705/H2-09/d24/NATIVE_COMPOSITION';
 export const cursorScenarioKey = 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION';
 export const localeChangedScenarioKey = 'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION';
 export const revokedScenarioKey = 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION';
@@ -205,6 +213,7 @@ const scenarios = {
   packaging: { ...ownerJourney, key: gtinScenarioKey },
   partialOmission: { ...outcomes, key: partialOmissionScenarioKey },
   policyIsolation: { ...isolation, key: policyIsolationScenarioKey },
+  preview: { ...isolation, key: previewScenarioKey },
   privateFacts: { ...isolation, key: privateFactsScenarioKey },
   productsOnly: { ...ownerJourney, key: productsOnlyScenarioKey },
   publication: { ...correctness, key: publicationScenarioKey },
@@ -349,6 +358,10 @@ type DiscoveryJourney = TenantObservation &
     readonly revocationProof: DiscoveryRevocationProof;
     readonly staffRefusalProof: DiscoveryStaffRefusalProof;
   };
+type RestoredObservation = RankingObservation &
+  TenantObservation &
+  ProductsOnlyObservation &
+  Pick<DiscoveryJourney, 'englishProjectionRevision' | 'limitProductIds'>;
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
     | (Pick<
@@ -380,6 +393,9 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly publicationProof: DiscoveryPublicationProof;
         readonly scenario: 'publication';
       }
+    | (Pick<DiscoveryJourney, 'configurationProof' | 'groupsProof' | 'tenants' | 'rankingProductIds'> & {
+        readonly scenario: 'preview';
+      })
     | (ProductsOnlyObservation &
         LocaleObservation & { readonly cursorProof: DiscoveryCursorProof } & (
           | { readonly scenario: 'localeChanged' }
@@ -389,7 +405,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
               readonly scenario: 'retry';
             })
         ))
-    | (ProductsOnlyObservation & {
+    | (RestoredObservation & {
         readonly cursorProof: DiscoveryCursorProof;
         readonly detailProof: DiscoveryDetailProof;
         readonly revocationProof: DiscoveryRevocationProof;
@@ -417,7 +433,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         | { readonly scenario: 'invalid' }
         | { readonly gtinProof: DiscoveryGtinProof; readonly scenario: 'attributedGtin' }
       ))
-    | (ProductsOnlyObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
+    | (RestoredObservation & { readonly detailProof: DiscoveryDetailProof; readonly scenario: 'detail' })
     | (ProductsOnlyObservation & {
         readonly policyIsolationProof: DiscoveryPolicyIsolationProof;
         readonly scenario: 'policyIsolation';
@@ -440,6 +456,7 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
     | (ProductsOnlyObservation & { readonly scenario: 'productsOnly' })
     | (ProductsOnlyObservation & { readonly limitProductIds: readonly string[] } & (
           | (TenantObservation & { readonly englishProjectionRevision: string } & (
+                | (RankingObservation & { readonly scenario: 'ranking' })
                 | { readonly scenario: 'tenantA' }
                 | { readonly scenario: 'tenantB' }
                 | { readonly scenario: 'guestA' }
@@ -468,7 +485,6 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
               | { readonly scenario: 'englishLexical' }
               | { readonly scenario: 'englishSlots' }
             ))
-          | (RankingObservation & { readonly scenario: 'ranking' })
           | { readonly scenario: 'configuredMembership' }
           | { readonly scenario: 'defaultMembership' }
         ))
@@ -513,24 +529,15 @@ type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
         readonly tenants: DiscoveryTenantPair;
       })
     | (RecoveryObservation &
-        Pick<ProductsOnlyObservation, 'configurationProof' | 'groupsProof'> & {
-          readonly composition: ApplicationComposition;
-          readonly diagnosticsProof: DiscoveryDiagnosticsProof;
-          readonly englishProjectionRevision: string;
-          readonly tenants: DiscoveryTenantPair;
-        } & (
+        RestoredObservation &
+        Pick<DiscoveryJourney, 'composition' | 'diagnosticsProof'> &
+        (
           | { readonly scenario: 'recoveryA' }
           | { readonly scenario: 'recoveryB' }
-          | (ProductsOnlyObservation &
-              Pick<
-                DiscoveryJourney,
-                | 'cursorProof'
-                | 'detailProof'
-                | 'lexicalProof'
-                | 'limitProductIds'
-                | 'restrictionProof'
-                | 'revocationProof'
-              > & { readonly scenario: 'restriction' })
+          | (Pick<
+              DiscoveryJourney,
+              'cursorProof' | 'detailProof' | 'lexicalProof' | 'restrictionProof' | 'revocationProof'
+            > & { readonly scenario: 'restriction' })
         ))
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'guest' }
     | { readonly guestProof: DiscoveryGuestProof; readonly scenario: 'sku' }
@@ -618,6 +625,7 @@ const scenarioLabels = new Map<DiscoveryAnswers['scenario'], readonly string[]>(
   ['interruption', ['permitted', 'permittedVariant', 'interruptedStage', 'resumedGeneration']],
   ['inventory', ['rankProduct1', 'knownVariant', 'revokedSku', 'inventoryProduct', 'inventoryVariant', 'newSku']],
   ['policyIsolation', ['privateDefinition', 'privateAttribute', 'permitted', ...setProducts]],
+  ['preview', ['permitted', 'hidden', 'rankProduct2', 'rankProduct3', 'rankingRule']],
   ['privateFacts', ['selectedPage', 'draftPage', 'internalTitle', 'setProduct1', 'unpublishedSku']],
   ['publication', ['currentPage', 'successorDraft', 'withdrawnPage']],
   [
@@ -724,12 +732,8 @@ const usesCompatibilityProof = (input: DiscoveryAnswers) =>
   input.scenario === 'facetRelevance' ||
   input.scenario === 'retry';
 
-const usesCursorProof = (input: DiscoveryAnswers) =>
-  input.scenario === 'cursor' || input.scenario === 'revoked' || input.scenario === 'order';
-
-const rankingConfiguration = (
-  input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' | 'ranking' }>,
-) => {
+type ConfigurationInput = DiscoveryAnswers & Pick<DiscoveryBasis, 'composition'>;
+const rankingConfiguration = (input: Extract<ConfigurationInput, { readonly scenario: 'fieldset' | 'ranking' }>) => {
   const initial = discoveryConfigurationRevision(
     input.configurationProof,
     input.groupsProof,
@@ -741,7 +745,7 @@ const rankingConfiguration = (
     : createHash('sha256').update(initial).update(changes).digest('hex');
 };
 
-const fieldsetConfiguration = (input: Extract<DiscoveryEvidenceInput, { readonly scenario: 'fieldset' }>) => {
+const fieldsetConfiguration = (input: Extract<ConfigurationInput, { readonly scenario: 'fieldset' }>) => {
   const first = rankingConfiguration(input);
   const second = discoveryFieldsetRevision(input.fieldsetProof, input);
   return first === null || second === null ? null : createHash('sha256').update(`a:${first}:b:${second}`).digest('hex');
@@ -750,7 +754,40 @@ const fieldsetConfiguration = (input: Extract<DiscoveryEvidenceInput, { readonly
 const isMembershipAnswer = (input: DiscoveryAnswers) =>
   input.scenario === 'defaultMembership' || input.scenario === 'configuredMembership';
 
-const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
+const usesProductsOnlyPolicy = (input: DiscoveryAnswers) =>
+  input.scenario === 'productsOnly' ||
+  isTenantAnswer(input) ||
+  isLexicalAnswer(input) ||
+  input.scenario === 'unavailable' ||
+  input.scenario === 'policyIsolation' ||
+  input.scenario === 'cursor' ||
+  usesCompatibilityProof(input) ||
+  input.scenario === 'localeChanged';
+
+const verifiedConfiguration = (input: ConfigurationInput) => {
+  if (input.scenario === 'preview') {
+    return discoveryPreviewRevision(input.configurationProof, input.groupsProof, {
+      compositionRevision: input.composition.revision,
+      hiddenProductId: input.catalog.hidden,
+      productId: input.catalog.permitted,
+      rankingProductIds: input.rankingProductIds,
+      storefrontAppId: input.tenants.first.storefrontAppId,
+      tenantId: input.tenants.first.tenantId,
+    });
+  }
+  if (
+    isRecoveryAnswer(input) ||
+    input.scenario === 'detail' ||
+    input.scenario === 'revoked' ||
+    input.scenario === 'order' ||
+    input.scenario === 'partialOmission' ||
+    input.scenario === 'allOmitted'
+  ) {
+    const restored = discoveryRankingRestoredConfiguration(input.rankingProof, input);
+    return restored === null
+      ? null
+      : discoveryConfigurationRevision(restored, input.groupsProof, input.composition.revision);
+  }
   if (input.scenario === 'maximum') {
     return discoveryMaximumPolicyRevision(input.maximumPolicyProof, input);
   }
@@ -769,18 +806,7 @@ const verifiedConfiguration = (input: DiscoveryEvidenceInput) => {
     // The pair is one experiment, but the default half predates the configuration change.
     return activated !== null && input.scenario === 'defaultMembership' ? input.composition.revision : activated;
   }
-  return input.scenario === 'productsOnly' ||
-    isRecoveryAnswer(input) ||
-    isTenantAnswer(input) ||
-    isLexicalAnswer(input) ||
-    input.scenario === 'unavailable' ||
-    input.scenario === 'policyIsolation' ||
-    input.scenario === 'detail' ||
-    usesCursorProof(input) ||
-    input.scenario === 'partialOmission' ||
-    input.scenario === 'allOmitted' ||
-    usesCompatibilityProof(input) ||
-    input.scenario === 'localeChanged'
+  return usesProductsOnlyPolicy(input)
     ? discoveryConfigurationRevision(input.configurationProof, input.groupsProof, input.composition.revision)
     : input.composition.revision;
 };
@@ -789,7 +815,7 @@ const projectionPin = (input: DiscoveryEvidenceInput) => {
   if (isRecoveryAnswer(input)) {
     return `a:cs-CZ:${input.recoveredRevision}:en-US:${input.recoveredEnglishRevision}:b:unverified`;
   }
-  if (isTenantAnswer(input)) {
+  if (isTenantAnswer(input) || input.scenario === 'ranking') {
     return `a:cs-CZ:${input.projectionRevision}:en-US:${input.englishProjectionRevision}:b:cs-CZ:${input.tenants.second.projectionRevision}:en-US:${input.tenants.second.englishProjectionRevision}`;
   }
   if (input.scenario === 'interruption') {
@@ -840,7 +866,12 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
   if (!artifactPath(artifactRef) || !servingRevision(input.projectionRevision)) {
     return yield* rejected();
   }
-  if (input.scenario === 'hidden' || isTenantAnswer(input) || isOperationsAnswer(input)) {
+  if (
+    input.scenario === 'hidden' ||
+    input.scenario === 'preview' ||
+    isTenantAnswer(input) ||
+    isOperationsAnswer(input)
+  ) {
     const suffix = scenarioTenantSuffix(input);
     const { legalEntity, storefront, tenant } = entry.scopedFixtureRefs;
     if (
@@ -1020,7 +1051,7 @@ const verifyRelevanceAnswers = Effect.fnUntraced(function* verifyRelevanceAnswer
     if (!isDiscoveryRankingProof(input.rankingProof, input)) {
       return yield* rejected();
     }
-    return { caseCount: 11, observations: { httpStatus: 200, total: 6 } };
+    return { caseCount: 12, observations: { httpStatus: 200, total: 6 } };
   }
   if (isMembershipAnswer(input)) {
     if (!isDiscoveryMembershipProof(input)) {
@@ -1121,8 +1152,8 @@ const verifyTenantAnswers = Effect.fnUntraced(function* verifyTenantAnswers(
         return yield* rejected();
       }
       // Tenant probes (36), B field, publication and reverse group controls (12), both sets of facets (20),
-      // activated ordering and ties (11), and paired Full/Suggest bounds before and after A (12).
-      return { caseCount: 91, observations: {} };
+      // activated ordering and ties (12), and paired Full/Suggest bounds before and after A (12).
+      return { caseCount: 92, observations: {} };
     }
     // Both tenants before and after the same activation: 36 isolation and cursor probes,
     // plus browse, compatible SKU and conflicting SKU under each matching policy.
@@ -1196,6 +1227,10 @@ const verifyGroupAnswers = Effect.fnUntraced(function* verifyGroupAnswers(
     }
     // Twice: three listing pages, three Full/Suggest pairs and one refusal. Replay both old cursors and follow page two.
     return { caseCount: 23, observations: {} };
+  }
+  if (input.scenario === 'preview') {
+    // Three staff and four Guest Search reads; the four Shell delegations are auxiliary.
+    return { caseCount: 7, observations: {} };
   }
   if (input.scenario === 'privateFacts') {
     if (!isDiscoveryPrivateFactsProof(input.privateFactsProof, input.catalog, input.projectionRevision)) {
@@ -1432,6 +1467,7 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
     [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
     [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
+    [{ scenario: 'preview' }, 'preview-manifest.json', 'h2-09.jsonl'],
     [{ scenario: 'cursor' }, 'cursor-manifest.json', 'h2-10.jsonl'],
     [{ scenario: 'normalizedSku' }, 'normalized-sku-manifest.json', 'h3-01.jsonl'],
     [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
@@ -1472,14 +1508,12 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
     [{ scenario: 'restriction' }, 'restriction-manifest.json', 'h6-07.jsonl'],
   ] as const;
   if (Option.isNone(directory)) {
-    if (
-      discoveryConfigurationRevision(journey.configurationProof, journey.groupsProof, journey.composition.revision) ===
-      null
-    ) {
-      return yield* rejected();
-    }
     for (const [scenario] of files) {
-      yield* verifyAnswers({ ...journey, ...scenario });
+      const input = { ...journey, ...scenario };
+      if (verifiedConfiguration(input) === null) {
+        return yield* rejected();
+      }
+      yield* verifyAnswers(input);
     }
     return yield* Effect.void;
   }

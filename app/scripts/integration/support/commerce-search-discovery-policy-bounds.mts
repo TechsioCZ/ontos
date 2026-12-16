@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { Array as Arr, Effect, Equivalence, Option, Order, Schema } from 'effect';
-import { normalize, policyExchange } from './commerce-search-discovery-policy-exchange.mts';
+import { normalize, opaqueCursor, policyExchange } from './commerce-search-discovery-policy-exchange.mts';
 
 import {
   STOREFRONT_SEARCH_PAGE_MAXIMUM,
@@ -41,7 +41,6 @@ const locale = intent.languageTag;
 export const policyBoundsExchangeCount = 8;
 const limit = STOREFRONT_SEARCH_PAGE_MAXIMUM;
 const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' });
-const opaqueCursor = /^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u;
 const issued = new WeakMap<Input, Set<string>>();
 const listingRoute = 'product-searches';
 const description = (name: string, productId: string) => ({
@@ -111,8 +110,8 @@ const questions = (input: Input, mode: Mode) => {
       answer: {
         groups: [
           { group: 'PRODUCTS', items: items.slice(0, mode === 'default' ? 5 : 6) },
-          { group: 'CATEGORIES', items: categoryHits.slice(0, 2) },
-          { group: 'CONTENT', items: contentHits.slice(0, 2) },
+          { group: 'CATEGORIES', items: mode === 'default' ? categoryHits.slice(0, 2) : categoryHits },
+          { group: 'CONTENT', items: mode === 'default' ? contentHits.slice(0, 2) : contentHits },
         ],
         state: 'suggestions',
       },
@@ -245,7 +244,6 @@ export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBo
       }
       cursor = next;
       seen.add(next);
-      headerSecrets.push(normalize(next));
     }
     const expected = page === 'first' ? { ...answer, nextCursor: cursor } : answer;
     if (!isDeepStrictEqual(actual, expected)) {

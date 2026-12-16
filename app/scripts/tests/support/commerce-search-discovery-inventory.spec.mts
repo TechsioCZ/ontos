@@ -9,8 +9,8 @@ import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { startDiscoveryInventory } from '../../integration/support/commerce-search-discovery-inventory.mts';
-import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
-import { rankingProductIds } from './commerce-search-discovery-ranking.spec.mts';
+import { rankingProductIds, groupFixture } from './commerce-search-discovery-groups.spec.mts';
+
 import { catalog } from './commerce-search-discovery-retail.spec.mts';
 
 export const inventoryFaults = [

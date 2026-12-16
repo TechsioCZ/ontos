@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
-import { groupFixture, groupClient } from './commerce-search-discovery-groups.spec.mts';
+import { previewFixture } from './commerce-search-discovery-preview.spec.mts';
+import { groupFixture, groupClient, rankingProductIds } from './commerce-search-discovery-groups.spec.mts';
 import {
   runDiscoveryGroups,
   runDiscoveryProductsOnly,
@@ -83,9 +85,25 @@ const fixture = (
   deployment = compositionRevision,
   projectionRevision = `${randomUUID()}:2:4:0`,
 ) => {
+  const tenantId = randomUUID();
+  const fixturePreview = previewFixture({
+    compositionRevision: deployment,
+    hiddenProductId: groupFixture.catalog.hidden,
+    productId: groupFixture.catalog.permitted,
+    rankingProductIds,
+    storefrontAppId: appId,
+    tenantId,
+  });
   const calls: { body: Schema.Json; headers: Headers; url: string }[] = [];
   const provideFetch = Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
     const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (
+      pathname.startsWith('/commerce-search-api/reads/') ||
+      pathname === '/shell-super-app-api/auth/delegated/gateway-context'
+    ) {
+      return fixturePreview.respond(request, await request.text());
+    }
     const index = calls.length;
     const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(await request.text());
     calls.push({ body, headers: request.headers, url: request.url });
@@ -100,7 +118,6 @@ const fixture = (
   });
   let signatures = 0;
   const input = { ...groupFixture, projectionRevision };
-  const tenantId = randomUUID();
   const activate = Effect.gen(function* runConfiguration() {
     const groupsProof = yield* runDiscoveryGroups(input).pipe(
       Effect.provideService(HttpClient.HttpClient, groupClient(false)),
@@ -109,6 +126,7 @@ const fixture = (
       compositionRevision: deployment,
       groupsProof,
       ownerBaseUrl: (app: string) => `https://fixture.invalid/${app}-api`,
+      preview: fixturePreview.preview,
       signBuyer: (audience: string, legalEntity: boolean) =>
         Effect.sync(() => {
           signatures += 1;
@@ -126,7 +144,7 @@ const fixture = (
       provideFetch,
     );
     const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, restoredProof }).pipe(
-      Effect.provide(discoveryOwnerActionLayer),
+      Effect.provide([discoveryOwnerActionLayer, SecureRandom.layerWebCrypto]),
       provideFetch,
     );
     return { access, configurationProof, groupsProof, maximumProof, restoredProof };

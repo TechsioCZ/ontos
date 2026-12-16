@@ -1,3 +1,4 @@
+import { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
 import { Effect, Redacted } from 'effect';
@@ -60,7 +61,7 @@ describe('Maximum query policy and default restoration', () => {
           maximumValidationId,
           {
             ...common,
-            autocompleteLimits: { categories: 2, content: 2, products: 24 },
+            autocompleteLimits: { categories: 24, content: 24, products: 24 },
             classWeights: { A: 1000, B: 1000, C: 1000, D: 1000 },
             priceAvailabilityPolicy: 'PRODUCT_LEVEL',
             variantPolicy: 'BROAD_PRODUCT',
@@ -125,7 +126,7 @@ describe('Maximum query policy and default restoration', () => {
         Effect.provide(discoveryOwnerActionLayer),
       );
       yield* Effect.flip(activateDiscoveryProductsOnly({ ...mismatch, restoredProof })).pipe(
-        Effect.provide(discoveryOwnerActionLayer),
+        Effect.provide([discoveryOwnerActionLayer, SecureRandom.layerWebCrypto]),
       );
     }),
   );
