@@ -97,7 +97,7 @@ allocation, rounding an allocation merely to force a decimal Monetary Amount, us
 unchanged as a net base, relabeling an explicit NET or GROSS Shipping charge into the other basis,
 rounded display shares as Tax input.
 
-**Shipping amount basis** — The explicit NET or GROSS amount basis Delivery/Pricing attaches to one
+**Shipping amount basis** — The explicit NET or GROSS amount basis Delivery attaches to one
 owner-issued Shipping charge, distinct from and independently chosen from the Taxable Supply Units'
 own line basis. Both bases are a supported Launch Shipping charge, including for a VAT payer; the
 allocation weight comes from the affected lines, while the Shipping basis fixes how VAT is computed
