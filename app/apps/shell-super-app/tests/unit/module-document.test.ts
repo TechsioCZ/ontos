@@ -1,8 +1,10 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { renderToString } from 'react-dom/server';
 import { renderElement } from '../../src/routes/module-document.ts';
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { readOwnerPage } from '../../api/modules/module-document.ts';
+import { readOwnerPage, readRendererBuild } from '../../api/modules/module-document.ts';
 
 const documentOf = (content: string) =>
   `<html><head><script>owner()</script></head><body><div data-app-id="owner" data-build-marker="release"><!--$1--><section data-modern-mf-expose="./Page">${content}</section><!--/$--></div></body></html>`;
@@ -34,4 +36,19 @@ it.effect.each([
   '<div style="display:none">wrong</div>',
 ])('rejects executable or unsupported owner content %s', (content) =>
   readOwnerPage(documentOf(content), 'owner', 'release', './Page').pipe(Effect.flip, Effect.asVoid),
+);
+
+it.effect('binds SSR to the approved UI build, not the backend marker or another manifest', () =>
+  Effect.gen(function* rendererRelease() {
+    const manifest = utf8ToBytes(
+      '{"metaData":{"ultramodernRenderer":{"identities":{"index":{"appId":"owner","buildId":"release","renderer":"react"}}}}}',
+    );
+    const digest = bytesToHex(sha256(manifest));
+    const build = yield* readRendererBuild(manifest, 'owner', digest);
+    const html = documentOf('<h1>Contacts</h1>');
+    yield* readOwnerPage(html, 'owner', build, './Page');
+    yield* Effect.flip(readOwnerPage(html, 'owner', 'backend', './Page'));
+    yield* Effect.flip(readRendererBuild(manifest, 'another', digest));
+    yield* Effect.flip(readRendererBuild(manifest.subarray(1), 'owner', digest));
+  }),
 );
