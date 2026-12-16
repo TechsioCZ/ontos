@@ -465,7 +465,7 @@ export const ProductCutting = ({
           : "col-span-full grid justify-self-end"
       }
     >
-      <Tooltip closeOnClick content={cs.product.cutting.title} placement="top">
+      <Tooltip closeOnClick content={cs.product.cutting.title} placement="bottom">
         <Button
           appearance="outline"
           aria-haspopup="dialog"
