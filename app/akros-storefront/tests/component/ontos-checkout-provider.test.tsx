@@ -205,6 +205,14 @@ describe("OntOS submission recovery", () => {
             cart: body.cart,
             issues: requests.length ? ["Stock or price changed after placement"] : [],
             priceChanged: requests.length > 0 && failure === "price",
+            totals: requests.length
+              ? null
+              : {
+                  netMinor: 10_761,
+                  shippingMinor: 12_900,
+                  totalMinor: 13_021,
+                  totalVatMinor: 2260,
+                },
           });
         }
         if (url !== "/api/ontos/orders") {
