@@ -1,3 +1,4 @@
+import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { NodeCrypto } from '@effect/platform-node';
 import { FetchHttpClient } from 'effect/http';
 import { PageServices, readPage } from '../../api/application/read-page.ts';
@@ -492,6 +493,7 @@ it.effect('stops at a market choice before resolving or enriching a destination'
       currentBinding: () => Effect.succeed(binding),
       loadContext: () => Effect.succeed(context),
       resolveAddress: unexpected,
+      withContentLinks: unexpected,
       withProductLinks: unexpected,
     });
     const answer = yield* readPage(
@@ -506,5 +508,117 @@ it.effect('stops at a market choice before resolving or enriching a destination'
       },
     ).pipe(Effect.provide(Layer.mergeAll(services, NodeCrypto.layer, FetchHttpClient.layer)));
     expect(answer).toStrictEqual({ binding, context, page: { _tag: 'UNKNOWN' } });
+  }),
+);
+
+it.live('batches verified destinations once for both a single product and a full collection', () =>
+  Effect.gen(function* collectionBudget() {
+    for (const size of [1, 50]) {
+      const ids = Array.from(
+        { length: size },
+        (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      );
+      const destinations = ids.map((id) => ({
+        _tag: 'FOUND',
+        disposition: 'CANONICAL',
+        host: route.preferredHost,
+        path: `/cs/produkt/${id}`,
+        revision: 7,
+        target: { kind: 'PRODUCT', productId: id },
+      }));
+      const owners: Owners = (request) => {
+        if (request.pathname.endsWith('/reads/customer-product-page')) {
+          const { request: question } = Schema.decodeUnknownSync(CustomerProductPageRequestSchema)(request.body);
+          const { view } = question;
+          if (view === 'CANDIDATES') {
+            return json(200, { completeness: 'CANDIDATES_EXHAUSTED', productIds: ids, view });
+          }
+          const batch = question.productIds;
+          return json(200, {
+            examinedThrough: batch.at(-1) ?? '',
+            items: batch.map((id) => ({
+              locale: route.catalogLocale,
+              name: id,
+              productId: id,
+              translationStatus: 'PRESENT',
+            })),
+            view,
+          });
+        }
+        if (request.pathname.endsWith('/reads/storefront-product-listing')) {
+          return json(200, {
+            channel: 'B2C',
+            disclosableProductIds: ids,
+            marketId: client.tenantId,
+            outcome: 'EVALUATED',
+          });
+        }
+        return registryAnswering(bound({ destinations, routing: { indexable: true, languages: [route] } }))(request);
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const response = yield* wire.send({ ...readHosts, path: `/products?locale=cs-CZ&limit=${size}` });
+      expect(response.status, response.text).toBe(200);
+      expect(decodeJson(response.text)).toMatchObject({
+        items: destinations.map(({ path, target }) => ({
+          productId: target.productId,
+          url: `https://${route.preferredHost}${path}`,
+        })),
+      });
+      const batches = wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/storefront-application-hosts'));
+      expect(batches.map(({ body }) => body)).toStrictEqual([
+        { products: { channel: 'B2C', ids, locale: route.catalogLocale } },
+      ]);
+      expect(wire.calls).toHaveLength(3 + Math.ceil(size / 25));
+    }
+  }),
+);
+
+it.live('composes exact homepage uses and checks translations before advertising alternates', () =>
+  Effect.gen(function* homepage() {
+    const address = {
+      _tag: 'FOUND',
+      alternates: [{ host: route.preferredHost, language: 'sk', path: '/sk' }],
+      disposition: 'CANONICAL',
+      host: route.preferredHost,
+      path: '/cs',
+      revision: 7,
+      target: { kind: 'HOMEPAGE' },
+    };
+    const routing = { indexable: true, languages: [route, { ...route, language: 'sk', urlSegment: 'sk' }] };
+    const owner: Owners = (request) => {
+      if (request.pathname.endsWith('/reads/published-content')) {
+        const { language } = Schema.decodeUnknownSync(Schema.Struct({ language: Schema.String }))(request.body);
+        const { subject: _subject, ...page } = scopedPage(language);
+        return json(200, { ...page, blocks: [], use: { useKey: 'about-us' } });
+      }
+      return registryAnswering(bound({ address, routing }))(request);
+    };
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
+    const reply = yield* wire.send({ ...readHosts, path: `${readHosts.path}&homepageUses=TENANT%3Aabout-us` });
+    expect(reply.status, reply.text).toBe(200);
+    expect(pageOf(reply.text)).toMatchObject({
+      alternates: { entries: [{ language: 'sk' }], status: 'COMPLETE' },
+      homepage: [{ content: { language: 'cs', useKey: 'about-us' }, contentScope: 'TENANT' }],
+    });
+    expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/published-content'))).toHaveLength(2);
+  }),
+);
+
+it.live('rejects invalid, duplicate or unbounded homepage selectors before contacting owners', () =>
+  Effect.gen(function* invalidUses() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryDown);
+    for (const uses of [
+      'TENANT',
+      'FOREIGN:news',
+      'TENANT:news,TENANT:news',
+      Array.from({ length: 15 }, (_, index) => `TENANT:text-${index}`).join(','),
+    ]) {
+      const result = yield* wire.send({
+        ...readHosts,
+        path: `${readHosts.path}&homepageUses=${encodeURIComponent(uses)}`,
+      });
+      expect(result.status, result.text).toBe(400);
+    }
+    expect(wire.calls).toStrictEqual([]);
   }),
 );

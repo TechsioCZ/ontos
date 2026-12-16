@@ -259,11 +259,37 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     scope.kind === page.target.contentScope &&
     sameContentSubject(text.subject, pageUse.subject) &&
     response?.context.market?.marketId === context.market?.marketId;
+  const homepageText = Effect.fn('StorefrontOwnerFacts.homepage')(function* homepage({
+    contentRef,
+    context,
+    pageUse,
+    scope,
+  }: ContentFactsQuery) {
+    if (contentRef !== undefined || pageUse.subject !== undefined) {
+      return hidden;
+    }
+    const text = page?.homepage?.find(
+      (entry) => entry.contentScope === scope.kind && entry.content.useKey === pageUse.useKey,
+    )?.content;
+    if (
+      text === undefined ||
+      text.language !== context.language ||
+      text.subject !== undefined ||
+      response?.context.market?.marketId !== context.market?.marketId
+    ) {
+      return yield* mismatch('Mismatched homepage content');
+    }
+    return { facts: text, outcome: 'DISCLOSED', servedScope: scope } as const;
+  });
   const content = ContentFacts.of({
-    read: Effect.fn('StorefrontOwnerFacts.content')(function* readContent({ contentRef, context, pageUse, scope }) {
+    read: Effect.fn('StorefrontOwnerFacts.content')(function* readContent(input) {
+      const { contentRef, context, pageUse, scope } = input;
       yield* reader.admit(context);
       const ownScope = yield* scopeAsked(scope, context);
       const { subject } = pageUse;
+      if (page?.target.kind === 'HOMEPAGE') {
+        return yield* homepageText(input);
+      }
       const missingRead = missingSubjectRead(subject);
       if (missingRead !== undefined) {
         return yield* capabilityMissing(

@@ -347,6 +347,17 @@ export const productWorld = ({
                 ),
               }
             : {};
+        if (row.target.kind === 'HOMEPAGE') {
+          const homepage = homepageUses.map((useKey) => ({
+            content: documented('contents.read', 200, undefined, {
+              ...publishedText(seen),
+              language: row.language,
+              useKey,
+            }),
+            contentScope: 'TENANT',
+          }));
+          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, homepage });
+        }
         return reply({ ...found, ...representation, alternates: { entries, revision, status: alternateStatus } });
       },
     ],

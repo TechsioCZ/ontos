@@ -384,11 +384,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.market-bootstrap-resolution"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -445,6 +445,16 @@
                   "pattern": "^[^A-Z]*$"
                 }
               ]
+            },
+            "required": false
+          },
+          {
+            "name": "homepageUses",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1847
             },
             "required": false
           },
@@ -892,6 +902,31 @@
                                 "PERMANENT",
                                 "TEMPORARY"
                               ]
+                            },
+                            "homepage": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "content": {
+                                    "$ref": "#/components/schemas/StorefrontContent"
+                                  },
+                                  "contentScope": {
+                                    "type": "string",
+                                    "enum": [
+                                      "TENANT",
+                                      "CHANNEL",
+                                      "STOREFRONT"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "content",
+                                  "contentScope"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 14
                             },
                             "host": {
                               "type": "string",
@@ -1796,7 +1831,7 @@
             }
           }
         },
-        "description": "Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed.",
+        "description": "Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed. For a homepage, request up to 14 required texts with homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing texts hide the page. Unverified alternates are omitted.",
         "x-ontos-acceptance": {
           "negative": [
             {
@@ -1858,6 +1893,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 51,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.market-bootstrap-resolution",
@@ -1868,7 +1904,6 @@
           "commerce.assortment.api.storefront-product-listing",
           "commerce.catalog.api.customer-product-page"
         ],
-        "x-ontos-owner-attempt-budget": 51,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -2334,12 +2369,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.grant-counterparty-commerce-access"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.grant; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions"
       },
       "get": {
@@ -2704,11 +2739,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.counterparty-commerce-access-list"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.list; Counterparty permission counterparty.access.read for the Counterparty in this storefront"
       }
     },
@@ -3041,13 +3076,13 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.counterparty-commerce-access-list",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.revoke-counterparty-commerce-access"
         ],
-        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.customer-context.counterparty-commerce-access.list and commerce.customer-context.counterparty-commerce-access.revoke; Counterparty permissions counterparty.access.read and counterparty.access.manage for the Counterparty in the grant’s scope; only customer-delegable permissions"
       }
     },
@@ -3580,12 +3615,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.add-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.add; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "get": {
@@ -3991,11 +4026,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-list"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.list and commerce.customer-context.saved-address-list.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -4548,12 +4583,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.update-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.update; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -4907,12 +4942,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.remove-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.remove; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "get": {
@@ -5334,11 +5369,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-detail"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.read and commerce.customer-context.saved-address-detail.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -5757,12 +5792,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-billing-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.set-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -6106,12 +6141,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-billing-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.clear-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       }
     },
@@ -6530,12 +6565,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-delivery-destination"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.set-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       },
       "delete": {
@@ -6879,12 +6914,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-delivery-destination"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.clear-default; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty"
       }
     },
@@ -7302,12 +7337,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "payment.term-catalog.api.current-payment-terms"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.customer-payment-term-entitlement.read; Counterparty permission counterparty.profile.read on the named Counterparty; then the commerce.storefront-client workload admitted by Payment Term Catalog"
       }
     },
@@ -7681,11 +7716,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-profile-read"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.customer-profile.read; Counterparty permission counterparty.profile.read on the named Counterparty"
       }
     },
@@ -8036,11 +8071,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-defaults"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.defaults-read; Counterparty permission counterparty.address_book.use on the named Counterparty"
       }
     },
@@ -8446,12 +8481,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.portal-access-subjects",
           "commerce.customer-context.api.portal-counterparty-subjects"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "B2C: commerce.customer-context.portal-access-subjects.read; a profile is listed only with the customer’s own Active binding and Retail grant retail.profile.read on it. B2B: commerce.customer-context.portal-counterparty-subjects.read; a Counterparty is listed only with the customer’s own Active Counterparty Commerce Access grant for it, Counterparty-wide or for this storefront"
       }
     },
@@ -9294,13 +9329,13 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 50,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing",
           "commerce.storefront-registry.api.storefront-application-hosts"
         ],
-        "x-ontos-owner-attempt-budget": 50,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -10172,12 +10207,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -11175,6 +11210,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
@@ -11183,7 +11219,6 @@
           "commerce.catalog.api.quantity-preparation",
           "commerce.pricing.api.current-pricing-decision"
         ],
-        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -12111,6 +12146,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 5,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
@@ -12118,7 +12154,6 @@
           "commerce.customer-context.api.storefront-purchasing-context",
           "commerce.availability.api.current-availability"
         ],
-        "x-ontos-owner-attempt-budget": 5,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -12642,12 +12677,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.add-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.add; Retail grant retail.address_book.manage on the bound profile"
       },
       "get": {
@@ -13055,11 +13090,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-list"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.list and commerce.customer-context.saved-address-list.personal.read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -13603,12 +13638,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.update-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.update; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -13953,12 +13988,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.remove-saved-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.saved-address.remove; Retail grant retail.address_book.manage on the bound profile"
       },
       "get": {
@@ -14382,11 +14417,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-detail"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.read and commerce.customer-context.saved-address-detail.personal.read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -14796,12 +14831,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-billing-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.set-default; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -15136,12 +15171,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-billing-address"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.billing-address.clear-default; Retail grant retail.address_book.manage on the bound profile"
       }
     },
@@ -15551,12 +15586,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.set-default-delivery-destination"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.set-default; Retail grant retail.address_book.manage on the bound profile"
       },
       "delete": {
@@ -15891,12 +15926,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-change-commit",
           "commerce.customer-context.clear-default-delivery-destination"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.delivery-destination.clear-default; Retail grant retail.address_book.manage on the bound profile"
       }
     },
@@ -16299,12 +16334,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "payment.term-catalog.api.current-payment-terms"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.customer-payment-term-entitlement.read; Retail grant retail.profile.read on the bound profile; then the commerce.storefront-client workload admitted by Payment Term Catalog"
       }
     },
@@ -17322,6 +17357,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 7,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
@@ -17331,7 +17367,6 @@
           "commerce.catalog.api.quantity-preparation",
           "commerce.pricing.api.current-pricing-decision"
         ],
-        "x-ontos-owner-attempt-budget": 7,
         "x-ontos-permission": "As the customer: commerce.customer-context.customer-purchasing-context.read with retail.profile.read on the named profile, and commerce.pricing.decision.read. The other owner reads are the storefront workload’s"
       }
     },
@@ -17701,11 +17736,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-profile-read"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.customer-profile.read; Retail grant retail.profile.read on the bound profile"
       }
     },
@@ -18058,11 +18093,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.saved-address-defaults"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile"
       }
     },
@@ -18402,6 +18437,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.content.api.published-content",
@@ -18409,7 +18445,6 @@
           "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
-        "x-ontos-owner-attempt-budget": 6,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -18766,6 +18801,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
@@ -18775,7 +18811,6 @@
           "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
-        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -19147,6 +19182,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
@@ -19156,7 +19192,6 @@
           "commerce.catalog.api.customer-product-page",
           "commerce.assortment.api.storefront-product-listing"
         ],
-        "x-ontos-owner-attempt-budget": 8,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -19939,12 +19974,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.content.api.published-content-set",
           "commerce.assortment.api.storefront-product-listing"
         ],
-        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -20492,12 +20527,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.content.api.content-changes",
           "commerce.assortment.api.storefront-product-listing"
         ],
-        "x-ontos-owner-attempt-budget": 4,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -22039,12 +22074,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.create-counterparty-access-invitation",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.create; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions; Customer Context then asks party.registry.api.contact-point-counterparty-link as the customer (Shell customer delegation, ADR-0035)"
       }
     },
@@ -22966,12 +23001,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.resend-counterparty-access-invitation",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.resend; Counterparty permission counterparty.access.manage for the Counterparty in the invitation's scope; Customer Context then asks party.registry.api.contact-point-counterparty-link about the stored contact as the customer (Shell customer delegation, ADR-0035)"
       }
     },
@@ -23316,11 +23351,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.revoke-counterparty-access-invitation"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.revoke; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope"
       },
       "get": {
@@ -24194,11 +24229,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.counterparty-access-invitation-read"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.read; Counterparty permission counterparty.access.read for the Counterparty in the invitation's scope"
       }
     },
@@ -24613,11 +24648,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.accept-counterparty-access-invitation"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "The customer holds the invitation secret, and the customer verified the address the invitation was sent to; the claim Action then runs as the customer"
       }
     },
@@ -25023,12 +25058,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "commerce.customer-context.change-retail-payment-term-preference"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.change-retail-payment-term-preference; Retail grant retail.settings.payment_term_preference.manage on the bound profile"
       },
       "delete": {
@@ -25348,12 +25383,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.customer-payment-term-entitlement-read",
           "commerce.customer-context.change-retail-payment-term-preference"
         ],
-        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-permission": "commerce.customer-context.change-retail-payment-term-preference; Retail grant retail.settings.payment_term_preference.manage on the bound profile"
       }
     },
@@ -25758,11 +25793,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "privacy.core.api.own-consents"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "privacy.core.own-consent.read; Privacy then asks Customer Context, as the customer, for their own Active binding to the profile with Retail grant retail.consent.manage"
       }
     },
@@ -26177,11 +26212,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "privacy.core.consent-self-service"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "privacy.core.consent.self-service; Privacy then asks Customer Context, as the customer, for their own Active binding to the profile with Retail grant retail.consent.manage"
       }
     },
@@ -27395,11 +27430,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-product-search"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -28250,11 +28285,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-search"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -29073,11 +29108,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.search.api.storefront-search-suggestions"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -29445,12 +29480,12 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 12,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.market-bootstrap-resolution",
           "commerce.customer-context.api.storefront-purchasing-context"
         ],
-        "x-ontos-owner-attempt-budget": 12,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
@@ -29945,11 +29980,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.start-portal-enrollment"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.customer-context.portal-enrollment.start; the commerce.storefront-client workload relayed by this edge (accessActor), and the shopper's Origin trusted by the Commerce Portal realm"
       }
     },
@@ -30259,11 +30294,11 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.portal-enrollment-read"
         ],
-        "x-ontos-owner-attempt-budget": 2,
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     }

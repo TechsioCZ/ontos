@@ -456,16 +456,29 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
   } satisfies StorefrontContentChangesPage;
 });
 
-export const withProductLinks = Effect.fn('Storefront.contentLinks')(function* contentLinks(
+export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* contentLinks(
+  texts: readonly StorefrontContent[],
+  channel: StorefrontChannelRequestContext,
+) {
+  const [first] = texts;
+  const references = texts.map((content) => namedCatalog(content.blocks).productIds);
+  const ids = [...new Set(references.flatMap((set) => [...set]))].slice(0, 16);
+  if (first === undefined || ids.length === 0) {
+    return texts;
+  }
+  const destinations = yield* productDestinations(channel, { language: first.language }, ids);
+  return texts.map((content, index) => ({
+    ...content,
+    destinations: destinations.filter(({ productId }) => references[index]?.has(productId) === true),
+  }));
+});
+
+export const withProductLinks = Effect.fn('Storefront.linkText')(function* linkText(
   content: StorefrontContent,
   channel: StorefrontChannelRequestContext,
 ) {
-  const ids = [...namedCatalog(content.blocks).productIds].slice(0, 16);
-  if (ids.length === 0) {
-    return content;
-  }
-  const destinations = yield* productDestinations(channel, { language: content.language }, ids);
-  return { ...content, destinations };
+  const [linkedText] = yield* withContentLinks([content], channel);
+  return linkedText ?? content;
 });
 
 const linked =

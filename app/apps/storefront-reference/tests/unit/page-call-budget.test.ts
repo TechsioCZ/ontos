@@ -327,19 +327,26 @@ it.effect('serves framework assets without spending shared API calls', () => {
   }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
 });
 
-it.effect('serves a localized product with a single authenticated read and no discovery', () => {
-  const world = productWorld({ languages: ['cs', 'en'], uses: [] });
-  return Effect.gen(function* serve() {
-    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
-    const app = new Hono();
-    app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
-    app.all('*', () => new Response('rendered'));
-    const response = yield* Effect.promise(
-      async () =>
-        await app.request(`https://shop.example.test${world.productPath}`, { headers: { host: 'shop.example.test' } }),
-    );
-    expect(response.status).toBe(200);
-    expect(world.reads().map(({ url }) => url.pathname)).toEqual(['/commerce-storefront-api-api/storefront/v1/pages']);
-    expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
-  }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
-});
+for (const kind of ['product', 'homepage']) {
+  it.effect(`serves a localized ${kind} with a single authenticated read and no discovery`, () => {
+    const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: [] });
+    return Effect.gen(function* serve() {
+      const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+      const app = new Hono();
+      app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
+      app.all('*', () => new Response('rendered'));
+      const response = yield* Effect.promise(
+        async () =>
+          await app.request(`https://shop.example.test${kind === 'homepage' ? '/cs' : world.productPath}`, {
+            headers: { host: 'shop.example.test' },
+          }),
+      );
+      expect(response.status).toBe(200);
+      expect(world.reads().map(({ url }) => url.pathname)).toEqual([
+        '/commerce-storefront-api-api/storefront/v1/pages',
+      ]);
+      expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
+      expect(world.reads()[0]?.url.searchParams.get('homepageUses')).toBe('TENANT:about-us,TENANT:news');
+    }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+  });
+}

@@ -217,6 +217,10 @@ export const registryPageLayer = Layer.unwrap(
       destination: CanonicalAddress,
       market: StorefrontMarketContext | undefined,
     ) {
+      // The authenticated page operation checked every mandatory use before releasing these destinations.
+      if (response !== undefined) {
+        return true;
+      }
       // Redirects and alternate links never reach page rendering. Verify their mandatory
       // texts before emitting a Location or hreflang.
       if (destination.target.kind === 'HOMEPAGE' && profile.contentUses.homepage.length > 0) {
